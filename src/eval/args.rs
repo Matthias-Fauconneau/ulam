@@ -40,6 +40,11 @@ impl<'t> FromValue<'t> for bool {
 	fn from_value(value: &Value<'t>, span: Span) -> Result<'t, Self> { value.as_bool(span) }
 }
 
+impl<'t> FromValue<'t> for String {
+	fn expected_type() -> Type<'t> { Type{kind:TypeKind::String, alias:Some("string")} }
+	fn from_value(value: &Value<'t>, span: Span) -> Result<'t, Self> { value.as_string(span) }
+}
+
 impl<'t> FromValue<'t> for Value<'t> {
 	fn expected_type() -> Type<'t> { Type{kind:TypeKind::Unresolved, alias:Some("Value")} }
 	fn from_value(value: &Value<'t>, _: Span) -> Result<'t, Self> { Ok(value.clone()) }

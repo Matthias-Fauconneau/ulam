@@ -164,6 +164,10 @@ fn parse_cli_value<'t>(name: &str, raw: Option<&str>, ty: &Type<'t>) -> Result<V
 				s, name
 			)),
 		},
+		TypeKind::String => {
+			let s = raw.ok_or_else(|| format!("Error: '--{}' requires a string value.", name))?;
+			Ok(Value::String(s.to_string()))
+		},
 		other => Err(format!(
 			"Error: Parameter '--{}' has unsupported CLI type '{}'.",
 			name, other

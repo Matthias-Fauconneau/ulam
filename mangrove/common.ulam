@@ -383,7 +383,7 @@ fn hex_mud_top(seed: int, mask: int, apothem: float) -> Surface {
                 b: lerp(0.10, 0.05, wet) * silt,
             ),
         )
-    }) |> material(roughness: 0.86, metallic: 0.0)
+    }) |> material(roughness: 0.86, metallic: 0.0, name: "receiver_ground")
 }
 
 // --- Solid Hexagonal Base & Side Skirt ---
@@ -402,7 +402,7 @@ fn hex_skirt(mask: int, apothem: float) -> Surface {
             position: (x: cos(theta) * r, y: y, z: sin(theta) * r),
             color: (r: 0.09, g: 0.08, b: 0.06),
         )
-    }) |> material(roughness: 0.90, metallic: 0.0)
+    }) |> material(roughness: 0.90, metallic: 0.0, name: "receiver_skirt")
 }
 
 // --- Hexagonal Tidal Water Sheet (flush at active river mouths, tucked inside dry walls) ---
@@ -429,7 +429,7 @@ fn hex_water(mask: int, apothem: float) -> Surface {
             position: (x: x, y: WATER_Y + ripple, z: z),
             color: (r: 0.03, g: 0.14, b: 0.12),
         )
-    }) |> material(roughness: 0.12, metallic: 0.05)
+    }) |> material(roughness: 0.12, metallic: 0.05, name: "receiver_water")
 }
 
 // --- Mangrove Bark, Leaves & Branching ---

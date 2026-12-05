@@ -280,9 +280,13 @@ fn export_submeshes_glb<P: AsRef<Path>>(path: P, submeshes: &[SubMesh]) -> io::R
             "[0.3,0.7,0.3,1.0]"
         };
 
+        let mat_name = match &sm.material.name {
+            Some(n) => n.replace('\\', "\\\\").replace('"', "\\\""),
+            None => format!("Material_{}", mat_idx),
+        };
         materials_json.push(format!(
-            r#"{{"name":"Material_{}","doubleSided":true,"pbrMetallicRoughness":{{"baseColorFactor":{},"roughnessFactor":{},"metallicFactor":{}{}}}}}"#,
-            mat_idx,
+            r#"{{"name":"{}","doubleSided":true,"pbrMetallicRoughness":{{"baseColorFactor":{},"roughnessFactor":{},"metallicFactor":{}{}}}}}"#,
+            mat_name,
             base_color_factor,
             sm.material.roughness,
             sm.material.metallic,
@@ -431,13 +435,13 @@ mod tests {
             vec![[1.0, 0.0, 0.0]; 3],
             vec![[0, 1, 2]],
         )
-        .with_material(0.15, 0.0);
+        .with_material(0.15, 0.0, None);
         let s2 = Surface::from_mesh(
             vec![[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]],
             vec![[0.0, 1.0, 0.0]; 3],
             vec![[0, 1, 2]],
         )
-        .with_material(0.85, 0.9);
+        .with_material(0.85, 0.9, None);
         let combined = Surface::combine([&s1, &s2]);
         export_surface_glb(&path, &combined).expect("multi-material export should succeed");
 

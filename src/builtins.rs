@@ -461,13 +461,20 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				ty: nospan(f32::expected_type()),
 				default: None,
 			},
+			Parameter {
+				name: nospan("name"),
+				ty: nospan(String::expected_type()),
+				default: Some(nospan(crate::ast::Expr::String(String::new()))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_, args: &mut Args| {
 			let surface = args.get::<Rc<Surface>>("surface")?;
 			let roughness = args.get_or::<f32>("roughness", 0.6)?;
 			let metallic = args.get_or::<f32>("metallic", 0.0)?;
-			Ok(Value::Surface(Rc::new(surface.with_material(roughness, metallic))))
+			let raw_name = args.get_or::<String>("name", String::new())?;
+			let name = (!raw_name.is_empty()).then_some(raw_name);
+			Ok(Value::Surface(Rc::new(surface.with_material(roughness, metallic, name))))
 		},
 	);
 

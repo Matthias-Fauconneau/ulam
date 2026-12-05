@@ -203,6 +203,7 @@ impl<'t> Environment<'t> {
 			(TypeKind::Float, Value::Float(_)) => Ok(true),
 			(TypeKind::Integer, Value::Integer(_)) => Ok(true),
 			(TypeKind::Bool, Value::Bool(_)) => Ok(true),
+			(TypeKind::String, Value::String(_)) => Ok(true),
 			(TypeKind::Spline, Value::Spline(_)) => Ok(true),
 			(TypeKind::Surface, Value::Surface(_)) => Ok(true),
 			(TypeKind::Any, _) => Ok(true),

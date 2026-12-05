@@ -14,11 +14,6 @@ end
 argparse 'm/message=' -- $argv
 or exit 1
 
-set -l msg "feat(ulam): update gallery image assets"
-if set -q _flag_message
-    set msg $_flag_message
-end
-
 set -l files $argv
 if test (count $files) -eq 0
     # Default to only the PNGs referenced in README.md's gallery
@@ -36,11 +31,54 @@ for name in $files
     end
 end
 
-if test -z (git -C "$assets_repo" status --porcelain ulam | string collect)
+set -l status_lines (git -C "$assets_repo" status --porcelain ulam/)
+if test (count $status_lines) -eq 0
     echo "No changes in gh-assets/ulam."
     exit 0
 end
 
+set -l msg ""
+if set -q _flag_message
+    set msg $_flag_message
+else
+    set -l added
+    set -l updated
+    set -l removed
+
+    for line in $status_lines
+        set -l code (string sub -l 2 -- "$line")
+        set -l path (string sub -s 4 -- "$line")
+        set -l stem (basename "$path" .png)
+        switch $code
+            case '??' 'A*' '*A'
+                set -a added $stem
+            case 'D*' '*D'
+                set -a removed $stem
+            case '*'
+                set -a updated $stem
+        end
+    end
+
+    set -l parts
+    if test (count $added) -gt 0
+        set -a parts "add "(string join ', ' -- $added)
+    end
+    if test (count $updated) -gt 0
+        set -a parts "update "(string join ', ' -- $updated)
+    end
+    if test (count $removed) -gt 0
+        set -a parts "remove "(string join ', ' -- $removed)
+    end
+
+    set -l summary (string join '; ' -- $parts)
+    if test (count $status_lines) -gt 4
+        set msg "feat(ulam): update "(count $status_lines)" image assets"
+    else
+        set msg "feat(ulam): $summary"
+    end
+end
+
+echo "Commit message: $msg"
 git -C "$assets_repo" add ulam/
 and git -C "$assets_repo" status --short ulam/
 and git -C "$assets_repo" commit -m "$msg"

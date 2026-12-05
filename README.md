@@ -31,6 +31,7 @@
   </tr>
   <tr>
     <td><a href="examples/fern_plant.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/fern_plant.png" alt="fern_plant" /></a></td>
+    <td><a href="examples/angelfish.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/angelfish.png" alt="angelfish" /></a></td>
   </tr>
 </table>
 

@@ -59,6 +59,7 @@ pub enum Value<'t> {
 	Bool(bool),
 	Integer(i64),
 	Float(f32),
+	String(String),
 
 	// --- Geometric Kernel Handles ---
 	Spline(Rc</*CatmullRom*/ Spline>),
@@ -72,6 +73,7 @@ impl<'t> Value<'t> {
 			Self::Integer(_) => "int",
 			Self::Float(_) => "float",
 			Self::Bool(_) => "bool",
+			Self::String(_) => "string",
 			Self::List(_) => "list",
 			Self::Record(_) => "Record",
 			Self::Function { .. } => "fn",
@@ -93,6 +95,7 @@ impl<'t> Value<'t> {
 			(Value::Float(_), TypeKind::Float) => true,
 			(Value::Integer(_), TypeKind::Integer) => true,
 			(Value::Bool(_), TypeKind::Bool) => true,
+			(Value::String(_), TypeKind::String) => true,
 
 			// CAD Kernel primitives
 			(Value::Spline(_), TypeKind::Spline) => true,
@@ -209,6 +212,16 @@ impl<'t> Value<'t> {
 			}),
 		}
 	}
+
+	pub fn as_string(&self, span: Span) -> Result<'t, String> {
+		match self {
+			Value::String(s) => Ok(s.clone()),
+			other => Err(TypeError::Mismatch {
+				expected: nospan(String::expected_type()),
+				actual: Spanned::new(other.type_of(), span),
+			}),
+		}
+	}
 }
 
 impl<'t> Value<'t> {
@@ -219,6 +232,7 @@ impl<'t> Value<'t> {
 			(Value::Integer(a), Value::Integer(b)) => a == b,
 			(Value::Float(a), Value::Float(b)) => a == b,
 			(Value::Bool(a), Value::Bool(b)) => a == b,
+			(Value::String(a), Value::String(b)) => a == b,
 
 			// Cross-numeric promotion: int vs float
 			(Value::Integer(a), Value::Float(b)) => (*a as f32) == *b,
@@ -267,6 +281,10 @@ impl<'t> Value<'t> {
 			Value::Bool(_) => Type {
 				alias: None,
 				kind: TypeKind::Bool,
+			},
+			Value::String(_) => Type {
+				alias: None,
+				kind: TypeKind::String,
 			},
 			Value::List(items) => Type {
 				alias: None,

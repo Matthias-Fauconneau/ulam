@@ -55,32 +55,61 @@ fn hex_base(apothem: float) -> Surface {
             position: (x: x, y: 0.0, z: z),
             color: (r: c.r * ring, g: c.g * ring, b: c.b * ring),
         )
-    }) |> material(roughness: 0.8, metallic: 0.0)
+    }) |> material(roughness: 0.8, metallic: 0.0, name: "receiver_ground")
 }
 
-fn colored_box(cx: float, cz: float, hx: float, hz: float, h: float, top_col: Color) -> Surface {
-    // 4 side walls + top cap
+fn tapered_pyramid(cx: float, cz: float, base_h: float, top_h: float, h: float, top_col: Color) -> Surface {
+    // 4 tapered side walls + top cap (wide base at y=0, narrow tip at y=h)
     wall_px = gridmesh(res_u: 2, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
-        (position: (x: cx + hx, y: v * h, z: cz + lerp(-hz, hz, u)), color: (r: 0.95, g: 0.25, b: 0.25))
+        r = lerp(base_h, top_h, v);
+        (position: (x: cx + r, y: v * h, z: cz + lerp(-r, r, u)), color: (r: 0.95, g: 0.25, b: 0.25))
     });
     wall_nx = gridmesh(res_u: 2, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
-        (position: (x: cx - hx, y: v * h, z: cz + lerp(hz, -hz, u)), color: (r: 0.20, g: 0.90, b: 0.90))
+        r = lerp(base_h, top_h, v);
+        (position: (x: cx - r, y: v * h, z: cz + lerp(r, -r, u)), color: (r: 0.20, g: 0.90, b: 0.90))
     });
     wall_pz = gridmesh(res_u: 2, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
-        (position: (x: cx + lerp(hx, -hx, u), y: v * h, z: cz + hz), color: (r: 0.25, g: 0.45, b: 0.95))
+        r = lerp(base_h, top_h, v);
+        (position: (x: cx + lerp(r, -r, u), y: v * h, z: cz + r), color: (r: 0.25, g: 0.45, b: 0.95))
     });
     wall_nz = gridmesh(res_u: 2, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
-        (position: (x: cx + lerp(-hx, hx, u), y: v * h, z: cz - hz), color: (r: 0.95, g: 0.90, b: 0.20))
+        r = lerp(base_h, top_h, v);
+        (position: (x: cx + lerp(-r, r, u), y: v * h, z: cz - r), color: (r: 0.95, g: 0.90, b: 0.20))
     });
     cap = gridmesh(res_u: 2, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
-        (position: (x: cx + lerp(-hx, hx, u), y: h, z: cz + lerp(-hz, hz, v)), color: top_col)
+        (position: (x: cx + lerp(-top_h, top_h, u), y: h, z: cz + lerp(-top_h, top_h, v)), color: top_col)
     });
     combine([wall_px, wall_nx, wall_pz, wall_nz, cap]) |> material(roughness: 0.6, metallic: 0.0)
 }
 
+fn floating_box(cx: float, cz: float, y0: float, y1: float, half: float, col: Color) -> Surface {
+    // Disconnected elevated caster subdivided below min_area (0.01) so impostor optimization trims it into foliage
+    top = gridmesh(res_u: 16, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
+        (position: (x: cx + lerp(-half, half, u), y: y1, z: cz + lerp(-half, half, v)), color: col)
+    });
+    bot = gridmesh(res_u: 16, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
+        (position: (x: cx + lerp(-half, half, u), y: y0, z: cz + lerp(half, -half, v)), color: (r: col.r * 0.6, g: col.g * 0.6, b: col.b * 0.6))
+    });
+    px = gridmesh(res_u: 16, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+        (position: (x: cx + half, y: lerp(y0, y1, v), z: cz + lerp(-half, half, u)), color: (r: col.r * 0.85, g: col.g * 0.85, b: col.b * 0.85))
+    });
+    nx = gridmesh(res_u: 16, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+        (position: (x: cx - half, y: lerp(y0, y1, v), z: cz + lerp(half, -half, u)), color: (r: col.r * 0.75, g: col.g * 0.75, b: col.b * 0.75))
+    });
+    pz = gridmesh(res_u: 16, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+        (position: (x: cx + lerp(half, -half, u), y: lerp(y0, y1, v), z: cz + half), color: (r: col.r * 0.9, g: col.g * 0.9, b: col.b * 0.9))
+    });
+    nz = gridmesh(res_u: 16, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+        (position: (x: cx + lerp(-half, half, u), y: lerp(y0, y1, v), z: cz - half), color: (r: col.r * 0.7, g: col.g * 0.7, b: col.b * 0.7))
+    });
+    combine([top, bot, px, nx, pz, nz]) |> material(roughness: 0.6, metallic: 0.0)
+}
+
 fn main(seed: int) -> Surface {
     base = hex_base(apothem: 6.0);
-    center_tower = colored_box(cx: 0.0, cz: 0.0, hx: 1.4, hz: 1.4, h: 5.5, top_col: (r: 0.95, g: 0.95, b: 0.95));
-    east_pillar = colored_box(cx: 3.6, cz: 0.0, hx: 0.7, hz: 0.7, h: 4.0, top_col: (r: 1.0, g: 0.55, b: 0.15));
-    combine([base, center_tower, east_pillar])
+    // Single off-center East (+X) pillar (orange tip) for unambiguous shadow/rotation debugging
+    east_pillar = tapered_pyramid(cx: 3.6, cz: 0.0, base_h: 0.8, top_h: 0.25, h: 4.5, top_col: (r: 1.0, g: 0.55, b: 0.15));
+    // Floating West-North caster (green) so scatter renders it as foliage and casts/receives shadows
+    floater = floating_box(cx: -2.4, cz: 1.4, y0: 2.8, y1: 3.8, half: 0.9, col: (r: 0.20, g: 0.92, b: 0.35));
+    combine([base, east_pillar, floater])
 }

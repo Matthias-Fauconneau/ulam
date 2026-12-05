@@ -9,3 +9,10 @@
 - **Build using shebang dependencies**: Each `.ulam` example declares its module dependencies in its `#!/usr/bin/env ulam ...` shebang line. When building or verifying examples, invoke `ulam` using the arguments from that shebang line instead of writing a custom script that hardcodes dependencies (e.g., from `examples/`: `../target/release/ulam $(sed -n '1s|^#!/usr/bin/env ulam ||p' <file>.ulam)`).
 - **Linear RGB albedo vertex colors**: `Vertex.color` (`rgb(r, g, b)` / glTF `COLOR_0`) is **linear-RGB PBR albedo** (`baseColor` reflectance, multiplied by `[1,1,1]` `baseColorFactor`), not sRGB or pre-lit color. Because it is linear reflectance under PBR lighting, sRGB-style values like `0.3–0.6` reflect too much light and render washed-out/pastel (`0.5` linear ≈ `0.73` sRGB). Author directly in linear albedo space (`0.01–0.06` for darks/browns/blacks, `0.05–0.25` for rich greens and saturated mid-tones, `>0.4` only for pale surfaces or bright highlights) or convert sRGB `[0, 1]` values with `pow(c, 2.2)` (from `examples/common.ulam`). See `docs/ai_authoring_guide.md` when authoring new `.ulam` examples.
 - **Use `fish` for shell scripts**: Write repository shell scripts in `fish` (`#!/usr/bin/env fish`, `.fish` extension) rather than `bash` or `sh`.
+
+## File Map
+
+- **Parser & AST** (`chumsky` direct-from-source, no separate lexer): `src/ast.rs` (`TypeKind`, `Expr`), `src/parser.rs`
+- **Evaluator & values**: `src/eval.rs`, `src/eval/value.rs` (`bool`, `int`, `float`, `string`, `Spline`, `Surface`, lists, records), `src/eval/args.rs`, `src/eval/call.rs`
+- **Builtins & geometry**: `src/builtins.rs` (`material(..., name: string)`, `gridmesh`, `combine`, etc.), `src/surface.rs` (`PbrMaterial`, `SubMesh`, `Surface`)
+- **glTF 2.0 export & CLI**: `src/glb.rs` (`export_surface_glb`), `src/main.rs`

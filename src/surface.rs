@@ -5,8 +5,9 @@ use crate::{
 };
 use super::mat4::Mat4;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PbrMaterial {
+	pub name: Option<String>,
 	pub roughness: f32,
 	pub metallic: f32,
 }
@@ -14,6 +15,7 @@ pub struct PbrMaterial {
 impl Default for PbrMaterial {
 	fn default() -> Self {
 		Self {
+			name: None,
 			roughness: 0.6,
 			metallic: 0.0,
 		}
@@ -93,11 +95,9 @@ impl Surface {
 		}
 	}
 
-	pub fn with_material(&self, roughness: f32, metallic: f32) -> Self {
-		let material = PbrMaterial {
-			roughness: roughness.clamp(0.0, 1.0),
-			metallic: metallic.clamp(0.0, 1.0),
-		};
+	pub fn with_material(&self, roughness: f32, metallic: f32, name: Option<String>) -> Self {
+		let r = roughness.clamp(0.0, 1.0);
+		let m = metallic.clamp(0.0, 1.0);
 		Self {
 			submeshes: self
 				.submeshes
@@ -107,7 +107,11 @@ impl Surface {
 					colors: sm.colors.clone(),
 					uvs: sm.uvs.clone(),
 					indices: sm.indices.clone(),
-					material,
+					material: PbrMaterial {
+						name: name.clone(),
+						roughness: r,
+						metallic: m,
+					},
 					texture: sm.texture.clone(),
 				})
 				.collect(),
@@ -128,7 +132,7 @@ impl Surface {
 					indices: sm.indices.clone(),
 					colors: sm.colors.clone(),
 					uvs: sm.uvs.clone(),
-					material: sm.material,
+					material: sm.material.clone(),
 					texture: sm.texture.clone(),
 				})
 				.collect(),
@@ -143,14 +147,18 @@ impl Surface {
 				if sm.positions.is_empty() && sm.indices.is_empty() {
 					continue;
 				}
-				let key = (sm.material.roughness.to_bits(), sm.material.metallic.to_bits());
+				let key = (
+					sm.material.name.as_deref(),
+					sm.material.roughness.to_bits(),
+					sm.material.metallic.to_bits(),
+				);
 				let same_tex = |a: &Option<Rc<TextureData>>, b: &Option<Rc<TextureData>>| match (a, b) {
 					(None, None) => true,
 					(Some(ra), Some(rb)) => Rc::ptr_eq(ra, rb),
 					_ => false,
 				};
 				if let Some(target) = grouped.iter_mut().find(|g| {
-					(g.material.roughness.to_bits(), g.material.metallic.to_bits()) == key
+					(g.material.name.as_deref(), g.material.roughness.to_bits(), g.material.metallic.to_bits()) == key
 						&& same_tex(&g.texture, &sm.texture)
 				}) {
 					let base_offset = target.positions.len() as u32;

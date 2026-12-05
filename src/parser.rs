@@ -97,6 +97,7 @@ pub fn parser<'t>() -> impl Parser<'t, &'t str, Program<'t>, Err<Rich<'t, char>>
 				text::keyword("bool").to(TypeKind::Bool),
 				text::keyword("int").to(TypeKind::Integer),
 				text::keyword("float").to(TypeKind::Float),
+				text::keyword("string").to(TypeKind::String),
 				text::keyword("Spline").to(TypeKind::Spline),
 				text::keyword("Surface").to(TypeKind::Surface),
 				//text::keyword("volume").to(Type::Volume),
@@ -148,9 +149,26 @@ pub fn parser<'t>() -> impl Parser<'t, &'t str, Program<'t>, Err<Rich<'t, char>>
 			.map_with(span!())
 			.boxed();
 
+		let string_lit = just('"')
+			.ignore_then(
+				none_of("\\\"")
+					.or(just('\\').ignore_then(any()).map(|c| match c {
+						'n' => '\n',
+						't' => '\t',
+						'\\' => '\\',
+						'"' => '"',
+						other => other,
+					}))
+					.repeated()
+					.collect::<String>(),
+			)
+			.then_ignore(just('"'))
+			.map(Expr::String);
+
 		let literal = choice((
 			text::keyword("true").to(Expr::Bool(true)),
 			text::keyword("false").to(Expr::Bool(false)),
+			string_lit,
 			text::int(10)
 				.then(just('.'))
 				.then(text::digits(10).or_not())

@@ -1,160 +1,186 @@
 #!/usr/bin/env -S ulam common.ulam angelfish.ulam
-// Procedural Angelfish
-// Features a laterally compressed disc body with curved silver/charcoal bars,
-// sweeping dorsal & anal veil fins with trailing filaments, lyre-shaped tail fin,
-// delicate pelvic feelers, pectoral fins, and golden-rimmed eyes.
+// Procedural Angelfish (Pterophyllum scalare)
+// Features a laterally compressed disc body with mouth cleft, operculum ridge,
+// orbital sockets, crisp charcoal bars with scale iridescence, concave-trailing
+// dorsal & anal veil fins, lyre-tailed caudal fin, twin pelvic feelers, and
+// golden-iris eyes.
 
 // --- Laterally Compressed Angelfish Body ---
 fn fish_body(seed: int) -> Surface {
-    gridmesh(res_u: 52, res_v: 36, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 64, res_v: 44, tex_res: 256, eval_point: fn(u: float, v: float) -> Vertex {
         // u in [0, 1]: tail peduncle (0) -> snout tip (1)
-        // v in [0, 1]: cross-section angle theta = v * 2 * pi
-        // Shift theta by -pi/2 so v=0/1 sits on the ventral ridge instead of the flank
+        // v in [0, 1]: cross-section angle theta = v * 2 * pi (v=0/1 on ventral ridge)
         theta = v * 2.0 * pi - pi * 0.5;
         ct = cos(theta);
         st = sin(theta);
 
         // Axial coordinate z from -1.25 (tail base) to +1.35 (snout)
-        z = lerp(-1.25, 1.35, u);
+        z_raw = lerp(-1.25, 1.35, u);
 
         // Tall diamond-disc height envelope peaking around u = 0.45
         body_arch = sin(clamp(u * 0.92 + 0.04, 0.0, 1.0) * pi);
-        nose_taper = sqrt(max_f(0.0, 1.0 - max_f(0.0, (u - 0.78) / 0.22) * max_f(0.0, (u - 0.78) / 0.22)));
-        peduncle = 0.14 + 0.86 * smoothstep(0.0, 0.35, u);
+        nose_taper = sqrt(max_f(0.0, 1.0 - pow(max_f(0.0, (u - 0.78) / 0.22), 2.0)));
+        peduncle = 0.13 + 0.87 * smoothstep(0.0, 0.35, u);
         half_h = 1.06 * body_arch * nose_taper * peduncle;
 
-        // Slight upward snout tilt
-        center_y = 0.08 * smoothstep(0.75, 1.0, u);
-        // Subtle lateral compression (thin disc, fuller at cheeks u ~ 0.70)
-        cheek = 1.0 + 0.22 * bump(u, 0.72, 0.12);
-        half_w = 0.25 * sin(u * pi) * cheek * nose_taper;
+        // Slight upward snout tilt + subtle mouth cleft at tip
+        center_y = 0.09 * smoothstep(0.75, 1.0, u);
+        mouth_cleft = smoothstep(0.93, 0.99, u) * exp(-28.0 * st * st);
+        z = z_raw - 0.035 * mouth_cleft;
+
+        // Lateral compression with cheek fullness, operculum ridge, and eye sockets
+        cheek = 1.0 + 0.24 * bump(u, 0.72, 0.12);
+        operculum = 0.016 * bump(u - 0.035 * st * st, 0.69, 0.018) * smoothstep(0.85, 0.40, abs(st));
+        eye_socket = 0.028 * bump(u, 0.77, 0.042) * bump(st, 0.14, 0.10);
+        half_w = max_f(0.002, 0.24 * sin(u * pi) * cheek * nose_taper + operculum - eye_socket);
 
         x = ct * half_w;
         y = center_y + st * half_h;
 
-        // Curved vertical zebra bars (signature angelfish pattern)
-        curve_u = u - 0.06 * st * st;
-        bar1 = bump(curve_u, 0.76, 0.042); // eye bar
-        bar2 = bump(curve_u, 0.56, 0.055); // main mid bar
-        bar3 = bump(curve_u, 0.34, 0.050); // rear bar
-        bar4 = bump(curve_u, 0.14, 0.038); // peduncle bar
-        stripe = clamp(bar1 + bar2 + bar3 + bar4, 0.0, 1.0);
+        // Crisp curved vertical zebra bars with subtle organic noise breakup
+        n_edge = noise(seed + 1, u * 14.0, st * 7.0);
+        curve_u = u - 0.065 * st * st + 0.008 * n_edge;
+        bar1 = bump(curve_u, 0.77, 0.030); // eye bar
+        bar2 = bump(curve_u, 0.56, 0.040); // main mid bar
+        bar3 = bump(curve_u, 0.34, 0.036); // rear bar
+        bar4 = bump(curve_u, 0.13, 0.026); // peduncle bar
+        stripe = smoothstep(0.18, 0.72, clamp(bar1 + bar2 + bar3 + bar4, 0.0, 1.0));
 
-        // Subtle iridescent scale shimmer via Worley
-        scales = worley(seed, z * 10.0, y * 10.0, x * 10.0);
-        shimmer = 0.90 + 0.14 * scales.hash;
+        // Subtle iridescent scale shimmer via Worley + fine noise
+        scales = worley(seed, z * 11.0, y * 11.0, x * 11.0);
+        shimmer = 0.86 + 0.22 * scales.hash + 0.04 * noise(seed + 2, z * 4.0, y * 4.0);
 
-        // Silvery-pearl base with warm golden-amber crown/back
-        crown = smoothstep(0.1, 0.85, st) * smoothstep(0.25, 0.85, u);
-        base_r = lerp(0.62, 0.74, crown) * shimmer;
-        base_g = lerp(0.64, 0.58, crown) * shimmer;
-        base_b = lerp(0.68, 0.26, crown) * shimmer;
+        // Linear-RGB PBR albedo: silvery-pearl flank, warm amber crown, velvety charcoal bars
+        crown = smoothstep(0.05, 0.82, st) * smoothstep(0.28, 0.85, u);
+        belly = smoothstep(0.1, -0.85, st) * smoothstep(0.25, 0.75, u);
+        base_r = lerp(lerp(0.24, 0.38, crown), 0.30, belly * 0.4) * shimmer;
+        base_g = lerp(lerp(0.26, 0.21, crown), 0.31, belly * 0.4) * shimmer;
+        base_b = lerp(lerp(0.29, 0.045, crown), 0.33, belly * 0.4) * shimmer;
 
-        // Deep charcoal-indigo bars
+        // Subtle dark mouth line
+        mouth_dark = smoothstep(0.95, 0.995, u) * exp(-45.0 * st * st);
+        bar_mix = clamp(stripe * 0.96 + mouth_dark * 0.5, 0.0, 1.0);
+
         (
-            position: (x: x, y: y, z: z),
-            color: (
-                r: lerp(base_r, 0.03, stripe * 0.92),
-                g: lerp(base_g, 0.035, stripe * 0.92),
-                b: lerp(base_b, 0.05, stripe * 0.92),
+            position: v3(x, y, z),
+            color: rgb(
+                lerp(base_r, 0.010, bar_mix),
+                lerp(base_g, 0.012, bar_mix),
+                lerp(base_b, 0.018, bar_mix),
             ),
         )
-    }) |> material(roughness: 0.22, metallic: 0.08)
+    }) |> material(roughness: 0.22, metallic: 0.10)
 }
 
 // --- Sweeping Dorsal or Anal Veil Fin ---
-fn veil_fin(y_sign: float) -> Surface {
+fn veil_fin(seed: int, is_dorsal: bool) -> Surface {
+    y_sign = if is_dorsal { 1.0 } else { -1.0 };
+    z_front = if is_dorsal { 0.16 } else { 0.10 };
+    peak_span = if is_dorsal { 1.18 } else { 1.10 };
+
     // u in [0, 1]: body attachment (0) -> trailing filament tip (1)
-    // v in [0, 1]: leading edge (0) -> trailing rear margin (1)
-    gridmesh(res_u: 28, res_v: 24, eval_point: fn(u: float, v: float) -> Vertex {
-        // Attachment z spans from z = +0.18 (front) to z = -1.05 (rear)
-        z_base = lerp(0.18, -1.05, v);
-        // Body profile at attachment
+    // v in [0, 1]: leading edge (0) -> rear peduncle margin (1)
+    gridmesh(res_u: 32, res_v: 28, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+        z_base = lerp(z_front, -1.12, v);
         u_body = (z_base + 1.25) / 2.60;
         body_arch = sin(clamp(u_body * 0.92 + 0.04, 0.0, 1.0) * pi);
-        peduncle = 0.14 + 0.86 * smoothstep(0.0, 0.35, u_body);
+        peduncle = 0.13 + 0.87 * smoothstep(0.0, 0.35, u_body);
         y_base = y_sign * (0.98 * body_arch * peduncle);
 
-        // Fin sweeps sharply backward and vertically into a long pointed filament at v ~ 0.18
-        span_len = 1.68 * exp(-5.5 * (v - 0.14) * (v - 0.14)) + 0.38 * (1.0 - v);
-        sweep_z = -1.35 * (u * u * 0.75 + 0.25 * u) - 0.35 * u * (1.0 - v);
-        z = z_base + sweep_z * (0.4 + 0.6 * (1.0 - v));
+        // Sweeping apex around v ~ 0.14 with a concave notch and rounded rear lobe
+        filament_env = exp(-26.0 * (v - 0.14) * (v - 0.14));
+        web_env = 0.36 * sin(clamp(v * 0.95 + 0.05, 0.0, 1.0) * pi) * (1.0 - 0.35 * v);
+        span_len = peak_span * filament_env + web_env;
+
+        // Sweeps smoothly backward into the filament tip while keeping a concave rear margin
+        sweep_z = -1.05 * pow(u, 1.40) * (0.18 + 0.82 * filament_env) - 0.32 * u * (1.0 - v);
+        z = z_base + sweep_z;
         y = y_base + y_sign * u * span_len;
 
-        // Subtle undulating fin-ray ripples
-        ray = sin(v * 34.0);
-        x = 0.014 * ray * smoothstep(0.0, 0.4, u) * (1.0 - 0.5 * u);
+        // Fine fin-ray ripples softened by noise
+        n_ray = noise(seed + 20, v * 16.0, u * 4.0);
+        ray = sin(v * 44.0 + n_ray * 0.8);
+        x = 0.008 * ray * smoothstep(0.0, 0.45, u) * (1.0 - 0.65 * u);
 
-        // Dark charcoal base -> translucent pearl/cyan-tinted rays -> golden-amber edge
-        ray_shade = 0.85 + 0.15 * ray;
+        // Linear-RGB fin coloring: charcoal bar extensions -> slate-blue rays -> warm amber edge
+        ray_shade = 0.82 + 0.18 * ray;
         edge_t = smoothstep(0.45, 0.98, u);
-        bar_ext = bump(v, 0.12, 0.12) + bump(v, 0.58, 0.16);
-        dark = clamp(bar_ext * (1.0 - u * 0.65), 0.0, 1.0);
+        bar_ext = bump(v, 0.10, 0.10) + bump(v, 0.56, 0.14);
+        dark = clamp(bar_ext * (1.0 - u * 0.68), 0.0, 1.0);
 
-        col_r = lerp(0.42, 0.68, edge_t) * ray_shade;
-        col_g = lerp(0.48, 0.58, edge_t) * ray_shade;
-        col_b = lerp(0.56, 0.36, edge_t) * ray_shade;
+        col_r = lerp(0.15, 0.34, edge_t) * ray_shade;
+        col_g = lerp(0.19, 0.22, edge_t) * ray_shade;
+        col_b = lerp(0.25, 0.08, edge_t) * ray_shade;
 
         (
-            position: (x: x, y: y, z: z),
-            color: (
-                r: lerp(col_r, 0.04, dark * 0.85),
-                g: lerp(col_g, 0.045, dark * 0.85),
-                b: lerp(col_b, 0.06, dark * 0.85),
+            position: v3(x, y, z),
+            color: rgb(
+                lerp(col_r, 0.012, dark * 0.88),
+                lerp(col_g, 0.014, dark * 0.88),
+                lerp(col_b, 0.020, dark * 0.88),
             ),
         )
-    }) |> material(roughness: 0.35, metallic: 0.05)
+    }) |> material(roughness: 0.34, metallic: 0.05)
 }
 
 // --- Lyre-Shaped Caudal (Tail) Fin ---
-fn tail_fin() -> Surface {
-    gridmesh(res_u: 18, res_v: 24, eval_point: fn(u: float, v: float) -> Vertex {
+fn tail_fin(seed: int) -> Surface {
+    gridmesh(res_u: 20, res_v: 28, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
         // u in [0, 1]: peduncle (0) -> trailing edge (1)
         // v in [0, 1]: bottom tip (0) -> top tip (1)
         s = (v - 0.5) * 2.0; // [-1, 1]
-        z = -1.20 - u * (0.68 + 0.34 * s * s);
-        spread = lerp(0.14, 0.72, u);
+        abs_s = abs(s);
+        lyre = pow(abs_s, 2.2);
+        z = -1.20 - u * (0.60 + 0.42 * lyre);
+        spread = lerp(0.13, 0.72, u) * (1.0 + 0.14 * lyre * smoothstep(0.5, 1.0, u));
         y = s * spread;
-        ray = sin(v * 30.0);
-        x = 0.012 * ray * smoothstep(0.0, 0.5, u);
 
-        band = bump(u, 0.15, 0.12) + bump(u, 0.62, 0.12);
-        ray_s = 0.86 + 0.14 * ray;
+        n_ray = noise(seed + 30, v * 14.0, u * 4.0);
+        ray = sin(v * 38.0 + n_ray * 0.6);
+        x = 0.005 * ray * smoothstep(0.0, 0.5, u) * (1.0 - 0.4 * u);
+
+        band = bump(u, 0.14, 0.10) + bump(u, 0.60, 0.10);
+        amber_edge = smoothstep(0.72, 1.0, u);
+        ray_s = 0.84 + 0.16 * ray;
+        base_r = lerp(0.20, 0.32, amber_edge) * ray_s;
+        base_g = lerp(0.23, 0.21, amber_edge) * ray_s;
+        base_b = lerp(0.28, 0.08, amber_edge) * ray_s;
+
         (
-            position: (x: x, y: y, z: z),
-            color: (
-                r: lerp(0.52, 0.06, band * 0.8) * ray_s,
-                g: lerp(0.56, 0.06, band * 0.8) * ray_s,
-                b: lerp(0.62, 0.08, band * 0.8) * ray_s,
+            position: v3(x, y, z),
+            color: rgb(
+                lerp(base_r, 0.015, band * 0.85),
+                lerp(base_g, 0.016, band * 0.85),
+                lerp(base_b, 0.022, band * 0.85),
             ),
         )
-    }) |> material(roughness: 0.35, metallic: 0.05)
+    }) |> material(roughness: 0.34, metallic: 0.05)
 }
 
 // --- Long Delicate Pelvic Feeler Filament ---
 fn pelvic_filament(side: float) -> Surface {
     curve = spline([
-        (x: side * 0.06, y: -0.45, z: 0.42),
-        (x: side * 0.10, y: -0.92, z: 0.18),
-        (x: side * 0.12, y: -1.45, z: -0.22),
-        (x: side * 0.10, y: -1.85, z: -0.78),
+        v3(side * 0.05, -0.44,  0.40),
+        v3(side * 0.09, -0.98,  0.14),
+        v3(side * 0.11, -1.58, -0.32),
+        v3(side * 0.08, -2.02, -0.94),
     ]);
-    gridmesh(res_u: 22, res_v: 6, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 26, res_v: 6, eval_point: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
-        // Shift theta by -pi/2 so v=0/1 sits on the ventral ridge instead of the flank
         theta = v * 2.0 * pi - pi * 0.5;
-        r = lerp(0.032, 0.004, u) * smoothstep(1.0, 0.92, u);
-        pos = (
-            x: f.position.x + r * (cos(theta) * f.normal.x + sin(theta) * f.binormal.x),
-            y: f.position.y + r * (cos(theta) * f.normal.y + sin(theta) * f.binormal.y),
-            z: f.position.z + r * (cos(theta) * f.normal.z + sin(theta) * f.binormal.z),
+        // Narrow webbed base tapering into a fine trailing filament
+        r = lerp(0.036, 0.003, pow(u, 0.65)) * smoothstep(1.0, 0.94, u);
+        flatten = lerp(1.6, 1.0, smoothstep(0.0, 0.35, u));
+        offset = add3(
+            scale3(f.normal, cos(theta) * r),
+            scale3(f.binormal, sin(theta) * r * flatten),
         );
         (
-            position: pos,
-            color: (
-                r: lerp(0.55, 0.78, u),
-                g: lerp(0.58, 0.74, u),
-                b: lerp(0.62, 0.68, u),
+            position: add3(f.position, offset),
+            color: rgb(
+                lerp(0.22, 0.42, u),
+                lerp(0.24, 0.38, u),
+                lerp(0.28, 0.32, u),
             ),
         )
     }) |> material(roughness: 0.32, metallic: 0.0)
@@ -162,15 +188,15 @@ fn pelvic_filament(side: float) -> Surface {
 
 // --- Small Fanned Pectoral Fin ---
 fn pectoral_fin(side: float) -> Surface {
-    gridmesh(res_u: 10, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 12, res_v: 14, tex_res: 64, eval_point: fn(u: float, v: float) -> Vertex {
         s = (v - 0.5) * 2.0;
         z = 0.46 - u * 0.38;
-        y = -0.10 + s * lerp(0.05, 0.18, u) - 0.06 * u;
-        x = side * (0.16 + u * 0.22);
-        ray = 0.88 + 0.12 * sin(v * 20.0);
+        y = -0.10 + s * lerp(0.04, 0.18, u) - 0.06 * u;
+        x = side * (0.15 + u * 0.22);
+        ray = 0.86 + 0.14 * sin(v * 24.0);
         (
-            position: (x: x, y: y, z: z),
-            color: (r: 0.58 * ray, g: 0.60 * ray, b: 0.64 * ray),
+            position: v3(x, y, z),
+            color: rgb(0.24 * ray, 0.26 * ray, 0.30 * ray),
         )
     }) |> material(roughness: 0.35, metallic: 0.0)
 }
@@ -179,7 +205,6 @@ fn pectoral_fin(side: float) -> Surface {
 fn eye_sphere(radius: float) -> Surface {
     gridmesh(res_u: 14, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
         phi = u * pi;
-        // Shift theta by -pi/2 so v=0/1 sits on the ventral ridge instead of the flank
         theta = v * 2.0 * pi - pi * 0.5;
         sp = sin(phi);
         x = radius * sp * cos(theta);
@@ -187,38 +212,38 @@ fn eye_sphere(radius: float) -> Surface {
         z = radius * sp * sin(theta);
 
         // Pupil facing outward along ±X
-        pupil = smoothstep(0.65, 0.80, abs(sp * cos(theta)));
+        pupil = smoothstep(0.62, 0.78, abs(sp * cos(theta)));
         (
-            position: (x: x, y: y, z: z),
-            color: (
-                r: lerp(0.75, 0.02, pupil),
-                g: lerp(0.52, 0.02, pupil),
-                b: lerp(0.10, 0.02, pupil),
+            position: v3(x, y, z),
+            color: rgb(
+                lerp(0.42, 0.008, pupil),
+                lerp(0.24, 0.008, pupil),
+                lerp(0.03, 0.010, pupil),
             ),
         )
-    }) |> material(roughness: 0.08, metallic: 0.0)
+    }) |> material(roughness: 0.06, metallic: 0.0)
 }
 
 fn place_at(px: float, py: float, pz: float) -> Frame {
     (
-        position: (x: px, y: py, z: pz),
-        tangent: (x: 0.0, y: 1.0, z: 0.0),
-        normal: (x: 1.0, y: 0.0, z: 0.0),
-        binormal: (x: 0.0, y: 0.0, z: 1.0),
-        scale: (x: 1.0, y: 1.0, z: 1.0),
+        position: v3(px, py, pz),
+        tangent: v3(0.0, 1.0, 0.0),
+        normal: v3(1.0, 0.0, 0.0),
+        binormal: v3(0.0, 0.0, 1.0),
+        scale: v3(1.0, 1.0, 1.0),
     )
 }
 
 // --- Assembly ---
 fn main(seed: int) -> Surface {
     body = fish_body(seed);
-    dorsal = veil_fin(y_sign: 1.0);
-    anal = veil_fin(y_sign: -1.0);
-    tail = tail_fin();
+    dorsal = veil_fin(seed, is_dorsal: true);
+    anal = veil_fin(seed, is_dorsal: false);
+    tail = tail_fin(seed);
 
-    eye = eye_sphere(radius: 0.082);
-    eye_l = place(model: eye, on: place_at(-0.15, 0.14, 0.72));
-    eye_r = place(model: eye, on: place_at(0.15, 0.14, 0.72));
+    eye = eye_sphere(radius: 0.078);
+    eye_l = place(model: eye, on: place_at(-0.145, 0.14, 0.74));
+    eye_r = place(model: eye, on: place_at(0.145, 0.14, 0.74));
 
     combine([
         body,

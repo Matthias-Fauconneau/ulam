@@ -20,6 +20,7 @@ impl<'t> Environment<'t> {
 		match inner {
 			// --- Literals ---
 			Expr::Bool(b) => Ok(Value::Bool(*b)),
+			Expr::String(s) => Ok(Value::String(s.clone())),
 			Expr::Integer(i) => Ok(Value::Integer(*i)),
 			Expr::Float(f) => Ok(Value::Float(*f)),
 
