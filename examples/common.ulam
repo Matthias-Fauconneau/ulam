@@ -138,7 +138,7 @@ fn rotate_x(s: Surface, angle: float) -> Surface {
         position: (x: 0.0, y: 0.0, z: 0.0),
         tangent: t,
         normal: n,
-        binormal: cross3(t, n),
+        binormal: cross3(n, t),
         scale: (x: 1.0, y: 1.0, z: 1.0),
     ))
 }
@@ -153,7 +153,7 @@ fn rotate_y(s: Surface, angle: float) -> Surface {
         position: (x: 0.0, y: 0.0, z: 0.0),
         tangent: t,
         normal: n,
-        binormal: cross3(t, n),
+        binormal: cross3(n, t),
         scale: (x: 1.0, y: 1.0, z: 1.0),
     ))
 }
@@ -168,9 +168,35 @@ fn rotate_z(s: Surface, angle: float) -> Surface {
         position: (x: 0.0, y: 0.0, z: 0.0),
         tangent: t,
         normal: n,
-        binormal: cross3(t, n),
+        binormal: cross3(n, t),
         scale: (x: 1.0, y: 1.0, z: 1.0),
     ))
+}
+
+/// Builds an upright coordinate frame at `pos` rotated by `yaw` radians around Y with uniform `scale_val`.
+fn yaw_frame(pos: Vec3, yaw: float, scale_val: float = 1.0) -> Frame {
+    c = cos(yaw);
+    sn = sin(yaw);
+    t = (x: 0.0, y: 1.0, z: 0.0);
+    n = (x: c, y: 0.0, z: -sn);
+    (
+        position: pos,
+        tangent: t,
+        normal: n,
+        binormal: cross3(n, t),
+        scale: (x: scale_val, y: scale_val, z: scale_val),
+    )
+}
+
+/// Translates `s` by `offset`.
+fn translate_surface(s: Surface, offset: Vec3) -> Surface {
+    place(model: s, on: yaw_frame(offset, 0.0, 1.0))
+}
+
+/// Rotates `s` around the vertical axis passing through `pivot` by `yaw` radians.
+fn rotate_y_at(s: Surface, pivot: Vec3, yaw: float) -> Surface {
+    shifted = translate_surface(s, v3(-pivot.x, -pivot.y, -pivot.z));
+    place(model: shifted, on: yaw_frame(pivot, yaw, 1.0))
 }
 
 // --- Mesh Primitives ---

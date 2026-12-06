@@ -1,0 +1,546 @@
+#!/usr/bin/env -S ulam common.ulam schloss_tuerelbach.ulam
+// Procedural Schloss Tuerelbach
+// Moated stone-and-plaster castle on a wooded island with a round keep tower,
+// gatehouse and wooden footbridge, terracotta tiled roofs, courtyard fountain,
+// and tall Norway spruce trees.
+
+// --- Architectural Material & Mesh Builders ---
+
+// Fieldstone masonry quad with Worley block variation
+fn stone_quad(seed: int, p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, res_u: int, res_v: int) -> Surface {
+    gridmesh(res_u: res_u, res_v: res_v, tex_res: 64, eval_point: fn(u: float, v: float) -> Vertex {
+        px = lerp(lerp(p0.x, p1.x, u), lerp(p3.x, p2.x, u), v);
+        py = lerp(lerp(p0.y, p1.y, u), lerp(p3.y, p2.y, u), v);
+        pz = lerp(lerp(p0.z, p1.z, u), lerp(p3.z, p2.z, u), v);
+
+        block = worley(seed, px * 5.5, py * 7.5, pz * 5.5);
+        mortar = smoothstep(0.03, 0.14, block.edge);
+        moss = smoothstep(0.90, 0.20, py) * 0.45;
+
+        base_r = lerp(0.08, 0.18 + 0.10 * block.hash, mortar);
+        base_g = lerp(0.075, 0.17 + 0.09 * block.hash, mortar);
+        base_b = lerp(0.07, 0.15 + 0.07 * block.hash, mortar);
+
+        color = rgb(
+            lerp(base_r, 0.05, moss),
+            lerp(base_g, 0.11, moss),
+            lerp(base_b, 0.03, moss),
+        );
+        (position: v3(px, py, pz), color: color)
+    }) |> material(roughness: 0.90, metallic: 0.0)
+}
+
+// Fieldstone masonry box
+fn stone_box(seed: int, x0: float, x1: float, y0: float, y1: float, z0: float, z1: float) -> Surface {
+    c000 = v3(x0, y0, z0);
+    c100 = v3(x1, y0, z0);
+    c110 = v3(x1, y1, z0);
+    c010 = v3(x0, y1, z0);
+    c001 = v3(x0, y0, z1);
+    c101 = v3(x1, y0, z1);
+    c111 = v3(x1, y1, z1);
+    c011 = v3(x0, y1, z1);
+    combine([
+        stone_quad(seed + 1, c001, c101, c111, c011, 14, 12),
+        stone_quad(seed + 2, c100, c000, c010, c110, 14, 12),
+        stone_quad(seed + 3, c101, c100, c110, c111, 14, 12),
+        stone_quad(seed + 4, c000, c001, c011, c010, 14, 12),
+        quad_face(c011, c111, c110, c010, rgb(0.16, 0.15, 0.14)) |> material(roughness: 0.90, metallic: 0.0),
+    ])
+}
+
+// Whitewashed plaster building box with stone plinth
+fn plaster_box(x0: float, x1: float, y0: float, y1: float, z0: float, z1: float) -> Surface {
+    plaster = rgb(0.58, 0.56, 0.52);
+    plinth_col = rgb(0.16, 0.15, 0.14);
+    plinth_h = min_f(y0 + 0.24, lerp(y0, y1, 0.25));
+    walls = box_mesh(x0, x1, plinth_h, y1, z0, z1, plaster) |> material(roughness: 0.84, metallic: 0.0);
+    plinth = box_mesh(x0 - 0.02, x1 + 0.02, y0, plinth_h, z0 - 0.02, z1 + 0.02, plinth_col) |> material(roughness: 0.90, metallic: 0.0);
+    combine([walls, plinth])
+}
+
+// Terracotta tiled pitched roof with gable walls and ribbed tiles
+fn gable_roof(
+    x0: float, x1: float, z0: float, z1: float,
+    y_eave: float, ridge_h: float, along_x: bool,
+    overhang: float, wall_color: Color
+) -> Surface {
+    tile_a = rgb(0.19, 0.045, 0.015);
+    tile_b = rgb(0.34, 0.09, 0.03);
+    ridge_col = rgb(0.16, 0.035, 0.012);
+
+    rx0 = x0 - overhang;
+    rx1 = x1 + overhang;
+    rz0 = z0 - overhang;
+    rz1 = z1 + overhang;
+    cx = (x0 + x1) * 0.5;
+    cz = (z0 + z1) * 0.5;
+    y_peak = y_eave + ridge_h;
+
+    if along_x {
+        // Ridge runs along X at z = cz
+        slope_front = gridmesh(res_u: 24, res_v: 10, eval_point: fn(u: float, v: float) -> Vertex {
+            px = lerp(rx0, rx1, u);
+            pz = lerp(cz, rz1, v);
+            rib = 0.018 * max_f(0.0, sin(px * 24.0)) * smoothstep(0.05, 0.20, v);
+            py = lerp(y_peak, y_eave, v) + rib;
+            shade = clamp(0.35 + 0.5 * sin(px * 24.0) + 0.2 * sin(v * 18.0), 0.0, 1.0);
+            (position: v3(px, py, pz), color: lerp_color(tile_a, tile_b, shade))
+        }) |> material(roughness: 0.72, metallic: 0.0);
+
+        slope_back = gridmesh(res_u: 24, res_v: 10, eval_point: fn(u: float, v: float) -> Vertex {
+            px = lerp(rx0, rx1, u);
+            pz = lerp(cz, rz0, v);
+            rib = 0.018 * max_f(0.0, sin(px * 24.0)) * smoothstep(0.05, 0.20, v);
+            py = lerp(y_peak, y_eave, v) + rib;
+            shade = clamp(0.35 + 0.5 * sin(px * 24.0) + 0.2 * sin(v * 18.0), 0.0, 1.0);
+            (position: v3(px, py, pz), color: lerp_color(tile_a, tile_b, shade))
+        }) |> material(roughness: 0.72, metallic: 0.0);
+
+        ridge_cap = cyl_x(rx0 - 0.02, rx1 + 0.02, y_peak + 0.02, cz, 0.045, 0.045, 8, ridge_col)
+            |> material(roughness: 0.70, metallic: 0.0);
+
+        // Gable triangles at x0 and x1
+        g_left = quad_face(v3(x0, y_eave, z0), v3(x0, y_eave, z1), v3(x0, y_peak, cz), v3(x0, y_peak, cz), wall_color)
+            |> material(roughness: 0.85, metallic: 0.0);
+        g_right = quad_face(v3(x1, y_eave, z1), v3(x1, y_eave, z0), v3(x1, y_peak, cz), v3(x1, y_peak, cz), wall_color)
+            |> material(roughness: 0.85, metallic: 0.0);
+
+        combine([slope_front, slope_back, ridge_cap, g_left, g_right])
+    } else {
+        // Ridge runs along Z at x = cx
+        slope_right = gridmesh(res_u: 24, res_v: 10, eval_point: fn(u: float, v: float) -> Vertex {
+            pz = lerp(rz0, rz1, u);
+            px = lerp(cx, rx1, v);
+            rib = 0.018 * max_f(0.0, sin(pz * 24.0)) * smoothstep(0.05, 0.20, v);
+            py = lerp(y_peak, y_eave, v) + rib;
+            shade = clamp(0.35 + 0.5 * sin(pz * 24.0) + 0.2 * sin(v * 18.0), 0.0, 1.0);
+            (position: v3(px, py, pz), color: lerp_color(tile_a, tile_b, shade))
+        }) |> material(roughness: 0.72, metallic: 0.0);
+
+        slope_left = gridmesh(res_u: 24, res_v: 10, eval_point: fn(u: float, v: float) -> Vertex {
+            pz = lerp(rz0, rz1, u);
+            px = lerp(cx, rx0, v);
+            rib = 0.018 * max_f(0.0, sin(pz * 24.0)) * smoothstep(0.05, 0.20, v);
+            py = lerp(y_peak, y_eave, v) + rib;
+            shade = clamp(0.35 + 0.5 * sin(pz * 24.0) + 0.2 * sin(v * 18.0), 0.0, 1.0);
+            (position: v3(px, py, pz), color: lerp_color(tile_a, tile_b, shade))
+        }) |> material(roughness: 0.72, metallic: 0.0);
+
+        ridge_cap = cyl_z(cx, y_peak + 0.02, rz0 - 0.02, rz1 + 0.02, 0.045, 0.045, 8, ridge_col)
+            |> material(roughness: 0.70, metallic: 0.0);
+
+        g_front = quad_face(v3(x0, y_eave, z1), v3(x1, y_eave, z1), v3(cx, y_peak, z1), v3(cx, y_peak, z1), wall_color)
+            |> material(roughness: 0.85, metallic: 0.0);
+        g_back = quad_face(v3(x1, y_eave, z0), v3(x0, y_eave, z0), v3(cx, y_peak, z0), v3(cx, y_peak, z0), wall_color)
+            |> material(roughness: 0.85, metallic: 0.0);
+
+        combine([slope_right, slope_left, ridge_cap, g_front, g_back])
+    }
+}
+
+// Pyramidal hipped terracotta roof (for square gatehouse tower)
+fn hip_roof(x0: float, x1: float, z0: float, z1: float, y_eave: float, height: float, overhang: float) -> Surface {
+    tile_a = rgb(0.19, 0.045, 0.015);
+    tile_b = rgb(0.34, 0.09, 0.03);
+    cx = (x0 + x1) * 0.5;
+    cz = (z0 + z1) * 0.5;
+    hx = (x1 - x0) * 0.5 + overhang;
+    hz = (z1 - z0) * 0.5 + overhang;
+
+    sides = range(0, 4) |>> fn(side: int) -> Surface {
+        rot = side * (pi * 0.5);
+        cr = cos(rot);
+        sr = sin(rot);
+        gridmesh(res_u: 18, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+            s = u * 2.0 - 1.0;
+            lx = s * v * hx;
+            lz = v * hz;
+            // Subtle concave flare at eaves
+            py = y_eave + height * (1.0 - v) * (1.0 - 0.15 * v);
+            rib = 0.015 * max_f(0.0, sin(s * 18.0)) * smoothstep(0.10, 0.30, v);
+            hip = 0.025 * smoothstep(0.90, 1.0, abs(s));
+
+            wx = cx + lx * cr - lz * sr;
+            wz = cz + lx * sr + lz * cr;
+            shade = clamp(0.30 + 0.45 * sin(s * 18.0) + 0.35 * smoothstep(0.90, 1.0, abs(s)), 0.0, 1.0);
+            (position: v3(wx, py + rib + hip, wz), color: lerp_color(tile_a, tile_b, shade))
+        }) |> material(roughness: 0.72, metallic: 0.0)
+    };
+    finial = cyl_y(cx, y_eave + height - 0.02, y_eave + height + 0.28, cz, 0.035, 0.008, 8, rgb(0.55, 0.42, 0.14))
+        |> material(roughness: 0.30, metallic: 0.85);
+    combine([combine(sides), finial])
+}
+
+// Row of dark-paned casement windows along X or Z
+fn window_strip_x(x0: float, x1: float, y0: float, y1: float, z: float, count: int) -> Surface {
+    glass = rgb(0.03, 0.035, 0.045);
+    frame = rgb(0.18, 0.14, 0.10);
+    panes = range(0, count) |>> fn(i: int) -> Surface {
+        t0 = i / (count * 1.0);
+        t1 = (i + 1.0) / (count * 1.0);
+        wx0 = lerp(x0, x1, t0 + 0.04 / count);
+        wx1 = lerp(x0, x1, t1 - 0.04 / count);
+        pane = box_mesh(wx0, wx1, y0, y1, z - 0.02, z + 0.02, glass) |> material(roughness: 0.18, metallic: 0.1);
+        mullion = box_mesh(wx0 - 0.015, wx0 + 0.015, y0 - 0.01, y1 + 0.01, z - 0.025, z + 0.025, frame)
+            |> material(roughness: 0.78, metallic: 0.0);
+        combine([pane, mullion])
+    };
+    sill = box_mesh(x0 - 0.02, x1 + 0.02, y0 - 0.025, y0, z - 0.03, z + 0.03, frame)
+        |> material(roughness: 0.78, metallic: 0.0);
+    combine([combine(panes), sill])
+}
+
+fn window_strip_z(z0: float, z1: float, y0: float, y1: float, x: float, count: int) -> Surface {
+    glass = rgb(0.03, 0.035, 0.045);
+    frame = rgb(0.18, 0.14, 0.10);
+    panes = range(0, count) |>> fn(i: int) -> Surface {
+        t0 = i / (count * 1.0);
+        t1 = (i + 1.0) / (count * 1.0);
+        wz0 = lerp(z0, z1, t0 + 0.04 / count);
+        wz1 = lerp(z0, z1, t1 - 0.04 / count);
+        pane = box_mesh(x - 0.02, x + 0.02, y0, y1, wz0, wz1, glass) |> material(roughness: 0.18, metallic: 0.1);
+        mullion = box_mesh(x - 0.025, x + 0.025, y0 - 0.01, y1 + 0.01, wz0 - 0.015, wz0 + 0.015, frame)
+            |> material(roughness: 0.78, metallic: 0.0);
+        combine([pane, mullion])
+    };
+    sill = box_mesh(x - 0.03, x + 0.03, y0 - 0.025, y0, z0 - 0.02, z1 + 0.02, frame)
+        |> material(roughness: 0.78, metallic: 0.0);
+    combine([combine(panes), sill])
+}
+
+// --- 1. Gatehouse Tower, Portal Wing & Wooden Footbridge ---
+fn gatehouse_and_bridge(seed: int) -> Surface {
+    stone_col = rgb(0.22, 0.21, 0.19);
+    dark_arch = rgb(0.02, 0.02, 0.02);
+    wood = rgb(0.16, 0.08, 0.04);
+    wood_rail = rgb(0.22, 0.11, 0.06);
+
+    // Main square stone gatehouse tower
+    tower_body = stone_box(seed + 11, -3.05, -1.75, 0.05, 3.25, 0.95, 2.25);
+    tower_roof = hip_roof(-3.05, -1.75, 0.95, 2.25, 3.25, 1.15, 0.14);
+    // Tower upper slit windows
+    tower_win1 = box_mesh(-2.50, -2.30, 2.45, 2.85, 2.24, 2.28, dark_arch) |> material(roughness: 0.2, metallic: 0.0);
+    tower_win2 = box_mesh(-3.08, -3.04, 2.45, 2.85, 1.50, 1.70, dark_arch) |> material(roughness: 0.2, metallic: 0.0);
+
+    // Lower front-left portal wing with arched doorway
+    portal_body = stone_box(seed + 23, -3.85, -3.00, 0.05, 2.35, 1.25, 2.30);
+    portal_roof = gable_roof(-3.85, -3.00, 1.25, 2.30, 2.35, 0.65, true, 0.10, stone_col);
+    // Dark arched gate opening facing +Z
+    gate_arch = box_mesh(-3.62, -3.22, 0.72, 1.68, 2.28, 2.34, dark_arch) |> material(roughness: 0.90, metallic: 0.0);
+
+    // Back-left connecting stone wing behind gatehouse
+    back_wing = stone_box(seed + 37, -3.55, -2.20, 0.40, 2.20, -0.15, 1.00);
+    back_roof = gable_roof(-3.55, -2.20, -0.15, 1.00, 2.20, 0.68, true, 0.10, stone_col);
+
+    // Wooden footbridge spanning from gate arch out across the moat
+    bridge_deck = box_mesh(-0.42, 0.42, 0.66, 0.74, 0.0, 2.05, wood) |> material(roughness: 0.82, metallic: 0.0);
+    rail_l = box_mesh(-0.44, -0.39, 1.10, 1.16, 0.0, 2.05, wood_rail) |> material(roughness: 0.78, metallic: 0.0);
+    rail_r = box_mesh(0.39, 0.44, 1.10, 1.16, 0.0, 2.05, wood_rail) |> material(roughness: 0.78, metallic: 0.0);
+    posts = combine(range(0, 5) |>> fn(i: int) -> Surface {
+        pz = 0.15 + i * 0.45;
+        combine([
+            box_mesh(-0.45, -0.38, 0.68, 1.18, pz - 0.03, pz + 0.03, wood_rail),
+            box_mesh(0.38, 0.45, 0.68, 1.18, pz - 0.03, pz + 0.03, wood_rail),
+        ])
+    }) |> material(roughness: 0.78, metallic: 0.0);
+    bridge_local = combine([bridge_deck, rail_l, rail_r, posts]);
+    bridge = bridge_local
+        |> rotate_y(-0.55)
+        |> translate_surface(v3(-3.42, 0.0, 2.28));
+
+    combine([
+        tower_body, tower_roof, tower_win1, tower_win2,
+        portal_body, portal_roof, gate_arch,
+        back_wing, back_roof, bridge,
+    ])
+}
+
+// --- 2. Curtain Wall & Small Watch Dormer ---
+fn curtain_wall(seed: int) -> Surface {
+    stone_col = rgb(0.22, 0.21, 0.19);
+    // Left segment from gatehouse to dormer
+    wall_l = stone_box(seed + 41, -1.80, -0.95, 0.05, 2.05, 1.18, 1.55);
+    roof_l = gable_roof(-1.80, -0.95, 1.18, 1.55, 2.05, 0.35, true, 0.08, stone_col);
+
+    // Projecting gabled stone watch-bay in the middle
+    bay = stone_box(seed + 47, -1.00, -0.35, 0.05, 2.35, 1.05, 1.72);
+    bay_roof = gable_roof(-1.00, -0.35, 1.05, 1.72, 2.35, 0.55, false, 0.09, stone_col);
+    bay_win = box_mesh(-0.76, -0.58, 1.60, 2.00, 1.70, 1.74, rgb(0.02, 0.02, 0.02))
+        |> material(roughness: 0.20, metallic: 0.0);
+
+    // Right segment curving/stepping to the round tower
+    wall_r = stone_box(seed + 53, -0.40, 0.40, 0.05, 1.95, 1.05, 1.42);
+    roof_r = gable_roof(-0.40, 0.40, 1.05, 1.42, 1.95, 0.34, true, 0.08, stone_col);
+
+    combine([wall_l, roof_l, bay, bay_roof, bay_win, wall_r, roof_r])
+}
+
+// --- 3. Central Round Keep Tower (Bergfried) ---
+fn round_tower(seed: int) -> Surface {
+    tx = 0.72;
+    tz = 1.18;
+
+    // Stone plinth at water's edge + cylindrical stone shaft
+    shaft = gridmesh(res_u: 36, res_v: 28, tex_res: 64, eval_point: fn(u: float, v: float) -> Vertex {
+        a = u * 2.0 * pi;
+        y = lerp(-0.10, 4.15, v);
+        // Slight plinth flare near water
+        plinth_flare = 0.09 * smoothstep(0.20, 0.05, v);
+        r = 0.72 + plinth_flare;
+        px = tx + cos(a) * r;
+        pz = tz + sin(a) * r;
+
+        block = worley(seed + 61, px * 5.5, y * 7.5, pz * 5.5);
+        mortar = smoothstep(0.03, 0.14, block.edge);
+        moss = smoothstep(0.90, 0.15, y) * 0.50;
+
+        col_r = lerp(lerp(0.08, 0.19 + 0.09 * block.hash, mortar), 0.05, moss);
+        col_g = lerp(lerp(0.075, 0.18 + 0.08 * block.hash, mortar), 0.11, moss);
+        col_b = lerp(lerp(0.07, 0.16 + 0.07 * block.hash, mortar), 0.03, moss);
+
+        (position: v3(px, y, pz), color: rgb(col_r, col_g, col_b))
+    }) |> material(roughness: 0.90, metallic: 0.0);
+
+    // Small dark slit windows on the shaft
+    slits = combine([
+        box_mesh(tx - 0.06, tx + 0.06, 2.25, 2.60, tz + 0.69, tz + 0.75, rgb(0.02, 0.02, 0.02)),
+        box_mesh(tx - 0.06, tx + 0.06, 3.20, 3.55, tz + 0.69, tz + 0.75, rgb(0.02, 0.02, 0.02)),
+        box_mesh(tx + 0.69, tx + 0.75, 2.75, 3.10, tz - 0.06, tz + 0.06, rgb(0.02, 0.02, 0.02)),
+    ]) |> material(roughness: 0.20, metallic: 0.0);
+
+    // Flared corbelled overhanging upper gallery (slate-grey)
+    slate = rgb(0.14, 0.15, 0.17);
+    corbel = cyl_y(tx, 4.10, 4.35, tz, 0.72, 0.98, 32, rgb(0.18, 0.17, 0.16))
+        |> material(roughness: 0.85, metallic: 0.0);
+    gallery = cyl_y(tx, 4.35, 4.78, tz, 0.98, 0.98, 32, slate)
+        |> material(roughness: 0.72, metallic: 0.05);
+
+    // Wide flared conical dark-slate lower roof
+    lower_cone = gridmesh(res_u: 36, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+        a = u * 2.0 * pi;
+        r = lerp(1.16, 0.42, v);
+        // Concave bell-cone profile
+        y = 4.76 + 0.72 * pow(v, 0.85);
+        seam = 0.012 * abs(sin(a * 12.0));
+        col = lerp_color(rgb(0.06, 0.065, 0.075), rgb(0.12, 0.125, 0.135), seam * 40.0);
+        (position: v3(tx + cos(a) * r, y + seam, tz + sin(a) * r), color: col)
+    }) |> material(roughness: 0.65, metallic: 0.08);
+
+    // Upper terracotta-copper onion/bell cupola & tall golden finial spire
+    cupola = gridmesh(res_u: 32, res_v: 14, eval_point: fn(u: float, v: float) -> Vertex {
+        a = u * 2.0 * pi;
+        r = 0.44 * (1.0 - v * 0.88) * (1.0 + 0.28 * sin(v * pi));
+        y = 5.44 + 0.56 * v;
+        col = lerp_color(rgb(0.22, 0.06, 0.03), rgb(0.36, 0.12, 0.05), v);
+        (position: v3(tx + cos(a) * r, y, tz + sin(a) * r), color: col)
+    }) |> material(roughness: 0.48, metallic: 0.25);
+
+    finial = cyl_y(tx, 5.96, 6.68, tz, 0.04, 0.006, 10, rgb(0.68, 0.52, 0.16))
+        |> material(roughness: 0.26, metallic: 0.88);
+    orb = cyl_y(tx, 6.08, 6.18, tz, 0.075, 0.075, 12, rgb(0.72, 0.56, 0.18))
+        |> material(roughness: 0.24, metallic: 0.90);
+
+    combine([shaft, slits, corbel, gallery, lower_cone, cupola, finial, orb])
+}
+
+// --- 4. Right-Side Whitewashed Manor Wing ---
+fn right_manor_wing() -> Surface {
+    plaster = rgb(0.58, 0.56, 0.52);
+
+    // Main horizontal wing extending right from the round tower
+    main_box = plaster_box(1.10, 2.85, 0.65, 2.38, 0.72, 1.92);
+    main_roof = gable_roof(1.10, 2.85, 0.72, 1.92, 2.38, 1.05, true, 0.12, plaster);
+    main_win_f = window_strip_x(1.45, 2.35, 1.55, 1.90, 1.93, 3);
+
+    // Projecting cross-gable front wing
+    cross_box = plaster_box(2.48, 3.62, 0.65, 2.42, 0.62, 2.38);
+    cross_roof = gable_roof(2.48, 3.62, 0.62, 2.38, 2.42, 1.12, false, 0.12, plaster);
+    // Upper ribbon windows & lower window on front gable (+Z)
+    cross_win_top = window_strip_x(2.65, 3.45, 2.02, 2.28, 2.39, 4);
+    cross_win_bot = window_strip_x(2.82, 3.30, 1.05, 1.42, 2.39, 2);
+
+    // Far-right lower annex wing
+    annex_box = plaster_box(3.58, 4.55, 0.65, 2.12, 0.95, 2.05);
+    annex_roof = gable_roof(3.58, 4.55, 0.95, 2.05, 2.12, 0.85, true, 0.10, plaster);
+    annex_win = window_strip_x(3.72, 4.40, 1.55, 1.88, 2.06, 4);
+
+    combine([
+        main_box, main_roof, main_win_f,
+        cross_box, cross_roof, cross_win_top, cross_win_bot,
+        annex_box, annex_roof, annex_win,
+    ])
+}
+
+// --- 5. Back-Left Whitewashed Courtyard Wing ---
+fn courtyard_hall_wing() -> Surface {
+    plaster = rgb(0.58, 0.56, 0.52);
+
+    // Long courtyard wing
+    hall_box = plaster_box(-2.45, -0.55, 0.65, 2.05, -2.05, -0.92);
+    hall_roof = gable_roof(-2.45, -0.55, -2.05, -0.92, 2.05, 0.88, true, 0.10, plaster);
+    hall_win = window_strip_x(-2.25, -0.75, 1.38, 1.72, -0.91, 6);
+
+    // Taller east end pavilion with dark arched opening
+    east_box = plaster_box(-0.60, 0.15, 0.65, 2.35, -2.12, -0.85);
+    east_roof = gable_roof(-0.60, 0.15, -2.12, -0.85, 2.35, 0.95, false, 0.10, plaster);
+    east_arch = box_mesh(0.14, 0.18, 1.42, 2.05, -1.65, -1.32, rgb(0.02, 0.02, 0.02))
+        |> material(roughness: 0.20, metallic: 0.0);
+
+    combine([hall_box, hall_roof, hall_win, east_box, east_roof, east_arch])
+        |> rotate_y_at(v3(-1.15, 0.0, -1.45), -0.22)
+}
+
+// --- 6. Courtyard Octagonal Fountain ---
+fn courtyard_fountain() -> Surface {
+    fx = -0.45;
+    fz = 0.10;
+    stone = rgb(0.32, 0.30, 0.27);
+    bronze = rgb(0.08, 0.06, 0.04);
+
+    rim = cyl_y(fx, 0.70, 0.92, fz, 0.62, 0.62, 8, stone) |> material(roughness: 0.85, metallic: 0.0);
+    water = cyl_y(fx, 0.72, 0.88, fz, 0.52, 0.52, 8, rgb(0.03, 0.06, 0.05)) |> material(roughness: 0.12, metallic: 0.05);
+    pedestal = cyl_y(fx, 0.88, 1.38, fz, 0.16, 0.11, 8, stone) |> material(roughness: 0.82, metallic: 0.0);
+    spire = cyl_y(fx, 1.38, 1.98, fz, 0.11, 0.015, 10, bronze) |> material(roughness: 0.45, metallic: 0.40);
+    combine([rim, water, pedestal, spire])
+}
+
+// --- 7. Tall Norway Spruce Tree & Shrubs ---
+fn spruce_tier(radius: float, height: float, phase: float, tint: float) -> Surface {
+    gridmesh(res_u: 12, res_v: 24, eval_point: fn(u: float, v: float) -> Vertex {
+        theta = v * 2.0 * pi;
+        bough = 0.76 + 0.24 * cos(theta * 7.0 + phase);
+        needle = 1.0 + 0.08 * sin(theta * 21.0 + u * 7.0);
+        r = u * radius * bough * needle;
+        droop = -0.26 * u * u * radius;
+        y = (1.0 - u) * height + droop;
+
+        tip = smoothstep(0.35, 1.0, u);
+        (
+            position: v3(cos(theta) * r, y, sin(theta) * r),
+            color: rgb(
+                lerp(0.008, 0.025, tip) + tint * 0.008,
+                lerp(0.022, 0.068, tip) + tint * 0.015,
+                lerp(0.006, 0.016, tip),
+            ),
+        )
+    }) |> material(roughness: 0.90, metallic: 0.0)
+}
+
+fn spruce_tree(seed: int, height: float, base_r: float) -> Surface {
+    trunk = cyl_y(0.0, 0.0, height * 0.85, 0.0, base_r * 0.14, base_r * 0.03, 8, rgb(0.06, 0.035, 0.02))
+        |> material(roughness: 0.90, metallic: 0.0);
+    tiers = range(0, 14) |>> fn(i: int) -> Surface {
+        t = i / 13.0;
+        y = lerp(height * 0.06, height * 0.90, t);
+        r = base_r * lerp(1.0, 0.20, pow(t, 0.85));
+        h = height * 0.16 * lerp(1.0, 0.55, t);
+        phase = rand(seed, i, 1, 0) * 6.28;
+        tint = rand(seed, i, 2, 0) - 0.5;
+        translate_surface(spruce_tier(r, h, phase, tint), v3(0.0, y, 0.0))
+    };
+    combine([trunk, combine(tiers)])
+}
+
+fn bush(seed: int, radius: float, is_russet: bool) -> Surface {
+    gridmesh(res_u: 16, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+        theta = u * 2.0 * pi;
+        phi = v * pi;
+        sp = sin(phi);
+        nx = cos(theta) * sp;
+        ny = cos(phi);
+        nz = sin(theta) * sp;
+        lump = 0.82 + 0.22 * noise(seed, nx * 2.2, ny * 2.2, nz * 2.2);
+        px = nx * radius * lump;
+        py = max_f(0.0, ny * radius * 0.85 * lump);
+        pz = nz * radius * lump;
+        shade = smoothstep(-0.2, 0.8, ny);
+        col = if is_russet {
+            lerp_color(rgb(0.08, 0.04, 0.02), rgb(0.18, 0.08, 0.03), shade)
+        } else {
+            lerp_color(rgb(0.02, 0.05, 0.015), rgb(0.06, 0.13, 0.035), shade)
+        };
+        (position: v3(px, py, pz), color: col)
+    }) |> material(roughness: 0.90, metallic: 0.0)
+}
+
+// --- 8. Island Terrain & Moat Water ---
+fn island_and_moat(seed: int) -> Surface {
+    // Moat water disk with subtle dark olive-teal reflection
+    water = gridmesh(res_u: 64, res_v: 28, eval_point: fn(u: float, v: float) -> Vertex {
+        a = u * 2.0 * pi;
+        r = v * 8.2;
+        px = cos(a) * r;
+        pz = -2.6 + sin(a) * r;
+        ripple = 0.005 * sin(px * 3.1 + pz * 2.4);
+        depth = smoothstep(0.3, 0.95, v);
+        col = lerp_color(rgb(0.025, 0.045, 0.030), rgb(0.018, 0.032, 0.022), depth);
+        (position: v3(px, ripple, pz), color: col)
+    }) |> material(roughness: 0.08, metallic: 0.08);
+
+    // Sculpted castle island using signed distance to the L/S-shaped castle & park footprint
+    island = gridmesh(res_u: 84, res_v: 84, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+        px = lerp(-5.2, 5.2, u);
+        pz = lerp(-8.2, 3.0, v);
+
+        // Two overlapping ellipses form the island:
+        // 1) Main castle + park body (elongated along Z)
+        d1 = sqrt(((px + 0.6) / 3.4) * ((px + 0.6) / 3.4) + ((pz + 3.2) / 5.2) * ((pz + 3.2) / 5.2));
+        // 2) Front-right manor terrace
+        d2 = sqrt(((px - 2.9) / 2.2) * ((px - 2.9) / 2.2) + ((pz - 1.55) / 1.45) * ((pz - 1.55) / 1.45));
+        // 3) Gatehouse front-left corner
+        d3 = sqrt(((px + 2.6) / 1.4) * ((px + 2.6) / 1.4) + ((pz - 1.5) / 1.15) * ((pz - 1.5) / 1.15));
+
+        // Smooth union + cove cutout in front of curtain wall
+        d_raw = min_f(d1, min_f(d2, d3));
+        cove = exp(-1.6 * ((px + 0.65) * (px + 0.65) + (pz - 2.05) * (pz - 2.05)));
+        wobble = 0.06 * noise(seed + 77, px * 0.7, pz * 0.7);
+        land_mask = 1.0 - (d_raw + 0.28 * cove + wobble);
+
+        py = lerp(-0.45, 0.72, smoothstep(-0.12, 0.10, land_mask))
+           + 0.08 * noise(seed + 83, px * 0.4, pz * 0.4) * smoothstep(0.0, 0.25, land_mask);
+
+        grass_n = worley(seed + 91, px * 1.6, pz * 1.6);
+        wet = smoothstep(0.25, -0.05, py);
+        grass_col = lerp_color(rgb(0.08, 0.16, 0.04), rgb(0.14, 0.22, 0.05), grass_n.hash);
+        bank_col = rgb(0.05, 0.07, 0.03);
+        col = lerp_color(grass_col, bank_col, wet);
+
+        (position: v3(px, py, pz), color: col)
+    }) |> material(roughness: 0.90, metallic: 0.0);
+
+    combine([water, island])
+}
+
+// --- Main Entry Point ---
+fn main(seed: int) -> Surface {
+    terrain = island_and_moat(seed);
+
+    castle = combine([
+        gatehouse_and_bridge(seed),
+        curtain_wall(seed),
+        round_tower(seed),
+        right_manor_wing(),
+        courtyard_hall_wing(),
+        courtyard_fountain(),
+    ]);
+
+    // Tall Norway spruces on the island park behind the castle
+    trees = combine([
+        translate_surface(spruce_tree(seed + 101, 6.2, 1.35), v3(-2.6, 0.70, -4.6)),
+        translate_surface(spruce_tree(seed + 102, 7.0, 1.50), v3(-0.6, 0.70, -5.8)),
+        translate_surface(spruce_tree(seed + 103, 5.8, 1.25), v3(1.1, 0.70, -4.2)),
+        translate_surface(spruce_tree(seed + 104, 6.6, 1.40), v3(-1.8, 0.70, -7.2)),
+        translate_surface(spruce_tree(seed + 105, 5.5, 1.20), v3(0.8, 0.70, -6.8)),
+    ]);
+
+    // Accent shrubs & russet bush
+    shrubs = combine([
+        translate_surface(bush(seed + 201, 0.55, false), v3(4.3, 0.68, 2.2)),
+        translate_surface(bush(seed + 202, 0.45, false), v3(1.8, 0.68, 2.5)),
+        translate_surface(bush(seed + 203, 0.42, true), v3(-1.6, 0.68, -4.1)),
+        translate_surface(bush(seed + 204, 0.50, false), v3(1.8, 0.68, -2.5)),
+    ]);
+
+    combine([terrain, castle, trees, shrubs])
+}

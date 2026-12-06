@@ -9,6 +9,8 @@
 - **Build using shebang dependencies**: Each `.ulam` example declares its module dependencies in its `#!/usr/bin/env ulam ...` shebang line. When building or verifying examples, invoke `ulam` using the arguments from that shebang line instead of writing a custom script that hardcodes dependencies (e.g., from `examples/`: `../target/release/ulam $(sed -n '1s|^#!/usr/bin/env ulam ||p' <file>.ulam)`).
 - **Linear RGB albedo vertex colors**: `Vertex.color` (`rgb(r, g, b)` / glTF `COLOR_0`) is **linear-RGB PBR albedo** (`baseColor` reflectance, multiplied by `[1,1,1]` `baseColorFactor`), not sRGB or pre-lit color. Because it is linear reflectance under PBR lighting, sRGB-style values like `0.3–0.6` reflect too much light and render washed-out/pastel (`0.5` linear ≈ `0.73` sRGB). Author directly in linear albedo space (`0.01–0.06` for darks/browns/blacks, `0.05–0.25` for rich greens and saturated mid-tones, `>0.4` only for pale surfaces or bright highlights) or convert sRGB `[0, 1]` values with `pow(c, 2.2)` (from `examples/common.ulam`). See `docs/ai_authoring_guide.md` when authoring new `.ulam` examples.
 - **Use `fish` for shell scripts**: Write repository shell scripts in `fish` (`#!/usr/bin/env fish`, `.fish` extension) rather than `bash` or `sh`.
+- **Suggest improvements to `examples/common.ulam`**: If a shared function in `examples/common.ulam` needs improvement or has a bug, stop and suggest improving it rather than working around it locally.
+- **Use relative workspace paths**: Prefer relative paths (e.g. `examples/...`) rather than resolved or absolute paths (`realpath`, `$PWD/...`) so commands and edits stay inside the sandbox.
 
 ## File Map
 
