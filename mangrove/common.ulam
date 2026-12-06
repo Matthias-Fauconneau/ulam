@@ -876,3 +876,236 @@ fn build_dense_transition_tile(seed: int, mask: int) -> Surface {
         combine(propagules),
     ])
 }
+
+// --- Open Water & Coast Shoreline Helpers ---
+fn coast_edge_dist(x: float, z: float, mask: int, e: int, apothem: float) -> float {
+    if !has_edge(mask, e) {
+        999.0
+    } else {
+        n = edge_normal(e);
+        t = edge_tangent(e);
+        half_len = apothem * 0.57735026919; // apothem / sqrt(3)
+        prev_e = (e + 5) % 6;
+        next_e = (e + 1) % 6;
+        inset_a = if has_edge(mask, prev_e) { 0.0 } else { 2.05 };
+        inset_b = if has_edge(mask, next_e) { 0.0 } else { 2.05 };
+        ax = n.x * apothem - t.x * (half_len - inset_a);
+        az = n.z * apothem - t.z * (half_len - inset_a);
+        bx = n.x * apothem + t.x * (half_len - inset_b);
+        bz = n.z * apothem + t.z * (half_len - inset_b);
+        dist_seg2(x, z, ax, az, bx, bz)
+    }
+}
+
+fn coast_height(x: float, z: float, mask: int, apothem: float) -> float {
+    hn = hex_norm(x, z, apothem);
+    edge_blend = smoothstep(0.68, 0.92, hn);
+    d0 = coast_edge_dist(x, z, mask, 0, apothem);
+    d1 = coast_edge_dist(x, z, mask, 1, apothem);
+    d2 = coast_edge_dist(x, z, mask, 2, apothem);
+    d3 = coast_edge_dist(x, z, mask, 3, apothem);
+    d4 = coast_edge_dist(x, z, mask, 4, apothem);
+    d5 = coast_edge_dist(x, z, mask, 5, apothem);
+    d_water = min_f(min_f(d0, d1), min_f(min_f(d2, d3), min_f(d4, d5)));
+
+    shore_mod = 1.0 + 0.16 * sin(x * 0.65 - z * 0.45) * (1.0 - edge_blend);
+    d_eff = d_water / shore_mod;
+    bank = smoothstep(0.55, 2.00, d_eff);
+    undulation = 0.13 * sin(x * 0.58 + 0.4) * cos(z * 0.52 - 0.3) * (1.0 - edge_blend);
+    lerp(BED_Y, GROUND_Y, bank) + undulation * bank
+}
+
+fn coast_mud_top(seed: int, mask: int, apothem: float) -> Surface {
+    gridmesh(res_u: 52, res_v: 52, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+        sx = (u - 0.5) * 2.0;
+        sz = (v - 0.5) * 2.0;
+        dx = sx * sqrt(max_f(0.0, 1.0 - 0.5 * sz * sz));
+        dz = sz * sqrt(max_f(0.0, 1.0 - 0.5 * sx * sx));
+
+        r = sqrt(dx * dx + dz * dz);
+        inv_r = if r > 0.000001 { 1.0 / r } else { 0.0 };
+        c1 = if r > 0.000001 { dx * inv_r } else { 1.0 };
+        s1 = if r > 0.000001 { dz * inv_r } else { 0.0 };
+
+        hr = (1.0 / max_f(abs(c1), abs(c1) * 0.5 + abs(s1) * 0.86602540378)) * apothem;
+        x = dx * hr;
+        z = dz * hr;
+        y = coast_height(x, z, mask, apothem);
+
+        wet = smoothstep(0.18, -0.06, y);
+        cell = worley(seed + 1, x * 1.2, z * 1.2);
+        silt = 0.78 + 0.22 * cell.hash;
+
+        (
+            position: (x: x, y: y, z: z),
+            color: (
+                r: lerp(0.16, 0.07, wet) * silt,
+                g: lerp(0.14, 0.07, wet) * silt,
+                b: lerp(0.10, 0.05, wet) * silt,
+            ),
+        )
+    }) |> material(roughness: 0.86, metallic: 0.0, name: "receiver_ground")
+}
+
+fn coast_skirt(mask: int, apothem: float) -> Surface {
+    gridmesh(res_u: 6, res_v: 72, eval_point: fn(u: float, v: float) -> Vertex {
+        theta = v * 2.0 * pi;
+        hr = hex_radius(theta) * apothem;
+        px = cos(theta) * hr;
+        pz = sin(theta) * hr;
+        top_y = coast_height(px, pz, mask, apothem);
+
+        r = if u < 0.35 { lerp(0.0, hr, u / 0.35) } else { hr };
+        y = if u < 0.35 { BOT_Y } else { lerp(BOT_Y, top_y, (u - 0.35) / 0.65) };
+
+        (
+            position: (x: cos(theta) * r, y: y, z: sin(theta) * r),
+            color: (r: 0.09, g: 0.08, b: 0.06),
+        )
+    }) |> material(roughness: 0.90, metallic: 0.0, name: "receiver_skirt")
+}
+
+fn coast_water(mask: int, apothem: float) -> Surface {
+    gridmesh(res_u: 36, res_v: 36, eval_point: fn(u: float, v: float) -> Vertex {
+        sx = (u - 0.5) * 2.0;
+        sz = (v - 0.5) * 2.0;
+        dx = sx * sqrt(max_f(0.0, 1.0 - 0.5 * sz * sz));
+        dz = sz * sqrt(max_f(0.0, 1.0 - 0.5 * sx * sx));
+
+        r = sqrt(dx * dx + dz * dz);
+        inv_r = if r > 0.000001 { 1.0 / r } else { 0.0 };
+        c1 = if r > 0.000001 { dx * inv_r } else { 1.0 };
+        s1 = if r > 0.000001 { dz * inv_r } else { 0.0 };
+
+        hr_full = (1.0 / max_f(abs(c1), abs(c1) * 0.5 + abs(s1) * 0.86602540378)) * apothem;
+        y_mud = coast_height(dx * hr_full, dz * hr_full, mask, apothem);
+        rim_scale = if y_mud < 0.02 { 1.0 } else { 0.95 };
+
+        x = dx * hr_full * rim_scale;
+        z = dz * hr_full * rim_scale;
+        (
+            position: (x: x, y: WATER_Y, z: z),
+            color: (r: 0.03, g: 0.14, b: 0.12),
+        )
+    }) |> material(roughness: 0.12, metallic: 0.05, name: "receiver_water")
+}
+
+fn coast_pneumatophores(seed: int, mask: int, count: int, apothem: float) -> Surface {
+    golden = 2.39996323;
+    roots = range(0, count) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / (count * 1.0);
+        r_dist = 0.35 + (apothem * 1.06) * sqrt(frac);
+        ang = i * golden + (rand(seed, i, 30, 0) - 0.5) * 0.4;
+        bx = cos(ang) * r_dist;
+        bz = sin(ang) * r_dist;
+        hn = hex_norm(bx, bz, apothem);
+        by = coast_height(bx, bz, mask, apothem);
+
+        if hn > 0.90 || by < -0.15 {
+            combine([])
+        } else {
+            h = 0.28 + rand(seed, i, 33, 0) * 0.46;
+            lean_x = (rand(seed, i, 34, 0) - 0.5) * 0.07;
+            lean_z = (rand(seed, i, 35, 0) - 0.5) * 0.07;
+            c = spline([
+                (x: bx, y: by - 0.05, z: bz),
+                (x: bx + lean_x * 0.5, y: by + h * 0.5, z: bz + lean_z * 0.5),
+                (x: bx + lean_x, y: by + h, z: bz + lean_z),
+            ]);
+            gridmesh(res_u: 5, res_v: 5, eval_point: fn(u: float, v: float) -> Vertex {
+                f = eval_frame(c, u);
+                theta = v * 2.0 * pi;
+                rad = lerp(0.032, 0.013, u) * smoothstep(1.0, 0.85, u);
+                offset = add3(
+                    scale3(f.normal, cos(theta) * rad),
+                    scale3(f.binormal, sin(theta) * rad),
+                );
+                (
+                    position: add3(f.position, offset),
+                    color: (
+                        r: lerp(0.22, 0.42, u),
+                        g: lerp(0.19, 0.36, u),
+                        b: lerp(0.14, 0.28, u),
+                    ),
+                )
+            })
+        }
+    };
+    combine(roots) |> material(roughness: 0.80, metallic: 0.0, name: "pneumatophore")
+}
+
+fn build_open_water_tile(seed: int) -> Surface {
+    apothem = APOTHEM;
+    gridmesh(res_u: 16, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
+        sx = (u - 0.5) * 2.0;
+        sz = (v - 0.5) * 2.0;
+        dx = sx * sqrt(max_f(0.0, 1.0 - 0.5 * sz * sz));
+        dz = sz * sqrt(max_f(0.0, 1.0 - 0.5 * sx * sx));
+
+        r = sqrt(dx * dx + dz * dz);
+        inv_r = if r > 0.000001 { 1.0 / r } else { 0.0 };
+        c1 = if r > 0.000001 { dx * inv_r } else { 1.0 };
+        s1 = if r > 0.000001 { dz * inv_r } else { 0.0 };
+
+        hr_full = (1.0 / max_f(abs(c1), abs(c1) * 0.5 + abs(s1) * 0.86602540378)) * apothem;
+        (
+            position: (x: dx * hr_full, y: WATER_Y, z: dz * hr_full),
+            color: (r: 0.03, g: 0.14, b: 0.12),
+        )
+    }) |> material(roughness: 0.12, metallic: 0.05, name: "receiver_water")
+}
+
+fn build_coast_tile(seed: int, mask: int) -> Surface {
+    tile_seed = seed + mask * 131;
+    apothem = APOTHEM;
+
+    mud_top = coast_mud_top(seed: tile_seed, mask: mask, apothem: apothem);
+    skirt = coast_skirt(mask: mask, apothem: apothem);
+    water = coast_water(mask: mask, apothem: apothem);
+    leaf = mangrove_leaf(length: 0.36, half_width: 0.12);
+
+    golden = 2.39996323;
+    grove = range(0, 22) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / 22.0;
+        dist = 1.0 + (apothem * 0.84) * sqrt(frac);
+        ang = i * golden + (rand(tile_seed, i, 40, 0) - 0.5) * 0.35;
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        hn = hex_norm(px, pz, apothem);
+        py = coast_height(px, pz, mask, apothem);
+
+        if py < 0.07 {
+            combine([])
+        } else {
+            rim_taper = if hn > 0.72 { 0.70 } else { 1.0 };
+            scl = (0.70 + rand(tile_seed, i, 41, 0) * 0.38) * rim_taper;
+            yaw = rand(tile_seed, i, 42, 0) * 2.0 * pi;
+            tree = mangrove_tree(seed: tile_seed, tree_idx: i, leaf: leaf);
+            place(model: tree, on: ground_frame(px, py, pz, yaw: yaw, scl: scl))
+        }
+    };
+
+    sprout = propagule_sprout();
+    propagules = range(0, 20) |>> fn(i: int) -> Surface {
+        ang = i * golden + 0.9;
+        dist = 0.7 + rand(tile_seed, i, 60, 0) * (apothem * 0.86);
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        hn = hex_norm(px, pz, apothem);
+        py = coast_height(px, pz, mask, apothem);
+        if hn < 0.88 && py > -0.08 && py < 0.16 {
+            place(model: sprout, on: ground_frame(px, py - 0.03, pz, yaw: ang, scl: 0.9))
+        } else {
+            combine([])
+        }
+    };
+
+    combine([
+        mud_top,
+        skirt,
+        water,
+        combine(grove),
+        coast_pneumatophores(seed: tile_seed, mask: mask, count: 160, apothem: apothem),
+        combine(propagules),
+    ])
+}

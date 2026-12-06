@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam water_00_open.ulam
+// Open water hex tile: flat water with hex base skirt
+fn main(seed: int) -> Surface = build_open_water_tile(seed: seed);

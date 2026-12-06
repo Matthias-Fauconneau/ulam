@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam coast_03_bend120.ulam
+// Mangrove coast hex tile: 2 water edges separated by 120 deg {0, 2}
+fn main(seed: int) -> Surface = build_coast_tile(seed: seed, mask: 5);
