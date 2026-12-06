@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_43_double_bends_bevel_v48.ulam
+// 43. Double Bends L-W bevel (v4,v5) (edge_mask: 36, vert_mask: 48)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 36, vert_mask: 48);

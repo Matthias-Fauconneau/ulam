@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_61_straight_channel_bevel_v31.ulam
+// 61. Straight Channel L-W bevel (v0,v1,v2,v3,v4) (edge_mask: 54, vert_mask: 31)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 54, vert_mask: 31);

@@ -219,6 +219,17 @@ fn dual_edge_land_dist(x: float, z: float, edge_mask: int, vert_mask: int, e: in
     }
 }
 
+fn dual_land_lock(x: float, z: float, edge_mask: int, vert_mask: int, apothem: float) -> float {
+    dl0 = dual_edge_land_dist(x, z, edge_mask, vert_mask, 0, apothem);
+    dl1 = dual_edge_land_dist(x, z, edge_mask, vert_mask, 1, apothem);
+    dl2 = dual_edge_land_dist(x, z, edge_mask, vert_mask, 2, apothem);
+    dl3 = dual_edge_land_dist(x, z, edge_mask, vert_mask, 3, apothem);
+    dl4 = dual_edge_land_dist(x, z, edge_mask, vert_mask, 4, apothem);
+    dl5 = dual_edge_land_dist(x, z, edge_mask, vert_mask, 5, apothem);
+    d_land = min_f(min_f(dl0, dl1), min_f(min_f(dl2, dl3), min_f(dl4, dl5)));
+    smoothstep(0.0, 0.85, d_land)
+}
+
 fn dual_blob_height(seed: int, x: float, z: float, edge_mask: int, vert_mask: int, apothem: float) -> float =
     dual_blob_height_variant(seed: seed, x: x, z: z, edge_mask: edge_mask, vert_mask: vert_mask, apothem: apothem, variant: 0);
 
@@ -254,14 +265,7 @@ fn dual_blob_height_variant(seed: int, x: float, z: float, edge_mask: int, vert_
         d_water = max_f(0.0, min_f(de_min, dv_min + 0.15));
 
         // Land lock along L edges and L corners
-        dl0 = dual_edge_land_dist(x, z, edge_mask, vert_mask, 0, apothem);
-        dl1 = dual_edge_land_dist(x, z, edge_mask, vert_mask, 1, apothem);
-        dl2 = dual_edge_land_dist(x, z, edge_mask, vert_mask, 2, apothem);
-        dl3 = dual_edge_land_dist(x, z, edge_mask, vert_mask, 3, apothem);
-        dl4 = dual_edge_land_dist(x, z, edge_mask, vert_mask, 4, apothem);
-        dl5 = dual_edge_land_dist(x, z, edge_mask, vert_mask, 5, apothem);
-        d_land = min_f(min_f(dl0, dl1), min_f(min_f(dl2, dl3), min_f(dl4, dl5)));
-        land_lock = smoothstep(0.0, 0.85, d_land);
+        land_lock = dual_land_lock(x, z, edge_mask, vert_mask, apothem);
 
         // Organic shoreline curvature (vanishes at d_water == 0 and at land_lock == 0)
         w1 = worley(seed + 17, x * 0.24 + 2.7, z * 0.24 - 1.3);
@@ -292,11 +296,8 @@ fn dual_mud_top(seed: int, edge_mask: int, vert_mask: int, apothem: float, varia
         cell = worley(seed + 1, x * 1.1, z * 1.1);
         mottle = worley(seed + 7, x * 2.2, z * 2.2);
         silt_raw = 0.78 + 0.14 * cell.hash + 0.12 * mottle.d1;
-        silt = if is_full_land {
-            lerp(silt_raw, 0.90, rim_blend)
-        } else {
-            silt_raw
-        };
+        land_lock = dual_land_lock(x, z, edge_mask, vert_mask, apothem);
+        silt = lerp(silt_raw, 0.90, rim_blend * (1.0 - land_lock));
 
         // Pale salt-crust / bleached-sand apron along upper tidal mudflat
         fringe_cell = worley(seed + 43, x * 1.45 + 1.1, z * 1.45 - 0.9);
@@ -338,14 +339,22 @@ fn dual_skirt(seed: int, edge_mask: int, vert_mask: int, apothem: float) -> Surf
         hr = hex_radius(theta) * apothem;
         px = cos(theta) * hr;
         pz = sin(theta) * hr;
-        top_y = dual_blob_height(seed, px, pz, edge_mask, vert_mask, apothem);
+        raw_top_y = dual_blob_height(seed, px, pz, edge_mask, vert_mask, apothem);
+        is_land_rim = if raw_top_y > BED_Y + 0.05 { 1.0 } else { 0.0 };
+        top_y = if is_land_rim > 0.5 { raw_top_y - 0.005 } else { raw_top_y };
 
         r = if u < 0.35 { lerp(0.0, hr, u / 0.35) } else { hr };
         y = if u < 0.35 { BOT_Y } else { lerp(BOT_Y, top_y, (u - 0.35) / 0.65) };
+        rim_t = smoothstep(0.75, 1.0, u) * is_land_rim;
 
         (
             position: (x: cos(theta) * r, y: y, z: sin(theta) * r),
-            color: (r: 0.08, g: 0.07, b: 0.06),
+            color: (
+                r: lerp(0.08, 0.306, rim_t),
+                g: lerp(0.07, 0.234, rim_t),
+                b: lerp(0.06, 0.126, rim_t),
+            ),
+            biome_weight: rim_t,
         )
     }) |> material(roughness: 0.90, metallic: 0.0, name: "receiver_skirt")
 }
@@ -354,12 +363,12 @@ fn dual_water_mesh(seed: int, edge_mask: int, vert_mask: int, apothem: float, re
     gridmesh(res_u: res, res_v: res, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
         p = uv_to_hex(u, v, apothem);
         y_mud = dual_blob_height_variant(seed, p.x, p.z, edge_mask, vert_mask, apothem, variant);
-        rim_scale = if y_mud < 0.02 { 1.0 } else { 0.95 };
-
+        rim_scale = lerp(1.0, 0.95, smoothstep(0.02, 0.12, y_mud));
         x = p.x * rim_scale;
         z = p.z * rim_scale;
         hn = hex_norm(x, z, apothem);
         ripple = 0.008 * sin(x * 2.5 + z * 1.9) * cos(z * 2.2 - x * 1.5) * (1.0 - smoothstep(0.70, 0.92, hn));
+        water_y = WATER_Y + ripple;
 
         // Deep teal-slate water transitioning to luminous turquoise shallows + broken shoreline surf foam
         shallow = smoothstep(-0.34, -0.04, y_mud);
@@ -372,7 +381,7 @@ fn dual_water_mesh(seed: int, edge_mask: int, vert_mask: int, apothem: float, re
         foam_break = smoothstep(0.15, 0.52, foam_cell.d1);
         foam = foam_band * foam_break * 0.92;
         (
-            position: (x: x, y: WATER_Y + ripple, z: z),
+            position: (x: x, y: water_y, z: z),
             color: (
                 r: lerp(water_r, 0.72, foam),
                 g: lerp(water_g, 0.82, foam),
@@ -385,7 +394,7 @@ fn dual_water_mesh(seed: int, edge_mask: int, vert_mask: int, apothem: float, re
 fn dual_water(seed: int, edge_mask: int, vert_mask: int, apothem: float, variant: int) -> Surface {
     if edge_mask == 63 && vert_mask == 63 {
         // Open water hex: vertex-colored 40x40 (matches original tessellation without UV seam)
-        gridmesh(res_u: 40, res_v: 40, eval_point: fn(u: float, v: float) -> Vertex {
+        gridmesh(res_u: 24, res_v: 24, eval_point: fn(u: float, v: float) -> Vertex {
             p = uv_to_hex(u, v, apothem);
             hn = hex_norm(p.x, p.z, apothem);
             ripple = 0.008 * sin(p.x * 2.5 + p.z * 1.9) * cos(p.z * 2.2 - p.x * 1.5) * (1.0 - smoothstep(0.70, 0.92, hn));
@@ -706,8 +715,8 @@ fn tussock_savanna(seed: int, idx: int) -> Surface {
             lx = cos(ba) * lean;
             lz = sin(ba) * lean;
             c = spline([
-                (x: bx, y: 0.0, z: bz),
-                (x: bx + lx * 0.45, y: h * 0.58, z: bz + lz * 0.45),
+                (x: bx, y: -0.055, z: bz),
+                (x: bx + lx * 0.45, y: h * 0.55, z: bz + lz * 0.45),
                 (x: bx + lx, y: h, z: bz + lz),
             ]);
             gridmesh(res_u: 3, res_v: 3, eval_point: fn(u: float, v: float) -> Vertex {
@@ -736,11 +745,12 @@ fn tussock_savanna(seed: int, idx: int) -> Surface {
         ry = 0.045 + rand(seed, idx, p, 313) * 0.045;
         rz = 0.08 + rand(seed, idx, p, 314) * 0.10;
         tint = 0.85 + rand(seed, idx, p, 315) * 0.28;
-        gridmesh(res_u: 6, res_v: 5, eval_point: fn(u: float, v: float) -> Vertex {
+        gridmesh(res_u: 6, res_v: 6, eval_point: fn(u: float, v: float) -> Vertex {
             theta = u * 2.0 * pi;
-            phi = v * 0.5 * pi;
+            // Extend past equator and sink base below y=0 so pebbles stay grounded on slopes
+            phi = v * 0.72 * pi;
             sx = cos(theta) * sin(phi) * rx;
-            sy = cos(phi) * ry;
+            sy = cos(phi) * ry - 0.015;
             sz = sin(theta) * sin(phi) * rz;
             (
                 position: (x: px + sx, y: sy, z: pz + sz),
@@ -777,11 +787,12 @@ fn coral_outcrop(seed: int, idx: int) -> Surface {
             wx = cx + lx * ca - lz * sa;
             wz = cz + lx * sa + lz * ca;
             pit = worley(seed + 330 + s, wx * 3.4, wz * 3.4);
-            // Stepped limestone shelf profile with pitted coral texture
+            // Stepped limestone shelf profile with pitted coral texture and grounded skirt
             shelf = smoothstep(1.0, 0.32, rad_t);
             step_h = floor(shelf * 3.2) / 3.2 * 0.35 + shelf * 0.65;
-            y = max_f(0.0, h_max * step_h * (0.86 + 0.22 * pit.d1));
-            shade = 0.82 + 0.18 * pit.d1 + 0.08 * smoothstep(0.0, h_max, y);
+            skirt = 0.085 * smoothstep(0.65, 1.0, rad_t);
+            y = h_max * step_h * (0.86 + 0.22 * pit.d1) - skirt;
+            shade = 0.82 + 0.18 * pit.d1 + 0.08 * smoothstep(0.0, h_max, max_f(0.0, y));
             (
                 position: (x: wx, y: y, z: wz),
                 color: (
@@ -798,7 +809,7 @@ fn coral_outcrop(seed: int, idx: int) -> Surface {
         dist = 0.30 + rand(seed, idx, t, 341) * 0.55;
         px = cos(ang) * dist;
         pz = sin(ang) * dist;
-        coastal_grass_clump(seed: seed + 345, idx: idx * 7 + t, px: px, py: 0.04, pz: pz, yaw: ang)
+        coastal_grass_clump(seed: seed + 345, idx: idx * 7 + t, px: px, py: -0.035, pz: pz, yaw: ang)
     };
     combine([combine(slabs), combine(crevice_tufts)]) |> material(roughness: 0.88, metallic: 0.0, name: "coral_outcrop")
 }
@@ -810,14 +821,14 @@ fn salicornia_mat(seed: int, idx: int) -> Surface {
         dist = if c == 0 { 0.0 } else { 0.28 + rand(seed, idx, c, 351) * 0.55 };
         px = cos(ang) * dist;
         pz = sin(ang) * dist;
-        salicornia_clump(seed: seed + 355, idx: idx * 11 + c, px: px, py: 0.02, pz: pz, yaw: ang)
+        salicornia_clump(seed: seed + 355, idx: idx * 11 + c, px: px, py: -0.035, pz: pz, yaw: ang)
     };
     grasses = range(0, 2) |>> fn(g: int) -> Surface {
         ang = g * 3.14 + rand(seed, idx, g, 360) * 1.2;
         dist = 0.22 + rand(seed, idx, g, 361) * 0.45;
         px = cos(ang) * dist;
         pz = sin(ang) * dist;
-        coastal_grass_clump(seed: seed + 365, idx: idx * 5 + g, px: px, py: 0.02, pz: pz, yaw: ang)
+        coastal_grass_clump(seed: seed + 365, idx: idx * 5 + g, px: px, py: -0.035, pz: pz, yaw: ang)
     };
     combine([combine(clumps), combine(grasses)]) |> material(roughness: 0.72, metallic: 0.0, name: "salicornia_mat")
 }
@@ -1195,7 +1206,6 @@ fn build_dual_blob_tile_variant(seed: int, edge_mask: int, vert_mask: int, varia
     is_full_land = edge_mask == 0 && vert_mask == 0;
 
     mud_top = dual_mud_top(seed: tile_seed, edge_mask: edge_mask, vert_mask: vert_mask, apothem: apothem, variant: variant);
-    skirt = dual_skirt(seed: tile_seed, edge_mask: edge_mask, vert_mask: vert_mask, apothem: apothem);
     water = dual_water(seed: tile_seed, edge_mask: edge_mask, vert_mask: vert_mask, apothem: apothem, variant: variant);
 
     golden = 2.39996323;
@@ -1351,6 +1361,6 @@ fn build_dual_blob_tile_variant(seed: int, edge_mask: int, vert_mask: int, varia
     if edge_mask == 63 && vert_mask == 63 {
         water
     } else {
-        combine([mud_top, skirt, water, roots_carpet, halophytes])
+        combine([mud_top, water, roots_carpet, halophytes])
     }
 }

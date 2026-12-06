@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_68_bifurcation_left_bevel_all.ulam
+// 68. Bifurcation Left all L-W bevel (edge_mask: 52, vert_mask: 62)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 52, vert_mask: 62);

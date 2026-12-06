@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_23_half_plane_nick_both.ulam
+// 23. Half-Plane Coast with Both Corners Nicked (LLLWWW, both L-L vertices W)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 7, vert_mask: 27);

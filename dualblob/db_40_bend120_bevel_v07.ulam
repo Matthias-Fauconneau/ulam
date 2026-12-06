@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_40_bend120_bevel_v07.ulam
+// 40. 120-Deg Bend L-W bevel (v0,v1,v2) (edge_mask: 5, vert_mask: 7)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 5, vert_mask: 7);

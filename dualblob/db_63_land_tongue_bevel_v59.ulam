@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_63_land_tongue_bevel_v59.ulam
+// 63. Land Tongue L-W bevel (v0,v1,v3,v4,v5) (edge_mask: 55, vert_mask: 59)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 55, vert_mask: 59);

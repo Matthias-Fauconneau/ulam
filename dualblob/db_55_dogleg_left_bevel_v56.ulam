@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_55_dogleg_left_bevel_v56.ulam
+// 55. Dogleg Left L-W bevel (v3,v4,v5) (edge_mask: 58, vert_mask: 56)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 58, vert_mask: 56);

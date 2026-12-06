@@ -1,0 +1,2 @@
+#!/usr/bin/env ulam common.ulam db_35_water_pocket_bevel_both.ulam
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 1, vert_mask: 33);

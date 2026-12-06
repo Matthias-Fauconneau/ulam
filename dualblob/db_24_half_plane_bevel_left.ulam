@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_24_half_plane_bevel_left.ulam
+// 24. Half-Plane Coast with Left L-W Corner Beveled (LLLWWW, vert 2 W)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 7, vert_mask: 7);

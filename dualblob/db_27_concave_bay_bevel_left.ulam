@@ -1,0 +1,2 @@
+#!/usr/bin/env ulam common.ulam db_27_concave_bay_bevel_left.ulam
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 3, vert_mask: 3);
