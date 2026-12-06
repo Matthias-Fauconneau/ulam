@@ -295,7 +295,6 @@ fn dual_blob_height_variant(seed: int, x: float, z: float, edge_mask: int, vert_
 fn dual_mud_top(seed: int, edge_mask: int, vert_mask: int, apothem: float, variant: int) -> Surface {
     is_full_land = edge_mask == 0 && vert_mask == 0;
     saltpan = if is_full_land && variant == 2 { 1.0 } else { 0.0 };
-    meadow = if is_full_land && variant == 3 { 1.0 } else { 0.0 };
     sandbank = if is_full_land && variant == 5 { 1.0 } else { 0.0 };
     gridmesh(res_u: 56, res_v: 56, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
         p = uv_to_hex(u, v, apothem);
@@ -321,10 +320,6 @@ fn dual_mud_top(seed: int, edge_mask: int, vert_mask: int, apothem: float, varia
         pan_mask = saltpan * (1.0 - rim_blend) * smoothstep(0.28, 0.68, fringe_cell.d1) * 0.75;
         fringe = max_f(shore_band * smoothstep(0.22, 0.60, fringe_cell.d1) * 0.85, pan_mask);
 
-        // Meadow turf patchiness (variant == 3)
-        turf_cell = worley(seed + 59, x * 0.65 - 0.4, z * 0.65 + 0.7);
-        turf_mask = meadow * (1.0 - rim_blend) * smoothstep(0.25, 0.62, 1.0 - turf_cell.d1) * 0.85;
-
         // Pale shell/sand ridge (variant == 5)
         sand_mask = sandbank * (1.0 - rim_blend) * smoothstep(0.30, 0.46, y);
 
@@ -333,22 +328,18 @@ fn dual_mud_top(seed: int, edge_mask: int, vert_mask: int, apothem: float, varia
         base_g = lerp(0.26, 0.045, wet) * silt;
         base_b = lerp(0.14, 0.038, wet) * silt;
 
-        // Blend ground features (saltpan, meadow turf, sandbank)
+        // Blend ground features (saltpan, sandbank)
         r_salt = lerp(base_r, 0.48, fringe);
         g_salt = lerp(base_g, 0.44, fringe);
         b_salt = lerp(base_b, 0.34, fringe);
 
-        r_turf = lerp(r_salt, 0.14, turf_mask);
-        g_turf = lerp(g_salt, 0.21, turf_mask);
-        b_turf = lerp(b_salt, 0.06, turf_mask);
+        r_final = lerp(r_salt, 0.56, sand_mask);
+        g_final = lerp(g_salt, 0.50, sand_mask);
+        b_final = lerp(b_salt, 0.38, sand_mask);
 
-        r_final = lerp(r_turf, 0.56, sand_mask);
-        g_final = lerp(g_turf, 0.50, sand_mask);
-        b_final = lerp(b_turf, 0.38, sand_mask);
-
-        // biome_weight: 0 on ground features (saltpan, meadow turf, sandbank, submerged bed), 1 on generic unconstrained ground
+        // biome_weight: 0 on ground features (saltpan, sandbank, submerged bed), 1 on generic unconstrained ground
         submerged_mask = smoothstep(0.02, -0.06, y);
-        feature_mask = clamp(max_f(max_f(fringe * 1.35, turf_mask * 1.2), max_f(sand_mask * 1.35, submerged_mask)), 0.0, 1.0);
+        feature_mask = clamp(max_f(fringe * 1.35, max_f(sand_mask * 1.35, submerged_mask)), 0.0, 1.0);
         bw = 1.0 - feature_mask;
         (
             position: (x: x, y: y, z: z),
@@ -1227,17 +1218,22 @@ fn build_dual_blob_tile_variant(seed: int, edge_mask: int, vert_mask: int, varia
     meadow_carpet = if is_full_land && variant == 3 {
         range(0, 320) |>> fn(i: int) -> Surface {
             frac = (i + 0.5) / 320.0;
-            dist = apothem * 1.12 * sqrt(frac) + (rand(tile_seed, i, 211, 0) - 0.5) * 0.65;
+            dist = max_r * sqrt(frac) + (rand(tile_seed, i, 211, 0) - 0.5) * 0.65;
             ang = i * golden + 0.8 + (rand(tile_seed, i, 212, 0) - 0.5) * 0.7;
             px = cos(ang) * dist;
             pz = sin(ang) * dist;
             hn = hex_norm(px, pz, apothem);
             py = dual_blob_height_variant(tile_seed, px, pz, edge_mask, vert_mask, apothem, variant);
-            rim_fade = 1.0 - smoothstep(0.76, 0.94, hn);
-            if hn < 0.95 && py >= 0.22 && rand(tile_seed, i, 213, 0) < 0.90 * rim_fade {
+            patch = worley(tile_seed + 215, px * 0.25 + 1.1, pz * 0.25 - 0.8);
+            rim_blend = smoothstep(0.68, 0.94, hn);
+            rim_rnd = rand(tile_seed, i, 213, 0);
+            eff_score = lerp(patch.d1, rim_rnd, rim_blend);
+            eff_thresh = lerp(0.86, 0.24, rim_blend);
+            if hn < max_hn && py >= 0.22 && eff_score < eff_thresh {
                 yaw = rand(tile_seed, i, 214, 0) * 2.0 * pi;
                 clump = coastal_grass_clump(seed: tile_seed, idx: i + 300, px: 0.0, py: 0.0, pz: 0.0, yaw: yaw);
-                place(model: clump, on: ground_frame(px, py, pz, yaw: 0.0, scl: 1.10))
+                rim_scl = smoothstep(1.05, 0.88, hn) * 0.20 + 0.85;
+                place(model: clump, on: ground_frame(px, py, pz, yaw: 0.0, scl: rim_scl))
             } else {
                 combine([])
             }
