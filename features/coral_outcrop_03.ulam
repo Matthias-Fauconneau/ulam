@@ -1,0 +1,2 @@
+// Fossil Coral / Limestone Outcrop — Variant 03
+fn main(seed: int) -> Surface = coral_outcrop(seed: seed + 503, idx: 3);

@@ -15,12 +15,12 @@ Modular 3D hexagonal estuary/saltmarsh tiles generated with `ulam` from `ulam/du
 - **Ecological Zonation**:
   - Deep indigo water (`rgb(0.014, 0.022, 0.085)` to `rgb(0.028, 0.052, 0.135)` in shallows).
   - Pneumatophore carpets on water-bearing tiles (spanning submerged high-tide zones up onto the shore); irregular, gnarled grey mangroves (*Avicennia marina*, `features/mangrove_01..06`) placed procedurally as feature overlays along tidal shorelines.
-  - `Arthrocnemum`, `Suaeda`, `Salicornia`, and golden savanna grass drifts inland; *Vachellia tortilis* (`features/vachellia_tortilis_01..06`) placed procedurally as feature overlays on full-land variants (`db_02_full_land`, `db_02b_full_land_grove`, `db_02c_full_land_saltpan`).
+  - `Arthrocnemum`, `Suaeda`, `Salicornia`, and golden savanna grass drifts inland; *Vachellia tortilis* (`features/vachellia_tortilis_01..06`) placed procedurally as feature overlays on full-land variants (`db_02_full_land`, `db_02b_full_land_grove`, `db_02d_full_land_meadow`).
 
 ## 2. Tile Variants (24 Dual-Blob Tiles)
 
 - `db_01_full_water` (`63, 63`): `WWWWWW`
-- `db_02_full_land`, `db_02b_full_land_grove`, `db_02c_full_land_saltpan` (`0, 0`): `LLLLLL`
+- `db_02_full_land`, `db_02b_full_land_grove`, `db_02d_full_land_meadow` (`0, 0`): `LLLLLL`
 - `db_03_half_plane` (`7, 3`), `db_04_convex_coast` (`15, 7`), `db_05_concave_bay` (`3, 1`), `db_06_straight_channel` (`54, 18`), `db_07_land_tongue` (`55, 51`), `db_08_water_pocket` (`1, 0`)
 - Corner-nick variants: `db_09_land_corner_nick` (`0, 1`), `db_10_convex_bevel` (`15, 23`), `db_11_half_plane_nick_left` (`7, 11`), `db_12_half_plane_nick_right` (`7, 19`), `db_13_concave_bay_nick` (`3, 9`)
 - Doglegs, coves, bifurcations, bends, delta: `db_14_dogleg_left` (`58, 24`), `db_15_dogleg_right` (`44, 4`), `db_16_angled_cove_left` (`8, 0`), `db_17_angled_cove_right` (`4, 0`), `db_18_bifurcation_left` (`52, 16`), `db_19_bifurcation_right` (`24, 8`), `db_20_double_bends` (`36, 0`), `db_21_birdsfoot_delta` (`42, 0`), `db_22_bend120` (`5, 0`)

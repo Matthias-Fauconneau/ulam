@@ -1,0 +1,2 @@
+// Damp Halophyte Swale Salicornia Mat — Variant 04
+fn main(seed: int) -> Surface = salicornia_mat(seed: seed + 604, idx: 4);

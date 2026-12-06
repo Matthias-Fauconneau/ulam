@@ -229,21 +229,7 @@ fn dual_blob_height_variant(seed: int, x: float, z: float, edge_mask: int, vert_
         hn = hex_norm(x, z, apothem);
         edge_blend = smoothstep(0.70, 0.94, hn);
         und = 0.09 * sin(x * 0.52 + 0.3) * cos(z * 0.48 - 0.5) * (1.0 - edge_blend);
-        extra = if variant == 4 {
-            // Tidal mudflat: shallow pools and winding drainage channels
-            pool_w = worley(seed + 53, x * 0.36 + 0.8, z * 0.36 - 1.1);
-            chan = abs(sin(x * 0.42 + z * 0.28 + pool_w.d1 * 2.2));
-            pool = max_f(smoothstep(0.36, 0.68, pool_w.d1), (1.0 - smoothstep(0.08, 0.28, chan)) * 0.85);
-            -0.42 * pool * (1.0 - edge_blend)
-        } else if variant == 5 {
-            // Shell / sand bank: gently raised coastal ridge
-            ridge_w = worley(seed + 67, x * 0.28 - 0.5, z * 0.28 + 0.9);
-            ridge_axis = exp(-((x * 0.32 + z * 0.22 + (ridge_w.d1 - 0.4) * 1.4) * (x * 0.32 + z * 0.22 + (ridge_w.d1 - 0.4) * 1.4)) * 0.75);
-            0.22 * ridge_axis * (1.0 - edge_blend)
-        } else {
-            0.0
-        };
-        GROUND_Y + und + extra
+        GROUND_Y + und
     } else {
         hn = hex_norm(x, z, apothem);
         edge_blend = smoothstep(0.68, 0.92, hn);
@@ -294,8 +280,6 @@ fn dual_blob_height_variant(seed: int, x: float, z: float, edge_mask: int, vert_
 
 fn dual_mud_top(seed: int, edge_mask: int, vert_mask: int, apothem: float, variant: int) -> Surface {
     is_full_land = edge_mask == 0 && vert_mask == 0;
-    saltpan = if is_full_land && variant == 2 { 1.0 } else { 0.0 };
-    sandbank = if is_full_land && variant == 5 { 1.0 } else { 0.0 };
     gridmesh(res_u: 56, res_v: 56, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
         p = uv_to_hex(u, v, apothem);
         x = p.x;
@@ -314,33 +298,27 @@ fn dual_mud_top(seed: int, edge_mask: int, vert_mask: int, apothem: float, varia
             silt_raw
         };
 
-        // Pale salt-crust / bleached-sand apron along upper tidal mudflat & saltpan interior
+        // Pale salt-crust / bleached-sand apron along upper tidal mudflat
         fringe_cell = worley(seed + 43, x * 1.45 + 1.1, z * 1.45 - 0.9);
-        has_shore = if !is_full_land || variant == 4 { 1.0 } else { 0.0 };
-        shore_band = has_shore * smoothstep(0.08, 0.16, y) * (1.0 - smoothstep(0.22, 0.28, y));
-        pan_mask = saltpan * (1.0 - rim_blend) * smoothstep(0.28, 0.68, fringe_cell.d1) * 0.75;
-        fringe = max_f(shore_band * smoothstep(0.22, 0.60, fringe_cell.d1) * 0.85, pan_mask);
-
-        // Pale shell/sand ridge (variant == 5)
-        sand_mask = sandbank * (1.0 - rim_blend) * smoothstep(0.30, 0.46, y);
+        shore_band = if !is_full_land {
+            smoothstep(0.08, 0.16, y) * (1.0 - smoothstep(0.22, 0.28, y))
+        } else {
+            0.0
+        };
+        fringe = shore_band * smoothstep(0.22, 0.60, fringe_cell.d1) * 0.85;
 
         // Neutral base ground (shaded at runtime into mud / savanna where biome_weight > 0)
         base_r = lerp(0.34, 0.052, wet) * silt;
         base_g = lerp(0.26, 0.045, wet) * silt;
         base_b = lerp(0.14, 0.038, wet) * silt;
 
-        // Blend ground features (saltpan, sandbank)
-        r_salt = lerp(base_r, 0.48, fringe);
-        g_salt = lerp(base_g, 0.44, fringe);
-        b_salt = lerp(base_b, 0.34, fringe);
+        r_final = lerp(base_r, 0.48, fringe);
+        g_final = lerp(base_g, 0.44, fringe);
+        b_final = lerp(base_b, 0.34, fringe);
 
-        r_final = lerp(r_salt, 0.56, sand_mask);
-        g_final = lerp(g_salt, 0.50, sand_mask);
-        b_final = lerp(b_salt, 0.38, sand_mask);
-
-        // biome_weight: 0 on ground features (saltpan, sandbank, submerged bed), 1 on generic unconstrained ground
+        // biome_weight: 0 on ground features (shoreline fringe, submerged bed), 1 on generic unconstrained ground
         submerged_mask = smoothstep(0.02, -0.06, y);
-        feature_mask = clamp(max_f(fringe * 1.35, max_f(sand_mask * 1.35, submerged_mask)), 0.0, 1.0);
+        feature_mask = clamp(max_f(fringe * 1.35, submerged_mask), 0.0, 1.0);
         bw = 1.0 - feature_mask;
         (
             position: (x: x, y: y, z: z),
@@ -708,6 +686,140 @@ fn scrub_tree(seed: int, tree_idx: int) -> Surface {
         combine([trunk, combine(boughs)])
     };
     combine(trunks) |> material(roughness: 0.68, metallic: 0.0, name: "scrub_tree")
+}
+
+// --- Arid Gravel & Tussock Savanna Cluster ---
+fn tussock_savanna(seed: int, idx: int) -> Surface {
+    tufts = range(0, 4) |>> fn(t: int) -> Surface {
+        ang = t * 1.57 + rand(seed, idx, t, 301) * 1.1;
+        dist = if t == 0 { 0.0 } else { 0.35 + rand(seed, idx, t, 302) * 0.65 };
+        tx = cos(ang) * dist;
+        tz = sin(ang) * dist;
+        blades = range(0, 11) |>> fn(j: int) -> Surface {
+            k = idx * 41 + t * 13 + j;
+            ba = j * 0.58 + (rand(seed, k, 303, 0) - 0.5) * 0.5;
+            off = 0.02 + rand(seed, k, 304, 0) * 0.14;
+            h = 0.28 + rand(seed, k, 305, 0) * 0.32;
+            lean = 0.14 + rand(seed, k, 306, 0) * 0.24;
+            bx = tx + cos(ba) * off;
+            bz = tz + sin(ba) * off;
+            lx = cos(ba) * lean;
+            lz = sin(ba) * lean;
+            c = spline([
+                (x: bx, y: 0.0, z: bz),
+                (x: bx + lx * 0.45, y: h * 0.58, z: bz + lz * 0.45),
+                (x: bx + lx, y: h, z: bz + lz),
+            ]);
+            gridmesh(res_u: 3, res_v: 3, eval_point: fn(u: float, v: float) -> Vertex {
+                f = eval_frame(c, u);
+                w = (v - 0.5) * 0.055 * (1.0 - u * 0.85);
+                offset = scale3(f.normal, w);
+                (
+                    position: add3(f.position, offset),
+                    color: (
+                        r: lerp(0.28, 0.52, u),
+                        g: lerp(0.24, 0.41, u),
+                        b: lerp(0.09, 0.15, u),
+                    ),
+                    biome_weight: 0.0,
+                )
+            })
+        };
+        combine(blades)
+    };
+    pebbles = range(0, 7) |>> fn(p: int) -> Surface {
+        ang = p * 0.91 + rand(seed, idx, p, 310) * 0.6;
+        dist = 0.25 + rand(seed, idx, p, 311) * 0.95;
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        rx = 0.09 + rand(seed, idx, p, 312) * 0.11;
+        ry = 0.045 + rand(seed, idx, p, 313) * 0.045;
+        rz = 0.08 + rand(seed, idx, p, 314) * 0.10;
+        tint = 0.85 + rand(seed, idx, p, 315) * 0.28;
+        gridmesh(res_u: 6, res_v: 5, eval_point: fn(u: float, v: float) -> Vertex {
+            theta = u * 2.0 * pi;
+            phi = v * 0.5 * pi;
+            sx = cos(theta) * sin(phi) * rx;
+            sy = cos(phi) * ry;
+            sz = sin(theta) * sin(phi) * rz;
+            (
+                position: (x: px + sx, y: sy, z: pz + sz),
+                color: (
+                    r: 0.44 * tint,
+                    g: 0.34 * tint,
+                    b: 0.21 * tint,
+                ),
+                biome_weight: 0.0,
+            )
+        })
+    };
+    combine([combine(tufts), combine(pebbles)]) |> material(roughness: 0.85, metallic: 0.0, name: "tussock_savanna")
+}
+
+// --- Fossil Coral / Weathered Limestone Outcrop ---
+fn coral_outcrop(seed: int, idx: int) -> Surface {
+    slabs = range(0, 3) |>> fn(s: int) -> Surface {
+        ang = s * 2.09 + rand(seed, idx, s, 320) * 0.8;
+        dist = if s == 0 { 0.0 } else { 0.42 + rand(seed, idx, s, 321) * 0.45 };
+        cx = cos(ang) * dist;
+        cz = sin(ang) * dist;
+        rx = 0.62 + rand(seed, idx, s, 322) * 0.42;
+        rz = 0.46 + rand(seed, idx, s, 323) * 0.34;
+        h_max = if s == 0 { 0.44 } else { 0.26 + rand(seed, idx, s, 324) * 0.14 };
+        rot = rand(seed, idx, s, 325) * 2.0 * pi;
+        ca = cos(rot);
+        sa = sin(rot);
+        gridmesh(res_u: 14, res_v: 10, eval_point: fn(u: float, v: float) -> Vertex {
+            theta = u * 2.0 * pi;
+            rad_t = v;
+            lx = cos(theta) * rad_t * rx;
+            lz = sin(theta) * rad_t * rz;
+            wx = cx + lx * ca - lz * sa;
+            wz = cz + lx * sa + lz * ca;
+            pit = worley(seed + 330 + s, wx * 3.4, wz * 3.4);
+            // Stepped limestone shelf profile with pitted coral texture
+            shelf = smoothstep(1.0, 0.32, rad_t);
+            step_h = floor(shelf * 3.2) / 3.2 * 0.35 + shelf * 0.65;
+            y = max_f(0.0, h_max * step_h * (0.86 + 0.22 * pit.d1));
+            shade = 0.82 + 0.18 * pit.d1 + 0.08 * smoothstep(0.0, h_max, y);
+            (
+                position: (x: wx, y: y, z: wz),
+                color: (
+                    r: 0.62 * shade,
+                    g: 0.56 * shade,
+                    b: 0.44 * shade,
+                ),
+                biome_weight: 0.0,
+            )
+        })
+    };
+    crevice_tufts = range(0, 3) |>> fn(t: int) -> Surface {
+        ang = t * 2.15 + rand(seed, idx, t, 340) * 0.9;
+        dist = 0.30 + rand(seed, idx, t, 341) * 0.55;
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        coastal_grass_clump(seed: seed + 345, idx: idx * 7 + t, px: px, py: 0.04, pz: pz, yaw: ang)
+    };
+    combine([combine(slabs), combine(crevice_tufts)]) |> material(roughness: 0.88, metallic: 0.0, name: "coral_outcrop")
+}
+
+// --- Damp Halophyte Swale Salicornia Mat ---
+fn salicornia_mat(seed: int, idx: int) -> Surface {
+    clumps = range(0, 5) |>> fn(c: int) -> Surface {
+        ang = c * 1.26 + rand(seed, idx, c, 350) * 0.7;
+        dist = if c == 0 { 0.0 } else { 0.28 + rand(seed, idx, c, 351) * 0.55 };
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        salicornia_clump(seed: seed + 355, idx: idx * 11 + c, px: px, py: 0.02, pz: pz, yaw: ang)
+    };
+    grasses = range(0, 2) |>> fn(g: int) -> Surface {
+        ang = g * 3.14 + rand(seed, idx, g, 360) * 1.2;
+        dist = 0.22 + rand(seed, idx, g, 361) * 0.45;
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        coastal_grass_clump(seed: seed + 365, idx: idx * 5 + g, px: px, py: 0.02, pz: pz, yaw: ang)
+    };
+    combine([combine(clumps), combine(grasses)]) |> material(roughness: 0.72, metallic: 0.0, name: "salicornia_mat")
 }
 
 // --- Weathered Deadwood / Bleached Snag ---
@@ -1095,33 +1207,18 @@ fn build_dual_blob_tile_variant(seed: int, edge_mask: int, vert_mask: int, varia
     //    Variants (when is_full_land):
     //      0 = standard saltmarsh scrub
     //      1 = grove (denser halophyte scrub)
-    //      2 = saltpan (pale salt-crust & grass/salicornia)
     //      3 = meadow (dense coastal grass tufts + mossy turf)
-    //      4 = mudflat (shallow tidal pools, sparse scrub)
-    //      5 = sandbank (shell/sand ridge, pioneer grass)
     max_hn = if is_full_land { 0.985 } else { 0.94 };
     max_r = if is_full_land { apothem * 1.16 } else { apothem * 0.94 };
     arthro_thresh = if is_full_land && variant == 1 { 0.62 }
-        else if is_full_land && variant == 2 { 0.46 }
         else if is_full_land && variant == 3 { 0.30 }
-        else if is_full_land && variant == 4 { 0.25 }
-        else if is_full_land && variant == 5 { 0.26 }
         else { 0.55 };
     suaeda_thresh = if is_full_land && variant == 1 { 0.60 }
-        else if is_full_land && variant == 2 { 0.46 }
         else if is_full_land && variant == 3 { 0.30 }
-        else if is_full_land && variant == 4 { 0.25 }
-        else if is_full_land && variant == 5 { 0.26 }
         else { 0.54 };
-    salic_thresh = if is_full_land && variant == 2 { 0.60 }
-        else if is_full_land && variant == 3 { 0.35 }
-        else if is_full_land && variant == 4 { 0.42 }
-        else if is_full_land && variant == 5 { 0.22 }
+    salic_thresh = if is_full_land && variant == 3 { 0.35 }
         else { 0.56 };
-    grass_thresh = if is_full_land && variant == 2 { 0.62 }
-        else if is_full_land && variant == 3 { 0.88 }
-        else if is_full_land && variant == 4 { 0.22 }
-        else if is_full_land && variant == 5 { 0.52 }
+    grass_thresh = if is_full_land && variant == 3 { 0.88 }
         else { 0.58 };
 
     arthro = range(0, 160) |>> fn(i: int) -> Surface {
