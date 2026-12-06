@@ -534,12 +534,14 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let mut positions = Vec::new();
 			let mut colors = Vec::new();
 			let mut uvs = Vec::new();
+			let mut biome_weights: Vec<f32> = Vec::new();
+			let mut has_biome_weight = false;
 			let mut grid_idx = vec![vec![0u32; res_v + 1]; res_u + 1];
 
 			let eps_sq = 1e-8;
 			let span = args.call_span;
 
-			let eval_uv = |env: &mut Environment<'t>, u: f32, v: f32| -> Result<'t, (vec3, rgb3)> {
+			let eval_uv = |env: &mut Environment<'t>, u: f32, v: f32| -> Result<'t, (vec3, rgb3, Option<f32>)> {
 				let p = env.invoke_callable(
 					Spanned::new(eval_point.clone(), span),
 					&[
@@ -571,7 +573,12 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						actual: Spanned::new(p.type_of(), Span::default()),
 					});
 				};
-				Ok((extract::<vec3>(p, "position", span)?, extract::<rgb3>(p, "color", span)?))
+				let bw = p
+					.iter()
+					.find(|(k, _)| *k == "biome_weight")
+					.map(|(_, v)| f32::from_value(v, span))
+					.transpose()?;
+				Ok((extract::<vec3>(p, "position", span)?, extract::<rgb3>(p, "color", span)?, bw))
 			};
 
 			for i in 0..=res_u {
@@ -580,7 +587,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 
 				for j in 0..=res_v {
 					let v = j as f32 / res_v as f32;
-					let (vec3(position), rgb3(color)) = eval_uv(env, u, v)?;
+					let (vec3(position), rgb3(color), bw) = eval_uv(env, u, v)?;
 
 					// Detect collapsed edges (e.g. apex tip at u=1.0 or base at u=0.0)
 					let mut deduplicated_id = None;
@@ -600,6 +607,15 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 							positions.push(position);
 							if tex_res == 0 {
 								colors.push(color);
+								if let Some(w) = bw {
+									if !has_biome_weight {
+										has_biome_weight = true;
+										biome_weights.resize(positions.len() - 1, 0.0);
+									}
+									biome_weights.push(w.clamp(0.0, 1.0));
+								} else if has_biome_weight {
+									biome_weights.push(0.0);
+								}
 							} else {
 								uvs.push([u, v]);
 							}
@@ -677,6 +693,8 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				let w = tex_res as u32;
 				let h = tex_res as u32;
 				let mut rgb = Vec::with_capacity(tex_res * tex_res * 3);
+				let mut mask = Vec::new();
+				let mut has_mask = false;
 				let linear_to_srgb_u8 = |c: f32| -> u8 {
 					let c = c.clamp(0.0, 1.0);
 					let s = if c <= 0.0031308 {
@@ -691,16 +709,35 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					let v = (py as f32 + 0.5) / tex_res as f32;
 					for px in 0..tex_res {
 						let u = (px as f32 + 0.5) / tex_res as f32;
-						let (_, rgb3(color)) = eval_uv(env, u, v)?;
+						let (_, rgb3(color), bw) = eval_uv(env, u, v)?;
 						rgb.push(linear_to_srgb_u8(color[0]));
 						rgb.push(linear_to_srgb_u8(color[1]));
 						rgb.push(linear_to_srgb_u8(color[2]));
+						if let Some(bw_val) = bw {
+							if !has_mask {
+								has_mask = true;
+								mask.resize(py * tex_res + px, 0);
+							}
+							mask.push((bw_val.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+						} else if has_mask {
+							mask.push(0);
+						}
 					}
 				}
-				let tex = Rc::new(TextureData { width: w, height: h, rgb });
+				let tex = Rc::new(TextureData {
+					width: w,
+					height: h,
+					rgb,
+					biome_mask: if has_mask { Some(mask) } else { None },
+				});
 				Ok(Value::Surface(Rc::new(Surface::from_textured_mesh(positions, uvs, indices, tex))))
 			} else {
-				Ok(Value::Surface(Rc::new(Surface::from_mesh(positions, colors, indices))))
+				Ok(Value::Surface(Rc::new(Surface::from_mesh_with_biome(
+					positions,
+					colors,
+					biome_weights,
+					indices,
+				))))
 			}
 		},
 	);

@@ -19,6 +19,14 @@ fn encode_png_rgb(tex: &TextureData) -> io::Result<Vec<u8>> {
     Ok(png_bytes)
 }
 
+fn encode_png_l8(mask: &[u8], width: u32, height: u32) -> io::Result<Vec<u8>> {
+    let mut png_bytes = Vec::new();
+    PngEncoder::new(&mut png_bytes)
+        .write_image(mask, width, height, ColorType::L8.into())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    Ok(png_bytes)
+}
+
 fn compute_smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
     let mut normals = vec![[0.0f32; 3]; positions.len()];
     for tri in indices.chunks_exact(3) {
@@ -65,6 +73,7 @@ pub fn export_glb<P: AsRef<Path>>(path: P, mesh: &MeshData) -> io::Result<()> {
         positions: mesh.positions.clone(),
         colors: mesh.colors.clone(),
         uvs: Vec::new(),
+        biome_weights: Vec::new(),
         indices,
         material: PbrMaterial::default(),
         texture: None,
@@ -78,6 +87,7 @@ pub fn export_surface_glb<P: AsRef<Path>>(path: P, surface: &Surface) -> io::Res
             positions: Vec::new(),
             colors: Vec::new(),
             uvs: Vec::new(),
+            biome_weights: Vec::new(),
             indices: Vec::new(),
             material: PbrMaterial::default(),
             texture: None,
@@ -113,6 +123,8 @@ fn export_submeshes_glb<P: AsRef<Path>>(path: P, submeshes: &[SubMesh]) -> io::R
         };
 
         let has_uvs = !sm.uvs.is_empty() && sm.uvs.len() == sm.positions.len();
+        let has_biome_weights =
+            !sm.biome_weights.is_empty() && sm.biome_weights.len() == sm.positions.len();
 
         let mut min = [f32::INFINITY; 3];
         let mut max = [f32::NEG_INFINITY; 3];
@@ -242,8 +254,30 @@ fn export_submeshes_glb<P: AsRef<Path>>(path: P, submeshes: &[SubMesh]) -> io::R
             attr_fields.push(format!(r#""COLOR_0":{}"#, col_acc));
         }
 
-        // Optional Embedded PNG Texture
-        let tex_json = if let Some(ref tex) = sm.texture {
+        // Optional Biome Weights (exported as TEXCOORD_1.x so glTF validators & glb-opt preserve it)
+        if has_biome_weights {
+            let bw_bv = buffer_views_json.len();
+            let bw_acc = accessors_json.len();
+            let bw_offset = bin_data.len();
+            for &w in &sm.biome_weights {
+                bin_data.extend_from_slice(&w.to_le_bytes());
+                bin_data.extend_from_slice(&0.0f32.to_le_bytes());
+            }
+            let bw_length = bin_data.len() - bw_offset;
+            buffer_views_json.push(format!(
+                r#"{{"buffer":0,"byteOffset":{},"byteLength":{},"target":34962}}"#,
+                bw_offset, bw_length
+            ));
+            accessors_json.push(format!(
+                r#"{{"bufferView":{},"byteOffset":0,"componentType":5126,"count":{},"type":"VEC2"}}"#,
+                bw_bv,
+                sm.biome_weights.len()
+            ));
+            attr_fields.push(format!(r#""TEXCOORD_1":{}"#, bw_acc));
+        }
+
+        // Optional Embedded PNG Texture (+ optional biome mask in occlusionTexture)
+        let (tex_json, occ_json) = if let Some(ref tex) = sm.texture {
             while bin_data.len() % 4 != 0 {
                 bin_data.push(0x00);
             }
@@ -269,9 +303,38 @@ fn export_submeshes_glb<P: AsRef<Path>>(path: P, submeshes: &[SubMesh]) -> io::R
                 r#"{{"sampler":0,"source":{}}}"#,
                 img_idx
             ));
-            format!(r#","baseColorTexture":{{"index":{}}}"#, tex_idx)
+            let base_tex = format!(r#","baseColorTexture":{{"index":{}}}"#, tex_idx);
+
+            let occ_tex = if let Some(ref mask) = tex.biome_mask {
+                let mask_png = encode_png_l8(mask, tex.width, tex.height)?;
+                let m_bv = buffer_views_json.len();
+                let m_offset = bin_data.len();
+                bin_data.extend_from_slice(&mask_png);
+                let m_len = bin_data.len() - m_offset;
+                while bin_data.len() % 4 != 0 {
+                    bin_data.push(0x00);
+                }
+                buffer_views_json.push(format!(
+                    r#"{{"buffer":0,"byteOffset":{},"byteLength":{}}}"#,
+                    m_offset, m_len
+                ));
+                let m_img_idx = images_json.len();
+                images_json.push(format!(
+                    r#"{{"bufferView":{},"mimeType":"image/png"}}"#,
+                    m_bv
+                ));
+                let m_tex_idx = textures_json.len();
+                textures_json.push(format!(
+                    r#"{{"sampler":0,"source":{}}}"#,
+                    m_img_idx
+                ));
+                format!(r#","occlusionTexture":{{"index":{}}}"#, m_tex_idx)
+            } else {
+                String::new()
+            };
+            (base_tex, occ_tex)
         } else {
-            String::new()
+            (String::new(), String::new())
         };
 
         let base_color_factor = if has_colors || sm.texture.is_some() {
@@ -285,12 +348,13 @@ fn export_submeshes_glb<P: AsRef<Path>>(path: P, submeshes: &[SubMesh]) -> io::R
             None => format!("Material_{}", mat_idx),
         };
         materials_json.push(format!(
-            r#"{{"name":"{}","doubleSided":true,"pbrMetallicRoughness":{{"baseColorFactor":{},"roughnessFactor":{},"metallicFactor":{}{}}}}}"#,
+            r#"{{"name":"{}","doubleSided":true,"pbrMetallicRoughness":{{"baseColorFactor":{},"roughnessFactor":{},"metallicFactor":{}{}}}{}}}"#,
             mat_name,
             base_color_factor,
             sm.material.roughness,
             sm.material.metallic,
-            tex_json
+            tex_json,
+            occ_json
         ));
 
         primitives_json.push(format!(
@@ -463,6 +527,7 @@ mod tests {
             width: 2,
             height: 2,
             rgb: vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255],
+            biome_mask: None,
         });
         let s = Surface::from_textured_mesh(
             vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],

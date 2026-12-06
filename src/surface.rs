@@ -28,6 +28,8 @@ pub struct TextureData {
 	pub height: u32,
 	/// Row-major sRGB bytes (width * height * 3)
 	pub rgb: Vec<u8>,
+	/// Optional row-major linear biome weight mask (width * height * 1)
+	pub biome_mask: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +37,7 @@ pub struct SubMesh {
 	pub positions: Vec<[f32; 3]>,
 	pub colors: Vec<[f32; 3]>,
 	pub uvs: Vec<[f32; 2]>,
+	pub biome_weights: Vec<f32>,
 	pub indices: Vec<[u32; 3]>,
 	pub material: PbrMaterial,
 	pub texture: Option<Rc<TextureData>>,
@@ -64,12 +67,23 @@ impl<'t> FromValue<'t> for Rc<Surface> {
 }
 
 impl Surface {
+	#[cfg(test)]
 	pub fn from_mesh(positions: Vec<[f32; 3]>, colors: Vec<[f32; 3]>, indices: Vec<[u32; 3]>) -> Self {
+		Self::from_mesh_with_biome(positions, colors, Vec::new(), indices)
+	}
+
+	pub fn from_mesh_with_biome(
+		positions: Vec<[f32; 3]>,
+		colors: Vec<[f32; 3]>,
+		biome_weights: Vec<f32>,
+		indices: Vec<[u32; 3]>,
+	) -> Self {
 		Self {
 			submeshes: vec![SubMesh {
 				positions,
 				colors,
 				uvs: Vec::new(),
+				biome_weights,
 				indices,
 				material: PbrMaterial::default(),
 				texture: None,
@@ -88,6 +102,7 @@ impl Surface {
 				positions,
 				colors: Vec::new(),
 				uvs,
+				biome_weights: Vec::new(),
 				indices,
 				material: PbrMaterial::default(),
 				texture: Some(texture),
@@ -106,6 +121,7 @@ impl Surface {
 					positions: sm.positions.clone(),
 					colors: sm.colors.clone(),
 					uvs: sm.uvs.clone(),
+					biome_weights: sm.biome_weights.clone(),
 					indices: sm.indices.clone(),
 					material: PbrMaterial {
 						name: name.clone(),
@@ -132,6 +148,7 @@ impl Surface {
 					indices: sm.indices.clone(),
 					colors: sm.colors.clone(),
 					uvs: sm.uvs.clone(),
+					biome_weights: sm.biome_weights.clone(),
 					material: sm.material.clone(),
 					texture: sm.texture.clone(),
 				})
@@ -162,6 +179,16 @@ impl Surface {
 						&& same_tex(&g.texture, &sm.texture)
 				}) {
 					let base_offset = target.positions.len() as u32;
+					if !target.biome_weights.is_empty() || !sm.biome_weights.is_empty() {
+						if target.biome_weights.is_empty() {
+							target.biome_weights.resize(target.positions.len(), 0.0);
+						}
+						if sm.biome_weights.is_empty() {
+							target.biome_weights.resize(target.positions.len() + sm.positions.len(), 0.0);
+						} else {
+							target.biome_weights.extend_from_slice(&sm.biome_weights);
+						}
+					}
 					target.positions.extend_from_slice(&sm.positions);
 					target.colors.extend_from_slice(&sm.colors);
 					target.uvs.extend_from_slice(&sm.uvs);
