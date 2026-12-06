@@ -450,7 +450,7 @@ fn bark_tube(curve: Spline, r0: float, r1: float, res_u: int, res_v: int) -> Sur
             position: add3(f.position, offset),
             color: (r: tone * 0.98, g: tone * 0.97, b: tone * 0.92),
         )
-    }) |> material(roughness: 0.82, metallic: 0.0)
+    }) |> material(roughness: 0.82, metallic: 0.0, name: "bark")
 }
 
 fn mangrove_leaf(length: float, half_width: float) -> Surface {
@@ -472,7 +472,7 @@ fn mangrove_leaf(length: float, half_width: float) -> Surface {
                 b: 0.09 + rib * 0.06,
             ),
         )
-    }) |> material(roughness: 0.52, metallic: 0.0)
+    }) |> material(roughness: 0.52, metallic: 0.0, name: "leaf")
 }
 
 fn leaf_pair(leaf: Surface, seed: int, depth: int, id: int, pitch: float) -> Surface {
@@ -641,7 +641,7 @@ fn pneumatophore_field(seed: int, mask: int, count: int, apothem: float) -> Surf
             })
         }
     };
-    combine(roots) |> material(roughness: 0.80, metallic: 0.0)
+    combine(roots) |> material(roughness: 0.80, metallic: 0.0,  name: "pneumatophore")
 }
 
 fn propagule_sprout() -> Surface {
@@ -656,7 +656,7 @@ fn propagule_sprout() -> Surface {
                 b: lerp(0.06, 0.07, u),
             ),
         )
-    }) |> material(roughness: 0.60, metallic: 0.0)
+    }) |> material(roughness: 0.60, metallic: 0.0, name: "sprout")
 }
 
 // --- Shared Tile Assembly ---
