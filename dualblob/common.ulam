@@ -316,7 +316,8 @@ fn dual_mud_top(seed: int, edge_mask: int, vert_mask: int, apothem: float, varia
 
         // Pale salt-crust / bleached-sand apron along upper tidal mudflat & saltpan interior
         fringe_cell = worley(seed + 43, x * 1.45 + 1.1, z * 1.45 - 0.9);
-        shore_band = smoothstep(0.08, 0.16, y) * (1.0 - smoothstep(0.22, 0.28, y));
+        has_shore = if !is_full_land || variant == 4 { 1.0 } else { 0.0 };
+        shore_band = has_shore * smoothstep(0.08, 0.16, y) * (1.0 - smoothstep(0.22, 0.28, y));
         pan_mask = saltpan * (1.0 - rim_blend) * smoothstep(0.28, 0.68, fringe_cell.d1) * 0.75;
         fringe = max_f(shore_band * smoothstep(0.22, 0.60, fringe_cell.d1) * 0.85, pan_mask);
 
