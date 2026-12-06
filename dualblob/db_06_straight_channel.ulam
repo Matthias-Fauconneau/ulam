@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_06_straight_channel.ulam
+// 06. Straight Channel or Isthmus (LWWLWW)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 54, vert_mask: 18);

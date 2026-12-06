@@ -1,0 +1,4 @@
+#!/usr/bin/env ulam common.ulam db_07_land_tongue.ulam
+// 07. Single-Edge Land Tongue (LWWWWW)
+// Land edge: 3 (-X); Water edges: {0, 1, 2, 4, 5} (edge_mask=55); Water vertices: {0, 1, 4, 5} (vert_mask=51)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 55, vert_mask: 51);

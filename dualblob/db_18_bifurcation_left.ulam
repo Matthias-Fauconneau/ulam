@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_18_bifurcation_left.ulam
+// 18. River Confluence or Asymmetric Bifurcation Left (LLWLWW)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 52, vert_mask: 16);

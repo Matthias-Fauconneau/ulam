@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_19_bifurcation_right.ulam
+// 19. River Confluence or Asymmetric Bifurcation Right (LLLWWL)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 24, vert_mask: 8);

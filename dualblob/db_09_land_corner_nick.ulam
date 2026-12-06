@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_09_land_corner_nick.ulam
+// 09. Full Land with 1 Water Corner Nick (LLLLLL, 1 vertex W)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 0, vert_mask: 1);

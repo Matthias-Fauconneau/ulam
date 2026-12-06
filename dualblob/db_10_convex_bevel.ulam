@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_10_convex_bevel.ulam
+// 10. Convex Coast with Beveled Corner (LLWWWW, shared L-L vertex W)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 15, vert_mask: 23);

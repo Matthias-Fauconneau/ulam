@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_20_double_bends.ulam
+// 20. Opposing Double Bends (LLWLLW)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 36, vert_mask: 0);

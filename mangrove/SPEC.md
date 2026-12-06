@@ -29,12 +29,14 @@ Modular 3D hexagonal terrain tiles generated with `ulam` from `common.ulam`.
 4. **Coast Shoreline (`coast_01_single` .. `coast_13_six`)**:
    - 13 rotational equivalence classes where active bits in the 6-bit mask indicate open-water neighbors.
    - Active (water) edges drop smoothly from `GROUND_Y` to `BED_Y` with flat water at `WATER_Y` extending to the edge; corners shared with inactive (land) edges stay at `GROUND_Y` for seamless land stitching, while corners between two adjacent water edges submerge to `BED_Y`.
+5. **River Mouth (`mouth_01_straight`, `mouth_02_bay`, `mouth_03_corner_cw`, `mouth_04_corner_ccw`)**:
+   - 4 canonical estuary variants where a river enters at edge `3` (`W`) and flares into open-water coast edge(s) (`{E}`, `{E, SE, NE}`, `{E, SE}`, `{E, NE}`).
 
 ## 3. Generating & Baking
 
 ```fish
 # Compile all .ulam entrypoints to assets/source/*.glb
-for f in ulam/mangrove/tile_*.ulam ulam/mangrove/dense_*.ulam ulam/mangrove/water_*.ulam ulam/mangrove/coast_*.ulam
+for f in ulam/mangrove/tile_*.ulam ulam/mangrove/dense_*.ulam ulam/mangrove/water_*.ulam ulam/mangrove/coast_*.ulam ulam/mangrove/mouth_*.ulam
     set name (basename $f .ulam)
     ulam ulam/mangrove/common.ulam $f -o assets/source/$name.glb --seed=1
 end

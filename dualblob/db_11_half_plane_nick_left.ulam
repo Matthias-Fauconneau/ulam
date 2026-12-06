@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_11_half_plane_nick_left.ulam
+// 11. Half-Plane Coast with Left Corner Nick (LLLWWW, first L-L vertex W)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 7, vert_mask: 11);

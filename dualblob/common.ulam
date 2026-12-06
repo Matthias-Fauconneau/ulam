@@ -1,0 +1,921 @@
+// Shared module for the 21-tile Essential Hexagonal Dual-Blob Autotile Set.
+// Regular hexagon centered at (0, 0, 0) in Y-up coordinates:
+//   - Flat edges along +-X (at x = +-APOTHEM), vertices at +-Z and +-30/150 deg.
+//   - Edge indices 0..5 at angles i * 60 deg:
+//     0: +X (0 deg), 1: SE (60 deg), 2: SW (120 deg),
+//     3: -X (180 deg), 4: NW (240 deg), 5: NE (300 deg)
+//   - Vertex indices 0..5 at angles (i + 0.5) * 60 deg (vertex i sits between edge i and (i+1)%6).
+//   - Ecological zonation:
+//     * Deep indigo water (WATER_Y = -0.03, BED_Y = -0.36)
+//     * Mangrove trees + pneumatophores strictly on the tidal shoreline (y in [-0.04, 0.19])
+//     * Saltmarsh halophytes (Arthrocnemum, Suaeda, Salicornia) inland behind the shore (y >= 0.19)
+
+type Vec2   = (x: float, z: float);
+type Vec3   = (x: float, y: float, z: float);
+type Color  = (r: float, g: float, b: float);
+type Vertex = (position: Vec3, color: Color);
+type Frame  = (
+    position: Vec3,
+    tangent: Vec3,
+    normal: Vec3,
+    binormal: Vec3,
+    scale: Vec3,
+);
+
+let pi: float       = 3.14159265359;
+let APOTHEM: float  = 6.0;
+let GROUND_Y: float = 0.28;
+let BED_Y: float    = -0.36;
+let WATER_Y: float  = -0.03;
+let BOT_Y: float    = -0.52;
+
+// --- Math & Vector Helpers ---
+fn clamp(x: float, lo: float, hi: float) -> float {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+fn min_f(a: float, b: float) -> float = if a < b { a } else { b };
+fn max_f(a: float, b: float) -> float = if a > b { a } else { b };
+fn lerp(a: float, b: float, t: float) -> float = a + (b - a) * t;
+
+fn smoothstep(edge0: float, edge1: float, x: float) -> float {
+    t = clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn smin_f(a: float, b: float, k: float) -> float {
+    h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+    lerp(b, a, h) - k * h * (1.0 - h)
+}
+
+fn add3(a: Vec3, b: Vec3) -> Vec3 = (x: a.x + b.x, y: a.y + b.y, z: a.z + b.z);
+fn scale3(v: Vec3, s: float) -> Vec3 = (x: v.x * s, y: v.y * s, z: v.z * s);
+
+fn norm3(v: Vec3) -> Vec3 {
+    len = sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    inv = if len > 0.000001 { 1.0 / len } else { 1.0 };
+    scale3(v, inv)
+}
+
+fn cross3(a: Vec3, b: Vec3) -> Vec3 = (
+    x: a.y * b.z - a.z * b.y,
+    y: a.z * b.x - a.x * b.z,
+    z: a.x * b.y - a.y * b.x,
+);
+
+fn ground_frame(px: float, py: float, pz: float, yaw: float, scl: float) -> Frame {
+    c = cos(yaw);
+    s = sin(yaw);
+    (
+        position: (x: px, y: py, z: pz),
+        tangent: (x: 0.0, y: 1.0, z: 0.0),
+        normal: (x: c, y: 0.0, z: s),
+        binormal: (x: -s, y: 0.0, z: c),
+        scale: (x: scl, y: scl, z: scl),
+    )
+}
+
+fn twist_frame(f: Frame, angle: float) -> Frame {
+    c = cos(angle);
+    s = sin(angle);
+    new_n = add3(scale3(f.normal, c), scale3(f.binormal, s));
+    new_b = norm3(cross3(f.tangent, new_n));
+    (
+        position: f.position,
+        tangent: f.tangent,
+        normal: new_n,
+        binormal: new_b,
+        scale: f.scale,
+    )
+}
+
+// --- Regular Hexagon Geometry ---
+fn hex_norm(x: float, z: float, apothem: float) -> float {
+    max_f(abs(x), abs(x) * 0.5 + abs(z) * 0.86602540378) / apothem
+}
+
+fn hex_radius(theta: float) -> float {
+    step = pi / 3.0;
+    k = int(theta / step + 100.5) - 100;
+    local = theta - k * step;
+    1.0 / cos(local)
+}
+
+fn uv_to_hex(u: float, v: float, apothem: float) -> Vec2 {
+    sx = (u - 0.5) * 2.0;
+    sz = (v - 0.5) * 2.0;
+    hl = apothem / sqrt(3.0);
+    (
+        x: sx * apothem,
+        z: sz * (2.0 - abs(sx)) * hl,
+    )
+}
+
+fn has_bit(mask: int, idx: int) -> bool {
+    p = if idx == 0 { 1 }
+        else if idx == 1 { 2 }
+        else if idx == 2 { 4 }
+        else if idx == 3 { 8 }
+        else if idx == 4 { 16 }
+        else { 32 };
+    int(mask / p + 0.0001) % 2 == 1
+}
+
+fn edge_normal(e: int) -> Vec2 {
+    ang = e * (pi / 3.0);
+    (x: cos(ang), z: sin(ang))
+}
+
+fn edge_tangent(e: int) -> Vec2 {
+    ang = e * (pi / 3.0);
+    (x: -sin(ang), z: cos(ang))
+}
+
+fn hex_vertex(v: int, apothem: float) -> Vec2 {
+    ang = (v + 0.5) * (pi / 3.0);
+    rv = apothem * 1.15470053838; // 2 * apothem / sqrt(3)
+    (x: cos(ang) * rv, z: sin(ang) * rv)
+}
+
+fn dist_seg2(px: float, pz: float, ax: float, az: float, bx: float, bz: float) -> float {
+    abx = bx - ax;
+    abz = bz - az;
+    len2 = abx * abx + abz * abz;
+    t = if len2 > 0.000001 {
+        clamp(((px - ax) * abx + (pz - az) * abz) / len2, 0.0, 1.0)
+    } else {
+        0.0
+    };
+    dx = px - (ax + abx * t);
+    dz = pz - (az + abz * t);
+    sqrt(dx * dx + dz * dz)
+}
+
+fn dist_pt2(px: float, pz: float, ax: float, az: float) -> float {
+    dx = px - ax;
+    dz = pz - az;
+    sqrt(dx * dx + dz * dz)
+}
+
+// --- Dual-Blob Seamless Heightfield ---
+// Water edges (edge_mask) and water vertices (vert_mask) define the submerged W domain.
+// Land edges and land vertices are locked to GROUND_Y at the hex boundary.
+fn dual_edge_water_dist(x: float, z: float, edge_mask: int, vert_mask: int, e: int, apothem: float) -> float {
+    if !has_bit(edge_mask, e) {
+        999.0
+    } else {
+        n = edge_normal(e);
+        t = edge_tangent(e);
+        half_len = apothem * 0.57735026919;
+        v_prev = (e + 5) % 6;
+        v_next = e;
+        inset_a = if has_bit(vert_mask, v_prev) { 0.0 } else { 1.10 };
+        inset_b = if has_bit(vert_mask, v_next) { 0.0 } else { 1.10 };
+        ax = n.x * apothem - t.x * (half_len - inset_a);
+        az = n.z * apothem - t.z * (half_len - inset_a);
+        bx = n.x * apothem + t.x * (half_len - inset_b);
+        bz = n.z * apothem + t.z * (half_len - inset_b);
+        dist_seg2(x, z, ax, az, bx, bz)
+    }
+}
+
+fn dual_vert_water_dist(x: float, z: float, vert_mask: int, v: int, apothem: float) -> float {
+    if !has_bit(vert_mask, v) {
+        999.0
+    } else {
+        pt = hex_vertex(v, apothem);
+        dist_pt2(x, z, pt.x, pt.z)
+    }
+}
+
+fn dual_edge_land_dist(x: float, z: float, edge_mask: int, vert_mask: int, e: int, apothem: float) -> float {
+    if has_bit(edge_mask, e) {
+        // Active water edge: only lock any non-water endpoint corners
+        v_prev = (e + 5) % 6;
+        v_next = e;
+        d_a = if has_bit(vert_mask, v_prev) { 999.0 } else {
+            p = hex_vertex(v_prev, apothem);
+            dist_pt2(x, z, p.x, p.z)
+        };
+        d_b = if has_bit(vert_mask, v_next) { 999.0 } else {
+            p = hex_vertex(v_next, apothem);
+            dist_pt2(x, z, p.x, p.z)
+        };
+        min_f(d_a, d_b)
+    } else {
+        // Inactive land edge: inset away from any W endpoint corner (corner nick)
+        n = edge_normal(e);
+        t = edge_tangent(e);
+        half_len = apothem * 0.57735026919;
+        v_prev = (e + 5) % 6;
+        v_next = e;
+        inset_a = if has_bit(vert_mask, v_prev) { 1.15 } else { 0.0 };
+        inset_b = if has_bit(vert_mask, v_next) { 1.15 } else { 0.0 };
+        ax = n.x * apothem - t.x * (half_len - inset_a);
+        az = n.z * apothem - t.z * (half_len - inset_a);
+        bx = n.x * apothem + t.x * (half_len - inset_b);
+        bz = n.z * apothem + t.z * (half_len - inset_b);
+        dist_seg2(x, z, ax, az, bx, bz)
+    }
+}
+
+fn dual_blob_height(seed: int, x: float, z: float, edge_mask: int, vert_mask: int, apothem: float) -> float {
+    if edge_mask == 63 && vert_mask == 63 {
+        BED_Y
+    } else if edge_mask == 0 && vert_mask == 0 {
+        hn = hex_norm(x, z, apothem);
+        edge_blend = smoothstep(0.70, 0.94, hn);
+        und = 0.09 * sin(x * 0.52 + 0.3) * cos(z * 0.48 - 0.5) * (1.0 - edge_blend);
+        GROUND_Y + und
+    } else {
+        hn = hex_norm(x, z, apothem);
+        edge_blend = smoothstep(0.68, 0.92, hn);
+
+        // Water distance from active edges + active water vertices (for corner nicks)
+        de0 = dual_edge_water_dist(x, z, edge_mask, vert_mask, 0, apothem);
+        de1 = dual_edge_water_dist(x, z, edge_mask, vert_mask, 1, apothem);
+        de2 = dual_edge_water_dist(x, z, edge_mask, vert_mask, 2, apothem);
+        de3 = dual_edge_water_dist(x, z, edge_mask, vert_mask, 3, apothem);
+        de4 = dual_edge_water_dist(x, z, edge_mask, vert_mask, 4, apothem);
+        de5 = dual_edge_water_dist(x, z, edge_mask, vert_mask, 5, apothem);
+        de_min = smin_f(smin_f(de0, de1, 1.3), smin_f(smin_f(de2, de3, 1.3), smin_f(de4, de5, 1.3), 1.3), 1.3);
+
+        dv0 = dual_vert_water_dist(x, z, vert_mask, 0, apothem);
+        dv1 = dual_vert_water_dist(x, z, vert_mask, 1, apothem);
+        dv2 = dual_vert_water_dist(x, z, vert_mask, 2, apothem);
+        dv3 = dual_vert_water_dist(x, z, vert_mask, 3, apothem);
+        dv4 = dual_vert_water_dist(x, z, vert_mask, 4, apothem);
+        dv5 = dual_vert_water_dist(x, z, vert_mask, 5, apothem);
+        dv_min = min_f(min_f(dv0, dv1), min_f(min_f(dv2, dv3), min_f(dv4, dv5)));
+
+        d_water = max_f(0.0, min_f(de_min, dv_min + 0.15));
+
+        // Land lock along L edges and L corners
+        dl0 = dual_edge_land_dist(x, z, edge_mask, vert_mask, 0, apothem);
+        dl1 = dual_edge_land_dist(x, z, edge_mask, vert_mask, 1, apothem);
+        dl2 = dual_edge_land_dist(x, z, edge_mask, vert_mask, 2, apothem);
+        dl3 = dual_edge_land_dist(x, z, edge_mask, vert_mask, 3, apothem);
+        dl4 = dual_edge_land_dist(x, z, edge_mask, vert_mask, 4, apothem);
+        dl5 = dual_edge_land_dist(x, z, edge_mask, vert_mask, 5, apothem);
+        d_land = min_f(min_f(dl0, dl1), min_f(min_f(dl2, dl3), min_f(dl4, dl5)));
+        land_lock = smoothstep(0.0, 0.85, d_land);
+
+        // Organic shoreline curvature (vanishes at d_water == 0 and at land_lock == 0)
+        w1 = worley(seed + 17, x * 0.24 + 2.7, z * 0.24 - 1.3);
+        w2 = worley(seed + 31, x * 0.62 - 1.8, z * 0.62 + 3.9);
+        trig = 0.65 * sin(x * 0.48 + z * 0.35) + 0.38 * cos(x * 0.82 - z * 0.64);
+        warp = (trig + 1.35 * (w1.d1 - 0.45) + 0.42 * (w2.hash - 0.5)) * smoothstep(0.18, 1.0, d_water);
+
+        d_eff = max_f(0.0, d_water + warp);
+        // Wide intertidal bank so mangroves have a distinct coastal shelf
+        raw_bank = smoothstep(0.45, 3.65, d_eff);
+        bank = lerp(1.0, raw_bank, land_lock);
+        und = 0.08 * sin(x * 0.55 + 0.4) * cos(z * 0.50 - 0.3) * land_lock * (1.0 - edge_blend);
+        lerp(BED_Y, GROUND_Y, bank) + und * bank
+    }
+}
+
+fn dual_mud_top(seed: int, edge_mask: int, vert_mask: int, apothem: float, saltpan: float) -> Surface {
+    gridmesh(res_u: 56, res_v: 56, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+        p = uv_to_hex(u, v, apothem);
+        x = p.x;
+        z = p.z;
+        y = dual_blob_height(seed, x, z, edge_mask, vert_mask, apothem);
+        hn = hex_norm(x, z, apothem);
+        rim_blend = smoothstep(0.78, 0.95, hn);
+
+        wet = smoothstep(0.21, -0.06, y);
+        cell = worley(seed + 1, x * 1.1, z * 1.1);
+        mottle = worley(seed + 7, x * 2.2, z * 2.2);
+        silt_raw = 0.78 + 0.14 * cell.hash + 0.12 * mottle.d1;
+        silt = if edge_mask == 0 && vert_mask == 0 {
+            lerp(silt_raw, 0.90, rim_blend)
+        } else {
+            silt_raw
+        };
+
+        // Pale salt-crust / sandbar patches along upper tidal mudflat (subtle on saltpan interior)
+        fringe_cell = worley(seed + 43, x * 1.7 + 1.1, z * 1.7 - 0.9);
+        shore_band = smoothstep(0.02, 0.12, y) * (1.0 - smoothstep(0.18, 0.27, y));
+        pan_mask = saltpan * (1.0 - rim_blend) * smoothstep(0.38, 0.72, fringe_cell.d1) * 0.22;
+        fringe = max_f(shore_band * smoothstep(0.30, 0.65, fringe_cell.d1) * 0.72, pan_mask);
+
+        // Warm golden-ochre dry coastal loam inland, dark wet mud in tidal zone
+        base_r = lerp(0.30, 0.048, wet) * silt;
+        base_g = lerp(0.24, 0.046, wet) * silt;
+        base_b = lerp(0.14, 0.038, wet) * silt;
+        (
+            position: (x: x, y: y, z: z),
+            color: (
+                r: lerp(base_r, 0.39, fringe),
+                g: lerp(base_g, 0.34, fringe),
+                b: lerp(base_b, 0.23, fringe),
+            ),
+        )
+    }) |> material(roughness: 0.86, metallic: 0.0, name: "receiver_ground")
+}
+
+fn dual_skirt(seed: int, edge_mask: int, vert_mask: int, apothem: float) -> Surface {
+    gridmesh(res_u: 6, res_v: 72, eval_point: fn(u: float, v: float) -> Vertex {
+        theta = v * 2.0 * pi;
+        hr = hex_radius(theta) * apothem;
+        px = cos(theta) * hr;
+        pz = sin(theta) * hr;
+        top_y = dual_blob_height(seed, px, pz, edge_mask, vert_mask, apothem);
+
+        r = if u < 0.35 { lerp(0.0, hr, u / 0.35) } else { hr };
+        y = if u < 0.35 { BOT_Y } else { lerp(BOT_Y, top_y, (u - 0.35) / 0.65) };
+
+        (
+            position: (x: cos(theta) * r, y: y, z: sin(theta) * r),
+            color: (r: 0.08, g: 0.07, b: 0.06),
+        )
+    }) |> material(roughness: 0.90, metallic: 0.0, name: "receiver_skirt")
+}
+
+fn dual_water(seed: int, edge_mask: int, vert_mask: int, apothem: float) -> Surface {
+    gridmesh(res_u: 40, res_v: 40, eval_point: fn(u: float, v: float) -> Vertex {
+        p = uv_to_hex(u, v, apothem);
+        y_mud = dual_blob_height(seed, p.x, p.z, edge_mask, vert_mask, apothem);
+        rim_scale = if y_mud < 0.02 { 1.0 } else { 0.95 };
+
+        x = p.x * rim_scale;
+        z = p.z * rim_scale;
+        hn = hex_norm(x, z, apothem);
+        ripple = 0.008 * sin(x * 2.5 + z * 1.9) * cos(z * 2.2 - x * 1.5) * (1.0 - smoothstep(0.70, 0.92, hn));
+
+        // Deep indigo water, slightly lighter indigo-slate in the very shallows
+        shallow = smoothstep(-0.34, -0.04, y_mud);
+        (
+            position: (x: x, y: WATER_Y + ripple, z: z),
+            color: (
+                r: lerp(0.014, 0.028, shallow),
+                g: lerp(0.022, 0.052, shallow),
+                b: lerp(0.085, 0.135, shallow),
+            ),
+        )
+    }) |> material(roughness: 0.10, metallic: 0.08, name: "receiver_water")
+}
+
+// --- Shoreline Grey Mangrove Trees (Avicennia marina, strictly coastal) ---
+fn bark_tube(curve: Spline, r0: float, r1: float, res_u: int, res_v: int) -> Surface {
+    gridmesh(res_u: res_u, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
+        f = eval_frame(curve, u);
+        theta = v * 2.0 * pi;
+        rad = lerp(r0, r1, u);
+        offset = add3(
+            scale3(f.normal, cos(theta) * rad),
+            scale3(f.binormal, sin(theta) * rad),
+        );
+        // Pale silvery-grey bark characteristic of Avicennia marina (grey mangrove)
+        (
+            position: add3(f.position, offset),
+            color: (
+                r: lerp(0.30, 0.44, u),
+                g: lerp(0.29, 0.43, u),
+                b: lerp(0.26, 0.39, u),
+            ),
+        )
+    })
+}
+
+fn mangrove_leaf(length: float, half_width: float) -> Surface {
+    gridmesh(res_u: 5, res_v: 3, eval_point: fn(u: float, v: float) -> Vertex {
+        profile = sin(u * pi);
+        w = (v - 0.5) * 2.0 * half_width * profile;
+        arch = sin(u * pi) * 0.032 - u * u * 0.022;
+        gutter = abs(v - 0.5) * 0.014 * profile;
+        // Olive-sage grey-green foliage typical of grey mangrove
+        (
+            position: (x: w, y: arch + gutter, z: u * length),
+            color: (
+                r: lerp(0.09, 0.21, u),
+                g: lerp(0.22, 0.38, u),
+                b: lerp(0.10, 0.17, u),
+            ),
+        )
+    })
+}
+
+fn mangrove_tree(seed: int, tree_idx: int, leaf: Surface) -> Surface {
+    trunk_h = 0.95 + rand(seed, tree_idx, 1, 0) * 0.65;
+    lean_x = (rand(seed, tree_idx, 2, 0) - 0.5) * 0.68;
+    lean_z = (rand(seed, tree_idx, 3, 0) - 0.5) * 0.68;
+    kink_x = (rand(seed, tree_idx, 4, 0) - 0.5) * 0.42;
+    kink_z = (rand(seed, tree_idx, 5, 0) - 0.5) * 0.42;
+
+    trunk = bark_tube(
+        curve: spline([
+            (x: 0.0, y: -0.05, z: 0.0),
+            (x: kink_x * 0.6, y: trunk_h * 0.34, z: kink_z * 0.6),
+            (x: lean_x * 0.65 - kink_x * 0.35, y: trunk_h * 0.70, z: lean_z * 0.65 - kink_z * 0.35),
+            (x: lean_x, y: trunk_h, z: lean_z),
+        ]),
+        r0: 0.15, r1: 0.07, res_u: 8, res_v: 6,
+    );
+
+    // Gnarled, twisted anchor & prop roots reaching deep into tidal mud/water
+    prop_roots = range(0, 8) |>> fn(i: int) -> Surface {
+        ang = i * (2.0 * pi / 8.0) + (rand(seed, tree_idx, i, 10) - 0.5) * 0.65;
+        reach = 0.55 + rand(seed, tree_idx, i, 11) * 0.52;
+        attach_y = 0.18 + rand(seed, tree_idx, i, 12) * 0.36;
+        bend = (rand(seed, tree_idx, i, 13) - 0.5) * 0.38;
+        mx = cos(ang + bend) * reach * 0.55;
+        mz = sin(ang + bend) * reach * 0.55;
+        bark_tube(
+            curve: spline([
+                (x: lean_x * 0.18, y: attach_y, z: lean_z * 0.18),
+                (x: mx, y: attach_y * 0.68 + 0.06, z: mz),
+                (x: cos(ang) * reach, y: -0.22, z: sin(ang) * reach),
+            ]),
+            r0: 0.048, r1: 0.018, res_u: 6, res_v: 5,
+        )
+    };
+
+    // Irregular, gnarled spreading crown (asymmetric branch lengths, heights, and angles)
+    branches = range(0, 7) |>> fn(b: int) -> Surface {
+        if rand(seed, tree_idx, b, 29) < 0.16 {
+            combine([])
+        } else {
+            ang = b * (2.0 * pi / 7.0) + (rand(seed, tree_idx, b, 20) - 0.5) * 0.95;
+            b_len = 0.48 + rand(seed, tree_idx, b, 21) * 0.72;
+            b_rise = 0.22 + rand(seed, tree_idx, b, 22) * 0.56;
+            bx0 = lerp(0.0, lean_x, 0.72 + 0.28 * rand(seed, tree_idx, b, 19));
+            by0 = trunk_h * (0.68 + 0.30 * rand(seed, tree_idx, b, 18));
+            bz0 = lerp(0.0, lean_z, 0.72 + 0.28 * rand(seed, tree_idx, b, 19));
+            bx1 = bx0 + cos(ang) * b_len;
+            by1 = by0 + b_rise;
+            bz1 = bz0 + sin(ang) * b_len;
+            crook_x = (rand(seed, tree_idx, b, 17) - 0.5) * 0.28;
+            crook_z = (rand(seed, tree_idx, b, 16) - 0.5) * 0.28;
+            limb = bark_tube(
+                curve: spline([
+                    (x: bx0, y: by0, z: bz0),
+                    (x: lerp(bx0, bx1, 0.5) + crook_x, y: lerp(by0, by1, 0.45) + 0.10, z: lerp(bz0, bz1, 0.5) + crook_z),
+                    (x: bx1, y: by1, z: bz1),
+                ]),
+                r0: 0.056, r1: 0.020, res_u: 5, res_v: 5,
+            );
+            twigs = range(0, 3) |>> fn(t: int) -> Surface {
+                ta = ang + (t - 1.0) * 0.85 + (rand(seed, tree_idx, b * 7 + t, 23) - 0.5) * 0.55;
+                t_len = 0.28 + rand(seed, tree_idx, b * 7 + t, 24) * 0.36;
+                t_rise = 0.08 + rand(seed, tree_idx, b * 7 + t, 27) * 0.32;
+                tx1 = bx1 + cos(ta) * t_len;
+                ty1 = by1 + t_rise;
+                tz1 = bz1 + sin(ta) * t_len;
+                twig = bark_tube(
+                    curve: spline([
+                        (x: bx1, y: by1, z: bz1),
+                        (x: tx1, y: ty1, z: tz1),
+                    ]),
+                    r0: 0.022, r1: 0.010, res_u: 3, res_v: 4,
+                );
+                leaves = range(0, 7) |>> fn(l: int) -> Surface {
+                    la = l * 0.92 + rand(seed, tree_idx, b * 20 + t * 7 + l, 25) * 0.9;
+                    pitch = 0.15 + rand(seed, tree_idx, l + t * 5, 28) * 0.55;
+                    place(model: leaf, on: twist_frame(
+                        ground_frame(
+                            lerp(bx1, tx1, 0.35 + 0.65 * rand(seed, tree_idx, b * 13 + l, 24)),
+                            lerp(by1, ty1, 0.35 + 0.65 * rand(seed, tree_idx, b * 13 + l, 24)),
+                            lerp(bz1, tz1, 0.35 + 0.65 * rand(seed, tree_idx, b * 13 + l, 24)),
+                            yaw: la,
+                            scl: 0.85 + rand(seed, tree_idx, l, 26) * 0.42,
+                        ),
+                        angle: pitch,
+                    ))
+                };
+                combine([twig, combine(leaves)])
+            };
+            combine([limb, combine(twigs)])
+        }
+    };
+
+    bark = combine([trunk, combine(prop_roots)]) |> material(roughness: 0.86, metallic: 0.0, name: "mangrove_bark");
+    canopy = combine(branches) |> material(roughness: 0.58, metallic: 0.0, name: "mangrove_leaf");
+    combine([bark, canopy])
+}
+
+// --- Vachellia tortilis (Umbrella Thorn Acacia) for Full Land Tiles ---
+fn acacia_canopy_pad(seed: int, pad_idx: int, cx: float, cy: float, cz: float, rx: float, rz: float, leaf: Surface) -> Surface {
+    tufts = range(0, 24) |>> fn(i: int) -> Surface {
+        ang = i * 2.39996 + rand(seed, pad_idx, i, 201) * 0.7;
+        rad = sqrt((i + 0.5) / 24.0);
+        lx = cx + cos(ang) * rx * rad;
+        lz = cz + sin(ang) * rz * rad;
+        ly = cy + (1.0 - rad * rad) * 0.12 + (rand(seed, pad_idx, i, 202) - 0.5) * 0.08;
+        place(model: leaf, on: twist_frame(
+            ground_frame(lx, ly, lz, yaw: ang + rand(seed, pad_idx, i, 203), scl: 0.75 + rand(seed, pad_idx, i, 204) * 0.40),
+            angle: 0.08 + rand(seed, pad_idx, i, 205) * 0.22,
+        ))
+    };
+    combine(tufts)
+}
+
+fn vachellia_tortilis(seed: int, tree_idx: int) -> Surface {
+    h = 1.95 + rand(seed, tree_idx, 210, 0) * 0.65;
+    lean_x = (rand(seed, tree_idx, 211, 0) - 0.5) * 0.65;
+    lean_z = (rand(seed, tree_idx, 212, 0) - 0.5) * 0.65;
+    kink_x = (rand(seed, tree_idx, 213, 0) - 0.5) * 0.36;
+    kink_z = (rand(seed, tree_idx, 214, 0) - 0.5) * 0.36;
+
+    trunk = bark_tube(
+        curve: spline([
+            (x: 0.0, y: -0.05, z: 0.0),
+            (x: kink_x * 0.6, y: h * 0.25, z: kink_z * 0.6),
+            (x: lean_x * 0.7 - kink_x * 0.3, y: h * 0.48, z: lean_z * 0.7 - kink_z * 0.3),
+            (x: lean_x, y: h * 0.66, z: lean_z),
+        ]),
+        r0: 0.14, r1: 0.068, res_u: 7, res_v: 6,
+    );
+
+    acacia_leaf = gridmesh(res_u: 4, res_v: 3, eval_point: fn(u: float, v: float) -> Vertex {
+        profile = sin(u * pi);
+        w = (v - 0.5) * 0.18 * profile;
+        (
+            position: (x: w, y: sin(u * pi) * 0.015, z: u * 0.26),
+            color: (
+                r: lerp(0.11, 0.23, u),
+                g: lerp(0.22, 0.34, u),
+                b: lerp(0.06, 0.10, u),
+            ),
+        )
+    });
+
+    // Asymmetric, crooked primary forks + secondary sub-limbs forming layered flat umbrella pads
+    base_yaw = rand(seed, tree_idx, 218, 0) * 2.0 * pi;
+    limbs = range(0, 5) |>> fn(b: int) -> Surface {
+        ang = base_yaw + b * 1.25 + (rand(seed, tree_idx, b, 215) - 0.5) * 0.95;
+        fork_t = 0.52 + rand(seed, tree_idx, b, 219) * 0.48;
+        fx0 = lerp(kink_x * 0.4, lean_x, fork_t);
+        fy0 = h * lerp(0.40, 0.66, fork_t);
+        fz0 = lerp(kink_z * 0.4, lean_z, fork_t);
+
+        reach = 0.95 + rand(seed, tree_idx, b, 216) * 0.85;
+        top_y = h + (rand(seed, tree_idx, b, 217) - 0.5) * 0.32;
+        mx = fx0 + cos(ang + (rand(seed, tree_idx, b, 224) - 0.5) * 0.45) * reach * 0.52;
+        mz = fz0 + sin(ang + (rand(seed, tree_idx, b, 224) - 0.5) * 0.45) * reach * 0.52;
+        bx1 = fx0 + cos(ang) * reach;
+        bz1 = fz0 + sin(ang) * reach;
+
+        limb = bark_tube(
+            curve: spline([
+                (x: fx0, y: fy0, z: fz0),
+                (x: mx, y: lerp(fy0, top_y, 0.58), z: mz),
+                (x: bx1, y: top_y - 0.04, z: bz1),
+            ]),
+            r0: 0.052, r1: 0.016, res_u: 5, res_v: 5,
+        );
+        // Secondary sub-branch forking off the primary limb
+        sub_ang = ang + (if b % 2 == 0 { 0.65 } else { -0.65 }) + (rand(seed, tree_idx, b, 225) - 0.5) * 0.4;
+        sub_len = 0.45 + rand(seed, tree_idx, b, 226) * 0.45;
+        sx1 = mx + cos(sub_ang) * sub_len;
+        sz1 = mz + sin(sub_ang) * sub_len;
+        sy1 = top_y + (rand(seed, tree_idx, b, 227) - 0.5) * 0.16;
+        sub_limb = bark_tube(
+            curve: spline([
+                (x: mx, y: lerp(fy0, top_y, 0.58), z: mz),
+                (x: sx1, y: sy1 - 0.03, z: sz1),
+            ]),
+            r0: 0.026, r1: 0.012, res_u: 3, res_v: 4,
+        );
+
+        pad1 = acacia_canopy_pad(
+            seed: seed,
+            pad_idx: tree_idx * 10 + b,
+            cx: bx1,
+            cy: top_y,
+            cz: bz1,
+            rx: 0.65 + rand(seed, tree_idx, b, 228) * 0.35,
+            rz: 0.55 + rand(seed, tree_idx, b, 229) * 0.35,
+            leaf: acacia_leaf,
+        );
+        pad2 = acacia_canopy_pad(
+            seed: seed,
+            pad_idx: tree_idx * 10 + b + 50,
+            cx: sx1,
+            cy: sy1,
+            cz: sz1,
+            rx: 0.45 + rand(seed, tree_idx, b, 230) * 0.25,
+            rz: 0.40 + rand(seed, tree_idx, b, 231) * 0.25,
+            leaf: acacia_leaf,
+        );
+        combine([limb, sub_limb, pad1, pad2])
+    };
+
+    bark = combine([trunk]) |> material(roughness: 0.88, metallic: 0.0, name: "acacia_bark");
+    crown = combine(limbs) |> material(roughness: 0.65, metallic: 0.0, name: "acacia_canopy");
+    combine([bark, crown])
+}
+
+// --- Dense Intertidal Pneumatophores (breathing root carpets) ---
+fn dual_pneumatophores(seed: int, edge_mask: int, vert_mask: int, count: int, apothem: float) -> Surface {
+    golden = 2.39996323;
+    roots = range(0, count) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / (count * 1.0);
+        r_dist = 0.25 + (apothem * 1.02) * sqrt(frac);
+        ang = i * golden + (rand(seed, i, 30, 0) - 0.5) * 0.6;
+        bx = cos(ang) * r_dist;
+        bz = sin(ang) * r_dist;
+        hn = hex_norm(bx, bz, apothem);
+        by = dual_blob_height(seed, bx, bz, edge_mask, vert_mask, apothem);
+        clump = worley(seed + 55, bx * 0.42, bz * 0.42);
+
+        if (edge_mask == 0 && vert_mask == 0) || hn > 0.90 || by < -0.35 || by > 0.17 || clump.d1 > 0.64 {
+            combine([])
+        } else {
+            // Stick up clearly above WATER_Y even when rooted in submerged mud
+            submerge_boost = if by < -0.05 { 0.16 } else { 0.0 };
+            h = 0.30 + submerge_boost + rand(seed, i, 33, 0) * 0.36;
+            lean_x = (rand(seed, i, 34, 0) - 0.5) * 0.06;
+            lean_z = (rand(seed, i, 35, 0) - 0.5) * 0.06;
+            c = spline([
+                (x: bx, y: by - 0.04, z: bz),
+                (x: bx + lean_x * 0.5, y: by + h * 0.5, z: bz + lean_z * 0.5),
+                (x: bx + lean_x, y: by + h, z: bz + lean_z),
+            ]);
+            gridmesh(res_u: 4, res_v: 4, eval_point: fn(u: float, v: float) -> Vertex {
+                f = eval_frame(c, u);
+                theta = v * 2.0 * pi;
+                rad = lerp(0.030, 0.012, u);
+                offset = add3(scale3(f.normal, cos(theta) * rad), scale3(f.binormal, sin(theta) * rad));
+                (
+                    position: add3(f.position, offset),
+                    color: (
+                        r: lerp(0.24, 0.38, u),
+                        g: lerp(0.22, 0.35, u),
+                        b: lerp(0.18, 0.29, u),
+                    ),
+                )
+            })
+        }
+    };
+    combine(roots) |> material(roughness: 0.82, metallic: 0.0, name: "pneumatophore")
+}
+
+// --- Inland Saltmarsh Halophytes (behind the mangrove shoreline) ---
+// 1. Arthrocnemum (glasswort shrub): muted sage-olive segmented succulent stems
+fn arthrocnemum_bush(seed: int, idx: int, px: float, py: float, pz: float, yaw: float) -> Surface {
+    stems = range(0, 7) |>> fn(j: int) -> Surface {
+        k = idx * 9 + j;
+        ang = yaw + j * 0.90 + (rand(seed, k, 101, 0) - 0.5) * 0.5;
+        r_out = 0.06 + rand(seed, k, 102, 0) * 0.24;
+        h = 0.34 + rand(seed, k, 103, 0) * 0.30;
+        bx = px + cos(ang) * r_out * 0.4;
+        bz = pz + sin(ang) * r_out * 0.4;
+        c = spline([
+            (x: bx, y: py - 0.03, z: bz),
+            (x: bx + cos(ang) * r_out * 0.6, y: py + h * 0.55, z: bz + sin(ang) * r_out * 0.6),
+            (x: bx + cos(ang) * r_out, y: py + h, z: bz + sin(ang) * r_out),
+        ]);
+        gridmesh(res_u: 5, res_v: 4, eval_point: fn(u: float, v: float) -> Vertex {
+            f = eval_frame(c, u);
+            theta = v * 2.0 * pi;
+            // Jointed succulent segments
+            seg = 1.0 + 0.22 * sin(u * pi * 6.0);
+            rad = lerp(0.036, 0.018, u) * seg;
+            offset = add3(scale3(f.normal, cos(theta) * rad), scale3(f.binormal, sin(theta) * rad));
+            (
+                position: add3(f.position, offset),
+                color: (
+                    r: lerp(0.14, 0.24, u),
+                    g: lerp(0.22, 0.34, u),
+                    b: lerp(0.12, 0.19, u),
+                ),
+            )
+        })
+    };
+    combine(stems)
+}
+
+// 2. Suaeda (sea-blite): bushy succulent with deep crimson-plum tips
+fn suaeda_bush(seed: int, idx: int, px: float, py: float, pz: float, yaw: float) -> Surface {
+    sprays = range(0, 8) |>> fn(j: int) -> Surface {
+        k = idx * 11 + j;
+        ang = yaw + j * 0.785 + (rand(seed, k, 111, 0) - 0.5) * 0.45;
+        spread = 0.10 + rand(seed, k, 112, 0) * 0.28;
+        h = 0.28 + rand(seed, k, 113, 0) * 0.26;
+        c = spline([
+            (x: px, y: py - 0.02, z: pz),
+            (x: px + cos(ang) * spread * 0.55, y: py + h * 0.65, z: pz + sin(ang) * spread * 0.55),
+            (x: px + cos(ang) * spread, y: py + h, z: pz + sin(ang) * spread),
+        ]);
+        gridmesh(res_u: 4, res_v: 4, eval_point: fn(u: float, v: float) -> Vertex {
+            f = eval_frame(c, u);
+            theta = v * 2.0 * pi;
+            rad = lerp(0.032, 0.020, u) * smoothstep(1.0, 0.78, u);
+            offset = add3(scale3(f.normal, cos(theta) * rad), scale3(f.binormal, sin(theta) * rad));
+            // Olive-green base transitioning to burgundy-crimson Suaeda tips
+            tip = smoothstep(0.35, 0.95, u);
+            (
+                position: add3(f.position, offset),
+                color: (
+                    r: lerp(0.15, 0.38, tip),
+                    g: lerp(0.21, 0.11, tip),
+                    b: lerp(0.09, 0.13, tip),
+                ),
+            )
+        })
+    };
+    combine(sprays)
+}
+
+// 3. Salicornia (marsh samphire): low dense bright-chartreuse to amber-tipped mats
+fn salicornia_clump(seed: int, idx: int, px: float, py: float, pz: float, yaw: float) -> Surface {
+    shoots = range(0, 9) |>> fn(j: int) -> Surface {
+        k = idx * 13 + j;
+        ang = yaw + j * 0.70 + rand(seed, k, 121, 0) * 0.4;
+        off = if j == 0 { 0.0 } else { 0.05 + rand(seed, k, 122, 0) * 0.20 };
+        h = 0.18 + rand(seed, k, 123, 0) * 0.16;
+        bx = px + cos(ang) * off;
+        bz = pz + sin(ang) * off;
+        c = spline([
+            (x: bx, y: py - 0.02, z: bz),
+            (x: bx + cos(ang) * 0.03, y: py + h * 0.5, z: bz + sin(ang) * 0.03),
+            (x: bx + cos(ang) * 0.05, y: py + h, z: bz + sin(ang) * 0.05),
+        ]);
+        gridmesh(res_u: 4, res_v: 4, eval_point: fn(u: float, v: float) -> Vertex {
+            f = eval_frame(c, u);
+            theta = v * 2.0 * pi;
+            rad = 0.028 * (1.0 + 0.18 * sin(u * pi * 5.0)) * (1.0 - u * 0.35);
+            offset = add3(scale3(f.normal, cos(theta) * rad), scale3(f.binormal, sin(theta) * rad));
+            (
+                position: add3(f.position, offset),
+                color: (
+                    r: lerp(0.13, 0.32, u),
+                    g: lerp(0.29, 0.38, u),
+                    b: lerp(0.08, 0.11, u),
+                ),
+            )
+        })
+    };
+    combine(shoots)
+}
+
+// 4. Golden dry savanna grass tufts (inspired by mangrove.jpg upper savanna)
+fn savanna_grass_clump(seed: int, idx: int, px: float, py: float, pz: float, yaw: float) -> Surface {
+    blades = range(0, 7) |>> fn(j: int) -> Surface {
+        k = idx * 11 + j;
+        ang = yaw + j * 0.9 + (rand(seed, k, 161, 0) - 0.5) * 0.6;
+        off = 0.02 + rand(seed, k, 162, 0) * 0.14;
+        h = 0.24 + rand(seed, k, 163, 0) * 0.28;
+        lean = 0.10 + rand(seed, k, 164, 0) * 0.18;
+        bx = px + cos(ang) * off;
+        bz = pz + sin(ang) * off;
+        lx = cos(ang) * lean;
+        lz = sin(ang) * lean;
+        c = spline([
+            (x: bx, y: py - 0.02, z: bz),
+            (x: bx + lx * 0.45, y: py + h * 0.55, z: bz + lz * 0.45),
+            (x: bx + lx, y: py + h, z: bz + lz),
+        ]);
+        gridmesh(res_u: 3, res_v: 3, eval_point: fn(u: float, v: float) -> Vertex {
+            f = eval_frame(c, u);
+            w = (v - 0.5) * 0.055 * (1.0 - u * 0.85);
+            offset = scale3(f.normal, w);
+            (
+                position: add3(f.position, offset),
+                color: (
+                    r: lerp(0.32, 0.50, u),
+                    g: lerp(0.25, 0.40, u),
+                    b: lerp(0.11, 0.17, u),
+                ),
+            )
+        })
+    };
+    combine(blades)
+}
+
+fn build_dual_blob_tile(seed: int, edge_mask: int, vert_mask: int) -> Surface =
+    build_dual_blob_tile_variant(seed: seed, edge_mask: edge_mask, vert_mask: vert_mask, variant: 0);
+
+fn build_dual_blob_tile_variant(seed: int, edge_mask: int, vert_mask: int, variant: int) -> Surface {
+    tile_seed = seed + edge_mask * 137 + vert_mask * 251 + variant * 709;
+    apothem = APOTHEM;
+    is_full_land = edge_mask == 0 && vert_mask == 0;
+    saltpan = if is_full_land && variant == 2 { 1.0 } else { 0.0 };
+
+    mud_top = dual_mud_top(seed: tile_seed, edge_mask: edge_mask, vert_mask: vert_mask, apothem: apothem, saltpan: saltpan);
+    skirt = dual_skirt(seed: tile_seed, edge_mask: edge_mask, vert_mask: vert_mask, apothem: apothem);
+    water = dual_water(seed: tile_seed, edge_mask: edge_mask, vert_mask: vert_mask, apothem: apothem);
+
+    golden = 2.39996323;
+
+    // 1. Dense pneumatophore breathing-root carpets in tidal & submerged zone
+    roots_carpet = dual_pneumatophores(seed: tile_seed, edge_mask: edge_mask, vert_mask: vert_mask, count: 280, apothem: apothem);
+
+    // 2. Patchy, clumped saltmarsh halophyte scrub + golden savanna grass (worley-driven drifts)
+    //    On full-land tiles, sample across the full circumradius (2/sqrt(3) * apothem) out to
+    //    hn < 0.985 so hex corners and edges are covered uniformly, and blend the rim patch
+    //    gate into per-plant random selection so density stays uniform without rings or seams.
+    max_hn = if is_full_land { 0.985 } else { 0.94 };
+    max_r = if is_full_land { apothem * 1.16 } else { apothem * 0.94 };
+    arthro_thresh = if is_full_land && variant == 1 { 0.62 } else if is_full_land && variant == 2 { 0.46 } else { 0.55 };
+    suaeda_thresh = if is_full_land && variant == 1 { 0.60 } else if is_full_land && variant == 2 { 0.46 } else { 0.54 };
+    salic_thresh = if is_full_land && variant == 2 { 0.60 } else { 0.56 };
+    grass_thresh = if is_full_land && variant == 2 { 0.62 } else { 0.58 };
+
+    arthro = range(0, 160) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / 160.0;
+        dist = max_r * sqrt(frac) + (rand(tile_seed, i, 129, 0) - 0.5) * 0.75;
+        ang = i * golden + 0.4 + (rand(tile_seed, i, 130, 0) - 0.5) * 0.7;
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        hn = hex_norm(px, pz, apothem);
+        py = dual_blob_height(tile_seed, px, pz, edge_mask, vert_mask, apothem);
+        patch = worley(tile_seed + 133, px * 0.30 + 0.7, pz * 0.30 - 1.1);
+        rim_blend = smoothstep(0.70, 0.92, hn);
+        rim_rnd = rand(tile_seed, i, 201, 0);
+        eff_score = if is_full_land { lerp(patch.d1, rim_rnd, rim_blend) } else { patch.d1 };
+        eff_thresh = if is_full_land { lerp(arthro_thresh, 0.55, rim_blend) } else { arthro_thresh };
+        if hn < max_hn && py >= 0.18 && eff_score < eff_thresh {
+            yaw = rand(tile_seed, i, 131, 0) * 2.0 * pi;
+            bush = arthrocnemum_bush(seed: tile_seed, idx: i, px: 0.0, py: 0.0, pz: 0.0, yaw: yaw);
+            rim_scl = smoothstep(1.05, 0.88, hn) * 0.25 + 0.75;
+            place(model: bush, on: ground_frame(px, py, pz, yaw: 0.0, scl: rim_scl))
+        } else {
+            combine([])
+        }
+    };
+
+    suaeda = range(0, 150) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / 150.0;
+        dist = max_r * sqrt(frac) + (rand(tile_seed, i, 139, 0) - 0.5) * 0.75;
+        ang = i * golden + 1.9 + (rand(tile_seed, i, 140, 0) - 0.5) * 0.7;
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        hn = hex_norm(px, pz, apothem);
+        py = dual_blob_height(tile_seed, px, pz, edge_mask, vert_mask, apothem);
+        patch = worley(tile_seed + 143, px * 0.32 - 1.5, pz * 0.32 + 0.8);
+        rim_blend = smoothstep(0.70, 0.92, hn);
+        rim_rnd = rand(tile_seed, i, 202, 0);
+        eff_score = if is_full_land { lerp(patch.d1, rim_rnd, rim_blend) } else { patch.d1 };
+        eff_thresh = if is_full_land { lerp(suaeda_thresh, 0.54, rim_blend) } else { suaeda_thresh };
+        if hn < max_hn && py >= 0.18 && eff_score < eff_thresh {
+            yaw = rand(tile_seed, i, 141, 0) * 2.0 * pi;
+            bush = suaeda_bush(seed: tile_seed, idx: i, px: 0.0, py: 0.0, pz: 0.0, yaw: yaw);
+            rim_scl = smoothstep(1.05, 0.88, hn) * 0.25 + 0.75;
+            place(model: bush, on: ground_frame(px, py, pz, yaw: 0.0, scl: rim_scl))
+        } else {
+            combine([])
+        }
+    };
+
+    salicornia = range(0, 180) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / 180.0;
+        dist = max_r * sqrt(frac) + (rand(tile_seed, i, 149, 0) - 0.5) * 0.75;
+        ang = i * golden + 3.1 + (rand(tile_seed, i, 150, 0) - 0.5) * 0.7;
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        hn = hex_norm(px, pz, apothem);
+        py = dual_blob_height(tile_seed, px, pz, edge_mask, vert_mask, apothem);
+        patch = worley(tile_seed + 153, px * 0.34 + 2.2, pz * 0.34 + 1.4);
+        rim_blend = smoothstep(0.70, 0.92, hn);
+        rim_rnd = rand(tile_seed, i, 203, 0);
+        eff_score = if is_full_land { lerp(patch.d1, rim_rnd, rim_blend) } else { patch.d1 };
+        eff_thresh = if is_full_land { lerp(salic_thresh, 0.56, rim_blend) } else { salic_thresh };
+        if hn < max_hn && py >= 0.16 && eff_score < eff_thresh {
+            yaw = rand(tile_seed, i, 151, 0) * 2.0 * pi;
+            clump = salicornia_clump(seed: tile_seed, idx: i, px: 0.0, py: 0.0, pz: 0.0, yaw: yaw);
+            rim_scl = smoothstep(1.05, 0.88, hn) * 0.20 + 0.80;
+            place(model: clump, on: ground_frame(px, py, pz, yaw: 0.0, scl: rim_scl))
+        } else {
+            combine([])
+        }
+    };
+
+    grass = range(0, 180) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / 180.0;
+        dist = max_r * sqrt(frac) + (rand(tile_seed, i, 159, 0) - 0.5) * 0.75;
+        ang = i * golden + 2.3 + (rand(tile_seed, i, 160, 0) - 0.5) * 0.8;
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        hn = hex_norm(px, pz, apothem);
+        py = dual_blob_height(tile_seed, px, pz, edge_mask, vert_mask, apothem);
+        patch = worley(tile_seed + 165, px * 0.28 - 0.6, pz * 0.28 - 1.9);
+        rim_blend = smoothstep(0.70, 0.92, hn);
+        rim_rnd = rand(tile_seed, i, 204, 0);
+        eff_score = if is_full_land { lerp(patch.d1, rim_rnd, rim_blend) } else { patch.d1 };
+        eff_thresh = if is_full_land { lerp(grass_thresh, 0.58, rim_blend) } else { grass_thresh };
+        if hn < max_hn && py >= 0.22 && eff_score < eff_thresh {
+            yaw = rand(tile_seed, i, 166, 0) * 2.0 * pi;
+            clump = savanna_grass_clump(seed: tile_seed, idx: i, px: 0.0, py: 0.0, pz: 0.0, yaw: yaw);
+            rim_scl = smoothstep(1.05, 0.88, hn) * 0.20 + 0.80;
+            place(model: clump, on: ground_frame(px, py, pz, yaw: 0.0, scl: rim_scl))
+        } else {
+            combine([])
+        }
+    };
+
+    halophytes = combine([
+        combine(arthro) |> material(roughness: 0.72, metallic: 0.0, name: "arthrocnemum"),
+        combine(suaeda) |> material(roughness: 0.70, metallic: 0.0, name: "suaeda"),
+        combine(salicornia) |> material(roughness: 0.68, metallic: 0.0, name: "salicornia"),
+        combine(grass) |> material(roughness: 0.76, metallic: 0.0, name: "savanna_grass"),
+    ]);
+
+    if edge_mask == 63 && vert_mask == 63 {
+        water
+    } else {
+        combine([mud_top, skirt, water, roots_carpet, halophytes])
+    }
+}

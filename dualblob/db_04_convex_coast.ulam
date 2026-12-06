@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_04_convex_coast.ulam
+// 04. Gentle Convex Coast (LLWWWW, flush vertices)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 15, vert_mask: 7);

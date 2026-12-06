@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_01_full_water.ulam
+// 01. Full Water (WWWWWW, all vertices W)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 63, vert_mask: 63);

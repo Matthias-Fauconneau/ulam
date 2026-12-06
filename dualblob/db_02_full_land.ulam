@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_02_full_land.ulam
+// 02. Full Land (LLLLLL, all vertices L) with saltmarsh scrub (treeless base for feature overlays)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 0, vert_mask: 0);

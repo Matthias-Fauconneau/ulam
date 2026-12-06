@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_14_dogleg_left.ulam
+// 14. Dogleg Coast Left (LWLWWW)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 58, vert_mask: 24);

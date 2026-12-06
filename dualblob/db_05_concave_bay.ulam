@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_05_concave_bay.ulam
+// 05. Gentle Concave Bay (LLLLWW, flush vertices)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 3, vert_mask: 1);

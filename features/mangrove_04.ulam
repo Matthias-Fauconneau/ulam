@@ -1,0 +1,5 @@
+// Avicennia marina (Grey Mangrove) — Variant 04
+fn main(seed: int) -> Surface {
+    leaf = mangrove_leaf(length: 0.38, half_width: 0.13);
+    mangrove_tree(seed: seed + 404, tree_idx: 4, leaf: leaf)
+}

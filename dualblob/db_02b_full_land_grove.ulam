@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_02b_full_land_grove.ulam
+// 02b. Full Land Grove Scrub (LLLLLL, all vertices L) with denser halophyte scrub
+fn main(seed: int) -> Surface = build_dual_blob_tile_variant(seed: seed, edge_mask: 0, vert_mask: 0, variant: 1);

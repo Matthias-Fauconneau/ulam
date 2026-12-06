@@ -1,0 +1,2 @@
+// Vachellia tortilis (Umbrella Thorn Acacia) — Variant 02
+fn main(seed: int) -> Surface = vachellia_tortilis(seed: seed + 202, tree_idx: 2);

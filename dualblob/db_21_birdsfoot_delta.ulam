@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_21_birdsfoot_delta.ulam
+// 21. Three-Channel Birds-Foot Delta (LWLWLW)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 42, vert_mask: 0);

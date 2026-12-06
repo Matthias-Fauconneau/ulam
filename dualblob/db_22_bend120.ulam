@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_22_bend120.ulam
+// 22. Bend 120 Coast (LLLWLW, two W edges 120 deg apart)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 5, vert_mask: 0);

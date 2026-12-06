@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_17_angled_cove_right.ulam
+// 17. Angled Cove Right (LLWLLL)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 4, vert_mask: 0);

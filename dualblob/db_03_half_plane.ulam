@@ -1,0 +1,4 @@
+#!/usr/bin/env ulam common.ulam db_03_half_plane.ulam
+// 03. Half-Plane Straight Coast (LLLWWW, flush vertices)
+// Water edges: {0, 1, 2} (mask=7); Water vertices: {0, 1} between W-W (vert_mask=3)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 7, vert_mask: 3);

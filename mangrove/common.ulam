@@ -134,6 +134,18 @@ fn hex_radius(theta: float) -> float {
     1.0 / cos(local)
 }
 
+// Exact bijection from [0, 1]^2 to a pointy-top hexagon, placing all 6 hex
+// corners on exact grid vertices when res_u is even.
+fn uv_to_hex(u: float, v: float, apothem: float) -> Vec2 {
+    sx = (u - 0.5) * 2.0;
+    sz = (v - 0.5) * 2.0;
+    hl = apothem / sqrt(3.0);
+    (
+        x: sx * apothem,
+        z: sz * (2.0 - abs(sx)) * hl,
+    )
+}
+
 fn has_edge(mask: int, e: int) -> bool {
     p = if e == 0 { 1 }
         else if e == 1 { 2 }
@@ -355,20 +367,9 @@ fn mudbank_height(x: float, z: float, mask: int, apothem: float) -> float {
 // --- Top Mudbank Surface (seamless square-to-hex parametrization) ---
 fn hex_mud_top(seed: int, mask: int, apothem: float) -> Surface {
     gridmesh(res_u: 52, res_v: 52, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
-        sx = (u - 0.5) * 2.0;
-        sz = (v - 0.5) * 2.0;
-        dx = sx * sqrt(max_f(0.0, 1.0 - 0.5 * sz * sz));
-        dz = sz * sqrt(max_f(0.0, 1.0 - 0.5 * sx * sx));
-
-        r = sqrt(dx * dx + dz * dz);
-        inv_r = if r > 0.000001 { 1.0 / r } else { 0.0 };
-        c1 = if r > 0.000001 { dx * inv_r } else { 1.0 };
-        s1 = if r > 0.000001 { dz * inv_r } else { 0.0 };
-
-        // Pointy-top hex radius matching hex_norm
-        hr = (1.0 / max_f(abs(c1), abs(c1) * 0.5 + abs(s1) * 0.86602540378)) * apothem;
-        x = dx * hr;
-        z = dz * hr;
+        p = uv_to_hex(u, v, apothem);
+        x = p.x;
+        z = p.z;
         y = mudbank_height(x, z, mask, apothem);
 
         wet = smoothstep(0.18, -0.06, y);
@@ -408,23 +409,14 @@ fn hex_skirt(mask: int, apothem: float) -> Surface {
 // --- Hexagonal Tidal Water Sheet (flush at active river mouths, tucked inside dry walls) ---
 fn hex_water(mask: int, apothem: float) -> Surface {
     gridmesh(res_u: 36, res_v: 36, eval_point: fn(u: float, v: float) -> Vertex {
-        sx = (u - 0.5) * 2.0;
-        sz = (v - 0.5) * 2.0;
-        dx = sx * sqrt(max_f(0.0, 1.0 - 0.5 * sz * sz));
-        dz = sz * sqrt(max_f(0.0, 1.0 - 0.5 * sx * sx));
-
-        r = sqrt(dx * dx + dz * dz);
-        inv_r = if r > 0.000001 { 1.0 / r } else { 0.0 };
-        c1 = if r > 0.000001 { dx * inv_r } else { 1.0 };
-        s1 = if r > 0.000001 { dz * inv_r } else { 0.0 };
-
-        hr_full = (1.0 / max_f(abs(c1), abs(c1) * 0.5 + abs(s1) * 0.86602540378)) * apothem;
-        y_mud = mudbank_height(dx * hr_full, dz * hr_full, mask, apothem);
+        p = uv_to_hex(u, v, apothem);
+        y_mud = mudbank_height(p.x, p.z, mask, apothem);
         rim_scale = if y_mud < 0.02 { 1.0 } else { 0.95 };
 
-        x = dx * hr_full * rim_scale;
-        z = dz * hr_full * rim_scale;
-        ripple = 0.009 * sin(x * 2.4 + z * 1.8) * cos(z * 2.1 - x * 1.4) * (1.0 - smoothstep(0.68, 0.90, r));
+        x = p.x * rim_scale;
+        z = p.z * rim_scale;
+        hn = hex_norm(x, z, apothem);
+        ripple = 0.009 * sin(x * 2.4 + z * 1.8) * cos(z * 2.1 - x * 1.4) * (1.0 - smoothstep(0.68, 0.90, hn));
         (
             position: (x: x, y: WATER_Y + ripple, z: z),
             color: (r: 0.03, g: 0.14, b: 0.12),
@@ -878,6 +870,11 @@ fn build_dense_transition_tile(seed: int, mask: int) -> Surface {
 }
 
 // --- Open Water & Coast Shoreline Helpers ---
+fn smin_f(a: float, b: float, k: float) -> float {
+    h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+    lerp(b, a, h) - k * h * (1.0 - h)
+}
+
 fn coast_edge_dist(x: float, z: float, mask: int, e: int, apothem: float) -> float {
     if !has_edge(mask, e) {
         999.0
@@ -887,8 +884,8 @@ fn coast_edge_dist(x: float, z: float, mask: int, e: int, apothem: float) -> flo
         half_len = apothem * 0.57735026919; // apothem / sqrt(3)
         prev_e = (e + 5) % 6;
         next_e = (e + 1) % 6;
-        inset_a = if has_edge(mask, prev_e) { 0.0 } else { 1.25 };
-        inset_b = if has_edge(mask, next_e) { 0.0 } else { 1.25 };
+        inset_a = if has_edge(mask, prev_e) { 0.0 } else { 1.15 };
+        inset_b = if has_edge(mask, next_e) { 0.0 } else { 1.15 };
         ax = n.x * apothem - t.x * (half_len - inset_a);
         az = n.z * apothem - t.z * (half_len - inset_a);
         bx = n.x * apothem + t.x * (half_len - inset_b);
@@ -897,63 +894,196 @@ fn coast_edge_dist(x: float, z: float, mask: int, e: int, apothem: float) -> flo
     }
 }
 
-fn coast_height(x: float, z: float, mask: int, apothem: float) -> float {
-    hn = hex_norm(x, z, apothem);
-    edge_blend = smoothstep(0.68, 0.92, hn);
+fn land_edge_dist(x: float, z: float, land_mask: int, e: int, apothem: float) -> float {
+    if !has_edge(land_mask, e) {
+        999.0
+    } else {
+        n = edge_normal(e);
+        t = edge_tangent(e);
+        half_len = apothem * 0.57735026919;
+        ax = n.x * apothem - t.x * half_len;
+        az = n.z * apothem - t.z * half_len;
+        bx = n.x * apothem + t.x * half_len;
+        bz = n.z * apothem + t.z * half_len;
+        dist_seg2(x, z, ax, az, bx, bz)
+    }
+}
+
+fn coast_water_dist(x: float, z: float, mask: int, apothem: float) -> float {
     d0 = coast_edge_dist(x, z, mask, 0, apothem);
     d1 = coast_edge_dist(x, z, mask, 1, apothem);
     d2 = coast_edge_dist(x, z, mask, 2, apothem);
     d3 = coast_edge_dist(x, z, mask, 3, apothem);
     d4 = coast_edge_dist(x, z, mask, 4, apothem);
     d5 = coast_edge_dist(x, z, mask, 5, apothem);
-    d_water = min_f(min_f(d0, d1), min_f(min_f(d2, d3), min_f(d4, d5)));
+    // Smooth-min rounds adjacent water-edge corners organically while staying >= 0
+    s01 = smin_f(d0, d1, 1.35);
+    s23 = smin_f(d2, d3, 1.35);
+    s45 = smin_f(d4, d5, 1.35);
+    max_f(0.0, smin_f(s01, smin_f(s23, s45, 1.35), 1.35))
+}
 
-    shore_mod = 1.0 + 0.16 * sin(x * 0.65 - z * 0.45) * (1.0 - edge_blend);
-    d_eff = d_water / shore_mod;
-    bank = smoothstep(0.30, 1.25, d_eff);
-    undulation = 0.13 * sin(x * 0.58 + 0.4) * cos(z * 0.52 - 0.3) * (1.0 - edge_blend);
+fn land_lock_factor(x: float, z: float, land_mask: int, apothem: float) -> float {
+    l0 = land_edge_dist(x, z, land_mask, 0, apothem);
+    l1 = land_edge_dist(x, z, land_mask, 1, apothem);
+    l2 = land_edge_dist(x, z, land_mask, 2, apothem);
+    l3 = land_edge_dist(x, z, land_mask, 3, apothem);
+    l4 = land_edge_dist(x, z, land_mask, 4, apothem);
+    l5 = land_edge_dist(x, z, land_mask, 5, apothem);
+    d_land = min_f(min_f(l0, l1), min_f(min_f(l2, l3), min_f(l4, l5)));
+    smoothstep(0.0, 0.85, d_land)
+}
+
+fn coast_warp(seed: int, x: float, z: float, d_water: float) -> float {
+    w_macro = worley(seed + 17, x * 0.24 + 3.1, z * 0.24 - 1.9);
+    w_micro = worley(seed + 31, x * 0.65 - 2.4, z * 0.65 + 4.3);
+    trig = 0.68 * sin(x * 0.50 + z * 0.36) + 0.42 * cos(x * 0.85 - z * 0.68);
+    raw = trig + 1.45 * (w_macro.d1 - 0.45) + 0.48 * (w_micro.hash - 0.5);
+    // Vanishes at d_water == 0 so active water edges remain submerged
+    raw * smoothstep(0.15, 0.95, d_water)
+}
+
+fn mud_shore_color(seed: int, x: float, z: float, y: float) -> Color {
+    wet = smoothstep(0.22, -0.06, y);
+    cell = worley(seed + 1, x * 1.1, z * 1.1);
+    mottle = worley(seed + 7, x * 2.0, z * 2.0);
+    silt = 0.74 + 0.18 * cell.hash + 0.14 * mottle.d1;
+
+    // Vibrant irregular sandy-wrack / shell-silt fringe around WATER_Y
+    fringe_cell = worley(seed + 43, x * 1.8 + 1.3, z * 1.8 - 0.8);
+    shore_band = smoothstep(-0.14, -0.01, y) * (1.0 - smoothstep(0.02, 0.15, y));
+    fringe = shore_band * smoothstep(0.28, 0.66, fringe_cell.d1) * 0.85;
+
+    base_r = lerp(0.22, 0.048, wet) * silt;
+    base_g = lerp(0.19, 0.052, wet) * silt;
+    base_b = lerp(0.12, 0.038, wet) * silt;
+    (
+        r: lerp(base_r, 0.36, fringe),
+        g: lerp(base_g, 0.32, fringe),
+        b: lerp(base_b, 0.21, fringe),
+    )
+}
+
+fn pebble_mesh(seed: int, idx: int, rx: float, ry: float, rz: float) -> Surface {
+    shade = 0.82 + 0.38 * rand(seed, idx, 71, 0);
+    tint = rand(seed, idx, 72, 0);
+    col_r = lerp(0.24, 0.40, tint) * shade;
+    col_g = lerp(0.22, 0.36, tint) * shade;
+    col_b = lerp(0.18, 0.28, tint) * shade;
+    gridmesh(res_u: 6, res_v: 8, eval_point: fn(u: float, v: float) -> Vertex {
+        phi = u * pi;
+        theta = v * 2.0 * pi;
+        sp = sin(phi);
+        cp = cos(phi);
+        ct = cos(theta);
+        st = sin(theta);
+        // Subtle organic cobble/boulder asymmetry
+        lump = 1.0 + 0.16 * sin(theta * 2.0 + phi * 1.7 + idx * 1.1)
+                   + 0.10 * cos(theta * 3.0 - phi * 2.3);
+        px = sp * ct * rx * lump;
+        py = (cp * ry * lump) + ry * 0.38;
+        pz = sp * st * rz * lump;
+        // Mossy/sunlit highlight on top, darker wet base
+        top_t = smoothstep(-0.2, 0.8, cp);
+        (
+            position: (x: px, y: py, z: pz),
+            color: (
+                r: col_r * lerp(0.65, 1.08, top_t),
+                g: col_g * lerp(0.65, 1.12, top_t),
+                b: col_b * lerp(0.62, 1.00, top_t),
+            ),
+        )
+    })
+}
+
+fn pebble_cluster(seed: int, cluster_idx: int, px: float, py: float, pz: float, yaw: float) -> Surface {
+    stones = range(0, 5) |>> fn(j: int) -> Surface {
+        idx = cluster_idx * 7 + j;
+        ang = j * 1.25 + rand(seed, idx, 73, 0) * 0.9;
+        off = if j == 0 { 0.0 } else { 0.16 + rand(seed, idx, 74, 0) * 0.28 };
+        rx = 0.15 + rand(seed, idx, 75, 0) * 0.18;
+        ry = 0.08 + rand(seed, idx, 76, 0) * 0.10;
+        rz = 0.14 + rand(seed, idx, 77, 0) * 0.16;
+        ly = yaw + rand(seed, idx, 78, 0) * 2.0 * pi;
+        p = pebble_mesh(seed: seed, idx: idx, rx: rx, ry: ry, rz: rz);
+        place(model: p, on: ground_frame(
+            px + cos(ang) * off,
+            py - 0.025,
+            pz + sin(ang) * off,
+            yaw: ly,
+            scl: 1.0,
+        ))
+    };
+    combine(stones)
+}
+
+fn shore_tuft_cluster(seed: int, cluster_idx: int, px: float, py: float, pz: float, yaw: float) -> Surface {
+    blades = range(0, 6) |>> fn(j: int) -> Surface {
+        idx = cluster_idx * 7 + j;
+        ang = yaw + j * 1.05 + (rand(seed, idx, 81, 0) - 0.5) * 0.55;
+        off = 0.04 + rand(seed, idx, 82, 0) * 0.16;
+        h = 0.44 + rand(seed, idx, 83, 0) * 0.38;
+        lean = 0.14 + rand(seed, idx, 84, 0) * 0.18;
+        bx = px + cos(ang) * off;
+        bz = pz + sin(ang) * off;
+        lx = cos(ang) * lean;
+        lz = sin(ang) * lean;
+        c = spline([
+            (x: bx, y: py - 0.04, z: bz),
+            (x: bx + lx * 0.4, y: py + h * 0.55, z: bz + lz * 0.4),
+            (x: bx + lx, y: py + h, z: bz + lz),
+        ]);
+        gridmesh(res_u: 4, res_v: 3, eval_point: fn(u: float, v: float) -> Vertex {
+            f = eval_frame(c, u);
+            w = (v - 0.5) * 0.085 * (1.0 - u * 0.80);
+            offset = scale3(f.normal, w);
+            (
+                position: add3(f.position, offset),
+                color: (
+                    r: lerp(0.11, 0.32, u),
+                    g: lerp(0.20, 0.48, u),
+                    b: lerp(0.05, 0.11, u),
+                ),
+            )
+        })
+    };
+    combine(blades)
+}
+
+fn coast_height(seed: int, x: float, z: float, mask: int, apothem: float) -> float {
+    hn = hex_norm(x, z, apothem);
+    edge_blend = smoothstep(0.68, 0.92, hn);
+    d_water = coast_water_dist(x, z, mask, apothem);
+    land_mask = 63 - mask;
+    land_lock = land_lock_factor(x, z, land_mask, apothem);
+
+    d_eff = max_f(0.0, d_water + coast_warp(seed, x, z, d_water));
+    raw_bank = smoothstep(0.28, 2.75, d_eff);
+    bank = lerp(1.0, raw_bank, land_lock);
+    undulation = 0.13 * sin(x * 0.58 + 0.4) * cos(z * 0.52 - 0.3) * land_lock * (1.0 - edge_blend);
     lerp(BED_Y, GROUND_Y, bank) + undulation * bank
 }
 
 fn coast_mud_top(seed: int, mask: int, apothem: float) -> Surface {
     gridmesh(res_u: 52, res_v: 52, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
-        sx = (u - 0.5) * 2.0;
-        sz = (v - 0.5) * 2.0;
-        dx = sx * sqrt(max_f(0.0, 1.0 - 0.5 * sz * sz));
-        dz = sz * sqrt(max_f(0.0, 1.0 - 0.5 * sx * sx));
-
-        r = sqrt(dx * dx + dz * dz);
-        inv_r = if r > 0.000001 { 1.0 / r } else { 0.0 };
-        c1 = if r > 0.000001 { dx * inv_r } else { 1.0 };
-        s1 = if r > 0.000001 { dz * inv_r } else { 0.0 };
-
-        hr = (1.0 / max_f(abs(c1), abs(c1) * 0.5 + abs(s1) * 0.86602540378)) * apothem;
-        x = dx * hr;
-        z = dz * hr;
-        y = coast_height(x, z, mask, apothem);
-
-        wet = smoothstep(0.18, -0.06, y);
-        cell = worley(seed + 1, x * 1.2, z * 1.2);
-        silt = 0.78 + 0.22 * cell.hash;
-
+        p = uv_to_hex(u, v, apothem);
+        x = p.x;
+        z = p.z;
+        y = coast_height(seed, x, z, mask, apothem);
         (
             position: (x: x, y: y, z: z),
-            color: (
-                r: lerp(0.16, 0.07, wet) * silt,
-                g: lerp(0.14, 0.07, wet) * silt,
-                b: lerp(0.10, 0.05, wet) * silt,
-            ),
+            color: mud_shore_color(seed, x, z, y),
         )
     }) |> material(roughness: 0.86, metallic: 0.0, name: "receiver_ground")
 }
 
-fn coast_skirt(mask: int, apothem: float) -> Surface {
+fn coast_skirt(seed: int, mask: int, apothem: float) -> Surface {
     gridmesh(res_u: 6, res_v: 72, eval_point: fn(u: float, v: float) -> Vertex {
         theta = v * 2.0 * pi;
         hr = hex_radius(theta) * apothem;
         px = cos(theta) * hr;
         pz = sin(theta) * hr;
-        top_y = coast_height(px, pz, mask, apothem);
+        top_y = coast_height(seed, px, pz, mask, apothem);
 
         r = if u < 0.35 { lerp(0.0, hr, u / 0.35) } else { hr };
         y = if u < 0.35 { BOT_Y } else { lerp(BOT_Y, top_y, (u - 0.35) / 0.65) };
@@ -965,24 +1095,14 @@ fn coast_skirt(mask: int, apothem: float) -> Surface {
     }) |> material(roughness: 0.90, metallic: 0.0, name: "receiver_skirt")
 }
 
-fn coast_water(mask: int, apothem: float) -> Surface {
+fn coast_water(seed: int, mask: int, apothem: float) -> Surface {
     gridmesh(res_u: 36, res_v: 36, eval_point: fn(u: float, v: float) -> Vertex {
-        sx = (u - 0.5) * 2.0;
-        sz = (v - 0.5) * 2.0;
-        dx = sx * sqrt(max_f(0.0, 1.0 - 0.5 * sz * sz));
-        dz = sz * sqrt(max_f(0.0, 1.0 - 0.5 * sx * sx));
-
-        r = sqrt(dx * dx + dz * dz);
-        inv_r = if r > 0.000001 { 1.0 / r } else { 0.0 };
-        c1 = if r > 0.000001 { dx * inv_r } else { 1.0 };
-        s1 = if r > 0.000001 { dz * inv_r } else { 0.0 };
-
-        hr_full = (1.0 / max_f(abs(c1), abs(c1) * 0.5 + abs(s1) * 0.86602540378)) * apothem;
-        y_mud = coast_height(dx * hr_full, dz * hr_full, mask, apothem);
+        p = uv_to_hex(u, v, apothem);
+        y_mud = coast_height(seed, p.x, p.z, mask, apothem);
         rim_scale = if y_mud < 0.02 { 1.0 } else { 0.95 };
 
-        x = dx * hr_full * rim_scale;
-        z = dz * hr_full * rim_scale;
+        x = p.x * rim_scale;
+        z = p.z * rim_scale;
         (
             position: (x: x, y: WATER_Y, z: z),
             color: (r: 0.03, g: 0.14, b: 0.12),
@@ -999,7 +1119,7 @@ fn coast_pneumatophores(seed: int, mask: int, count: int, apothem: float) -> Sur
         bx = cos(ang) * r_dist;
         bz = sin(ang) * r_dist;
         hn = hex_norm(bx, bz, apothem);
-        by = coast_height(bx, bz, mask, apothem);
+        by = coast_height(seed, bx, bz, mask, apothem);
 
         if hn > 0.90 || by < -0.15 {
             combine([])
@@ -1037,22 +1157,52 @@ fn coast_pneumatophores(seed: int, mask: int, count: int, apothem: float) -> Sur
 fn build_open_water_tile(seed: int) -> Surface {
     apothem = APOTHEM;
     gridmesh(res_u: 16, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
-        sx = (u - 0.5) * 2.0;
-        sz = (v - 0.5) * 2.0;
-        dx = sx * sqrt(max_f(0.0, 1.0 - 0.5 * sz * sz));
-        dz = sz * sqrt(max_f(0.0, 1.0 - 0.5 * sx * sx));
-
-        r = sqrt(dx * dx + dz * dz);
-        inv_r = if r > 0.000001 { 1.0 / r } else { 0.0 };
-        c1 = if r > 0.000001 { dx * inv_r } else { 1.0 };
-        s1 = if r > 0.000001 { dz * inv_r } else { 0.0 };
-
-        hr_full = (1.0 / max_f(abs(c1), abs(c1) * 0.5 + abs(s1) * 0.86602540378)) * apothem;
+        p = uv_to_hex(u, v, apothem);
         (
-            position: (x: dx * hr_full, y: WATER_Y, z: dz * hr_full),
+            position: (x: p.x, y: WATER_Y, z: p.z),
             color: (r: 0.03, g: 0.14, b: 0.12),
         )
     }) |> material(roughness: 0.12, metallic: 0.05, name: "receiver_water")
+}
+
+fn coast_pebbles(seed: int, mask: int, apothem: float) -> Surface {
+    golden = 2.39996323;
+    clusters = range(0, 36) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / 36.0;
+        r_dist = 0.6 + (apothem * 0.96) * sqrt(frac);
+        ang = i * golden + (rand(seed, i, 70, 0) - 0.5) * 0.45;
+        px = cos(ang) * r_dist;
+        pz = sin(ang) * r_dist;
+        hn = hex_norm(px, pz, apothem);
+        py = coast_height(seed, px, pz, mask, apothem);
+        if hn < 0.88 && py > -0.09 && py < 0.12 {
+            yaw = rand(seed, i, 79, 0) * 2.0 * pi;
+            pebble_cluster(seed: seed, cluster_idx: i, px: px, py: py, pz: pz, yaw: yaw)
+        } else {
+            combine([])
+        }
+    };
+    combine(clusters) |> material(roughness: 0.56, metallic: 0.0, name: "pebble")
+}
+
+fn coast_shore_tufts(seed: int, mask: int, apothem: float) -> Surface {
+    golden = 2.39996323;
+    tufts = range(0, 42) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / 42.0;
+        r_dist = 0.7 + (apothem * 0.94) * sqrt(frac);
+        ang = i * golden + 1.1 + (rand(seed, i, 80, 0) - 0.5) * 0.4;
+        px = cos(ang) * r_dist;
+        pz = sin(ang) * r_dist;
+        hn = hex_norm(px, pz, apothem);
+        py = coast_height(seed, px, pz, mask, apothem);
+        if hn < 0.87 && py > -0.02 && py < 0.14 {
+            yaw = rand(seed, i, 85, 0) * 2.0 * pi;
+            shore_tuft_cluster(seed: seed, cluster_idx: i, px: px, py: py, pz: pz, yaw: yaw)
+        } else {
+            combine([])
+        }
+    };
+    combine(tufts) |> material(roughness: 0.78, metallic: 0.0, name: "shore_tuft")
 }
 
 fn build_coast_tile(seed: int, mask: int) -> Surface {
@@ -1060,8 +1210,8 @@ fn build_coast_tile(seed: int, mask: int) -> Surface {
     apothem = APOTHEM;
 
     mud_top = coast_mud_top(seed: tile_seed, mask: mask, apothem: apothem);
-    skirt = coast_skirt(mask: mask, apothem: apothem);
-    water = coast_water(mask: mask, apothem: apothem);
+    skirt = coast_skirt(seed: tile_seed, mask: mask, apothem: apothem);
+    water = coast_water(seed: tile_seed, mask: mask, apothem: apothem);
     leaf = mangrove_leaf(length: 0.36, half_width: 0.12);
 
     golden = 2.39996323;
@@ -1072,7 +1222,7 @@ fn build_coast_tile(seed: int, mask: int) -> Surface {
         px = cos(ang) * dist;
         pz = sin(ang) * dist;
         hn = hex_norm(px, pz, apothem);
-        py = coast_height(px, pz, mask, apothem);
+        py = coast_height(tile_seed, px, pz, mask, apothem);
 
         if py < 0.07 {
             combine([])
@@ -1092,7 +1242,7 @@ fn build_coast_tile(seed: int, mask: int) -> Surface {
         px = cos(ang) * dist;
         pz = sin(ang) * dist;
         hn = hex_norm(px, pz, apothem);
-        py = coast_height(px, pz, mask, apothem);
+        py = coast_height(tile_seed, px, pz, mask, apothem);
         if hn < 0.88 && py > -0.08 && py < 0.16 {
             place(model: sprout, on: ground_frame(px, py - 0.03, pz, yaw: ang, scl: 0.9))
         } else {
@@ -1107,5 +1257,233 @@ fn build_coast_tile(seed: int, mask: int) -> Surface {
         combine(grove),
         coast_pneumatophores(seed: tile_seed, mask: mask, count: 160, apothem: apothem),
         combine(propagules),
+        coast_pebbles(seed: tile_seed, mask: mask, apothem: apothem),
+        coast_shore_tufts(seed: tile_seed, mask: mask, apothem: apothem),
+    ])
+}
+
+// --- River Mouth (Estuary) Helpers ---
+// Canonical river entry at edge 3 (-X / W); water_mask specifies open-water edges in {0, 1, 5}.
+fn mouth_creek_dist(x: float, z: float, water_mask: int, apothem: float) -> float {
+    p0 = edge_midpoint(3, apothem);
+    p1 = (x: -apothem * 0.56, z: 0.0);
+    // Gently steer the estuary toward the open-water side when asymmetric
+    z_bias = (if has_edge(water_mask, 1) { 1.1 } else { 0.0 })
+           - (if has_edge(water_mask, 5) { 1.1 } else { 0.0 });
+    p2 = (x: apothem * 0.35, z: z_bias * 0.55);
+    p3 = (x: apothem * 0.96, z: z_bias);
+    dist_cubic_bezier(x, z, p0, p1, p2, p3, 0.45, 0.0, 1.0)
+}
+
+fn mouth_height(seed: int, x: float, z: float, water_mask: int, apothem: float) -> float {
+    hn = hex_norm(x, z, apothem);
+    edge_blend = smoothstep(0.68, 0.92, hn);
+
+    // River channel with gentle estuary flare toward the open-water side;
+    // flare_t == 0 at edge 3 so the river cross-section matches tile_* identically.
+    flare_t = smoothstep(-0.45 * apothem, 0.55 * apothem, x);
+    flare_scale = lerp(1.0, 1.35, flare_t);
+    width_mod = 1.0 + 0.12 * sin(x * 0.75 + z * 0.55) * (1.0 - edge_blend);
+    d_river = mouth_creek_dist(x, z, water_mask, apothem) / (width_mod * flare_scale);
+    river_bank = smoothstep(0.85, 2.35, d_river);
+
+    // Organic coastline drop-off along active open-water edges (excluding river edge 3 from land_mask)
+    d_water = coast_water_dist(x, z, water_mask, apothem);
+    land_mask = 63 - water_mask - 8;
+    land_lock = land_lock_factor(x, z, land_mask, apothem);
+    d_eff = max_f(0.0, d_water + coast_warp(seed, x, z, d_water));
+    coast_bank = lerp(1.0, smoothstep(0.28, 2.75, d_eff), land_lock);
+
+    bank = min_f(river_bank, coast_bank);
+    undulation = 0.13 * sin(x * 0.58 + 0.4) * cos(z * 0.52 - 0.3) * land_lock * (1.0 - edge_blend);
+    lerp(BED_Y, GROUND_Y, bank) + undulation * bank
+}
+
+fn mouth_mud_top(seed: int, water_mask: int, apothem: float) -> Surface {
+    gridmesh(res_u: 52, res_v: 52, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+        p = uv_to_hex(u, v, apothem);
+        x = p.x;
+        z = p.z;
+        y = mouth_height(seed, x, z, water_mask, apothem);
+        (
+            position: (x: x, y: y, z: z),
+            color: mud_shore_color(seed, x, z, y),
+        )
+    }) |> material(roughness: 0.86, metallic: 0.0, name: "receiver_ground")
+}
+
+fn mouth_skirt(seed: int, water_mask: int, apothem: float) -> Surface {
+    gridmesh(res_u: 6, res_v: 72, eval_point: fn(u: float, v: float) -> Vertex {
+        theta = v * 2.0 * pi;
+        hr = hex_radius(theta) * apothem;
+        px = cos(theta) * hr;
+        pz = sin(theta) * hr;
+        top_y = mouth_height(seed, px, pz, water_mask, apothem);
+
+        r = if u < 0.35 { lerp(0.0, hr, u / 0.35) } else { hr };
+        y = if u < 0.35 { BOT_Y } else { lerp(BOT_Y, top_y, (u - 0.35) / 0.65) };
+
+        (
+            position: (x: cos(theta) * r, y: y, z: sin(theta) * r),
+            color: (r: 0.09, g: 0.08, b: 0.06),
+        )
+    }) |> material(roughness: 0.90, metallic: 0.0, name: "receiver_skirt")
+}
+
+fn mouth_water(seed: int, water_mask: int, apothem: float) -> Surface {
+    gridmesh(res_u: 36, res_v: 36, eval_point: fn(u: float, v: float) -> Vertex {
+        p = uv_to_hex(u, v, apothem);
+        y_mud = mouth_height(seed, p.x, p.z, water_mask, apothem);
+        rim_scale = if y_mud < 0.02 { 1.0 } else { 0.95 };
+
+        x = p.x * rim_scale;
+        z = p.z * rim_scale;
+        hn = hex_norm(x, z, apothem);
+        ripple = 0.009 * sin(x * 2.4 + z * 1.8) * cos(z * 2.1 - x * 1.4) * (1.0 - smoothstep(0.68, 0.90, hn));
+        (
+            position: (x: x, y: WATER_Y + ripple, z: z),
+            color: (r: 0.03, g: 0.14, b: 0.12),
+        )
+    }) |> material(roughness: 0.12, metallic: 0.05, name: "receiver_water")
+}
+
+fn mouth_pneumatophores(seed: int, water_mask: int, count: int, apothem: float) -> Surface {
+    golden = 2.39996323;
+    roots = range(0, count) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / (count * 1.0);
+        r_dist = 0.35 + (apothem * 1.06) * sqrt(frac);
+        ang = i * golden + (rand(seed, i, 30, 0) - 0.5) * 0.4;
+        bx = cos(ang) * r_dist;
+        bz = sin(ang) * r_dist;
+        hn = hex_norm(bx, bz, apothem);
+        by = mouth_height(seed, bx, bz, water_mask, apothem);
+
+        if hn > 0.90 || by < -0.15 {
+            combine([])
+        } else {
+            h = 0.28 + rand(seed, i, 33, 0) * 0.46;
+            lean_x = (rand(seed, i, 34, 0) - 0.5) * 0.07;
+            lean_z = (rand(seed, i, 35, 0) - 0.5) * 0.07;
+            c = spline([
+                (x: bx, y: by - 0.05, z: bz),
+                (x: bx + lean_x * 0.5, y: by + h * 0.5, z: bz + lean_z * 0.5),
+                (x: bx + lean_x, y: by + h, z: bz + lean_z),
+            ]);
+            gridmesh(res_u: 5, res_v: 5, eval_point: fn(u: float, v: float) -> Vertex {
+                f = eval_frame(c, u);
+                theta = v * 2.0 * pi;
+                rad = lerp(0.032, 0.013, u) * smoothstep(1.0, 0.85, u);
+                offset = add3(
+                    scale3(f.normal, cos(theta) * rad),
+                    scale3(f.binormal, sin(theta) * rad),
+                );
+                (
+                    position: add3(f.position, offset),
+                    color: (
+                        r: lerp(0.22, 0.42, u),
+                        g: lerp(0.19, 0.36, u),
+                        b: lerp(0.14, 0.28, u),
+                    ),
+                )
+            })
+        }
+    };
+    combine(roots) |> material(roughness: 0.80, metallic: 0.0, name: "pneumatophore")
+}
+
+fn mouth_pebbles(seed: int, water_mask: int, apothem: float) -> Surface {
+    golden = 2.39996323;
+    clusters = range(0, 36) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / 36.0;
+        r_dist = 0.6 + (apothem * 0.96) * sqrt(frac);
+        ang = i * golden + (rand(seed, i, 70, 0) - 0.5) * 0.45;
+        px = cos(ang) * r_dist;
+        pz = sin(ang) * r_dist;
+        hn = hex_norm(px, pz, apothem);
+        py = mouth_height(seed, px, pz, water_mask, apothem);
+        if hn < 0.88 && py > -0.09 && py < 0.12 {
+            yaw = rand(seed, i, 79, 0) * 2.0 * pi;
+            pebble_cluster(seed: seed, cluster_idx: i, px: px, py: py, pz: pz, yaw: yaw)
+        } else {
+            combine([])
+        }
+    };
+    combine(clusters) |> material(roughness: 0.56, metallic: 0.0, name: "pebble")
+}
+
+fn mouth_shore_tufts(seed: int, water_mask: int, apothem: float) -> Surface {
+    golden = 2.39996323;
+    tufts = range(0, 42) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / 42.0;
+        r_dist = 0.7 + (apothem * 0.94) * sqrt(frac);
+        ang = i * golden + 1.1 + (rand(seed, i, 80, 0) - 0.5) * 0.4;
+        px = cos(ang) * r_dist;
+        pz = sin(ang) * r_dist;
+        hn = hex_norm(px, pz, apothem);
+        py = mouth_height(seed, px, pz, water_mask, apothem);
+        if hn < 0.87 && py > -0.02 && py < 0.14 {
+            yaw = rand(seed, i, 85, 0) * 2.0 * pi;
+            shore_tuft_cluster(seed: seed, cluster_idx: i, px: px, py: py, pz: pz, yaw: yaw)
+        } else {
+            combine([])
+        }
+    };
+    combine(tufts) |> material(roughness: 0.78, metallic: 0.0, name: "shore_tuft")
+}
+
+fn build_mouth_tile(seed: int, water_mask: int) -> Surface {
+    tile_seed = seed + water_mask * 197 + 7001;
+    apothem = APOTHEM;
+
+    mud_top = mouth_mud_top(seed: tile_seed, water_mask: water_mask, apothem: apothem);
+    skirt = mouth_skirt(seed: tile_seed, water_mask: water_mask, apothem: apothem);
+    water = mouth_water(seed: tile_seed, water_mask: water_mask, apothem: apothem);
+    leaf = mangrove_leaf(length: 0.36, half_width: 0.12);
+
+    golden = 2.39996323;
+    grove = range(0, 22) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / 22.0;
+        dist = 1.0 + (apothem * 0.84) * sqrt(frac);
+        ang = i * golden + (rand(tile_seed, i, 40, 0) - 0.5) * 0.35;
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        hn = hex_norm(px, pz, apothem);
+        py = mouth_height(tile_seed, px, pz, water_mask, apothem);
+
+        if py < 0.07 {
+            combine([])
+        } else {
+            rim_taper = if hn > 0.72 { 0.70 } else { 1.0 };
+            scl = (0.70 + rand(tile_seed, i, 41, 0) * 0.38) * rim_taper;
+            yaw = rand(tile_seed, i, 42, 0) * 2.0 * pi;
+            tree = mangrove_tree(seed: tile_seed, tree_idx: i, leaf: leaf);
+            place(model: tree, on: ground_frame(px, py, pz, yaw: yaw, scl: scl))
+        }
+    };
+
+    sprout = propagule_sprout();
+    propagules = range(0, 20) |>> fn(i: int) -> Surface {
+        ang = i * golden + 0.9;
+        dist = 0.7 + rand(tile_seed, i, 60, 0) * (apothem * 0.86);
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        hn = hex_norm(px, pz, apothem);
+        py = mouth_height(tile_seed, px, pz, water_mask, apothem);
+        if hn < 0.88 && py > -0.08 && py < 0.16 {
+            place(model: sprout, on: ground_frame(px, py - 0.03, pz, yaw: ang, scl: 0.9))
+        } else {
+            combine([])
+        }
+    };
+
+    combine([
+        mud_top,
+        skirt,
+        water,
+        combine(grove),
+        mouth_pneumatophores(seed: tile_seed, water_mask: water_mask, count: 150, apothem: apothem),
+        combine(propagules),
+        mouth_pebbles(seed: tile_seed, water_mask: water_mask, apothem: apothem),
+        mouth_shore_tufts(seed: tile_seed, water_mask: water_mask, apothem: apothem),
     ])
 }

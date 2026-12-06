@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_13_concave_bay_nick.ulam
+// 13. Concave Bay with Central Nick (LLLLWW, middle L-L vertex W)
+fn main(seed: int) -> Surface = build_dual_blob_tile(seed: seed, edge_mask: 3, vert_mask: 9);
