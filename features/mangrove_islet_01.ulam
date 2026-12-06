@@ -1,0 +1,5 @@
+// Offshore Mangrove Islet — Variant 01
+fn main(seed: int) -> Surface {
+    leaf = mangrove_leaf(length: 0.30, half_width: 0.11);
+    mangrove_islet(seed: seed + 401, islet_idx: 1, leaf: leaf)
+}

@@ -1,0 +1,5 @@
+// Mangrove Bush — Variant 01
+fn main(seed: int) -> Surface {
+    leaf = mangrove_leaf(length: 0.34, half_width: 0.12);
+    mangrove_bush(seed: seed + 101, bush_idx: 1, leaf: leaf)
+}

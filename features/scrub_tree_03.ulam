@@ -1,0 +1,2 @@
+// Gnarled Scrub Tree — Variant 03
+fn main(seed: int) -> Surface = scrub_tree(seed: seed + 203, tree_idx: 3);
