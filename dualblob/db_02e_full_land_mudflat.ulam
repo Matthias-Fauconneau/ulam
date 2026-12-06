@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_02e_full_land_mudflat.ulam
+// 02e. Full Land Mudflat (LLLLLL, all vertices L) with shallow tidal pools & drainage channels
+fn main(seed: int) -> Surface = build_dual_blob_tile_variant(seed: seed, edge_mask: 0, vert_mask: 0, variant: 4);

@@ -219,14 +219,31 @@ fn dual_edge_land_dist(x: float, z: float, edge_mask: int, vert_mask: int, e: in
     }
 }
 
-fn dual_blob_height(seed: int, x: float, z: float, edge_mask: int, vert_mask: int, apothem: float) -> float {
+fn dual_blob_height(seed: int, x: float, z: float, edge_mask: int, vert_mask: int, apothem: float) -> float =
+    dual_blob_height_variant(seed: seed, x: x, z: z, edge_mask: edge_mask, vert_mask: vert_mask, apothem: apothem, variant: 0);
+
+fn dual_blob_height_variant(seed: int, x: float, z: float, edge_mask: int, vert_mask: int, apothem: float, variant: int) -> float {
     if edge_mask == 63 && vert_mask == 63 {
         BED_Y
     } else if edge_mask == 0 && vert_mask == 0 {
         hn = hex_norm(x, z, apothem);
         edge_blend = smoothstep(0.70, 0.94, hn);
         und = 0.09 * sin(x * 0.52 + 0.3) * cos(z * 0.48 - 0.5) * (1.0 - edge_blend);
-        GROUND_Y + und
+        extra = if variant == 4 {
+            // Tidal mudflat: shallow pools and winding drainage channels
+            pool_w = worley(seed + 53, x * 0.36 + 0.8, z * 0.36 - 1.1);
+            chan = abs(sin(x * 0.42 + z * 0.28 + pool_w.d1 * 2.2));
+            pool = max_f(smoothstep(0.36, 0.68, pool_w.d1), (1.0 - smoothstep(0.08, 0.28, chan)) * 0.85);
+            -0.42 * pool * (1.0 - edge_blend)
+        } else if variant == 5 {
+            // Shell / sand bank: gently raised coastal ridge
+            ridge_w = worley(seed + 67, x * 0.28 - 0.5, z * 0.28 + 0.9);
+            ridge_axis = exp(-((x * 0.32 + z * 0.22 + (ridge_w.d1 - 0.4) * 1.4) * (x * 0.32 + z * 0.22 + (ridge_w.d1 - 0.4) * 1.4)) * 0.75);
+            0.22 * ridge_axis * (1.0 - edge_blend)
+        } else {
+            0.0
+        };
+        GROUND_Y + und + extra
     } else {
         hn = hex_norm(x, z, apothem);
         edge_blend = smoothstep(0.68, 0.92, hn);
@@ -275,12 +292,16 @@ fn dual_blob_height(seed: int, x: float, z: float, edge_mask: int, vert_mask: in
     }
 }
 
-fn dual_mud_top(seed: int, edge_mask: int, vert_mask: int, apothem: float, saltpan: float, savanna: float) -> Surface {
+fn dual_mud_top(seed: int, edge_mask: int, vert_mask: int, apothem: float, variant: int) -> Surface {
+    is_full_land = edge_mask == 0 && vert_mask == 0;
+    saltpan = if is_full_land && variant == 2 { 1.0 } else { 0.0 };
+    meadow = if is_full_land && variant == 3 { 1.0 } else { 0.0 };
+    sandbank = if is_full_land && variant == 5 { 1.0 } else { 0.0 };
     gridmesh(res_u: 56, res_v: 56, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
         p = uv_to_hex(u, v, apothem);
         x = p.x;
         z = p.z;
-        y = dual_blob_height(seed, x, z, edge_mask, vert_mask, apothem);
+        y = dual_blob_height_variant(seed, x, z, edge_mask, vert_mask, apothem, variant);
         hn = hex_norm(x, z, apothem);
         rim_blend = smoothstep(0.78, 0.95, hn);
 
@@ -288,33 +309,55 @@ fn dual_mud_top(seed: int, edge_mask: int, vert_mask: int, apothem: float, saltp
         cell = worley(seed + 1, x * 1.1, z * 1.1);
         mottle = worley(seed + 7, x * 2.2, z * 2.2);
         silt_raw = 0.78 + 0.14 * cell.hash + 0.12 * mottle.d1;
-        silt = if edge_mask == 0 && vert_mask == 0 {
+        silt = if is_full_land {
             lerp(silt_raw, 0.90, rim_blend)
         } else {
             silt_raw
         };
 
         // Pale salt-crust / bleached-sand apron along upper tidal mudflat & saltpan interior
-        sav_tint = savanna * (1.0 - rim_blend);
         fringe_cell = worley(seed + 43, x * 1.45 + 1.1, z * 1.45 - 0.9);
         shore_band = smoothstep(0.08, 0.16, y) * (1.0 - smoothstep(0.22, 0.28, y));
-        pan_mask = saltpan * (1.0 - rim_blend) * smoothstep(0.28, 0.68, fringe_cell.d1) * 0.65;
-        fringe = max_f(shore_band * smoothstep(0.22, 0.60, fringe_cell.d1) * 0.85, pan_mask) * (1.0 - sav_tint);
+        pan_mask = saltpan * (1.0 - rim_blend) * smoothstep(0.28, 0.68, fringe_cell.d1) * 0.75;
+        fringe = max_f(shore_band * smoothstep(0.22, 0.60, fringe_cell.d1) * 0.85, pan_mask);
 
-        // Warm golden-ochre dry coastal loam inland, dark charcoal-taupe wet mud in tidal zone
-        dry_r = lerp(0.34, 0.44, sav_tint);
-        dry_g = lerp(0.26, 0.31, sav_tint);
-        dry_b = lerp(0.14, 0.12, sav_tint);
-        base_r = lerp(dry_r, 0.052, wet) * silt;
-        base_g = lerp(dry_g, 0.045, wet) * silt;
-        base_b = lerp(dry_b, 0.038, wet) * silt;
+        // Meadow turf patchiness (variant == 3)
+        turf_cell = worley(seed + 59, x * 0.65 - 0.4, z * 0.65 + 0.7);
+        turf_mask = meadow * (1.0 - rim_blend) * smoothstep(0.25, 0.62, 1.0 - turf_cell.d1) * 0.85;
+
+        // Pale shell/sand ridge (variant == 5)
+        sand_mask = sandbank * (1.0 - rim_blend) * smoothstep(0.30, 0.46, y);
+
+        // Neutral base ground (shaded at runtime into mud / savanna where biome_weight > 0)
+        base_r = lerp(0.34, 0.052, wet) * silt;
+        base_g = lerp(0.26, 0.045, wet) * silt;
+        base_b = lerp(0.14, 0.038, wet) * silt;
+
+        // Blend ground features (saltpan, meadow turf, sandbank)
+        r_salt = lerp(base_r, 0.48, fringe);
+        g_salt = lerp(base_g, 0.44, fringe);
+        b_salt = lerp(base_b, 0.34, fringe);
+
+        r_turf = lerp(r_salt, 0.14, turf_mask);
+        g_turf = lerp(g_salt, 0.21, turf_mask);
+        b_turf = lerp(b_salt, 0.06, turf_mask);
+
+        r_final = lerp(r_turf, 0.56, sand_mask);
+        g_final = lerp(g_turf, 0.50, sand_mask);
+        b_final = lerp(b_turf, 0.38, sand_mask);
+
+        // biome_weight: 0 on ground features (saltpan, meadow turf, sandbank, submerged bed), 1 on generic unconstrained ground
+        submerged_mask = smoothstep(0.02, -0.06, y);
+        feature_mask = clamp(max_f(max_f(fringe * 1.35, turf_mask * 1.2), max_f(sand_mask * 1.35, submerged_mask)), 0.0, 1.0);
+        bw = 1.0 - feature_mask;
         (
             position: (x: x, y: y, z: z),
             color: (
-                r: lerp(base_r, 0.48, fringe),
-                g: lerp(base_g, 0.44, fringe),
-                b: lerp(base_b, 0.34, fringe),
+                r: r_final,
+                g: g_final,
+                b: b_final,
             ),
+            biome_weight: bw,
         )
     }) |> material(roughness: 0.86, metallic: 0.0, name: "receiver_ground")
 }
@@ -337,10 +380,10 @@ fn dual_skirt(seed: int, edge_mask: int, vert_mask: int, apothem: float) -> Surf
     }) |> material(roughness: 0.90, metallic: 0.0, name: "receiver_skirt")
 }
 
-fn dual_water_mesh(seed: int, edge_mask: int, vert_mask: int, apothem: float, res: int) -> Surface {
+fn dual_water_mesh(seed: int, edge_mask: int, vert_mask: int, apothem: float, res: int, variant: int) -> Surface {
     gridmesh(res_u: res, res_v: res, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
         p = uv_to_hex(u, v, apothem);
-        y_mud = dual_blob_height(seed, p.x, p.z, edge_mask, vert_mask, apothem);
+        y_mud = dual_blob_height_variant(seed, p.x, p.z, edge_mask, vert_mask, apothem, variant);
         rim_scale = if y_mud < 0.02 { 1.0 } else { 0.95 };
 
         x = p.x * rim_scale;
@@ -369,7 +412,7 @@ fn dual_water_mesh(seed: int, edge_mask: int, vert_mask: int, apothem: float, re
     }) |> material(roughness: 0.10, metallic: 0.08, name: "receiver_water")
 }
 
-fn dual_water(seed: int, edge_mask: int, vert_mask: int, apothem: float) -> Surface {
+fn dual_water(seed: int, edge_mask: int, vert_mask: int, apothem: float, variant: int) -> Surface {
     if edge_mask == 63 && vert_mask == 63 {
         // Open water hex: vertex-colored 40x40 (matches original tessellation without UV seam)
         gridmesh(res_u: 40, res_v: 40, eval_point: fn(u: float, v: float) -> Vertex {
@@ -382,7 +425,7 @@ fn dual_water(seed: int, edge_mask: int, vert_mask: int, apothem: float) -> Surf
             )
         }) |> material(roughness: 0.10, metallic: 0.08, name: "receiver_water")
     } else {
-        dual_water_mesh(seed, edge_mask, vert_mask, apothem, 40)
+        dual_water_mesh(seed, edge_mask, vert_mask, apothem, 40, variant)
     }
 }
 
@@ -1004,8 +1047,8 @@ fn salicornia_clump(seed: int, idx: int, px: float, py: float, pz: float, yaw: f
     combine(shoots)
 }
 
-// 4. Golden dry savanna grass tufts (inspired by mangrove.jpg upper savanna)
-fn savanna_grass_clump(seed: int, idx: int, px: float, py: float, pz: float, yaw: float) -> Surface {
+// 4. Coastal grass tufts (ground feature; biome_weight = 0)
+fn coastal_grass_clump(seed: int, idx: int, px: float, py: float, pz: float, yaw: float) -> Surface {
     blades = range(0, 7) |>> fn(j: int) -> Surface {
         k = idx * 11 + j;
         ang = yaw + j * 0.9 + (rand(seed, k, 161, 0) - 0.5) * 0.6;
@@ -1028,10 +1071,11 @@ fn savanna_grass_clump(seed: int, idx: int, px: float, py: float, pz: float, yaw
             (
                 position: add3(f.position, offset),
                 color: (
-                    r: lerp(0.36, 0.56, u),
-                    g: lerp(0.26, 0.41, u),
-                    b: lerp(0.09, 0.14, u),
+                    r: lerp(0.16, 0.30, u),
+                    g: lerp(0.22, 0.34, u),
+                    b: lerp(0.06, 0.10, u),
                 ),
+                biome_weight: 0.0,
             )
         })
     };
@@ -1045,28 +1089,48 @@ fn build_dual_blob_tile_variant(seed: int, edge_mask: int, vert_mask: int, varia
     tile_seed = seed + edge_mask * 137 + vert_mask * 251 + variant * 709;
     apothem = APOTHEM;
     is_full_land = edge_mask == 0 && vert_mask == 0;
-    saltpan = if is_full_land && variant == 2 { 1.0 } else { 0.0 };
-    savanna = if is_full_land && variant == 3 { 1.0 } else { 0.0 };
 
-    mud_top = dual_mud_top(seed: tile_seed, edge_mask: edge_mask, vert_mask: vert_mask, apothem: apothem, saltpan: saltpan, savanna: savanna);
+    mud_top = dual_mud_top(seed: tile_seed, edge_mask: edge_mask, vert_mask: vert_mask, apothem: apothem, variant: variant);
     skirt = dual_skirt(seed: tile_seed, edge_mask: edge_mask, vert_mask: vert_mask, apothem: apothem);
-    water = dual_water(seed: tile_seed, edge_mask: edge_mask, vert_mask: vert_mask, apothem: apothem);
+    water = dual_water(seed: tile_seed, edge_mask: edge_mask, vert_mask: vert_mask, apothem: apothem, variant: variant);
 
     golden = 2.39996323;
 
     // 1. Dense pneumatophore breathing-root carpets in tidal & submerged zone
     roots_carpet = dual_pneumatophores(seed: tile_seed, edge_mask: edge_mask, vert_mask: vert_mask, count: 280, apothem: apothem);
 
-    // 2. Patchy, clumped saltmarsh halophyte scrub + golden savanna grass (worley-driven drifts)
-    //    On full-land tiles, sample across the full circumradius (2/sqrt(3) * apothem) out to
-    //    hn < 0.985 so hex corners and edges are covered uniformly, and blend the rim patch
-    //    gate into per-plant random selection so density stays uniform without rings or seams.
+    // 2. Patchy, clumped saltmarsh halophyte scrub + coastal grass (worley-driven drifts)
+    //    Variants (when is_full_land):
+    //      0 = standard saltmarsh scrub
+    //      1 = grove (denser halophyte scrub)
+    //      2 = saltpan (pale salt-crust & grass/salicornia)
+    //      3 = meadow (dense coastal grass tufts + mossy turf)
+    //      4 = mudflat (shallow tidal pools, sparse scrub)
+    //      5 = sandbank (shell/sand ridge, pioneer grass)
     max_hn = if is_full_land { 0.985 } else { 0.94 };
     max_r = if is_full_land { apothem * 1.16 } else { apothem * 0.94 };
-    arthro_thresh = if is_full_land && variant == 1 { 0.62 } else if is_full_land && variant == 2 { 0.46 } else if is_full_land && variant == 3 { 0.24 } else { 0.55 };
-    suaeda_thresh = if is_full_land && variant == 1 { 0.60 } else if is_full_land && variant == 2 { 0.46 } else if is_full_land && variant == 3 { 0.24 } else { 0.54 };
-    salic_thresh = if is_full_land && variant == 2 { 0.60 } else if is_full_land && variant == 3 { 0.26 } else { 0.56 };
-    grass_thresh = if is_full_land && variant == 2 { 0.62 } else if is_full_land && variant == 3 { 0.86 } else { 0.58 };
+    arthro_thresh = if is_full_land && variant == 1 { 0.62 }
+        else if is_full_land && variant == 2 { 0.46 }
+        else if is_full_land && variant == 3 { 0.30 }
+        else if is_full_land && variant == 4 { 0.25 }
+        else if is_full_land && variant == 5 { 0.26 }
+        else { 0.55 };
+    suaeda_thresh = if is_full_land && variant == 1 { 0.60 }
+        else if is_full_land && variant == 2 { 0.46 }
+        else if is_full_land && variant == 3 { 0.30 }
+        else if is_full_land && variant == 4 { 0.25 }
+        else if is_full_land && variant == 5 { 0.26 }
+        else { 0.54 };
+    salic_thresh = if is_full_land && variant == 2 { 0.60 }
+        else if is_full_land && variant == 3 { 0.35 }
+        else if is_full_land && variant == 4 { 0.42 }
+        else if is_full_land && variant == 5 { 0.22 }
+        else { 0.56 };
+    grass_thresh = if is_full_land && variant == 2 { 0.62 }
+        else if is_full_land && variant == 3 { 0.88 }
+        else if is_full_land && variant == 4 { 0.22 }
+        else if is_full_land && variant == 5 { 0.52 }
+        else { 0.58 };
 
     arthro = range(0, 160) |>> fn(i: int) -> Surface {
         frac = (i + 0.5) / 160.0;
@@ -1075,7 +1139,7 @@ fn build_dual_blob_tile_variant(seed: int, edge_mask: int, vert_mask: int, varia
         px = cos(ang) * dist;
         pz = sin(ang) * dist;
         hn = hex_norm(px, pz, apothem);
-        py = dual_blob_height(tile_seed, px, pz, edge_mask, vert_mask, apothem);
+        py = dual_blob_height_variant(tile_seed, px, pz, edge_mask, vert_mask, apothem, variant);
         patch = worley(tile_seed + 133, px * 0.30 + 0.7, pz * 0.30 - 1.1);
         rim_blend = smoothstep(0.70, 0.92, hn);
         rim_rnd = rand(tile_seed, i, 201, 0);
@@ -1098,7 +1162,7 @@ fn build_dual_blob_tile_variant(seed: int, edge_mask: int, vert_mask: int, varia
         px = cos(ang) * dist;
         pz = sin(ang) * dist;
         hn = hex_norm(px, pz, apothem);
-        py = dual_blob_height(tile_seed, px, pz, edge_mask, vert_mask, apothem);
+        py = dual_blob_height_variant(tile_seed, px, pz, edge_mask, vert_mask, apothem, variant);
         patch = worley(tile_seed + 143, px * 0.32 - 1.5, pz * 0.32 + 0.8);
         rim_blend = smoothstep(0.70, 0.92, hn);
         rim_rnd = rand(tile_seed, i, 202, 0);
@@ -1121,7 +1185,7 @@ fn build_dual_blob_tile_variant(seed: int, edge_mask: int, vert_mask: int, varia
         px = cos(ang) * dist;
         pz = sin(ang) * dist;
         hn = hex_norm(px, pz, apothem);
-        py = dual_blob_height(tile_seed, px, pz, edge_mask, vert_mask, apothem);
+        py = dual_blob_height_variant(tile_seed, px, pz, edge_mask, vert_mask, apothem, variant);
         patch = worley(tile_seed + 153, px * 0.34 + 2.2, pz * 0.34 + 1.4);
         rim_blend = smoothstep(0.70, 0.92, hn);
         rim_rnd = rand(tile_seed, i, 203, 0);
@@ -1144,7 +1208,7 @@ fn build_dual_blob_tile_variant(seed: int, edge_mask: int, vert_mask: int, varia
         px = cos(ang) * dist;
         pz = sin(ang) * dist;
         hn = hex_norm(px, pz, apothem);
-        py = dual_blob_height(tile_seed, px, pz, edge_mask, vert_mask, apothem);
+        py = dual_blob_height_variant(tile_seed, px, pz, edge_mask, vert_mask, apothem, variant);
         patch = worley(tile_seed + 165, px * 0.28 - 0.6, pz * 0.28 - 1.9);
         rim_blend = smoothstep(0.70, 0.92, hn);
         rim_rnd = rand(tile_seed, i, 204, 0);
@@ -1152,7 +1216,7 @@ fn build_dual_blob_tile_variant(seed: int, edge_mask: int, vert_mask: int, varia
         eff_thresh = if is_full_land { lerp(grass_thresh, 0.58, rim_blend) } else { grass_thresh };
         if hn < max_hn && py >= 0.22 && eff_score < eff_thresh {
             yaw = rand(tile_seed, i, 166, 0) * 2.0 * pi;
-            clump = savanna_grass_clump(seed: tile_seed, idx: i, px: 0.0, py: 0.0, pz: 0.0, yaw: yaw);
+            clump = coastal_grass_clump(seed: tile_seed, idx: i, px: 0.0, py: 0.0, pz: 0.0, yaw: yaw);
             rim_scl = smoothstep(1.05, 0.88, hn) * 0.20 + 0.80;
             place(model: clump, on: ground_frame(px, py, pz, yaw: 0.0, scl: rim_scl))
         } else {
@@ -1160,20 +1224,20 @@ fn build_dual_blob_tile_variant(seed: int, edge_mask: int, vert_mask: int, varia
         }
     };
 
-    savanna_carpet = if is_full_land && variant == 3 {
-        range(0, 340) |>> fn(i: int) -> Surface {
-            frac = (i + 0.5) / 340.0;
+    meadow_carpet = if is_full_land && variant == 3 {
+        range(0, 320) |>> fn(i: int) -> Surface {
+            frac = (i + 0.5) / 320.0;
             dist = apothem * 1.12 * sqrt(frac) + (rand(tile_seed, i, 211, 0) - 0.5) * 0.65;
             ang = i * golden + 0.8 + (rand(tile_seed, i, 212, 0) - 0.5) * 0.7;
             px = cos(ang) * dist;
             pz = sin(ang) * dist;
             hn = hex_norm(px, pz, apothem);
-            py = dual_blob_height(tile_seed, px, pz, edge_mask, vert_mask, apothem);
+            py = dual_blob_height_variant(tile_seed, px, pz, edge_mask, vert_mask, apothem, variant);
             rim_fade = 1.0 - smoothstep(0.76, 0.94, hn);
-            if hn < 0.95 && py >= 0.22 && rand(tile_seed, i, 213, 0) < 0.92 * rim_fade {
+            if hn < 0.95 && py >= 0.22 && rand(tile_seed, i, 213, 0) < 0.90 * rim_fade {
                 yaw = rand(tile_seed, i, 214, 0) * 2.0 * pi;
-                clump = savanna_grass_clump(seed: tile_seed, idx: i + 300, px: 0.0, py: 0.0, pz: 0.0, yaw: yaw);
-                place(model: clump, on: ground_frame(px, py, pz, yaw: 0.0, scl: 1.15))
+                clump = coastal_grass_clump(seed: tile_seed, idx: i + 300, px: 0.0, py: 0.0, pz: 0.0, yaw: yaw);
+                place(model: clump, on: ground_frame(px, py, pz, yaw: 0.0, scl: 1.10))
             } else {
                 combine([])
             }
@@ -1186,8 +1250,8 @@ fn build_dual_blob_tile_variant(seed: int, edge_mask: int, vert_mask: int, varia
         combine(arthro) |> material(roughness: 0.72, metallic: 0.0, name: "arthrocnemum"),
         combine(suaeda) |> material(roughness: 0.70, metallic: 0.0, name: "suaeda"),
         combine(salicornia) |> material(roughness: 0.68, metallic: 0.0, name: "salicornia"),
-        combine(grass) |> material(roughness: 0.76, metallic: 0.0, name: "savanna_grass"),
-        combine(savanna_carpet) |> material(roughness: 0.76, metallic: 0.0, name: "savanna_grass"),
+        combine(grass) |> material(roughness: 0.76, metallic: 0.0, name: "coastal_grass"),
+        combine(meadow_carpet) |> material(roughness: 0.76, metallic: 0.0, name: "coastal_grass"),
     ]);
 
     if edge_mask == 63 && vert_mask == 63 {

@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam db_02f_full_land_sandbank.ulam
+// 02f. Full Land Sandbank (LLLLLL, all vertices L) with pale shell/sand ridge & pioneer grass
+fn main(seed: int) -> Surface = build_dual_blob_tile_variant(seed: seed, edge_mask: 0, vert_mask: 0, variant: 5);
