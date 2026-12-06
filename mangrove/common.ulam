@@ -887,8 +887,8 @@ fn coast_edge_dist(x: float, z: float, mask: int, e: int, apothem: float) -> flo
         half_len = apothem * 0.57735026919; // apothem / sqrt(3)
         prev_e = (e + 5) % 6;
         next_e = (e + 1) % 6;
-        inset_a = if has_edge(mask, prev_e) { 0.0 } else { 2.05 };
-        inset_b = if has_edge(mask, next_e) { 0.0 } else { 2.05 };
+        inset_a = if has_edge(mask, prev_e) { 0.0 } else { 1.25 };
+        inset_b = if has_edge(mask, next_e) { 0.0 } else { 1.25 };
         ax = n.x * apothem - t.x * (half_len - inset_a);
         az = n.z * apothem - t.z * (half_len - inset_a);
         bx = n.x * apothem + t.x * (half_len - inset_b);
@@ -910,7 +910,7 @@ fn coast_height(x: float, z: float, mask: int, apothem: float) -> float {
 
     shore_mod = 1.0 + 0.16 * sin(x * 0.65 - z * 0.45) * (1.0 - edge_blend);
     d_eff = d_water / shore_mod;
-    bank = smoothstep(0.55, 2.00, d_eff);
+    bank = smoothstep(0.30, 1.25, d_eff);
     undulation = 0.13 * sin(x * 0.58 + 0.4) * cos(z * 0.52 - 0.3) * (1.0 - edge_blend);
     lerp(BED_Y, GROUND_Y, bank) + undulation * bank
 }

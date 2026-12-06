@@ -1,11 +1,11 @@
 # Mangrove Hex Tile Set Specification
 
-Modular 3D pointy-top hexagonal terrain tiles generated with `ulam` from `common.ulam`.
+Modular 3D hexagonal terrain tiles generated with `ulam` from `common.ulam`.
 
 ## 1. Geometry & Seam Invariants
 
-- **Orientation & Scale**: Pointy-top hexagon centered at `(0, 0, 0)` in Y-up coordinates:
-  - Top/bottom vertices along `±Z` (`z = ±2 * APOTHEM / sqrt(3)`).
+- **Orientation & Scale**: Regular hexagon centered at `(0, 0, 0)` in Y-up coordinates:
+  - Vertices along `±Z` (`z = ±2 * APOTHEM / sqrt(3)`).
   - Flat edges along `±X` (`x = ±APOTHEM`), with `APOTHEM = 6.0` (6m center-to-side).
 - **Edge Indices (6-bit mask, clockwise in screen-space yaw)**:
   - `0`: `+X` (E, `0°`), `1`: SE (`60°`), `2`: SW (`120°`), `3`: `-X` (W, `180°`), `4`: NW (`240°`), `5`: NE (`300°`).
