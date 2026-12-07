@@ -333,32 +333,6 @@ fn dual_mud_top(seed: int, edge_mask: int, vert_mask: int, apothem: float, varia
     }) |> material(roughness: 0.86, metallic: 0.0, name: "receiver_ground")
 }
 
-fn dual_skirt(seed: int, edge_mask: int, vert_mask: int, apothem: float) -> Surface {
-    gridmesh(res_u: 6, res_v: 72, eval_point: fn(u: float, v: float) -> Vertex {
-        theta = v * 2.0 * pi;
-        hr = hex_radius(theta) * apothem;
-        px = cos(theta) * hr;
-        pz = sin(theta) * hr;
-        raw_top_y = dual_blob_height(seed, px, pz, edge_mask, vert_mask, apothem);
-        is_land_rim = if raw_top_y > BED_Y + 0.05 { 1.0 } else { 0.0 };
-        top_y = if is_land_rim > 0.5 { raw_top_y - 0.005 } else { raw_top_y };
-
-        r = if u < 0.35 { lerp(0.0, hr, u / 0.35) } else { hr };
-        y = if u < 0.35 { BOT_Y } else { lerp(BOT_Y, top_y, (u - 0.35) / 0.65) };
-        rim_t = smoothstep(0.75, 1.0, u) * is_land_rim;
-
-        (
-            position: (x: cos(theta) * r, y: y, z: sin(theta) * r),
-            color: (
-                r: lerp(0.08, 0.306, rim_t),
-                g: lerp(0.07, 0.234, rim_t),
-                b: lerp(0.06, 0.126, rim_t),
-            ),
-            biome_weight: rim_t,
-        )
-    }) |> material(roughness: 0.90, metallic: 0.0, name: "receiver_skirt")
-}
-
 fn dual_water_mesh(seed: int, edge_mask: int, vert_mask: int, apothem: float, res: int, variant: int) -> Surface {
     gridmesh(res_u: res, res_v: res, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
         p = uv_to_hex(u, v, apothem);
@@ -1359,7 +1333,7 @@ fn build_dual_blob_tile_variant(seed: int, edge_mask: int, vert_mask: int, varia
     ]);
 
     if edge_mask == 63 && vert_mask == 63 {
-        water
+        combine([mud_top, water])
     } else {
         combine([mud_top, water, roots_carpet, halophytes])
     }

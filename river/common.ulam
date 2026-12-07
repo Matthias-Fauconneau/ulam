@@ -1,0 +1,449 @@
+// Shared module for modular upland river hex tiles.
+// Compatible with dualblob/common.ulam (APOTHEM = 6.0, GROUND_Y = 0.28, BOT_Y = -0.52).
+// River water sits higher than coastal sea level (WATER_Y = -0.03):
+//   RIVER_WATER_Y = 0.14
+//   RIVER_BED_Y   = -0.06
+
+let RIVER_WATER_Y: float = 0.14;
+let RIVER_BED_Y: float   = -0.06;
+
+fn river_seg_dist(x: float, z: float, edge_mask: int, e: int, apothem: float) -> float {
+    if !has_bit(edge_mask, e) {
+        999.0
+    } else {
+        n = edge_normal(e);
+        dist_seg2(x, z, 0.0, 0.0, n.x * apothem, n.z * apothem)
+    }
+}
+
+fn river_network_dist(seed: int, x: float, z: float, edge_mask: int, apothem: float) -> float {
+    d0 = river_seg_dist(x, z, edge_mask, 0, apothem);
+    d1 = river_seg_dist(x, z, edge_mask, 1, apothem);
+    d2 = river_seg_dist(x, z, edge_mask, 2, apothem);
+    d3 = river_seg_dist(x, z, edge_mask, 3, apothem);
+    d4 = river_seg_dist(x, z, edge_mask, 4, apothem);
+    d5 = river_seg_dist(x, z, edge_mask, 5, apothem);
+
+    d_min = min_f(min_f(d0, d1), min_f(min_f(d2, d3), min_f(d4, d5)));
+    d_smooth = smin_f(smin_f(d0, d1, 1.35), smin_f(smin_f(d2, d3, 1.35), smin_f(d4, d5, 1.35), 1.35), 1.35);
+
+    hn = hex_norm(x, z, apothem);
+    rim_t = smoothstep(0.62, 0.90, hn);
+    d_base = lerp(d_smooth, d_min, rim_t);
+
+    // Organic meander in the interior, vanishing smoothly before the hex boundary
+    // so every active river edge has an identical cross-section.
+    w1 = worley(seed + 19, x * 0.28 + 1.7, z * 0.28 - 2.1);
+    meander = (0.55 * sin(x * 0.45 + z * 0.35) + 0.75 * (w1.d1 - 0.42)) * (1.0 - rim_t) * smoothstep(0.15, 0.85, d_base);
+    max_f(0.0, d_base + meander)
+}
+
+fn river_height(seed: int, x: float, z: float, edge_mask: int, apothem: float, style: int) -> float {
+    d = river_network_dist(seed, x, z, edge_mask, apothem);
+    land_lock = dual_land_lock(x, z, 0, 0, apothem);
+    // Unlock active river edge midpoints (keep only inactive edges + hex corners locked)
+    inactive_lock = dual_land_lock(x, z, edge_mask, 0, apothem);
+    hn = hex_norm(x, z, apothem);
+    edge_blend = smoothstep(0.68, 0.92, hn);
+
+    // Style 0 = narrow upland stream with steeper banks
+    // Style 1 = wider river with softer muddy/sandy banks
+    bank_inner = if style == 0 { 0.45 } else { 0.70 };
+    bank_outer = if style == 0 { 1.65 } else { 2.55 };
+
+    raw_bank = smoothstep(bank_inner, bank_outer, d);
+    // Blend with inactive_lock so inactive edges stay pinned at GROUND_Y
+    bank = lerp(1.0, raw_bank, inactive_lock);
+    und = 0.06 * sin(x * 0.55 + 0.4) * cos(z * 0.50 - 0.3) * inactive_lock * (1.0 - edge_blend);
+    lerp(RIVER_BED_Y, GROUND_Y, bank) + und * bank
+}
+
+fn river_ground_top(seed: int, edge_mask: int, apothem: float, style: int) -> Surface {
+    gridmesh(res_u: 56, res_v: 56, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+        p = uv_to_hex(u, v, apothem);
+        x = p.x;
+        z = p.z;
+        y = river_height(seed, x, z, edge_mask, apothem, style);
+        hn = hex_norm(x, z, apothem);
+        rim_blend = smoothstep(0.78, 0.95, hn);
+
+        cell = worley(seed + 1, x * 1.15, z * 1.15);
+        mottle = worley(seed + 7, x * 2.3, z * 2.3);
+        silt_raw = 0.80 + 0.12 * cell.hash + 0.10 * mottle.d1;
+        inactive_lock = dual_land_lock(x, z, edge_mask, 0, apothem);
+        silt = lerp(silt_raw, 0.90, rim_blend * (1.0 - inactive_lock));
+
+        // Wet bank darkening near/below RIVER_WATER_Y (0.14)
+        wet = smoothstep(0.24, 0.08, y);
+
+        // Style 0: pebble/gravelly upland bank; Style 1: pale sand/silt mudflat fringe
+        fringe_cell = worley(seed + 43, x * 1.6 + 1.1, z * 1.6 - 0.9);
+        bank_band = smoothstep(0.11, 0.16, y) * (1.0 - smoothstep(0.22, 0.27, y));
+        fringe = bank_band * smoothstep(0.25, 0.62, fringe_cell.d1) * (if style == 0 { 0.55 } else { 0.82 });
+
+        base_r = lerp(0.34, if style == 0 { 0.14 } else { 0.08 }, wet) * silt;
+        base_g = lerp(0.26, if style == 0 { 0.12 } else { 0.07 }, wet) * silt;
+        base_b = lerp(0.14, if style == 0 { 0.08 } else { 0.05 }, wet) * silt;
+
+        r_final = lerp(base_r, if style == 0 { 0.42 } else { 0.48 }, fringe);
+        g_final = lerp(base_g, if style == 0 { 0.39 } else { 0.44 }, fringe);
+        b_final = lerp(base_b, if style == 0 { 0.32 } else { 0.34 }, fringe);
+
+        submerged_mask = smoothstep(RIVER_WATER_Y + 0.03, RIVER_WATER_Y - 0.04, y);
+        feature_mask = clamp(max_f(fringe * 1.25, submerged_mask), 0.0, 1.0);
+        bw = 1.0 - feature_mask;
+        (
+            position: (x: x, y: y, z: z),
+            color: (r: r_final, g: g_final, b: b_final),
+            biome_weight: bw,
+        )
+    }) |> material(roughness: 0.86, metallic: 0.0, name: "receiver_ground")
+}
+
+fn river_skirt(seed: int, edge_mask: int, apothem: float, style: int) -> Surface {
+    gridmesh(res_u: 6, res_v: 60, tex_res: 32, eval_point: fn(u: float, v: float) -> Vertex {
+        theta = v * 2.0 * pi;
+        hr = hex_radius(theta) * apothem;
+        px = cos(theta) * hr;
+        pz = sin(theta) * hr;
+        raw_top_y = river_height(seed, px, pz, edge_mask, apothem, style);
+        is_land_rim = if raw_top_y > RIVER_BED_Y + 0.05 { 1.0 } else { 0.0 };
+        top_y = if is_land_rim > 0.5 { raw_top_y - 0.005 } else { raw_top_y };
+
+        r = if u < 0.35 { lerp(0.0, hr, u / 0.35) } else { hr };
+        y = if u < 0.35 { BOT_Y } else { lerp(BOT_Y, top_y, (u - 0.35) / 0.65) };
+        rim_t = smoothstep(0.75, 1.0, u) * is_land_rim;
+
+        (
+            position: (x: cos(theta) * r, y: y, z: sin(theta) * r),
+            color: (
+                r: lerp(0.08, 0.306, rim_t),
+                g: lerp(0.07, 0.234, rim_t),
+                b: lerp(0.06, 0.126, rim_t),
+            ),
+            biome_weight: rim_t,
+        )
+    }) |> material(roughness: 0.90, metallic: 0.0, name: "receiver_skirt")
+}
+
+fn river_water_surface(seed: int, edge_mask: int, apothem: float, style: int) -> Surface {
+    gridmesh(res_u: 40, res_v: 40, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+        p = uv_to_hex(u, v, apothem);
+        y_bed = river_height(seed, p.x, p.z, edge_mask, apothem, style);
+        // Tuck water under dry ground so it never z-fights or pokes through banks
+        tuck = smoothstep(RIVER_WATER_Y + 0.01, RIVER_WATER_Y + 0.08, y_bed);
+        rim_scale = lerp(1.0, 0.95, tuck);
+        x = p.x * rim_scale;
+        z = p.z * rim_scale;
+        hn = hex_norm(x, z, apothem);
+        ripple = 0.004 * sin(x * 3.1 + z * 2.2) * cos(z * 2.7 - x * 1.8) * (1.0 - smoothstep(0.70, 0.92, hn));
+        water_y = RIVER_WATER_Y + ripple - tuck * 0.06;
+
+        shallow = smoothstep(RIVER_BED_Y + 0.02, RIVER_WATER_Y - 0.01, y_bed);
+        // Style 0: clearer freshwater teal-olive; Style 1: richer silty river teal
+        water_r = if style == 0 { lerp(0.045, 0.145, shallow) } else { lerp(0.032, 0.115, shallow) };
+        water_g = if style == 0 { lerp(0.195, 0.390, shallow) } else { lerp(0.155, 0.355, shallow) };
+        water_b = if style == 0 { lerp(0.205, 0.360, shallow) } else { lerp(0.175, 0.330, shallow) };
+
+        foam_cell = worley(seed + 91, x * 3.0 + 0.7, z * 3.0 - 1.3);
+        foam_band = smoothstep(RIVER_WATER_Y - 0.045, RIVER_WATER_Y - 0.015, y_bed) * (1.0 - smoothstep(RIVER_WATER_Y - 0.008, RIVER_WATER_Y + 0.006, y_bed));
+        foam = foam_band * smoothstep(0.20, 0.56, foam_cell.d1) * 0.70;
+        (
+            position: (x: x, y: water_y, z: z),
+            color: (
+                r: lerp(water_r, 0.72, foam),
+                g: lerp(water_g, 0.80, foam),
+                b: lerp(water_b, 0.78, foam),
+            ),
+        )
+    }) |> material(roughness: 0.14, metallic: 0.05, name: "receiver_water")
+}
+
+fn river_pebble(seed: int, idx: int) -> Surface {
+    rx = 0.09 + rand(seed, idx, 10, 0) * 0.09;
+    ry = 0.035 + rand(seed, idx, 11, 0) * 0.035;
+    rz = 0.08 + rand(seed, idx, 12, 0) * 0.08;
+    c = 0.34 + rand(seed, idx, 13, 0) * 0.14;
+    gridmesh(res_u: 8, res_v: 4, eval_point: fn(u: float, v: float) -> Vertex {
+        theta = u * 2.0 * pi;
+        phi = v * 0.5 * pi;
+        (
+            position: (x: cos(theta) * cos(phi) * rx, y: sin(phi) * ry, z: sin(theta) * cos(phi) * rz),
+            color: (r: c, g: c * 0.96, b: c * 0.88),
+        )
+    }) |> material(roughness: 0.88, metallic: 0.0)
+}
+
+fn build_river_hero_tile(seed: int, edge_mask: int, style: int) -> Surface {
+    tile_seed = seed + edge_mask * 193 + style * 509;
+    apothem = APOTHEM;
+    golden = 2.39996323;
+
+    ground = river_ground_top(seed: tile_seed, edge_mask: edge_mask, apothem: apothem, style: style);
+    skirt = river_skirt(seed: tile_seed, edge_mask: edge_mask, apothem: apothem, style: style);
+    water = river_water_surface(seed: tile_seed, edge_mask: edge_mask, apothem: apothem, style: style);
+
+    max_r = apothem * 0.95;
+
+    // Bankside pebbles along the waterline
+    pebbles = range(0, 70) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / 70.0;
+        dist = max_r * sqrt(frac) + (rand(tile_seed, i, 210, 0) - 0.5) * 0.6;
+        ang = i * golden + 0.9 + (rand(tile_seed, i, 211, 0) - 0.5) * 0.6;
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        hn = hex_norm(px, pz, apothem);
+        py = river_height(tile_seed, px, pz, edge_mask, apothem, style);
+        if hn < 0.93 && py >= RIVER_WATER_Y - 0.04 && py <= RIVER_WATER_Y + 0.09 {
+            yaw = rand(tile_seed, i, 212, 0) * 2.0 * pi;
+            peb = river_pebble(tile_seed, i);
+            place(model: peb, on: ground_frame(px, py - 0.01, pz, yaw: yaw, scl: 1.0))
+        } else {
+            combine([])
+        }
+    };
+
+    // Bankside reeds / grass tufts (hugging the waterline and lower banks)
+    grass = range(0, 220) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / 220.0;
+        dist = max_r * sqrt(frac) + (rand(tile_seed, i, 159, 0) - 0.5) * 0.7;
+        ang = i * golden + 2.3 + (rand(tile_seed, i, 160, 0) - 0.5) * 0.8;
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        hn = hex_norm(px, pz, apothem);
+        py = river_height(tile_seed, px, pz, edge_mask, apothem, style);
+        patch = worley(tile_seed + 163, px * 0.34 - 0.9, pz * 0.34 + 2.1);
+        if hn < 0.95 && py >= RIVER_WATER_Y + 0.03 && patch.d1 < 0.68 {
+            yaw = rand(tile_seed, i, 161, 0) * 2.0 * pi;
+            clump = coastal_grass_clump(seed: tile_seed, idx: i, px: 0.0, py: 0.0, pz: 0.0, yaw: yaw);
+            place(model: clump, on: ground_frame(px, py, pz, yaw: 0.0, scl: 1.0))
+        } else {
+            combine([])
+        }
+    };
+
+    // Upland bank shrubs & tussocks (above the wet bank)
+    tussocks = range(0, 45) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / 45.0;
+        dist = max_r * sqrt(frac) + (rand(tile_seed, i, 220, 0) - 0.5) * 0.7;
+        ang = i * golden + 1.1 + (rand(tile_seed, i, 221, 0) - 0.5) * 0.7;
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        hn = hex_norm(px, pz, apothem);
+        py = river_height(tile_seed, px, pz, edge_mask, apothem, style);
+        if hn < 0.92 && py >= GROUND_Y - 0.05 {
+            yaw = rand(tile_seed, i, 222, 0) * 2.0 * pi;
+            tus = tussock_savanna(seed: tile_seed, idx: i);
+            place(model: tus, on: ground_frame(px, py, pz, yaw: yaw, scl: 0.72))
+        } else {
+            combine([])
+        }
+    };
+
+    arthro = range(0, 110) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / 110.0;
+        dist = max_r * sqrt(frac) + (rand(tile_seed, i, 129, 0) - 0.5) * 0.75;
+        ang = i * golden + 0.4 + (rand(tile_seed, i, 130, 0) - 0.5) * 0.7;
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        hn = hex_norm(px, pz, apothem);
+        py = river_height(tile_seed, px, pz, edge_mask, apothem, style);
+        patch = worley(tile_seed + 133, px * 0.30 + 0.7, pz * 0.30 - 1.1);
+        if hn < 0.93 && py >= GROUND_Y - 0.06 && patch.d1 < 0.52 {
+            yaw = rand(tile_seed, i, 131, 0) * 2.0 * pi;
+            bush = arthrocnemum_bush(seed: tile_seed, idx: i, px: 0.0, py: 0.0, pz: 0.0, yaw: yaw);
+            place(model: bush, on: ground_frame(px, py, pz, yaw: 0.0, scl: 0.9))
+        } else {
+            combine([])
+        }
+    };
+
+    combine([ground, skirt, water, combine(pebbles), combine(grass), combine(tussocks), combine(arthro)])
+}
+
+// --- River Mouth (Estuary) Helpers ---
+// Canonical river entry at edge 3 (-X / W); water_mask specifies coastal W edges in {0, 1, 5}.
+// vert_mask specifies coastal W corners (including L-W bevels) matching dualblob.
+fn river_mouth_height(seed: int, x: float, z: float, water_mask: int, vert_mask: int, apothem: float) -> float {
+    // 1. River channel entering from edge 3 (-X) and flowing unobstructed to edge 0 (+X), flaring toward +X
+    d_r = river_network_dist(seed, x, z, 9, apothem); // edges 3 (-X) and 0 (+X)
+    flare_t = smoothstep(-apothem * 0.55, apothem * 0.55, x);
+    flare_scale = 1.0 + 1.35 * flare_t;
+    d_river = d_r / flare_scale;
+    river_bank = smoothstep(0.70, 2.55, d_river);
+    river_bed_y = lerp(RIVER_BED_Y, BED_Y, flare_t);
+    y_river = lerp(river_bed_y, GROUND_Y, river_bank);
+
+    // 2. Coastal drop-off along active coastal W edges & W corners (dualblob contract)
+    y_coast = dual_blob_height_variant(seed, x, z, water_mask, vert_mask, apothem, 0);
+
+    // 3. Combine: at edge 3 (x = -apothem), follow river_height; toward coast, take min(y_river, y_coast)
+    //    while respecting land_lock on inactive L edges.
+    inactive_mask = water_mask + 8; // both coastal W edges and river edge 3 are unlocked at their midpoints
+    inactive_lock = dual_land_lock(x, z, inactive_mask, vert_mask, apothem);
+    raw_y = min_f(y_river, y_coast);
+    lerp(GROUND_Y, raw_y, inactive_lock)
+}
+
+fn river_mouth_water_y(x: float, apothem: float) -> float {
+    t = smoothstep(-apothem * 0.80, -apothem * 0.05, x);
+    lerp(RIVER_WATER_Y, WATER_Y, t)
+}
+
+fn river_mouth_ground_top(seed: int, water_mask: int, vert_mask: int, apothem: float) -> Surface {
+    gridmesh(res_u: 56, res_v: 56, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+        p = uv_to_hex(u, v, apothem);
+        x = p.x;
+        z = p.z;
+        y = river_mouth_height(seed, x, z, water_mask, vert_mask, apothem);
+        wy = river_mouth_water_y(x, apothem);
+        hn = hex_norm(x, z, apothem);
+        rim_blend = smoothstep(0.78, 0.95, hn);
+
+        cell = worley(seed + 1, x * 1.15, z * 1.15);
+        mottle = worley(seed + 7, x * 2.3, z * 2.3);
+        silt_raw = 0.80 + 0.12 * cell.hash + 0.10 * mottle.d1;
+        inactive_lock = dual_land_lock(x, z, water_mask + 8, vert_mask, apothem);
+        silt = lerp(silt_raw, 0.90, rim_blend * (1.0 - inactive_lock));
+
+        wet = smoothstep(wy + 0.12, wy - 0.04, y);
+        fringe_cell = worley(seed + 43, x * 1.55 + 1.1, z * 1.55 - 0.9);
+        bank_band = smoothstep(wy - 0.02, wy + 0.05, y) * (1.0 - smoothstep(wy + 0.10, GROUND_Y, y));
+        fringe = bank_band * smoothstep(0.24, 0.60, fringe_cell.d1) * 0.82;
+
+        base_r = lerp(0.34, 0.065, wet) * silt;
+        base_g = lerp(0.26, 0.055, wet) * silt;
+        base_b = lerp(0.14, 0.042, wet) * silt;
+
+        r_final = lerp(base_r, 0.48, fringe);
+        g_final = lerp(base_g, 0.44, fringe);
+        b_final = lerp(base_b, 0.34, fringe);
+
+        submerged_mask = smoothstep(wy + 0.03, wy - 0.04, y);
+        feature_mask = clamp(max_f(fringe * 1.25, submerged_mask), 0.0, 1.0);
+        bw = 1.0 - feature_mask;
+        (
+            position: (x: x, y: y, z: z),
+            color: (r: r_final, g: g_final, b: b_final),
+            biome_weight: bw,
+        )
+    }) |> material(roughness: 0.86, metallic: 0.0, name: "receiver_ground")
+}
+
+fn river_mouth_skirt(seed: int, water_mask: int, vert_mask: int, apothem: float) -> Surface {
+    gridmesh(res_u: 6, res_v: 60, tex_res: 32, eval_point: fn(u: float, v: float) -> Vertex {
+        theta = v * 2.0 * pi;
+        hr = hex_radius(theta) * apothem;
+        px = cos(theta) * hr;
+        pz = sin(theta) * hr;
+        raw_top_y = river_mouth_height(seed, px, pz, water_mask, vert_mask, apothem);
+        is_land_rim = if raw_top_y > BED_Y + 0.05 { 1.0 } else { 0.0 };
+        top_y = if is_land_rim > 0.5 { raw_top_y - 0.005 } else { raw_top_y };
+
+        r = if u < 0.35 { lerp(0.0, hr, u / 0.35) } else { hr };
+        y = if u < 0.35 { BOT_Y } else { lerp(BOT_Y, top_y, (u - 0.35) / 0.65) };
+        rim_t = smoothstep(0.75, 1.0, u) * is_land_rim;
+
+        (
+            position: (x: cos(theta) * r, y: y, z: sin(theta) * r),
+            color: (
+                r: lerp(0.08, 0.306, rim_t),
+                g: lerp(0.07, 0.234, rim_t),
+                b: lerp(0.06, 0.126, rim_t),
+            ),
+            biome_weight: rim_t,
+        )
+    }) |> material(roughness: 0.90, metallic: 0.0, name: "receiver_skirt")
+}
+
+fn river_mouth_water_surface(seed: int, water_mask: int, vert_mask: int, apothem: float) -> Surface {
+    gridmesh(res_u: 44, res_v: 44, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+        p = uv_to_hex(u, v, apothem);
+        y_bed = river_mouth_height(seed, p.x, p.z, water_mask, vert_mask, apothem);
+        wy_base = river_mouth_water_y(p.x, apothem);
+        tuck = smoothstep(wy_base + 0.01, wy_base + 0.08, y_bed);
+        rim_scale = lerp(1.0, 0.95, tuck);
+        x = p.x * rim_scale;
+        z = p.z * rim_scale;
+        hn = hex_norm(x, z, apothem);
+        ripple = 0.005 * sin(x * 2.8 + z * 2.0) * cos(z * 2.4 - x * 1.6) * (1.0 - smoothstep(0.70, 0.92, hn));
+        water_y = river_mouth_water_y(x, apothem) + ripple - tuck * 0.06;
+
+        flare_t = smoothstep(-apothem * 0.55, apothem * 0.55, p.x);
+        bed_ref = lerp(RIVER_BED_Y, BED_Y, flare_t);
+        shallow = smoothstep(bed_ref + 0.02, wy_base - 0.01, y_bed);
+        coast_t = smoothstep(-apothem * 0.80, -apothem * 0.05, p.x);
+        deep_r = lerp(0.032, 0.024, coast_t);
+        deep_g = lerp(0.155, 0.130, coast_t);
+        deep_b = lerp(0.175, 0.155, coast_t);
+        shal_r = lerp(0.115, 0.105, coast_t);
+        shal_g = 0.355;
+        shal_b = lerp(0.330, 0.355, coast_t);
+        water_r = lerp(deep_r, shal_r, shallow);
+        water_g = lerp(deep_g, shal_g, shallow);
+        water_b = lerp(deep_b, shal_b, shallow);
+
+        foam_cell = worley(seed + 91, x * 2.6 + 0.7, z * 2.6 - 1.3);
+        foam_band = smoothstep(wy_base - 0.055, wy_base - 0.015, y_bed) * (1.0 - smoothstep(wy_base - 0.008, wy_base + 0.006, y_bed));
+        foam = foam_band * smoothstep(0.18, 0.54, foam_cell.d1) * 0.78;
+        (
+            position: (x: x, y: water_y, z: z),
+            color: (
+                r: lerp(water_r, 0.72, foam),
+                g: lerp(water_g, 0.81, foam),
+                b: lerp(water_b, 0.79, foam),
+            ),
+        )
+    }) |> material(roughness: 0.12, metallic: 0.06, name: "receiver_water")
+}
+
+fn build_river_mouth_tile(seed: int, water_mask: int, vert_mask: int) -> Surface {
+    tile_seed = seed + water_mask * 211 + vert_mask * 307 + 901;
+    apothem = APOTHEM;
+    golden = 2.39996323;
+
+    ground = river_mouth_ground_top(seed: tile_seed, water_mask: water_mask, vert_mask: vert_mask, apothem: apothem);
+    skirt = river_mouth_skirt(seed: tile_seed, water_mask: water_mask, vert_mask: vert_mask, apothem: apothem);
+    water = river_mouth_water_surface(seed: tile_seed, water_mask: water_mask, vert_mask: vert_mask, apothem: apothem);
+
+    max_r = apothem * 0.95;
+
+    grass = range(0, 180) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / 180.0;
+        dist = max_r * sqrt(frac) + (rand(tile_seed, i, 159, 0) - 0.5) * 0.7;
+        ang = i * golden + 2.3 + (rand(tile_seed, i, 160, 0) - 0.5) * 0.8;
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        hn = hex_norm(px, pz, apothem);
+        py = river_mouth_height(tile_seed, px, pz, water_mask, vert_mask, apothem);
+        wy = river_mouth_water_y(px, apothem);
+        patch = worley(tile_seed + 163, px * 0.34 - 0.9, pz * 0.34 + 2.1);
+        if hn < 0.94 && py >= wy + 0.03 && patch.d1 < 0.64 {
+            yaw = rand(tile_seed, i, 161, 0) * 2.0 * pi;
+            clump = coastal_grass_clump(seed: tile_seed, idx: i, px: 0.0, py: 0.0, pz: 0.0, yaw: yaw);
+            place(model: clump, on: ground_frame(px, py, pz, yaw: 0.0, scl: 1.0))
+        } else {
+            combine([])
+        }
+    };
+
+    arthro = range(0, 100) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / 100.0;
+        dist = max_r * sqrt(frac) + (rand(tile_seed, i, 129, 0) - 0.5) * 0.75;
+        ang = i * golden + 0.4 + (rand(tile_seed, i, 130, 0) - 0.5) * 0.7;
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        hn = hex_norm(px, pz, apothem);
+        py = river_mouth_height(tile_seed, px, pz, water_mask, vert_mask, apothem);
+        patch = worley(tile_seed + 133, px * 0.30 + 0.7, pz * 0.30 - 1.1);
+        if hn < 0.93 && py >= GROUND_Y - 0.07 && patch.d1 < 0.50 {
+            yaw = rand(tile_seed, i, 131, 0) * 2.0 * pi;
+            bush = arthrocnemum_bush(seed: tile_seed, idx: i, px: 0.0, py: 0.0, pz: 0.0, yaw: yaw);
+            place(model: bush, on: ground_frame(px, py, pz, yaw: 0.0, scl: 0.9))
+        } else {
+            combine([])
+        }
+    };
+
+    combine([ground, skirt, water, combine(grass), combine(arthro)])
+}

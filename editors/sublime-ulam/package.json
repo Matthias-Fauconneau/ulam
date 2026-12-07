@@ -1,0 +1,18 @@
+{
+  "$schema": "https://raw.githubusercontent.com/sinelaw/fresh/main/crates/fresh-editor/plugins/schemas/package.schema.json",
+  "name": "ulam-language",
+  "version": "0.1.0",
+  "description": "Syntax highlighting for Ulam",
+  "type": "language",
+  "fresh": {
+    "grammar": {
+      "file": "ulam.sublime-syntax",
+      "extensions": ["ulam"]
+    },
+    "language": {
+      "commentPrefix": "#",
+      "tabSize": 4,
+      "autoIndent": true
+    }
+  }
+}
