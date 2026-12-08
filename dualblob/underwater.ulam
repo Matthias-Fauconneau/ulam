@@ -39,48 +39,53 @@ fn sandbank(seed: int, idx: int) -> Surface {
     shoal |> material(roughness: 0.90, metallic: 0.0, name: "sandbank")
 }
 
-// --- 2. Submerged Algae / Seagrass Bed (6 variants across 3 distinct species) ---
+// --- 2. Subtidal Macroalgae & Dwarf Seagrass Beds (6 variants across 3 Red Sea niches) ---
 fn algae_bed(seed: int, idx: int) -> Surface {
-    // Species 0 (idx 1,2): Tall arching eelgrass ribbons
-    // Species 1 (idx 3,4): Fine tufted turtle-grass clumps
-    // Species 2 (idx 5,6): Long sinuous wavy macroalgae/kelp fronds
+    // Species 0 (idx 1,2): Sargassum — bushy olive-brown branching macroalgae clumps
+    // Species 1 (idx 3,4): Turbinaria — compact, stiff olive-brown turbinate/wedge-fronded rosettes
+    // Species 2 (idx 5,6): Halodule/Halophila — low, soft emerald dwarf seagrass tufts
     species = (idx - 1) / 2;
-    count = if species == 1 { 34 } else { 28 };
-    spread = if species == 1 { 0.95 } else { 1.20 };
+    count = if species == 1 { 36 } else if species == 0 { 32 } else { 30 };
+    spread = if species == 1 { 0.82 } else if species == 0 { 1.05 } else { 1.18 };
     fronds = range(0, count) |>> fn(f: int) -> Surface {
         ang = f * 2.39996 + rand(seed, idx, f, 920) * 0.45;
-        dist = 0.05 + sqrt((f + 0.5) / count) * spread;
+        dist = 0.04 + sqrt((f + 0.5) / count) * spread;
         bx = cos(ang) * dist;
         bz = sin(ang) * dist;
         yaw = rand(seed, idx, f, 921) * 2.0 * pi;
         ca = cos(yaw);
         sa = sin(yaw);
         h = if species == 0 {
-            0.28 + rand(seed, idx, f, 922) * 0.12
+            0.24 + rand(seed, idx, f, 922) * 0.14
         } else if species == 1 {
-            0.20 + rand(seed, idx, f, 922) * 0.10
+            0.14 + rand(seed, idx, f, 922) * 0.09
         } else {
-            0.30 + rand(seed, idx, f, 922) * 0.14
+            0.12 + rand(seed, idx, f, 922) * 0.07
         };
         w = if species == 0 {
-            0.045 + rand(seed, idx, f, 923) * 0.025
+            0.052 + rand(seed, idx, f, 923) * 0.028
         } else if species == 1 {
-            0.032 + rand(seed, idx, f, 923) * 0.018
+            0.065 + rand(seed, idx, f, 923) * 0.032
         } else {
-            0.055 + rand(seed, idx, f, 923) * 0.030
+            0.036 + rand(seed, idx, f, 923) * 0.018
         };
         lean = if species == 0 {
-            0.22 + rand(seed, idx, f, 924) * 0.14
+            0.20 + rand(seed, idx, f, 924) * 0.16
         } else if species == 1 {
-            0.10 + rand(seed, idx, f, 924) * 0.10
+            0.12 + rand(seed, idx, f, 924) * 0.10
         } else {
-            0.18 + rand(seed, idx, f, 924) * 0.14
+            0.16 + rand(seed, idx, f, 924) * 0.12
         };
-        wave_freq = if species == 2 { 8.0 } else { 4.0 };
-        wave_amp = if species == 2 { 0.045 } else { 0.020 };
+        wave_freq = if species == 0 { 9.5 } else if species == 1 { 5.0 } else { 3.5 };
+        wave_amp = if species == 0 { 0.048 } else if species == 1 { 0.018 } else { 0.014 };
         tint = 0.85 + rand(seed, idx, f, 925) * 0.30;
         gridmesh(res_u: 2, res_v: 7, eval_point: fn(u: float, v: float) -> Vertex {
-            taper = sin(v * pi * 0.88 + 0.12);
+            // Turbinaria flares wider near the tip (wedge/cupped frond); Sargassum & seagrass taper
+            taper = if species == 1 {
+                smoothstep(0.0, 0.25, v) * (0.45 + 0.65 * v) * (1.0 - smoothstep(0.82, 1.0, v))
+            } else {
+                sin(v * pi * 0.88 + 0.12)
+            };
             half_w = w * taper * 0.5;
             lu = (u - 0.5) * 2.0 * half_w;
             sway = lean * v * v + sin(v * wave_freq + f) * wave_amp * v;
@@ -90,9 +95,25 @@ fn algae_bed(seed: int, idx: int) -> Surface {
             wz = bz + lx * sa + lz * ca;
             wy = -0.02 + v * h;
             tip_t = smoothstep(0.15, 0.95, v);
-            r_col = if species == 1 { lerp(0.03, 0.09, tip_t) } else { lerp(0.02, 0.07, tip_t) };
-            g_col = if species == 1 { lerp(0.16, 0.38, tip_t) } else if species == 2 { lerp(0.13, 0.30, tip_t) } else { lerp(0.15, 0.35, tip_t) };
-            b_col = if species == 2 { lerp(0.04, 0.10, tip_t) } else { lerp(0.02, 0.06, tip_t) };
+            r_col = if species == 0 {
+                lerp(0.10, 0.21, tip_t)
+            } else if species == 1 {
+                lerp(0.11, 0.19, tip_t)
+            } else {
+                lerp(0.022, 0.058, tip_t)
+            };
+            g_col = if species == 0 {
+                lerp(0.11, 0.18, tip_t)
+            } else if species == 1 {
+                lerp(0.095, 0.15, tip_t)
+            } else {
+                lerp(0.12, 0.26, tip_t)
+            };
+            b_col = if species == 0 || species == 1 {
+                lerp(0.022, 0.050, tip_t)
+            } else {
+                lerp(0.045, 0.090, tip_t)
+            };
             (
                 position: (x: wx, y: wy, z: wz),
                 color: (
@@ -104,7 +125,7 @@ fn algae_bed(seed: int, idx: int) -> Surface {
             )
         })
     };
-    combine(fronds) |> material(roughness: 0.72, metallic: 0.0, name: "algae_bed")
+    combine(fronds) |> material(roughness: 0.76, metallic: 0.0, name: "algae_bed")
 }
 
 // --- 3. Coastal / Submerged Rocks (3 distinct silhouettes) ---
