@@ -5,10 +5,10 @@
   (list_literal)
   (parameter_list)
   (argument_list)
-] @indent.begin
+] @indent
 
 [
   "}"
   ")"
   "]"
-] @indent.end @indent.branch
+] @outdent
