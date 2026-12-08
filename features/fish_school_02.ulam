@@ -1,0 +1,2 @@
+// Fish School — Variant 02
+fn main(seed: int) -> Surface = fish_school(seed: seed + 962, idx: 2);

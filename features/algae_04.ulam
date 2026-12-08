@@ -1,0 +1,2 @@
+// Submerged Algae Bed — Variant 04
+fn main(seed: int) -> Surface = algae_bed(seed: seed + 924, idx: 4);

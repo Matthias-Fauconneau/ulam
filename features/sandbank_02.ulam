@@ -1,0 +1,2 @@
+// Coastal Sandbank — Variant 02
+fn main(seed: int) -> Surface = sandbank(seed: seed + 902, idx: 2);

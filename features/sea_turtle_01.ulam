@@ -1,0 +1,2 @@
+// Sea Turtle — Variant 01
+fn main(seed: int) -> Surface = sea_turtle(seed: seed + 971, idx: 1);

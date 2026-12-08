@@ -1,0 +1,2 @@
+// Coastal / Submerged Rocks — Variant 02
+fn main(seed: int) -> Surface = underwater_rocks(seed: seed + 942, idx: 2);
