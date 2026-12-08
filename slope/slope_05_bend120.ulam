@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam slope_05_bend120.ulam
+// 05. Bend 120 (2 Low edges 0,2 at 120 deg; Low vertices 5,0,1,2)
+fn main(seed: int) -> Surface = build_slope_tile(seed: seed, edge_mask: 5, vert_mask: 39);

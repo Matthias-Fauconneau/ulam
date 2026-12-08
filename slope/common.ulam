@@ -1,0 +1,623 @@
+// Shared module for the Hexagonal Slope / Escarpment Autotile Set.
+// Compatible with dualblob flat full land (db_02_full_land) at both:
+//   - Low level:  GROUND_Y (0.28)
+//   - High level: GROUND_Y + STEP_H (1.68)
+//
+// Regular hexagon centered at (0, 0, 0) in Y-up coordinates:
+//   - Flat edges along +-X (at x = +-APOTHEM), vertices at +-Z and +-30/150 deg.
+//   - Edge indices 0..5 at angles i * 60 deg:
+//     0: +X (0 deg), 1: SE (60 deg), 2: SW (120 deg),
+//     3: -X (180 deg), 4: NW (240 deg), 5: NE (300 deg)
+//   - Vertex indices 0..5 at angles (i + 0.5) * 60 deg.
+//   - edge_mask / vert_mask mark LOW (GROUND_Y) edges/vertices;
+//     unmarked edges/vertices sit at HIGH_Y (GROUND_Y + STEP_H).
+
+type Vec2   = (x: float, z: float);
+type Vec3   = (x: float, y: float, z: float);
+type Color  = (r: float, g: float, b: float);
+type Vertex = (position: Vec3, color: Color);
+type Frame  = (
+    position: Vec3,
+    tangent: Vec3,
+    normal: Vec3,
+    binormal: Vec3,
+    scale: Vec3,
+);
+
+let pi: float       = 3.14159265359;
+let APOTHEM: float  = 6.0;
+let GROUND_Y: float = 0.28;
+let STEP_H: float   = 1.25;
+let HIGH_Y: float   = GROUND_Y + STEP_H;
+
+// --- Math & Vector Helpers ---
+fn clamp(x: float, lo: float, hi: float) -> float {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+fn min_f(a: float, b: float) -> float = if a < b { a } else { b };
+fn max_f(a: float, b: float) -> float = if a > b { a } else { b };
+fn lerp(a: float, b: float, t: float) -> float = a + (b - a) * t;
+
+fn smoothstep(edge0: float, edge1: float, x: float) -> float {
+    t = clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn smin_f(a: float, b: float, k: float) -> float {
+    h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+    lerp(b, a, h) - k * h * (1.0 - h)
+}
+
+fn add3(a: Vec3, b: Vec3) -> Vec3 = (x: a.x + b.x, y: a.y + b.y, z: a.z + b.z);
+fn scale3(v: Vec3, s: float) -> Vec3 = (x: v.x * s, y: v.y * s, z: v.z * s);
+
+fn norm3(v: Vec3) -> Vec3 {
+    len = sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    inv = if len > 0.000001 { 1.0 / len } else { 1.0 };
+    scale3(v, inv)
+}
+
+fn cross3(a: Vec3, b: Vec3) -> Vec3 = (
+    x: a.y * b.z - a.z * b.y,
+    y: a.z * b.x - a.x * b.z,
+    z: a.x * b.y - a.y * b.x,
+);
+
+fn ground_frame(px: float, py: float, pz: float, yaw: float, scl: float) -> Frame {
+    c = cos(yaw);
+    s = sin(yaw);
+    (
+        position: (x: px, y: py, z: pz),
+        tangent: (x: 0.0, y: 1.0, z: 0.0),
+        normal: (x: c, y: 0.0, z: s),
+        binormal: (x: -s, y: 0.0, z: c),
+        scale: (x: scl, y: scl, z: scl),
+    )
+}
+
+// --- Regular Hexagon Geometry ---
+fn hex_norm(x: float, z: float, apothem: float) -> float {
+    max_f(abs(x), abs(x) * 0.5 + abs(z) * 0.86602540378) / apothem
+}
+
+fn uv_to_hex(u: float, v: float, apothem: float) -> Vec2 {
+    sx = (u - 0.5) * 2.0;
+    sz = (v - 0.5) * 2.0;
+    hl = apothem / sqrt(3.0);
+    (
+        x: sx * apothem,
+        z: sz * (2.0 - abs(sx)) * hl,
+    )
+}
+
+fn has_bit(mask: int, idx: int) -> bool {
+    p = if idx == 0 { 1 }
+        else if idx == 1 { 2 }
+        else if idx == 2 { 4 }
+        else if idx == 3 { 8 }
+        else if idx == 4 { 16 }
+        else { 32 };
+    int(mask / p + 0.0001) % 2 == 1
+}
+
+fn edge_normal(e: int) -> Vec2 {
+    ang = e * (pi / 3.0);
+    (x: cos(ang), z: sin(ang))
+}
+
+fn edge_tangent(e: int) -> Vec2 {
+    ang = e * (pi / 3.0);
+    (x: -sin(ang), z: cos(ang))
+}
+
+fn hex_vertex(v: int, apothem: float) -> Vec2 {
+    ang = (v + 0.5) * (pi / 3.0);
+    rv = apothem * 1.15470053838; // 2 * apothem / sqrt(3)
+    (x: cos(ang) * rv, z: sin(ang) * rv)
+}
+
+fn dist_seg2(px: float, pz: float, ax: float, az: float, bx: float, bz: float) -> float {
+    abx = bx - ax;
+    abz = bz - az;
+    len2 = abx * abx + abz * abz;
+    t = if len2 > 0.000001 {
+        clamp(((px - ax) * abx + (pz - az) * abz) / len2, 0.0, 1.0)
+    } else {
+        0.0
+    };
+    dx = px - (ax + abx * t);
+    dz = pz - (az + abz * t);
+    sqrt(dx * dx + dz * dz)
+}
+
+fn dist_pt2(px: float, pz: float, ax: float, az: float) -> float {
+    dx = px - ax;
+    dz = pz - az;
+    sqrt(dx * dx + dz * dz)
+}
+
+// --- Dual-Blob Seamless Slope Heightfield ---
+// Active edges/vertices (edge_mask / vert_mask) are LOW (GROUND_Y).
+// Inactive edges/vertices are HIGH (HIGH_Y = GROUND_Y + STEP_H).
+fn slope_edge_low_dist(x: float, z: float, edge_mask: int, vert_mask: int, e: int, apothem: float) -> float {
+    if !has_bit(edge_mask, e) {
+        999.0
+    } else {
+        n = edge_normal(e);
+        t = edge_tangent(e);
+        half_len = apothem * 0.57735026919;
+        v_prev = (e + 5) % 6;
+        v_next = e;
+        inset_a = if has_bit(vert_mask, v_prev) { 0.0 } else { 1.10 };
+        inset_b = if has_bit(vert_mask, v_next) { 0.0 } else { 1.10 };
+        ax = n.x * apothem - t.x * (half_len - inset_a);
+        az = n.z * apothem - t.z * (half_len - inset_a);
+        bx = n.x * apothem + t.x * (half_len - inset_b);
+        bz = n.z * apothem + t.z * (half_len - inset_b);
+        dist_seg2(x, z, ax, az, bx, bz)
+    }
+}
+
+fn slope_vert_low_dist(x: float, z: float, vert_mask: int, v: int, apothem: float) -> float {
+    if !has_bit(vert_mask, v) {
+        999.0
+    } else {
+        pt = hex_vertex(v, apothem);
+        dist_pt2(x, z, pt.x, pt.z)
+    }
+}
+
+fn slope_edge_high_dist(x: float, z: float, edge_mask: int, vert_mask: int, e: int, apothem: float) -> float {
+    if has_bit(edge_mask, e) {
+        v_prev = (e + 5) % 6;
+        v_next = e;
+        d_a = if has_bit(vert_mask, v_prev) { 999.0 } else {
+            p = hex_vertex(v_prev, apothem);
+            dist_pt2(x, z, p.x, p.z)
+        };
+        d_b = if has_bit(vert_mask, v_next) { 999.0 } else {
+            p = hex_vertex(v_next, apothem);
+            dist_pt2(x, z, p.x, p.z)
+        };
+        min_f(d_a, d_b)
+    } else {
+        n = edge_normal(e);
+        t = edge_tangent(e);
+        half_len = apothem * 0.57735026919;
+        v_prev = (e + 5) % 6;
+        v_next = e;
+        inset_a = if has_bit(vert_mask, v_prev) { 2.55 } else { 0.0 };
+        inset_b = if has_bit(vert_mask, v_next) { 2.55 } else { 0.0 };
+        ax = n.x * apothem - t.x * (half_len - inset_a);
+        az = n.z * apothem - t.z * (half_len - inset_a);
+        bx = n.x * apothem + t.x * (half_len - inset_b);
+        bz = n.z * apothem + t.z * (half_len - inset_b);
+        dist_seg2(x, z, ax, az, bx, bz)
+    }
+}
+
+fn slope_high_lock(x: float, z: float, edge_mask: int, vert_mask: int, apothem: float) -> float {
+    dl0 = slope_edge_high_dist(x, z, edge_mask, vert_mask, 0, apothem);
+    dl1 = slope_edge_high_dist(x, z, edge_mask, vert_mask, 1, apothem);
+    dl2 = slope_edge_high_dist(x, z, edge_mask, vert_mask, 2, apothem);
+    dl3 = slope_edge_high_dist(x, z, edge_mask, vert_mask, 3, apothem);
+    dl4 = slope_edge_high_dist(x, z, edge_mask, vert_mask, 4, apothem);
+    dl5 = slope_edge_high_dist(x, z, edge_mask, vert_mask, 5, apothem);
+    d_high = min_f(min_f(dl0, dl1), min_f(min_f(dl2, dl3), min_f(dl4, dl5)));
+    smoothstep(0.0, 0.85, d_high)
+}
+
+// Returns normalized elevation fraction t in [0, 1] (0 = GROUND_Y, 1 = HIGH_Y)
+fn slope_bank_t(seed: int, x: float, z: float, edge_mask: int, vert_mask: int, apothem: float) -> float {
+    if edge_mask == 63 && vert_mask == 63 {
+        0.0
+    } else if edge_mask == 0 && vert_mask == 0 {
+        1.0
+    } else {
+        hn = hex_norm(x, z, apothem);
+        edge_blend = smoothstep(0.68, 0.92, hn);
+
+        de0 = slope_edge_low_dist(x, z, edge_mask, vert_mask, 0, apothem);
+        de1 = slope_edge_low_dist(x, z, edge_mask, vert_mask, 1, apothem);
+        de2 = slope_edge_low_dist(x, z, edge_mask, vert_mask, 2, apothem);
+        de3 = slope_edge_low_dist(x, z, edge_mask, vert_mask, 3, apothem);
+        de4 = slope_edge_low_dist(x, z, edge_mask, vert_mask, 4, apothem);
+        de5 = slope_edge_low_dist(x, z, edge_mask, vert_mask, 5, apothem);
+        de_min = smin_f(smin_f(de0, de1, 1.3), smin_f(smin_f(de2, de3, 1.3), smin_f(de4, de5, 1.3), 1.3), 1.3);
+
+        dv0 = slope_vert_low_dist(x, z, vert_mask, 0, apothem);
+        dv1 = slope_vert_low_dist(x, z, vert_mask, 1, apothem);
+        dv2 = slope_vert_low_dist(x, z, vert_mask, 2, apothem);
+        dv3 = slope_vert_low_dist(x, z, vert_mask, 3, apothem);
+        dv4 = slope_vert_low_dist(x, z, vert_mask, 4, apothem);
+        dv5 = slope_vert_low_dist(x, z, vert_mask, 5, apothem);
+        dv_min = min_f(min_f(dv0, dv1), min_f(min_f(dv2, dv3), min_f(dv4, dv5)));
+
+        d_low = max_f(0.0, min_f(de_min, dv_min));
+        high_lock = slope_high_lock(x, z, edge_mask, vert_mask, apothem);
+
+        // Organic escarpment curvature (vanishes at hex rim & at d_low == 0)
+        w1 = worley(seed + 17, x * 0.28 + 1.9, z * 0.28 - 2.1);
+        w2 = worley(seed + 41, x * 0.65 - 1.2, z * 0.65 + 3.4);
+        trig = 0.55 * sin(x * 0.50 + z * 0.38) + 0.30 * cos(x * 0.85 - z * 0.62);
+        warp = (trig + 1.20 * (w1.d1 - 0.45) + 0.35 * (w2.hash - 0.5)) * smoothstep(0.20, 1.10, d_low) * (1.0 - edge_blend);
+
+        d_eff = max_f(0.0, d_low + warp);
+        // Steep rocky escarpment face between ~0.75 and ~4.05m from low boundary
+        raw_bank = smoothstep(0.75, 4.05, d_eff);
+        bank = lerp(1.0, raw_bank, high_lock);
+
+        // Subtle stepped sedimentary ledges along the escarpment face (monotone, rim-safe)
+        ledge_env = smoothstep(0.06, 0.24, bank) * (1.0 - smoothstep(0.76, 0.94, bank));
+        terrace = clamp(bank + 0.042 * sin(bank * pi * 4.0) * ledge_env, 0.0, 1.0);
+        terrace
+    }
+}
+
+fn slope_height(seed: int, x: float, z: float, edge_mask: int, vert_mask: int, apothem: float) -> float {
+    bank = slope_bank_t(seed, x, z, edge_mask, vert_mask, apothem);
+    hn = hex_norm(x, z, apothem);
+    edge_blend = smoothstep(0.68, 0.92, hn);
+
+    // Subtle interior cragging on the rock face (vanishes at rim)
+    crag_n = worley(seed + 73, x * 0.95 + 0.7, z * 0.95 - 1.3);
+    slope_band = smoothstep(0.14, 0.34, bank) * (1.0 - smoothstep(0.66, 0.86, bank));
+    crag = (crag_n.d1 - 0.38) * 0.14 * slope_band * (1.0 - edge_blend);
+
+    // Gentle turf undulation on flat plateaus (vanishes at rim)
+    und = 0.06 * sin(x * 0.52 + 0.3) * cos(z * 0.48 - 0.5) * (1.0 - slope_band) * (1.0 - edge_blend);
+
+    lerp(GROUND_Y, HIGH_Y, bank) + crag + und
+}
+
+// --- Ground & Escarpment Mesh ---
+fn slope_ground_mesh(seed: int, edge_mask: int, vert_mask: int, apothem: float) -> Surface {
+    gridmesh(res_u: 56, res_v: 56, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+        p = uv_to_hex(u, v, apothem);
+        x = p.x;
+        z = p.z;
+        bank = slope_bank_t(seed, x, z, edge_mask, vert_mask, apothem);
+        y = slope_height(seed, x, z, edge_mask, vert_mask, apothem);
+        hn = hex_norm(x, z, apothem);
+        rim_blend = smoothstep(0.78, 0.95, hn);
+
+        // Match dual_mud_top turf texture & rim pinning at flat edges
+        cell = worley(seed + 1, x * 1.1, z * 1.1);
+        mottle = worley(seed + 7, x * 2.2, z * 2.2);
+        silt_raw = 0.78 + 0.14 * cell.hash + 0.12 * mottle.d1;
+        high_lock = slope_high_lock(x, z, edge_mask, vert_mask, apothem);
+        // Pin turf noise on all rim boundaries so both Low and High edges match db_02_full_land
+        silt = lerp(silt_raw, 0.90, rim_blend);
+
+        turf_r = 0.34 * silt;
+        turf_g = 0.26 * silt;
+        turf_b = 0.14 * silt;
+
+        // Exposed sedimentary rock strata on the escarpment face
+        rock_band = smoothstep(0.10, 0.28, bank) * (1.0 - smoothstep(0.72, 0.90, bank));
+        strata_n = worley(seed + 97, x * 0.55 - 0.4, z * 0.55 + 1.2);
+        strata_phase = (y - GROUND_Y) * 5.2 + strata_n.d1 * 1.6;
+        strata_wave = 0.5 + 0.5 * sin(strata_phase);
+        crevice = smoothstep(0.22, 0.0, abs(sin(strata_phase * 0.5)));
+
+        // Rich weathered sandstone / ochre-umber rock strata
+        rock_light_r = 0.29; rock_light_g = 0.20; rock_light_b = 0.11;
+        rock_dark_r  = 0.15; rock_dark_g  = 0.10; rock_dark_b  = 0.06;
+        grain = 0.86 + 0.24 * mottle.hash;
+        rock_r = lerp(rock_dark_r, rock_light_r, strata_wave) * grain * lerp(1.0, 0.62, crevice);
+        rock_g = lerp(rock_dark_g, rock_light_g, strata_wave) * grain * lerp(1.0, 0.62, crevice);
+        rock_b = lerp(rock_dark_b, rock_light_b, strata_wave) * grain * lerp(1.0, 0.62, crevice);
+
+        // Patchy scree / talus transition at the foot and lip of the escarpment
+        edge_break = worley(seed + 53, x * 1.35 + 2.1, z * 1.35 - 0.7);
+        rock_mask_raw = clamp(rock_band * smoothstep(0.15, 0.55, edge_break.d1 + rock_band * 0.55), 0.0, 1.0);
+        // Ensure rim edges between high/low turf stay clean, while H-L transition rims remain deterministic
+        rock_mask = lerp(rock_mask_raw, rock_band * 0.85, rim_blend * (1.0 - high_lock) * step_active(bank));
+
+        r_final = lerp(turf_r, rock_r, rock_mask);
+        g_final = lerp(turf_g, rock_g, rock_mask);
+        b_final = lerp(turf_b, rock_b, rock_mask);
+
+        // biome_weight = 1.0 on flat turf (matches db_02_full_land), 0.0 on exposed rock strata
+        bw = clamp(1.0 - rock_mask * 1.15, 0.0, 1.0);
+
+        (
+            position: (x: x, y: y, z: z),
+            color: (r: r_final, g: g_final, b: b_final),
+            biome_weight: bw,
+        )
+    }) |> material(roughness: 0.86, metallic: 0.0, name: "receiver_ground")
+}
+
+fn step_active(bank: float) -> float {
+    smoothstep(0.05, 0.20, bank) * (1.0 - smoothstep(0.80, 0.95, bank))
+}
+
+// --- 3D Rock Outcrops along the Escarpment ---
+fn rock_outcrop(seed: int, idx: int, rx: float, ry: float, rz: float, yaw: float) -> Surface {
+    sx = 0.42 + 0.24 * rand(seed, idx, 1, 1);
+    sy = 0.28 + 0.14 * rand(seed, idx, 2, 2);
+    sz = 0.34 + 0.20 * rand(seed, idx, 3, 3);
+    shade = 0.84 + 0.20 * rand(seed, idx, 4, 4);
+    outcrop = gridmesh(res_u: 6, res_v: 6, tex_res: 0, eval_point: fn(u: float, v: float) -> Vertex {
+        du = (u - 0.5) * 2.0;
+        dv = (v - 0.5) * 2.0;
+        r2 = clamp(du * du + dv * dv, 0.0, 1.0);
+        dome = sqrt(1.0 - r2);
+        // Faceted sedimentary slab profile with deep embedded base
+        crag = worley(seed + idx * 19, du * 1.8 + 0.5, dv * 1.8 - 0.3);
+        ly = (dome * (0.78 + 0.35 * crag.d1) - 0.45) * sy;
+        lx = du * sx * (0.85 + 0.20 * crag.hash);
+        lz = dv * sz * (0.85 + 0.20 * crag.d1);
+        strata = 0.84 + 0.16 * sin(ly * 18.0);
+        (
+            position: (x: lx, y: ly, z: lz),
+            color: (
+                r: 0.24 * shade * strata,
+                g: 0.16 * shade * strata,
+                b: 0.095 * shade * strata,
+            ),
+        )
+    }) |> material(roughness: 0.90, metallic: 0.0, name: "rock_outcrop");
+    place(model: outcrop, on: ground_frame(rx, ry, rz, yaw: yaw, scl: 1.0))
+}
+
+// --- Full-Land Halophyte Scrub & Coastal Grass (matching dualblob/common.ulam) ---
+fn arthrocnemum_bush(seed: int, idx: int, px: float, py: float, pz: float, yaw: float) -> Surface {
+    stems = range(0, 7) |>> fn(j: int) -> Surface {
+        k = idx * 9 + j;
+        ang = yaw + j * 0.90 + (rand(seed, k, 101, 0) - 0.5) * 0.5;
+        r_out = 0.06 + rand(seed, k, 102, 0) * 0.24;
+        h = 0.34 + rand(seed, k, 103, 0) * 0.30;
+        bx = px + cos(ang) * r_out * 0.4;
+        bz = pz + sin(ang) * r_out * 0.4;
+        c = spline([
+            (x: bx, y: py - 0.03, z: bz),
+            (x: bx + cos(ang) * r_out * 0.6, y: py + h * 0.55, z: bz + sin(ang) * r_out * 0.6),
+            (x: bx + cos(ang) * r_out, y: py + h, z: bz + sin(ang) * r_out),
+        ]);
+        gridmesh(res_u: 5, res_v: 4, eval_point: fn(u: float, v: float) -> Vertex {
+            f = eval_frame(c, u);
+            theta = v * 2.0 * pi;
+            seg = 1.0 + 0.22 * sin(u * pi * 6.0);
+            rad = lerp(0.036, 0.018, u) * seg;
+            offset = add3(scale3(f.normal, cos(theta) * rad), scale3(f.binormal, sin(theta) * rad));
+            (
+                position: add3(f.position, offset),
+                color: (
+                    r: lerp(0.14, 0.24, u),
+                    g: lerp(0.22, 0.34, u),
+                    b: lerp(0.12, 0.19, u),
+                ),
+            )
+        })
+    };
+    combine(stems)
+}
+
+fn suaeda_bush(seed: int, idx: int, px: float, py: float, pz: float, yaw: float) -> Surface {
+    sprays = range(0, 8) |>> fn(j: int) -> Surface {
+        k = idx * 11 + j;
+        ang = yaw + j * 0.785 + (rand(seed, k, 111, 0) - 0.5) * 0.45;
+        spread = 0.10 + rand(seed, k, 112, 0) * 0.28;
+        h = 0.28 + rand(seed, k, 113, 0) * 0.26;
+        c = spline([
+            (x: px, y: py - 0.02, z: pz),
+            (x: px + cos(ang) * spread * 0.55, y: py + h * 0.65, z: pz + sin(ang) * spread * 0.55),
+            (x: px + cos(ang) * spread, y: py + h, z: pz + sin(ang) * spread),
+        ]);
+        gridmesh(res_u: 4, res_v: 4, eval_point: fn(u: float, v: float) -> Vertex {
+            f = eval_frame(c, u);
+            theta = v * 2.0 * pi;
+            rad = lerp(0.032, 0.020, u) * smoothstep(1.0, 0.78, u);
+            offset = add3(scale3(f.normal, cos(theta) * rad), scale3(f.binormal, sin(theta) * rad));
+            tip = smoothstep(0.35, 0.95, u);
+            (
+                position: add3(f.position, offset),
+                color: (
+                    r: lerp(0.15, 0.38, tip),
+                    g: lerp(0.21, 0.11, tip),
+                    b: lerp(0.09, 0.13, tip),
+                ),
+            )
+        })
+    };
+    combine(sprays)
+}
+
+fn salicornia_clump(seed: int, idx: int, px: float, py: float, pz: float, yaw: float) -> Surface {
+    shoots = range(0, 9) |>> fn(j: int) -> Surface {
+        k = idx * 13 + j;
+        ang = yaw + j * 0.70 + rand(seed, k, 121, 0) * 0.4;
+        off = if j == 0 { 0.0 } else { 0.05 + rand(seed, k, 122, 0) * 0.20 };
+        h = 0.18 + rand(seed, k, 123, 0) * 0.16;
+        bx = px + cos(ang) * off;
+        bz = pz + sin(ang) * off;
+        c = spline([
+            (x: bx, y: py - 0.02, z: bz),
+            (x: bx + cos(ang) * 0.03, y: py + h * 0.5, z: bz + sin(ang) * 0.03),
+            (x: bx + cos(ang) * 0.05, y: py + h, z: bz + sin(ang) * 0.05),
+        ]);
+        gridmesh(res_u: 4, res_v: 4, eval_point: fn(u: float, v: float) -> Vertex {
+            f = eval_frame(c, u);
+            theta = v * 2.0 * pi;
+            rad = 0.028 * (1.0 + 0.18 * sin(u * pi * 5.0)) * (1.0 - u * 0.35);
+            offset = add3(scale3(f.normal, cos(theta) * rad), scale3(f.binormal, sin(theta) * rad));
+            (
+                position: add3(f.position, offset),
+                color: (
+                    r: lerp(0.13, 0.32, u),
+                    g: lerp(0.29, 0.38, u),
+                    b: lerp(0.08, 0.11, u),
+                ),
+            )
+        })
+    };
+    combine(shoots)
+}
+
+fn coastal_grass_clump(seed: int, idx: int, px: float, py: float, pz: float, yaw: float) -> Surface {
+    blades = range(0, 7) |>> fn(j: int) -> Surface {
+        k = idx * 11 + j;
+        ang = yaw + j * 0.9 + (rand(seed, k, 161, 0) - 0.5) * 0.6;
+        off = 0.02 + rand(seed, k, 162, 0) * 0.14;
+        h = 0.24 + rand(seed, k, 163, 0) * 0.28;
+        lean = 0.10 + rand(seed, k, 164, 0) * 0.18;
+        bx = px + cos(ang) * off;
+        bz = pz + sin(ang) * off;
+        lx = cos(ang) * lean;
+        lz = sin(ang) * lean;
+        c = spline([
+            (x: bx, y: py - 0.02, z: bz),
+            (x: bx + lx * 0.45, y: py + h * 0.55, z: bz + lz * 0.45),
+            (x: bx + lx, y: py + h, z: bz + lz),
+        ]);
+        gridmesh(res_u: 3, res_v: 3, eval_point: fn(u: float, v: float) -> Vertex {
+            f = eval_frame(c, u);
+            w = (v - 0.5) * 0.055 * (1.0 - u * 0.85);
+            offset = scale3(f.normal, w);
+            (
+                position: add3(f.position, offset),
+                color: (
+                    r: lerp(0.16, 0.30, u),
+                    g: lerp(0.22, 0.34, u),
+                    b: lerp(0.06, 0.10, u),
+                ),
+                biome_weight: 0.0,
+            )
+        })
+    };
+    combine(blades)
+}
+
+fn build_slope_tile(seed: int, edge_mask: int, vert_mask: int) -> Surface {
+    tile_seed = seed + edge_mask * 137 + vert_mask * 251;
+    apothem = APOTHEM;
+
+    ground = slope_ground_mesh(seed: tile_seed, edge_mask: edge_mask, vert_mask: vert_mask, apothem: apothem);
+
+    // Scatter stratified rock outcrops along the escarpment face (strictly inside hn < 0.84)
+    golden = 2.39996323;
+    rocks = range(0, 28) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / 28.0;
+        dist = apothem * 0.90 * sqrt(frac);
+        ang = i * golden + rand(tile_seed, i, 301, 0) * 0.6;
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        hn = hex_norm(px, pz, apothem);
+        bank = slope_bank_t(tile_seed, px, pz, edge_mask, vert_mask, apothem);
+        if hn < 0.84 && bank > 0.22 && bank < 0.78 {
+            py = slope_height(tile_seed, px, pz, edge_mask, vert_mask, apothem);
+            yaw = rand(tile_seed, i, 302, 0) * 2.0 * pi;
+            rock_outcrop(seed: tile_seed, idx: i, rx: px, ry: py - 0.12, rz: pz, yaw: yaw)
+        } else {
+            combine([])
+        }
+    };
+
+    // Match full-land halophyte scrub + coastal grass on flat upper/lower turf aprons
+    max_hn = 0.985;
+    max_r = apothem * 1.16;
+
+    arthro = range(0, 160) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / 160.0;
+        dist = max_r * sqrt(frac) + (rand(tile_seed, i, 129, 0) - 0.5) * 0.75;
+        ang = i * golden + 0.4 + (rand(tile_seed, i, 130, 0) - 0.5) * 0.7;
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        hn = hex_norm(px, pz, apothem);
+        bank = slope_bank_t(tile_seed, px, pz, edge_mask, vert_mask, apothem);
+        patch = worley(tile_seed + 133, px * 0.30 + 0.7, pz * 0.30 - 1.1);
+        rim_blend = smoothstep(0.70, 0.92, hn);
+        rim_rnd = rand(tile_seed, i, 201, 0);
+        eff_score = lerp(patch.d1, rim_rnd, rim_blend);
+        if hn < max_hn && (bank <= 0.16 || bank >= 0.84) && eff_score < 0.55 {
+            py = slope_height(tile_seed, px, pz, edge_mask, vert_mask, apothem);
+            yaw = rand(tile_seed, i, 131, 0) * 2.0 * pi;
+            bush = arthrocnemum_bush(seed: tile_seed, idx: i, px: 0.0, py: 0.0, pz: 0.0, yaw: yaw);
+            rim_scl = smoothstep(1.05, 0.88, hn) * 0.25 + 0.75;
+            place(model: bush, on: ground_frame(px, py, pz, yaw: 0.0, scl: rim_scl))
+        } else {
+            combine([])
+        }
+    };
+
+    suaeda = range(0, 150) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / 150.0;
+        dist = max_r * sqrt(frac) + (rand(tile_seed, i, 139, 0) - 0.5) * 0.75;
+        ang = i * golden + 1.9 + (rand(tile_seed, i, 140, 0) - 0.5) * 0.7;
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        hn = hex_norm(px, pz, apothem);
+        bank = slope_bank_t(tile_seed, px, pz, edge_mask, vert_mask, apothem);
+        patch = worley(tile_seed + 143, px * 0.32 - 1.5, pz * 0.32 + 0.8);
+        rim_blend = smoothstep(0.70, 0.92, hn);
+        rim_rnd = rand(tile_seed, i, 202, 0);
+        eff_score = lerp(patch.d1, rim_rnd, rim_blend);
+        if hn < max_hn && (bank <= 0.16 || bank >= 0.84) && eff_score < 0.54 {
+            py = slope_height(tile_seed, px, pz, edge_mask, vert_mask, apothem);
+            yaw = rand(tile_seed, i, 141, 0) * 2.0 * pi;
+            bush = suaeda_bush(seed: tile_seed, idx: i, px: 0.0, py: 0.0, pz: 0.0, yaw: yaw);
+            rim_scl = smoothstep(1.05, 0.88, hn) * 0.25 + 0.75;
+            place(model: bush, on: ground_frame(px, py, pz, yaw: 0.0, scl: rim_scl))
+        } else {
+            combine([])
+        }
+    };
+
+    salicornia = range(0, 180) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / 180.0;
+        dist = max_r * sqrt(frac) + (rand(tile_seed, i, 149, 0) - 0.5) * 0.75;
+        ang = i * golden + 3.1 + (rand(tile_seed, i, 150, 0) - 0.5) * 0.7;
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        hn = hex_norm(px, pz, apothem);
+        bank = slope_bank_t(tile_seed, px, pz, edge_mask, vert_mask, apothem);
+        patch = worley(tile_seed + 153, px * 0.34 + 2.2, pz * 0.34 + 1.4);
+        rim_blend = smoothstep(0.70, 0.92, hn);
+        rim_rnd = rand(tile_seed, i, 203, 0);
+        eff_score = lerp(patch.d1, rim_rnd, rim_blend);
+        if hn < max_hn && (bank <= 0.16 || bank >= 0.84) && eff_score < 0.56 {
+            py = slope_height(tile_seed, px, pz, edge_mask, vert_mask, apothem);
+            yaw = rand(tile_seed, i, 151, 0) * 2.0 * pi;
+            clump = salicornia_clump(seed: tile_seed, idx: i, px: 0.0, py: 0.0, pz: 0.0, yaw: yaw);
+            rim_scl = smoothstep(1.05, 0.88, hn) * 0.20 + 0.80;
+            place(model: clump, on: ground_frame(px, py, pz, yaw: 0.0, scl: rim_scl))
+        } else {
+            combine([])
+        }
+    };
+
+    grass = range(0, 180) |>> fn(i: int) -> Surface {
+        frac = (i + 0.5) / 180.0;
+        dist = max_r * sqrt(frac) + (rand(tile_seed, i, 159, 0) - 0.5) * 0.75;
+        ang = i * golden + 2.3 + (rand(tile_seed, i, 160, 0) - 0.5) * 0.8;
+        px = cos(ang) * dist;
+        pz = sin(ang) * dist;
+        hn = hex_norm(px, pz, apothem);
+        bank = slope_bank_t(tile_seed, px, pz, edge_mask, vert_mask, apothem);
+        patch = worley(tile_seed + 165, px * 0.28 - 0.6, pz * 0.28 - 1.9);
+        rim_blend = smoothstep(0.70, 0.92, hn);
+        rim_rnd = rand(tile_seed, i, 204, 0);
+        eff_score = lerp(patch.d1, rim_rnd, rim_blend);
+        if hn < max_hn && (bank <= 0.16 || bank >= 0.84) && eff_score < 0.58 {
+            py = slope_height(tile_seed, px, pz, edge_mask, vert_mask, apothem);
+            yaw = rand(tile_seed, i, 166, 0) * 2.0 * pi;
+            clump = coastal_grass_clump(seed: tile_seed, idx: i, px: 0.0, py: 0.0, pz: 0.0, yaw: yaw);
+            rim_scl = smoothstep(1.05, 0.88, hn) * 0.20 + 0.80;
+            place(model: clump, on: ground_frame(px, py, pz, yaw: 0.0, scl: rim_scl))
+        } else {
+            combine([])
+        }
+    };
+
+    halophytes = combine([
+        combine(arthro) |> material(roughness: 0.72, metallic: 0.0, name: "arthrocnemum"),
+        combine(suaeda) |> material(roughness: 0.70, metallic: 0.0, name: "suaeda"),
+        combine(salicornia) |> material(roughness: 0.68, metallic: 0.0, name: "salicornia"),
+        combine(grass) |> material(roughness: 0.76, metallic: 0.0, name: "coastal_grass"),
+    ]);
+
+    combine([ground, combine(rocks), halophytes])
+}

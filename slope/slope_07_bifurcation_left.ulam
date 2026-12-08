@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam slope_07_bifurcation_left.ulam
+// 07. Bifurcation Left (3 Low edges 2,4,5; Low vertices 1,2,3,4,5)
+fn main(seed: int) -> Surface = build_slope_tile(seed: seed, edge_mask: 52, vert_mask: 62);

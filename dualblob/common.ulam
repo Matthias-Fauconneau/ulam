@@ -209,8 +209,8 @@ fn dual_edge_land_dist(x: float, z: float, edge_mask: int, vert_mask: int, e: in
         half_len = apothem * 0.57735026919;
         v_prev = (e + 5) % 6;
         v_next = e;
-        inset_a = if has_bit(vert_mask, v_prev) { 1.15 } else { 0.0 };
-        inset_b = if has_bit(vert_mask, v_next) { 1.15 } else { 0.0 };
+        inset_a = if has_bit(vert_mask, v_prev) { 2.55 } else { 0.0 };
+        inset_b = if has_bit(vert_mask, v_next) { 2.55 } else { 0.0 };
         ax = n.x * apothem - t.x * (half_len - inset_a);
         az = n.z * apothem - t.z * (half_len - inset_a);
         bx = n.x * apothem + t.x * (half_len - inset_b);
@@ -262,7 +262,7 @@ fn dual_blob_height_variant(seed: int, x: float, z: float, edge_mask: int, vert_
         dv5 = dual_vert_water_dist(x, z, vert_mask, 5, apothem);
         dv_min = min_f(min_f(dv0, dv1), min_f(min_f(dv2, dv3), min_f(dv4, dv5)));
 
-        d_water = max_f(0.0, min_f(de_min, dv_min + 0.15));
+        d_water = max_f(0.0, min_f(de_min, dv_min));
 
         // Land lock along L edges and L corners
         land_lock = dual_land_lock(x, z, edge_mask, vert_mask, apothem);
@@ -271,7 +271,7 @@ fn dual_blob_height_variant(seed: int, x: float, z: float, edge_mask: int, vert_
         w1 = worley(seed + 17, x * 0.24 + 2.7, z * 0.24 - 1.3);
         w2 = worley(seed + 31, x * 0.62 - 1.8, z * 0.62 + 3.9);
         trig = 0.65 * sin(x * 0.48 + z * 0.35) + 0.38 * cos(x * 0.82 - z * 0.64);
-        warp = (trig + 1.35 * (w1.d1 - 0.45) + 0.42 * (w2.hash - 0.5)) * smoothstep(0.18, 1.0, d_water);
+        warp = (trig + 1.35 * (w1.d1 - 0.45) + 0.42 * (w2.hash - 0.5)) * smoothstep(0.18, 1.0, d_water) * (1.0 - edge_blend);
 
         d_eff = max_f(0.0, d_water + warp);
         // Wide intertidal bank so mangroves have a distinct coastal shelf
@@ -297,7 +297,8 @@ fn dual_mud_top(seed: int, edge_mask: int, vert_mask: int, apothem: float, varia
         mottle = worley(seed + 7, x * 2.2, z * 2.2);
         silt_raw = 0.78 + 0.14 * cell.hash + 0.12 * mottle.d1;
         land_lock = dual_land_lock(x, z, edge_mask, vert_mask, apothem);
-        silt = lerp(silt_raw, 0.90, rim_blend * (1.0 - land_lock));
+        bank_rim_pin = rim_blend * max_f(1.0 - land_lock, 1.0 - smoothstep(GROUND_Y - 0.03, GROUND_Y, y));
+        silt = lerp(silt_raw, 0.90, bank_rim_pin);
 
         // Pale salt-crust / bleached-sand apron along upper tidal mudflat
         fringe_cell = worley(seed + 43, x * 1.45 + 1.1, z * 1.45 - 0.9);
@@ -306,7 +307,7 @@ fn dual_mud_top(seed: int, edge_mask: int, vert_mask: int, apothem: float, varia
         } else {
             0.0
         };
-        fringe = shore_band * smoothstep(0.22, 0.60, fringe_cell.d1) * 0.85;
+        fringe = shore_band * lerp(smoothstep(0.22, 0.60, fringe_cell.d1), 0.35, bank_rim_pin) * 0.85;
 
         // Neutral base ground (shaded at runtime into mud / savanna where biome_weight > 0)
         base_r = lerp(0.34, 0.052, wet) * silt;
@@ -992,6 +993,232 @@ fn vachellia_tortilis(seed: int, tree_idx: int) -> Surface {
     combine([bark, crown])
 }
 
+// --- Coastal / Borassus Palm ---
+fn coastal_palm(seed: int, tree_idx: int) -> Surface {
+    h = 2.65 + rand(seed, tree_idx, 410, 0) * 0.75;
+    lean_x = (rand(seed, tree_idx, 411, 0) - 0.5) * 0.75;
+    lean_z = (rand(seed, tree_idx, 412, 0) - 0.5) * 0.75;
+    c = spline([
+        (x: 0.0, y: -0.05, z: 0.0),
+        (x: lean_x * 0.28, y: h * 0.38, z: lean_z * 0.28),
+        (x: lean_x * 0.68, y: h * 0.72, z: lean_z * 0.68),
+        (x: lean_x, y: h, z: lean_z),
+    ]);
+    trunk = gridmesh(res_u: 10, res_v: 7, eval_point: fn(u: float, v: float) -> Vertex {
+        f = eval_frame(c, u);
+        theta = v * 2.0 * pi;
+        ring = 1.0 + 0.06 * sin(u * 56.0);
+        rad = lerp(0.135, 0.068, u) * ring;
+        offset = add3(scale3(f.normal, cos(theta) * rad), scale3(f.binormal, sin(theta) * rad));
+        (
+            position: add3(f.position, offset),
+            color: (
+                r: lerp(0.32, 0.42, u),
+                g: lerp(0.27, 0.35, u),
+                b: lerp(0.20, 0.27, u),
+            ),
+        )
+    });
+
+    frond_model = gridmesh(res_u: 7, res_v: 4, eval_point: fn(u: float, v: float) -> Vertex {
+        profile = sin(u * pi) * (1.0 - 0.25 * u);
+        w = (v - 0.5) * 0.44 * profile;
+        arch = sin(u * pi * 0.85) * 0.22 - u * u * 0.42;
+        droop = abs(v - 0.5) * 0.14 * profile;
+        (
+            position: (x: w, y: arch - droop, z: u * 1.15),
+            color: (
+                r: lerp(0.13, 0.25, u),
+                g: lerp(0.26, 0.40, u),
+                b: lerp(0.06, 0.11, u),
+            ),
+        )
+    });
+
+    base_yaw = rand(seed, tree_idx, 413, 0) * 2.0 * pi;
+    fronds = range(0, 11) |>> fn(i: int) -> Surface {
+        ang = base_yaw + i * 2.39996 + (rand(seed, tree_idx, i, 414) - 0.5) * 0.35;
+        pitch_tilt = if i < 4 { 0.28 } else { -0.05 };
+        scl = 0.82 + rand(seed, tree_idx, i, 415) * 0.32;
+        place(model: frond_model, on: twist_frame(
+            ground_frame(lean_x, h + pitch_tilt * 0.12, lean_z, yaw: ang, scl: scl),
+            angle: (rand(seed, tree_idx, i, 416) - 0.5) * 0.25,
+        ))
+    };
+
+    bark = trunk |> material(roughness: 0.86, metallic: 0.0, name: "palm_bark");
+    crown = combine(fronds) |> material(roughness: 0.62, metallic: 0.0, name: "palm_fronds");
+    combine([bark, crown])
+}
+
+// --- Fever Tree (Vachellia xanthophloea) ---
+fn fever_bark_tube(curve: Spline, r0: float, r1: float, res_u: int, res_v: int) -> Surface {
+    gridmesh(res_u: res_u, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
+        f = eval_frame(curve, u);
+        theta = v * 2.0 * pi;
+        rad = lerp(r0, r1, u);
+        offset = add3(scale3(f.normal, cos(theta) * rad), scale3(f.binormal, sin(theta) * rad));
+        (
+            position: add3(f.position, offset),
+            color: (
+                r: lerp(0.38, 0.50, u),
+                g: lerp(0.42, 0.52, u),
+                b: lerp(0.14, 0.20, u),
+            ),
+        )
+    })
+}
+
+fn fever_tree(seed: int, tree_idx: int) -> Surface {
+    h = 2.35 + rand(seed, tree_idx, 510, 0) * 0.65;
+    lean_x = (rand(seed, tree_idx, 511, 0) - 0.5) * 0.45;
+    lean_z = (rand(seed, tree_idx, 512, 0) - 0.5) * 0.45;
+    trunk = fever_bark_tube(
+        curve: spline([
+            (x: 0.0, y: -0.05, z: 0.0),
+            (x: lean_x * 0.35, y: h * 0.38, z: lean_z * 0.35),
+            (x: lean_x, y: h * 0.68, z: lean_z),
+        ]),
+        r0: 0.13, r1: 0.06, res_u: 7, res_v: 6,
+    );
+
+    fever_leaf = gridmesh(res_u: 4, res_v: 3, eval_point: fn(u: float, v: float) -> Vertex {
+        profile = sin(u * pi);
+        w = (v - 0.5) * 0.17 * profile;
+        (
+            position: (x: w, y: sin(u * pi) * 0.015, z: u * 0.25),
+            color: (
+                r: lerp(0.16, 0.28, u),
+                g: lerp(0.29, 0.43, u),
+                b: lerp(0.07, 0.12, u),
+            ),
+        )
+    });
+
+    base_yaw = rand(seed, tree_idx, 513, 0) * 2.0 * pi;
+    limbs = range(0, 4) |>> fn(b: int) -> Surface {
+        ang = base_yaw + b * 1.57 + (rand(seed, tree_idx, b, 514) - 0.5) * 0.65;
+        reach = 0.72 + rand(seed, tree_idx, b, 515) * 0.55;
+        top_y = h + (rand(seed, tree_idx, b, 516) - 0.5) * 0.35;
+        bx = lean_x + cos(ang) * reach;
+        bz = lean_z + sin(ang) * reach;
+        limb = fever_bark_tube(
+            curve: spline([
+                (x: lean_x, y: h * 0.64, z: lean_z),
+                (x: lerp(lean_x, bx, 0.5), y: lerp(h * 0.64, top_y, 0.6), z: lerp(lean_z, bz, 0.5)),
+                (x: bx, y: top_y - 0.04, z: bz),
+            ]),
+            r0: 0.048, r1: 0.016, res_u: 5, res_v: 5,
+        );
+        pad = acacia_canopy_pad(
+            seed: seed,
+            pad_idx: tree_idx * 10 + b + 200,
+            cx: bx,
+            cy: top_y,
+            cz: bz,
+            rx: 0.58 + rand(seed, tree_idx, b, 517) * 0.28,
+            rz: 0.52 + rand(seed, tree_idx, b, 518) * 0.28,
+            leaf: fever_leaf,
+        );
+        combine([limb, pad])
+    };
+
+    bark = combine([trunk]) |> material(roughness: 0.78, metallic: 0.0, name: "fever_bark");
+    crown = combine(limbs) |> material(roughness: 0.64, metallic: 0.0, name: "fever_canopy");
+    combine([bark, crown])
+}
+
+// --- Baobab (Adansonia) ---
+fn baobab_bark_tube(curve: Spline, r0: float, r1: float, res_u: int, res_v: int) -> Surface {
+    gridmesh(res_u: res_u, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
+        f = eval_frame(curve, u);
+        theta = v * 2.0 * pi;
+        rad = lerp(r0, r1, u);
+        offset = add3(scale3(f.normal, cos(theta) * rad), scale3(f.binormal, sin(theta) * rad));
+        (
+            position: add3(f.position, offset),
+            color: (
+                r: lerp(0.36, 0.44, u),
+                g: lerp(0.30, 0.37, u),
+                b: lerp(0.25, 0.31, u),
+            ),
+        )
+    })
+}
+
+fn baobab_tree(seed: int, tree_idx: int) -> Surface {
+    h = 2.25 + rand(seed, tree_idx, 610, 0) * 0.55;
+    lean_x = (rand(seed, tree_idx, 611, 0) - 0.5) * 0.22;
+    lean_z = (rand(seed, tree_idx, 612, 0) - 0.5) * 0.22;
+    c = spline([
+        (x: 0.0, y: -0.06, z: 0.0),
+        (x: lean_x * 0.4, y: h * 0.38, z: lean_z * 0.4),
+        (x: lean_x, y: h * 0.72, z: lean_z),
+    ]);
+    // Massive swollen bottle trunk
+    trunk = gridmesh(res_u: 9, res_v: 8, eval_point: fn(u: float, v: float) -> Vertex {
+        f = eval_frame(c, u);
+        theta = v * 2.0 * pi;
+        flute = 1.0 + 0.07 * cos(theta * 5.0) * (1.0 - u * 0.6);
+        bottle = 0.42 + 0.08 * sin(u * pi) - 0.16 * u * u;
+        rad = bottle * flute;
+        offset = add3(scale3(f.normal, cos(theta) * rad), scale3(f.binormal, sin(theta) * rad));
+        (
+            position: add3(f.position, offset),
+            color: (
+                r: lerp(0.36, 0.44, u),
+                g: lerp(0.30, 0.37, u),
+                b: lerp(0.25, 0.31, u),
+            ),
+        )
+    });
+
+    baobab_leaf = gridmesh(res_u: 4, res_v: 3, eval_point: fn(u: float, v: float) -> Vertex {
+        profile = sin(u * pi);
+        w = (v - 0.5) * 0.20 * profile;
+        (
+            position: (x: w, y: sin(u * pi) * 0.02, z: u * 0.28),
+            color: (
+                r: lerp(0.14, 0.26, u),
+                g: lerp(0.25, 0.38, u),
+                b: lerp(0.07, 0.12, u),
+            ),
+        )
+    });
+
+    base_yaw = rand(seed, tree_idx, 613, 0) * 2.0 * pi;
+    limbs = range(0, 5) |>> fn(b: int) -> Surface {
+        ang = base_yaw + b * 1.25 + (rand(seed, tree_idx, b, 614) - 0.5) * 0.55;
+        reach = 0.55 + rand(seed, tree_idx, b, 615) * 0.38;
+        top_y = h + 0.15 + (rand(seed, tree_idx, b, 616) - 0.5) * 0.22;
+        bx = lean_x + cos(ang) * reach;
+        bz = lean_z + sin(ang) * reach;
+        limb = baobab_bark_tube(
+            curve: spline([
+                (x: lean_x, y: h * 0.68, z: lean_z),
+                (x: lerp(lean_x, bx, 0.55), y: lerp(h * 0.68, top_y, 0.65), z: lerp(lean_z, bz, 0.55)),
+                (x: bx, y: top_y, z: bz),
+            ]),
+            r0: 0.12, r1: 0.032, res_u: 5, res_v: 5,
+        );
+        pad = acacia_canopy_pad(
+            seed: seed,
+            pad_idx: tree_idx * 10 + b + 300,
+            cx: bx,
+            cy: top_y + 0.04,
+            cz: bz,
+            rx: 0.42 + rand(seed, tree_idx, b, 617) * 0.22,
+            rz: 0.38 + rand(seed, tree_idx, b, 618) * 0.22,
+            leaf: baobab_leaf,
+        );
+        combine([limb, pad])
+    };
+
+    bark = combine([trunk]) |> material(roughness: 0.85, metallic: 0.0, name: "baobab_bark");
+    crown = combine(limbs) |> material(roughness: 0.66, metallic: 0.0, name: "baobab_canopy");
+    combine([bark, crown])
+}
+
 // --- Dense Intertidal Pneumatophores (breathing root carpets) ---
 fn dual_pneumatophores(seed: int, edge_mask: int, vert_mask: int, count: int, apothem: float) -> Surface {
     golden = 2.39996323;
@@ -1171,6 +1398,40 @@ fn coastal_grass_clump(seed: int, idx: int, px: float, py: float, pz: float, yaw
     combine(blades)
 }
 
+fn tallgrass_clump(seed: int, idx: int, px: float, py: float, pz: float, yaw: float) -> Surface {
+    blades = range(0, 8) |>> fn(j: int) -> Surface {
+        k = idx * 13 + j;
+        ang = yaw + j * 0.8 + (rand(seed, k, 171, 0) - 0.5) * 0.6;
+        off = 0.02 + rand(seed, k, 172, 0) * 0.15;
+        h = 0.34 + rand(seed, k, 173, 0) * 0.34;
+        lean = 0.14 + rand(seed, k, 174, 0) * 0.22;
+        bx = px + cos(ang) * off;
+        bz = pz + sin(ang) * off;
+        lx = cos(ang) * lean;
+        lz = sin(ang) * lean;
+        c = spline([
+            (x: bx, y: py - 0.02, z: bz),
+            (x: bx + lx * 0.45, y: py + h * 0.58, z: bz + lz * 0.45),
+            (x: bx + lx, y: py + h, z: bz + lz),
+        ]);
+        gridmesh(res_u: 3, res_v: 3, eval_point: fn(u: float, v: float) -> Vertex {
+            f = eval_frame(c, u);
+            w = (v - 0.5) * 0.058 * (1.0 - u * 0.85);
+            offset = scale3(f.normal, w);
+            (
+                position: add3(f.position, offset),
+                color: (
+                    r: lerp(0.20, 0.38, u),
+                    g: lerp(0.24, 0.36, u),
+                    b: lerp(0.06, 0.11, u),
+                ),
+                biome_weight: 0.0,
+            )
+        })
+    };
+    combine(blades)
+}
+
 fn build_dual_blob_tile(seed: int, edge_mask: int, vert_mask: int) -> Surface =
     build_dual_blob_tile_variant(seed: seed, edge_mask: edge_mask, vert_mask: vert_mask, variant: 0);
 
@@ -1191,18 +1452,22 @@ fn build_dual_blob_tile_variant(seed: int, edge_mask: int, vert_mask: int, varia
     //    Variants (when is_full_land):
     //      0 = standard saltmarsh scrub
     //      1 = grove (denser halophyte scrub)
+    //      2 = tallgrass (golden-olive bunchgrass drifts)
     //      3 = meadow (dense coastal grass tufts + mossy turf)
     max_hn = if is_full_land { 0.985 } else { 0.94 };
     max_r = if is_full_land { apothem * 1.16 } else { apothem * 0.94 };
     arthro_thresh = if is_full_land && variant == 1 { 0.62 }
+        else if is_full_land && variant == 2 { 0.25 }
         else if is_full_land && variant == 3 { 0.30 }
         else { 0.55 };
     suaeda_thresh = if is_full_land && variant == 1 { 0.60 }
+        else if is_full_land && variant == 2 { 0.25 }
         else if is_full_land && variant == 3 { 0.30 }
         else { 0.54 };
-    salic_thresh = if is_full_land && variant == 3 { 0.35 }
+    salic_thresh = if is_full_land && variant == 2 { 0.30 }
+        else if is_full_land && variant == 3 { 0.35 }
         else { 0.56 };
-    grass_thresh = if is_full_land && variant == 3 { 0.88 }
+    grass_thresh = if is_full_land && (variant == 2 || variant == 3) { 0.86 }
         else { 0.58 };
 
     arthro = range(0, 160) |>> fn(i: int) -> Surface {
@@ -1324,12 +1589,40 @@ fn build_dual_blob_tile_variant(seed: int, edge_mask: int, vert_mask: int, varia
         []
     };
 
+    tallgrass_carpet = if is_full_land && variant == 2 {
+        range(0, 280) |>> fn(i: int) -> Surface {
+            frac = (i + 0.5) / 280.0;
+            dist = max_r * sqrt(frac) + (rand(tile_seed, i, 221, 0) - 0.5) * 0.65;
+            ang = i * golden + 1.4 + (rand(tile_seed, i, 222, 0) - 0.5) * 0.7;
+            px = cos(ang) * dist;
+            pz = sin(ang) * dist;
+            hn = hex_norm(px, pz, apothem);
+            py = dual_blob_height_variant(tile_seed, px, pz, edge_mask, vert_mask, apothem, variant);
+            patch = worley(tile_seed + 225, px * 0.24 - 0.9, pz * 0.24 + 1.2);
+            rim_blend = smoothstep(0.68, 0.94, hn);
+            rim_rnd = rand(tile_seed, i, 223, 0);
+            eff_score = lerp(patch.d1, rim_rnd, rim_blend);
+            eff_thresh = lerp(0.84, 0.22, rim_blend);
+            if hn < max_hn && py >= 0.22 && eff_score < eff_thresh {
+                yaw = rand(tile_seed, i, 224, 0) * 2.0 * pi;
+                clump = tallgrass_clump(seed: tile_seed, idx: i + 600, px: 0.0, py: 0.0, pz: 0.0, yaw: yaw);
+                rim_scl = smoothstep(1.05, 0.88, hn) * 0.20 + 0.85;
+                place(model: clump, on: ground_frame(px, py, pz, yaw: 0.0, scl: rim_scl))
+            } else {
+                combine([])
+            }
+        }
+    } else {
+        []
+    };
+
     halophytes = combine([
         combine(arthro) |> material(roughness: 0.72, metallic: 0.0, name: "arthrocnemum"),
         combine(suaeda) |> material(roughness: 0.70, metallic: 0.0, name: "suaeda"),
         combine(salicornia) |> material(roughness: 0.68, metallic: 0.0, name: "salicornia"),
         combine(grass) |> material(roughness: 0.76, metallic: 0.0, name: "coastal_grass"),
         combine(meadow_carpet) |> material(roughness: 0.76, metallic: 0.0, name: "coastal_grass"),
+        combine(tallgrass_carpet) |> material(roughness: 0.76, metallic: 0.0, name: "coastal_grass"),
     ]);
 
     if edge_mask == 63 && vert_mask == 63 {

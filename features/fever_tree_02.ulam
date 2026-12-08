@@ -1,0 +1,2 @@
+// Fever Tree (Vachellia xanthophloea) — Variant 02
+fn main(seed: int) -> Surface = fever_tree(seed: seed + 902, tree_idx: 2);

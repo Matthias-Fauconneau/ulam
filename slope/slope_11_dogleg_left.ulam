@@ -1,0 +1,3 @@
+#!/usr/bin/env ulam common.ulam slope_11_dogleg_left.ulam
+// 11. Dogleg Left (4 Low edges 1,3,4,5; all 6 Low vertices)
+fn main(seed: int) -> Surface = build_slope_tile(seed: seed, edge_mask: 58, vert_mask: 63);

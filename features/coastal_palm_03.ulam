@@ -1,0 +1,2 @@
+// Coastal / Borassus Palm — Variant 03
+fn main(seed: int) -> Surface = coastal_palm(seed: seed + 803, tree_idx: 3);

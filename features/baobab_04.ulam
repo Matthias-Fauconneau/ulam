@@ -1,0 +1,2 @@
+// Baobab (Adansonia) — Variant 04
+fn main(seed: int) -> Surface = baobab_tree(seed: seed + 1004, tree_idx: 4);
