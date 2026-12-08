@@ -1,3 +1,0 @@
-#!/usr/bin/env ulam ../dualblob/common.ulam common.ulam river_hero_wide_straight.ulam
-// Hero Tile: Wide muddy-bank straight river channel (E-W edges {0, 3})
-fn main(seed: int) -> Surface = build_river_hero_tile(seed: seed, edge_mask: 9, style: 1);

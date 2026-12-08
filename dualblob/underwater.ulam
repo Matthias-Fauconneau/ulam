@@ -1,44 +1,6 @@
 // Coastal Shelf & Underwater Feature Generators
 // Coordinate convention: local y = 0.0 sits at BED_Y (-0.36); WATER_Y (-0.03) is at local y = 0.33.
 
-// --- 1. Coastal Sandbank / Sandy Shoal ---
-fn sandbank(seed: int, idx: int) -> Surface {
-    // Single organic curved sandy shoal bar whose flanks sink smoothly into the seabed depth tint
-    rx = 2.15 + rand(seed, idx, 0, 903) * 0.70;
-    rz = 1.05 + rand(seed, idx, 0, 904) * 0.35;
-    // Variant 1 barely kisses/emerges above WATER_Y (0.33); others stay just submerged (0.25..0.30)
-    h_max = if idx == 1 { 0.35 } else { 0.26 + rand(seed, idx, 0, 905) * 0.04 };
-    rot = rand(seed, idx, 0, 906) * 2.0 * pi;
-    ca = cos(rot);
-    sa = sin(rot);
-    bend = (rand(seed, idx, 0, 907) - 0.5) * 0.55;
-    shoal = gridmesh(res_u: 24, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
-        theta = u * 2.0 * pi;
-        rad_t = v;
-        lx = cos(theta) * rad_t * rx;
-        lz = sin(theta) * rad_t * rz + bend * (lx * lx / (rx * rx));
-        wx = lx * ca - lz * sa;
-        wz = lx * sa + lz * ca;
-        n_val = worley(seed + 910, wx * 1.2, wz * 1.2);
-        ripple = sin(wx * 4.8 + wz * 2.4 + n_val.d1 * 2.5) * 0.010;
-        mound = smoothstep(1.0, 0.05, rad_t);
-        skirt = 0.22 * smoothstep(0.45, 1.0, rad_t);
-        y = h_max * mound * (0.88 + 0.16 * n_val.d1) + ripple * mound - skirt;
-        crest = smoothstep(-0.08, 0.30, y);
-        shade = 0.88 + 0.10 * n_val.d1 + 0.06 * crest;
-        (
-            position: (x: wx, y: y, z: wz),
-            color: (
-                r: lerp(0.052, 0.56, crest) * shade,
-                g: lerp(0.045, 0.51, crest) * shade,
-                b: lerp(0.038, 0.35, crest) * shade,
-            ),
-            biome_weight: 0.0,
-        )
-    });
-    shoal |> material(roughness: 0.90, metallic: 0.0, name: "sandbank")
-}
-
 // --- 2. Subtidal Macroalgae & Dwarf Seagrass Beds (6 variants across 3 Red Sea niches) ---
 fn algae_bed(seed: int, idx: int) -> Surface {
     // Species 0 (idx 1,2): Sargassum — bushy olive-brown branching macroalgae clumps
