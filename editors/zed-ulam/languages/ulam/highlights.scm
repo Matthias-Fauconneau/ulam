@@ -1,0 +1,1 @@
+../../../tree-sitter-ulam/queries/highlights.scm

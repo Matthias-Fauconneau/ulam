@@ -1,0 +1,11 @@
+id = "ulam"
+name = "Ulam"
+version = "0.1.0"
+schema_version = 1
+authors = ["Matthias Fauconneau"]
+description = "Ulam language support"
+
+[grammars.ulam]
+repository = "https://github.com/Matthias-Fauconneau/ulam"
+commit = "591d841abe0edbf8916bec5a4cebcf00dd63a288"
+path = "editors/tree-sitter-ulam"

@@ -1,0 +1,6 @@
+name = "Ulam"
+grammar = "ulam"
+path_suffixes = ["ulam"]
+line_comments = ["#"]
+tab_size = 4
+hard_tabs = true

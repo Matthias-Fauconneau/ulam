@@ -7,3 +7,16 @@ Cargo.lock
 gh-assets
 glbviewer
 .trash/
+
+# Zed Extension build artifacts
+editors/zed-ulam/grammars/
+
+# Tree-sitter CLI and Node build artifacts
+editors/tree-sitter-ulam/node_modules/
+editors/tree-sitter-ulam/build/
+editors/tree-sitter-ulam/package-lock.json
+
+# Tree-sitter native dynamic library artifacts
+editors/tree-sitter-ulam/*.so
+editors/tree-sitter-ulam/*.dylib
+editors/tree-sitter-ulam/*.dll
