@@ -1,3 +1,0 @@
-#!/usr/bin/env -S ulam ../dualblob/common.ulam common.ulam river_mouth_01_straight.ulam
-// River Mouth 1: River at W {3}, coastal Water at E {0} (L-W bevels at v0, v5)
-fn main(seed: int) -> Surface = build_river_mouth_tile(seed: seed, water_mask: 1, vert_mask: 33);

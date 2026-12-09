@@ -1,3 +1,0 @@
-#!/usr/bin/env -S ulam ../dualblob/common.ulam common.ulam river_01_straight.ulam
-// River 1: Straight Channel (E-W edges {0, 3})
-fn main(seed: int) -> Surface = build_river_tile(seed: seed, edge_mask: 9, style: 1);
