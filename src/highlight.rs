@@ -6,7 +6,7 @@ use syntect::{
 	util::{LinesWithEndings, as_24_bit_terminal_escaped},
 };
 
-const ULAM_SUBLIME_SYNTAX: &str = include_str!("../editors/sublime-ulam/Ulam.sublime-syntax");
+const ULAM_SUBLIME_SYNTAX: &str = include_str!("../editors/sublime-ulam/ulam.sublime-syntax");
 
 fn ulam_syntax_set() -> &'static SyntaxSet {
 	static SYNTAX_SET: OnceLock<SyntaxSet> = OnceLock::new();

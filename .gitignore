@@ -6,7 +6,8 @@ Cargo.lock
 *.webp
 gh-assets
 glbviewer
-.trash/
+.trash
+.zed
 
 # Zed Extension build artifacts
 editors/zed-ulam/grammars/
