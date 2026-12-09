@@ -13,3 +13,8 @@ ariadne = '*'
 strsim = '*'
 image = { version = '*', default-features = false, features = ['png'] }
 syntect = { version = '*', default-features = false, features = ['parsing', 'yaml-load', 'default-themes', 'regex-fancy'] }
+
+[profile.profile]
+inherits = "release"
+debug = "line-tables-only"  # or `true` for full variable inspection
+strip = "none"              # ensures symbols aren't stripped if configured elsewhere
