@@ -175,7 +175,7 @@ fn river_pebble(seed: int, idx: int) -> Surface {
     }) |> material(roughness: 0.88, metallic: 0.0)
 }
 
-fn build_river_hero_tile(seed: int, edge_mask: int, style: int) -> Surface {
+fn build_river_tile(seed: int, edge_mask: int, style: int) -> Surface {
     tile_seed = seed + edge_mask * 193 + style * 509;
     apothem = APOTHEM;
     golden = 2.39996323;

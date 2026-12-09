@@ -1,3 +1,0 @@
-#!/usr/bin/env ulam common.ulam coast_09_quad_adj.ulam
-// Mangrove coast hex tile: 4 adjacent water edges {0, 1, 2, 3}
-fn main(seed: int) -> Surface = build_coast_tile(seed: seed, mask: 15);

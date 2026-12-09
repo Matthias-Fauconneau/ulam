@@ -1,3 +1,0 @@
-#!/usr/bin/env ulam common.ulam dense_trans_10_quad_skew.ulam
-// Sparse-to-dense mangrove transition tile (mask=23)
-fn main(seed: int) -> Surface = build_dense_transition_tile(seed: seed, mask: 23);
