@@ -124,7 +124,7 @@ where
 	{
 		positional.pop().expect("checked len >= 2")
 	} else if let Some(last_input) = positional.last() {
-		last_input.with_extension("glb")
+		last_input.with_extension("glb").file_name().map(PathBuf::from).unwrap()
 	} else {
 		return Err("Error: No input files specified.".to_string());
 	};

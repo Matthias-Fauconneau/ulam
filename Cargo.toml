@@ -11,5 +11,5 @@ edition = "2024"
 chumsky = '*'
 ariadne = '*'
 strsim = '*'
-image = { version = '0.25', default-features = false, features = ['png'] }
-syntect = { version = '5', default-features = false, features = ['parsing', 'yaml-load', 'default-themes', 'regex-fancy'] }
+image = { version = '*', default-features = false, features = ['png'] }
+syntect = { version = '*', default-features = false, features = ['parsing', 'yaml-load', 'default-themes', 'regex-fancy'] }
