@@ -24,20 +24,8 @@ impl<'t> Environment<'t> {
 			Expr::Integer(i) => Ok(Value::Integer(*i)),
 			Expr::Float(f) => Ok(Value::Float(*f)),
 
-			// --- Scope Lookup ---
 			Expr::Ident(name) => Ok(self.lookup(name, *span)?.inner),
-			/*{
-				if let Some(v) = env.get(&key) {
-					return Ok(v);
-				}
-				if let Some(v) = self.global_env.get(&key) {
-					return Ok(v);
-				}
-				if self.functions.contains_key(key) {
-					return Ok(Value::Function(key));
-				}
-				Err(format!("Undefined identifier: '{key}'"))
-			}*/
+
 			Expr::List(elements) => Ok(Value::List(
 				elements
 					.iter()
