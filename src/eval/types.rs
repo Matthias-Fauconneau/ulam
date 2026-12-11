@@ -1,9 +1,61 @@
-use std::collections::{HashMap, HashSet};
+use std::{cell::RefCell, hash::Hasher, rc::Rc};
 use super::{
 	span::{Span, Spanned},
 	ast::{Type, TypeKind},
+	env::{FastMap, FastSet, FxHasher},
 	error::{Result, TypeError},
 };
+
+/// Structural hash of a type (alias + kind tree, ignoring spans), used as the
+/// resolved-type cache key. Pointer identity is unsound here: `Spanned<Type>`
+/// values cloned into function values are freed and their addresses reused.
+fn structural_type_hash(ty: &Type) -> u64 {
+	fn hash_type(ty: &Type, hasher: &mut FxHasher) {
+		match ty.alias {
+			Some(alias) => {
+				hasher.write_u8(1);
+				hasher.write(alias.as_bytes());
+			},
+			None => hasher.write_u8(0),
+		}
+		match &ty.kind {
+			TypeKind::Unresolved => hasher.write_u8(1),
+			TypeKind::List(elem) => {
+				hasher.write_u8(2);
+				hash_type(&elem.inner, hasher);
+			},
+			TypeKind::Record(fields) => {
+				hasher.write_u8(3);
+				hasher.write_usize(fields.len());
+				for (name, field_ty) in fields {
+					hasher.write(name.as_bytes());
+					hash_type(&field_ty.inner, hasher);
+				}
+			},
+			TypeKind::Function {
+				parameter_types,
+				return_type,
+			} => {
+				hasher.write_u8(4);
+				hasher.write_usize(parameter_types.len());
+				for parameter in parameter_types {
+					hash_type(&parameter.inner, hasher);
+				}
+				hash_type(&return_type.inner, hasher);
+			},
+			TypeKind::Bool => hasher.write_u8(5),
+			TypeKind::Integer => hasher.write_u8(6),
+			TypeKind::Float => hasher.write_u8(7),
+			TypeKind::String => hasher.write_u8(8),
+			TypeKind::Spline => hasher.write_u8(9),
+			TypeKind::Surface => hasher.write_u8(10),
+			TypeKind::Any => hasher.write_u8(11),
+		}
+	}
+	let mut hasher = FxHasher::default();
+	hash_type(ty, &mut hasher);
+	hasher.finish()
+}
 
 impl<'t> Type<'t> {
 	#[allow(unused)] pub fn detailed_name(&self) -> String {
@@ -116,7 +168,11 @@ impl<'t> Type<'t> {
 #[derive(Clone, Debug, Default)]
 pub struct TypeRegistry<'t> {
 	/// Maps alias names to canonical types: "Vec3" -> Type::Record(...)
-	pub aliases: HashMap<&'t str, Spanned<Type<'t>>>,
+	pub aliases: FastMap<&'t str, Spanned<Type<'t>>>,
+	/// Resolved-type cache keyed by structural type hash (verified with full
+	/// type equality on hit). Repeated per-call type assertions become cache
+	/// hits instead of re-resolving (and re-cloning) the type tree every call.
+	pub resolved_cache: RefCell<FastMap<u64, (Type<'t>, Rc<Type<'t>>)>>,
 }
 
 impl<'t> TypeRegistry<'t> {
@@ -145,20 +201,57 @@ impl<'t> TypeRegistry<'t> {
 		Ok(())
 	}
 
+	fn is_primitive_kind(kind: &TypeKind<'t>) -> bool {
+		matches!(
+			kind,
+			TypeKind::Bool
+				| TypeKind::Integer
+				| TypeKind::Float
+				| TypeKind::String
+				| TypeKind::Spline
+				| TypeKind::Surface
+				| TypeKind::Any
+		)
+	}
+
 	/// Resolves a type to its canonical form, expanding aliases and checking for cycles.
 	pub fn resolve_type(&self, ty: &Spanned<Type<'t>>) -> Result<'t, Type<'t>> {
+		Ok((*self.resolve_type_rc(ty)?).clone())
+	}
+
+	/// Cached resolution returning a shared `Rc<Type>` (hot path for per-call
+	/// type assertions; results are immutable so sharing is sound).
+	pub fn resolve_type_rc(&self, ty: &Spanned<Type<'t>>) -> Result<'t, Rc<Type<'t>>> {
+		if Self::is_primitive_kind(&ty.inner.kind) {
+			return Ok(Rc::new(ty.inner.clone()));
+		}
+		let key = structural_type_hash(&ty.inner);
+		if let Some((cached_ty, cached)) = self.resolved_cache.borrow().get(&key) {
+			if *cached_ty == ty.inner {
+				return Ok(cached.clone());
+			}
+		}
 		let mut seen = Vec::new();
-		let mut seen_set = HashSet::new();
-		self.resolve_type_inner(ty, &mut seen, &mut seen_set)
+		let mut seen_set = FastSet::default();
+		let resolved = self.resolve_type_inner(ty, &mut seen, &mut seen_set)?;
+		let mut cache = self.resolved_cache.borrow_mut();
+		if cache.len() >= 65_536 {
+			cache.clear();
+		}
+		cache.insert(key, (ty.inner.clone(), resolved.clone()));
+		Ok(resolved)
 	}
 
 	fn resolve_type_inner(
 		&self,
 		ty: &Spanned<Type<'t>>,
 		seen: &mut Vec<&'t str>,
-		seen_set: &mut HashSet<&'t str>,
-	) -> Result<'t, Type<'t>> {
-		match &ty.inner.kind {
+		seen_set: &mut FastSet<&'t str>,
+	) -> Result<'t, Rc<Type<'t>>> {
+		if Self::is_primitive_kind(&ty.inner.kind) {
+			return Ok(Rc::new(ty.inner.clone()));
+		}
+		let resolved = match &ty.inner.kind {
 			TypeKind::Unresolved => {
 				let alias = ty.inner.alias.unwrap();
 				if seen_set.contains(alias) {
@@ -188,23 +281,27 @@ impl<'t> TypeRegistry<'t> {
 				seen.push(alias);
 				seen_set.insert(alias);
 
-				let mut resolved = self.resolve_type_inner(&target, seen, seen_set)?;
+				let target_resolved = self.resolve_type_inner(&target, seen, seen_set)?;
 
 				seen.pop();
 				seen_set.remove(alias);
 
 				// Preserve top-level alias name on the resolved type
-				if resolved.alias.is_none() {
-					resolved.alias = Some(alias);
+				if target_resolved.alias.is_none() {
+					Rc::new(Type {
+						alias: Some(alias),
+						kind: target_resolved.kind.clone(),
+					})
+				} else {
+					target_resolved
 				}
-				Ok(resolved)
 			},
 
 			TypeKind::List(elem) => {
 				let resolved_elem = self.resolve_type_inner(elem, seen, seen_set)?;
-				Ok(Type {
+				Rc::new(Type {
 					alias: ty.inner.alias,
-					kind: TypeKind::List(Box::new(Spanned::new(resolved_elem, elem.span.clone()))),
+					kind: TypeKind::List(Box::new(Spanned::new((*resolved_elem).clone(), elem.span.clone()))),
 				})
 			},
 
@@ -212,9 +309,9 @@ impl<'t> TypeRegistry<'t> {
 				let mut resolved_fields = vec![];
 				for (name, field_ty) in fields {
 					let resolved = self.resolve_type_inner(field_ty, seen, seen_set)?;
-					resolved_fields.push((*name, Spanned::new(resolved, field_ty.span.clone())));
+					resolved_fields.push((*name, Spanned::new((*resolved).clone(), field_ty.span.clone())));
 				}
-				Ok(Type {
+				Rc::new(Type {
 					alias: ty.inner.alias,
 					kind: TypeKind::Record(resolved_fields),
 				})
@@ -227,21 +324,22 @@ impl<'t> TypeRegistry<'t> {
 				let mut resolved_params = Vec::with_capacity(parameter_types.len());
 				for parameter in parameter_types {
 					let resolved = self.resolve_type_inner(parameter, seen, seen_set)?;
-					resolved_params.push(Spanned::new(resolved, parameter.span.clone()));
+					resolved_params.push(Spanned::new((*resolved).clone(), parameter.span.clone()));
 				}
 				let resolved_ret = self.resolve_type_inner(return_type, seen, seen_set)?;
-				Ok(Type {
+				Rc::new(Type {
 					alias: ty.inner.alias,
 					kind: TypeKind::Function {
 						parameter_types: resolved_params,
-						return_type: Box::new(Spanned::new(resolved_ret, return_type.span.clone())),
+						return_type: Box::new(Spanned::new((*resolved_ret).clone(), return_type.span.clone())),
 					},
 				})
 			},
 
 			// Primitive scalar/geometry kinds (Float, Int, Bool, String, Mesh, etc.)
-			_ => Ok(ty.inner.clone()),
-		}
+			_ => Rc::new(ty.inner.clone()),
+		};
+		Ok(resolved)
 	}
 
 	/*#[allow(unused)] pub fn all_known_type_names(&self) -> Vec<&'t str> {

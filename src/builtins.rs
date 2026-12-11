@@ -252,13 +252,13 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let cell_id = (best_hash & 0x7fff_ffff_ffff_ffff) as i64;
 			let cell_hash = ((best_hash >> 11) as f64 / ((1u64 << 53) as f64)) as f32;
 
-			Ok(Value::Record(vec![
+			Ok(Value::Record(Rc::new(vec![
 				("d1", Value::Float(d1)),
 				("d2", Value::Float(d2)),
 				("edge", Value::Float(edge)),
 				("hash", Value::Float(cell_hash)),
 				("id", Value::Integer(cell_id)),
-			]))
+			])))
 		},
 	);
 
@@ -426,19 +426,19 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		|_, args: &mut Args| {
 			let f = args.get::<Rc<Spline>>("spline")?.eval_frame(args.get("t")?);
 			let to_vec3 = |p: [f32; 3]| {
-				Value::Record(vec![
+				Value::Record(Rc::new(vec![
 					("x", Value::Float(p[0])),
 					("y", Value::Float(p[1])),
 					("z", Value::Float(p[2])),
-				])
+				]))
 			};
-			Ok(Value::Record(vec![
+			Ok(Value::Record(Rc::new(vec![
 				("position", to_vec3(f.position)),
 				("tangent", to_vec3(f.tangent)),
 				("normal", to_vec3(f.normal)),
 				("binormal", to_vec3(f.binormal)),
 				("scale", to_vec3(f.scale)),
-			]))
+			])))
 		},
 	);
 

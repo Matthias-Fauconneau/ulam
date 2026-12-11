@@ -1,4 +1,69 @@
-use std::{cell::RefCell, rc::Rc, collections::HashMap};
+use std::{cell::RefCell, rc::Rc, collections::HashMap, hash::{BuildHasherDefault, Hasher}};
+
+/// Fast non-cryptographic hasher (FxHash) for evaluator symbol tables.
+/// The default SipHash13 `RandomState` rehashes every variable name on every
+/// lookup; profiling showed hashing dominating compile time. FxHash quality
+/// is ample for short identifier strings in these maps.
+#[derive(Default)]
+pub struct FxHasher {
+	hash: usize,
+}
+
+const FX_SEED: usize = 0x51_7c_c1_b7_27_22_0a_95;
+
+impl FxHasher {
+	#[inline]
+	fn add(&mut self, word: usize) {
+		self.hash = (self.hash.rotate_left(5) ^ word).wrapping_mul(FX_SEED);
+	}
+}
+
+impl Hasher for FxHasher {
+	#[inline]
+	fn finish(&self) -> u64 { self.hash as u64 }
+
+	fn write(&mut self, mut bytes: &[u8]) {
+		while bytes.len() >= 8 {
+			self.add(usize::from_le_bytes(bytes[..8].try_into().unwrap()));
+			bytes = &bytes[8..];
+		}
+		if bytes.len() >= 4 {
+			self.add(u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize);
+			bytes = &bytes[4..];
+		}
+		if bytes.len() >= 2 {
+			self.add(u16::from_le_bytes(bytes[..2].try_into().unwrap()) as usize);
+			bytes = &bytes[2..];
+		}
+		if !bytes.is_empty() {
+			self.add(bytes[0] as usize);
+		}
+	}
+
+	#[inline]
+	fn write_u8(&mut self, n: u8) { self.add(n as usize) }
+	#[inline]
+	fn write_u16(&mut self, n: u16) { self.add(n as usize) }
+	#[inline]
+	fn write_u32(&mut self, n: u32) { self.add(n as usize) }
+	#[inline]
+	fn write_u64(&mut self, n: u64) { self.add(n as usize) }
+	#[inline]
+	fn write_usize(&mut self, n: usize) { self.add(n) }
+	#[inline]
+	fn write_i8(&mut self, n: i8) { self.add(n as usize) }
+	#[inline]
+	fn write_i16(&mut self, n: i16) { self.add(n as usize) }
+	#[inline]
+	fn write_i32(&mut self, n: i32) { self.add(n as usize) }
+	#[inline]
+	fn write_i64(&mut self, n: i64) { self.add(n as usize) }
+	#[inline]
+	fn write_isize(&mut self, n: isize) { self.add(n as usize) }
+}
+
+pub type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+pub type FastSet<K> = std::collections::HashSet<K, BuildHasherDefault<FxHasher>>;
 use super::{
 	ast::{
 		Item, Program,
@@ -11,24 +76,59 @@ use super::{
 };
 
 /// An individual lexical scope level storing local bindings.
+///
+/// The root scope (no parent) keeps globals in a hash map (hundreds of
+/// top-level functions/constants); child scopes keep locals in a vec scanned
+/// newest-first (small, sequential binds — hashing per lookup dominated
+/// compile time in profiling). Shadowing by re-binding the same name in the
+/// same scope pushes a newer entry that lookup finds first, matching the
+/// previous replace-on-insert map semantics observably.
 #[derive(Debug, Default)]
 pub struct Scope<'t> {
-	pub bindings: HashMap<&'t str, Spanned<Value<'t>>>,
+	pub locals: Vec<(&'t str, Spanned<Value<'t>>)>,
+	pub globals: FastMap<&'t str, Spanned<Value<'t>>>,
 	pub parent: Option<Rc<RefCell<Scope<'t>>>>,
 }
 
 impl<'t> Scope<'t> {
 	pub fn new() -> Self {
 		Self {
-			bindings: HashMap::new(),
+			locals: Vec::new(),
+			globals: FastMap::default(),
 			parent: None,
 		}
 	}
 
 	pub fn with_parent(parent: Rc<RefCell<Scope<'t>>>) -> Self {
 		Self {
-			bindings: HashMap::new(),
+			locals: Vec::new(),
+			globals: FastMap::default(),
 			parent: Some(parent),
+		}
+	}
+
+	pub fn bind(&mut self, name: &'t str, value: Spanned<Value<'t>>) {
+		if self.parent.is_none() {
+			self.globals.insert(name, value);
+		} else {
+			self.locals.push((name, value));
+		}
+	}
+
+	pub fn get(&self, name: &str) -> Option<&Spanned<Value<'t>>> {
+		if self.parent.is_none() {
+			self.globals.get(name)
+		} else {
+			self.locals.iter().rev().find(|(key, _)| *key == name).map(|(_, value)| value)
+		}
+	}
+
+	pub fn names(&self) -> impl Iterator<Item = &'t str> + '_ {
+		if self.parent.is_none() {
+			// Root globals are in the map; locals is always empty there.
+			Box::new(self.globals.keys().copied()) as Box<dyn Iterator<Item = &'t str> + '_>
+		} else {
+			Box::new(self.locals.iter().map(|(key, _)| *key)) as Box<dyn Iterator<Item = &'t str> + '_>
 		}
 	}
 }
@@ -70,7 +170,7 @@ impl<'t> Environment<'t> {
 
 		while let Some(scope_rc) = curr {
 			let scope = scope_rc.borrow();
-			if let Some(value) = scope.bindings.get(name) {
+			if let Some(value) = scope.get(name) {
 				return Some(value.clone());
 			}
 			curr = scope.parent.as_ref().map(Rc::clone);
@@ -86,8 +186,7 @@ impl<'t> Environment<'t> {
 
 		while let Some(scope_rc) = curr {
 			let scope = scope_rc.borrow();
-			for key in scope.bindings.keys() {
-				let name = *key;
+			for name in scope.names() {
 				if !names.contains(&name) {
 					names.push(name);
 				}
@@ -152,8 +251,8 @@ impl<'t> Environment<'t> {
 				} => {
 					let func_val = Value::Function {
 						name: Some(name.inner),
-						parameters: parameters.clone(),
-						return_type: return_type.clone(),
+						parameters: Rc::new(parameters.clone()),
+						return_type: Rc::new(return_type.clone()),
 						body: Rc::new(body.clone()),
 						captured_env: self.clone(), // Snapshot lexical environment
 					};

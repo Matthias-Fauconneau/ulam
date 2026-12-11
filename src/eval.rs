@@ -26,18 +26,18 @@ impl<'t> Environment<'t> {
 
 			Expr::Ident(name) => Ok(self.lookup(name, *span)?.inner),
 
-			Expr::List(elements) => Ok(Value::List(
+			Expr::List(elements) => Ok(Value::List(Rc::new(
 				elements
 					.iter()
 					.map(|e| self.eval_expr(e))
 					.collect::<Result<Vec<_>>>()?,
-			)),
-			Expr::Record(fields) => Ok(Value::Record(
+			))),
+			Expr::Record(fields) => Ok(Value::Record(Rc::new(
 				fields
 					.into_iter()
 					.map(|(k, v)| Ok((*k, self.eval_expr(v)?)))
 					.collect::<Result<Vec<_>>>()?,
-			)),
+			))),
 			Expr::Block(block) => self.eval_block(block),
 			Expr::Closure {
 				parameters,
@@ -46,8 +46,8 @@ impl<'t> Environment<'t> {
 				..
 			} => Ok(Value::Function {
 				name: None,
-				parameters: parameters.clone(),
-				return_type: return_type.clone()/*.unwrap()*/,
+				parameters: Rc::new(parameters.clone()),
+				return_type: Rc::new(return_type.clone())/*.unwrap()*/,
 				body: Rc::new((**body).clone()),
 				captured_env: self.clone(),
 			}),
@@ -91,16 +91,16 @@ impl<'t> Environment<'t> {
 					match lhs_value {
 						Value::List(items) => {
 							let mut mapped = Vec::with_capacity(items.len());
-							for item in items {
+							for item in items.iter() {
 								let args = vec![EvaluatedArg {
 									name: None,
-									value: Spanned::new(item, rhs.span),
+									value: Spanned::new(item.clone(), rhs.span),
 									span: rhs.span,
 								}];
 								let res = self.invoke_callable(Spanned::new(mapper_value.clone(), rhs.span), &args, rhs.span)?;
 								mapped.push(res);
 							}
-							Ok(Value::List(mapped))
+							Ok(Value::List(Rc::new(mapped)))
 						},
 						other => Err(TypeError::NotIterable {
 							actual_type: Spanned{inner: other.type_of(), span: lhs.span},
@@ -213,6 +213,18 @@ impl<'t> Environment<'t> {
 	}
 
 	fn eval_block(&mut self, block: &Block<'t>) -> Result<'t> {
+		// Blocks without bindings need no child scope: an empty child scope
+		// resolves identically to its parent, so evaluate in place and skip
+		// the scope allocation (branch bodies hit this constantly).
+		if block.statements.iter().all(|stmt| matches!(stmt, Statement::Expr(_))) {
+			for stmt in &block.statements {
+				if let Statement::Expr(e) = stmt {
+					self.eval_expr(e)?;
+				}
+			}
+			return self.eval_expr(&block.tail_expression);
+		}
+
 		let mut scope = self.enter_scope();
 
 		for stmt in &block.statements {
@@ -230,7 +242,7 @@ impl<'t> Environment<'t> {
 		if let Some(tail) = Some(&block.tail_expression) {
 			scope.eval_expr(tail)
 		} else {
-			Ok(Value::Record(vec![])) // Empty record as unit
+			Ok(Value::Record(Rc::new(vec![]))) // Empty record as unit
 		}
 	}
 

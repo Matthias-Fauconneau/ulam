@@ -9,9 +9,11 @@ pub struct BuiltinFn<'t> {
 	pub name: &'t str,
 	/// Formal parameter declarations with mandatory `ty: Spanned<Type<'t>>`
 	/// and optional default expressions for keyword/positional resolution.
-	pub parameters: Vec<Parameter<'t>>,
+	/// Shared via `Rc` so cloning the callable (performed on every lookup)
+	/// does not deep-clone parameter/type trees.
+	pub parameters: Rc<Vec<Parameter<'t>>>,
 	/// Expected return type for caller-side type enforcement.
-	pub return_type: Spanned<Type<'t>>,
+	pub return_type: Rc<Spanned<Type<'t>>>,
 	/// Native Rust execution pointer.
 	pub implementation: Rc<dyn Fn(&mut Environment<'t>, &[EvaluatedArg<'t>], Span) -> Result<'t> + 't>,
 }
@@ -33,7 +35,7 @@ impl<'t> BuiltinFn<'t> {
 			alias: None,
 			kind: TypeKind::Function {
 				parameter_types: param_types,
-				return_type: Box::new(self.return_type.clone()),
+				return_type: Box::new((*self.return_type).clone()),
 			},
 		}
 	}
@@ -42,14 +44,17 @@ impl<'t> BuiltinFn<'t> {
 #[derive(Debug, Clone)]
 pub enum Value<'t> {
 	// --- Collections ---
-	List(Vec<Value<'t>>),
-	Record(Vec<(&'t str, Value<'t>)>),
+	// Shared via `Rc`: values are immutable once constructed, and variable
+	// lookup clones the bound value on every reference — deep-cloning the
+	// backing vec per reference dominated compile time.
+	List(Rc<Vec<Value<'t>>>),
+	Record(Rc<Vec<(&'t str, Value<'t>)>>),
 
 	// --- First-Class Callables ---
 	Function {
 		name: Option<&'t str>,
-		parameters: Vec<Parameter<'t>>,
-		return_type: Spanned<Type<'t>>,
+		parameters: Rc<Vec<Parameter<'t>>>,
+		return_type: Rc<Spanned<Type<'t>>>,
 		body: Rc<Spanned<Expr<'t>>>,
 		captured_env: Environment<'t>,
 	},
@@ -295,7 +300,7 @@ impl<'t> Value<'t> {
 			},
 			Value::Record(fields) => {
 				let mut type_fields = vec![];
-				for (name, value) in fields {
+				for (name, value) in fields.iter() {
 					type_fields.push((*name, Spanned {
 						inner: value.type_of(),
 						span: (0..0).into(),
@@ -312,14 +317,14 @@ impl<'t> Value<'t> {
 				alias: None,
 				kind: TypeKind::Function {
 					parameter_types: parameters.iter().map(|p| p.ty.clone()).collect(),
-					return_type: Box::new(return_type.clone()),
+					return_type: Box::new((**return_type).clone()),
 				},
 			},
 			Value::Builtin(builtin) => Type {
 				alias: Some(builtin.name),
 				kind: TypeKind::Function {
 					parameter_types: builtin.parameters.iter().map(|p| p.ty.clone()).collect(),
-					return_type: Box::new(builtin.return_type.clone()),
+					return_type: Box::new((*builtin.return_type).clone()),
 				},
 			},
 			Value::Spline(_) => Type {

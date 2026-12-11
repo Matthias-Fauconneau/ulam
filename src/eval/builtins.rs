@@ -13,8 +13,8 @@ pub(crate) fn register_builtin<'t>(
 		name,
 		nospan(Value::Builtin(value::BuiltinFn {
 			name,
-			parameters,
-			return_type: nospan(return_type),
+			parameters: Rc::new(parameters),
+			return_type: Rc::new(nospan(return_type)),
 			implementation: Rc::new(func),
 		})),
 	);
@@ -63,7 +63,7 @@ pub(crate) fn register<'t, const N: usize>(
 
 pub struct Args<'a, 't> {
 	function: &'t str,
-	parameters: Vec<Parameter<'t>>,
+	parameters: Rc<Vec<Parameter<'t>>>,
 	slots: Vec<Option<(&'a Value<'t>, Span)>>,
 	pub(crate) call_span: Span,
 	defused: bool,
@@ -74,7 +74,7 @@ impl<'a, 't> Args<'a, 't> {
 	/// Immediately flags duplicate assignments, positional overflows, and unknown keywords.
 	pub fn new(
 		function: &'t str,
-		parameters: Vec<Parameter<'t>>,
+		parameters: Rc<Vec<Parameter<'t>>>,
 		arguments: &'a [EvaluatedArg<'t>],
 		call_span: Span,
 	) -> Result<'t, Self> {
@@ -200,7 +200,7 @@ impl<'a, 't> Drop for Args<'a, 't> {
 
 pub(crate) fn run_builtin_with_named_args<'a, 't>(
 	function_name: &'t str,
-	parameters: Vec<Parameter<'t>>,
+	parameters: Rc<Vec<Parameter<'t>>>,
 	_return_type: Type<'t>,
 	env: &mut Environment<'t>,
 	args: &'a [EvaluatedArg<'t>],
@@ -224,6 +224,7 @@ pub(crate) fn wrap_with_named_args<'t>(
 	return_type: Type<'t>,
 	f: impl Fn(&mut Environment<'t>, &mut Args<'_, 't>) -> Result<'t>,
 ) -> impl Fn(&mut Environment<'t>, &[EvaluatedArg<'t>], Span) -> Result<'t> {
+	let parameters = Rc::new(parameters);
 	move |env, args, call_span| -> Result<'t> { run_builtin_with_named_args(name, parameters.clone(), return_type.clone(), env, args, call_span, &f) }
 }
 
@@ -305,7 +306,7 @@ pub fn register_core_builtins<'t>(ref mut env: &mut Environment<'t>) {
 			},
 		],
 		Vec::<usize>::expected_type(),
-		|_, [start, end]: [&EvaluatedArg<'t>; _]| Ok(Value::List((start.as_int()?..end.as_int()?).map(Value::Integer).collect())),
+		|_, [start, end]: [&EvaluatedArg<'t>; _]| Ok(Value::List(Rc::new((start.as_int()?..end.as_int()?).map(Value::Integer).collect()))),
 	);
 	register(
 		env,

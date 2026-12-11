@@ -17,22 +17,61 @@ impl<'t> EvaluatedArg<'t> {
 	pub fn as_float(&self) -> Result<'t, f32> { self.value.as_float(self.span) }
 }
 
+/// Attempts a direct parameter mapping for the common case where every
+/// parameter is supplied exactly once (positional and/or named, no defaults
+/// needed). Returns `param_index -> arg_index` on success; `None` falls back
+/// to the full `bind_parameters` path, which produces the precise errors for
+/// duplicate/missing/unexpected arguments.
+fn try_fast_param_mapping<'t>(parameters: &[Parameter<'t>], args: &[EvaluatedArg<'t>]) -> Option<Vec<usize>> {
+	if args.len() != parameters.len() || parameters.len() >= 64 {
+		return None;
+	}
+	let mut mapping = vec![usize::MAX; parameters.len()];
+	let mut seen_mask: u64 = 0;
+	let mut positional_idx = 0usize;
+	let mut named_seen = false;
+	for (arg_idx, arg) in args.iter().enumerate() {
+		let param_idx = match &arg.name {
+			Some(name) => {
+				named_seen = true;
+				parameters.iter().position(|p| p.name.inner == name.inner)?
+			},
+			None => {
+				if named_seen {
+					return None;
+				}
+				let idx = positional_idx;
+				positional_idx += 1;
+				idx
+			},
+		};
+		if param_idx >= parameters.len() || seen_mask & (1u64 << param_idx) != 0 {
+			return None;
+		}
+		seen_mask |= 1u64 << param_idx;
+		mapping[param_idx] = arg_idx;
+	}
+	if mapping.iter().any(|&idx| idx == usize::MAX) {
+		return None;
+	}
+	Some(mapping)
+}
+
 impl<'t> Environment<'t> {
 	/// Evaluates a slice of AST `CallArg<'t>` nodes in the current lexical environment.
 	///
 	/// Preserves parameter identifiers (borrowed from source `&'t str`), source byte spans
 	/// (copyable `SimpleSpan`), and reports the exact span if an argument expression fails.
 	pub fn eval_args(&mut self, args: &[CallArg<'t>]) -> Result<'t, Vec<EvaluatedArg<'t>>> {
-		Ok(args
-			.iter()
-			.map(|arg| {
-				Ok(EvaluatedArg {
-					name: arg.name.map(|name| Spanned::new(name.inner, arg.expr.span)),
-					value: Spanned::new(self.eval_expr(&arg.expr)?, arg.expr.span),
-					span: arg.expr.span,
-				})
-			})
-			.collect::<Result<Vec<_>>>()?)
+		let mut evaluated = Vec::with_capacity(args.len());
+		for arg in args {
+			evaluated.push(EvaluatedArg {
+				name: arg.name.map(|name| Spanned::new(name.inner, arg.expr.span)),
+				value: Spanned::new(self.eval_expr(&arg.expr)?, arg.expr.span),
+				span: arg.expr.span,
+			});
+		}
+		Ok(evaluated)
 	}
 }
 
@@ -182,18 +221,39 @@ impl<'t> Environment<'t> {
 	///
 	/// Resolves aliases, verifies structural subtyping for records and lists,
 	/// and reports precise mismatched spans if validation fails.
-	pub fn assert_value_type(&self, value: &Spanned<Value<'t>>, expected_ty: &Spanned<Type<'t>>) -> Result<'t, ()> {
-		let canonical_expected = self.type_registry.borrow().resolve_type(expected_ty)?;
-
-		if self.value_matches_type(&value.inner, &canonical_expected)? {
+	pub fn assert_value_type(&self, value: &Value<'t>, value_span: Span, expected_ty: &Spanned<Type<'t>>) -> Result<'t, ()> {
+		if self.matches_spanned_type(value, expected_ty)? {
 			Ok(())
 		} else {
-			let actual_type = value.inner.type_of();
+			let actual_type = value.type_of();
+			let canonical_expected = self.type_registry.borrow().resolve_type(expected_ty)?;
 			Err(TypeError::Mismatch {
-				expected: Spanned::new(canonical_expected, value.span),
+				expected: Spanned::new(canonical_expected, value_span),
 				actual: Spanned::new(actual_type, expected_ty.span),
 			})
 		}
+	}
+
+	/// Type conformance against a (possibly aliased) spanned type, resolving
+	/// through the registry cache. Primitive unaliased types match directly
+	/// with no allocation or resolution.
+	fn matches_spanned_type(&self, value: &Value<'t>, expected_ty: &Spanned<Type<'t>>) -> Result<'t, bool> {
+		if expected_ty.inner.alias.is_none()
+			&& matches!(
+				expected_ty.inner.kind,
+				TypeKind::Bool
+					| TypeKind::Integer
+					| TypeKind::Float
+					| TypeKind::String
+					| TypeKind::Spline
+					| TypeKind::Surface
+					| TypeKind::Any
+			)
+		{
+			return self.value_matches_type(value, &expected_ty.inner);
+		}
+		let canonical = self.type_registry.borrow().resolve_type_rc(expected_ty)?;
+		self.value_matches_type(value, &canonical)
 	}
 
 	/// Structural type conformance check.
@@ -210,9 +270,8 @@ impl<'t> Environment<'t> {
 
 			// List checking (homogeneous validation of elements)
 			(TypeKind::List(expected_elem), Value::List(items)) => {
-				let canonical_elem = self.type_registry.borrow().resolve_type(expected_elem)?;
-				for item in items {
-					if !self.value_matches_type(item, &canonical_elem)? {
+				for item in items.iter() {
+					if !self.matches_spanned_type(item, expected_elem)? {
 						return Ok(false);
 					}
 				}
@@ -224,8 +283,7 @@ impl<'t> Environment<'t> {
 				for (field_name, expected_field_ty) in expected_fields {
 					match actual_fields.iter().find(move |(k, _)| k == field_name).map(|(_, v)| v) {
 						Some(field_val) => {
-							let canonical_field_ty = self.type_registry.borrow().resolve_type(expected_field_ty)?;
-							if !self.value_matches_type(field_val, &canonical_field_ty)? {
+							if !self.matches_spanned_type(field_val, expected_field_ty)? {
 								return Ok(false);
 							}
 						},
@@ -278,7 +336,7 @@ impl<'t> Environment<'t> {
 	/// Binds a name to a runtime value in the current (innermost) scope frame.
 	/// Operates via `&self` through interior mutability.
 	#[inline]
-	pub fn bind(&self, name: &'t str, value: Spanned<Value<'t>>) { self.current.borrow_mut().bindings.insert(name, value); }
+	pub fn bind(&self, name: &'t str, value: Spanned<Value<'t>>) { self.current.borrow_mut().bind(name, value); }
 
 	/// Evaluates and invokes a call expression (`callee(args...)`).
 	///
@@ -300,18 +358,20 @@ impl<'t> Environment<'t> {
 	/// Evaluates call arguments in caller scope while preserving
 	/// keyword name labels and value spans.
 	#[allow(unused)] pub fn eval_call_args(&mut self, call_args: &[Spanned<CallArg<'t>>]) -> Result<'t, Vec<EvaluatedArg<'t>>> {
-		call_args.into_iter().map(|arg| {
+		let mut evaluated = Vec::with_capacity(call_args.len());
+		for arg in call_args {
 			let val = self.eval_expr(&arg.inner.expr)?;
 			let full_span = match &arg.inner.name {
                 Some(name) => (name.span.start..arg.inner.expr.span.end).into(),
                 None => arg.inner.expr.span,
             };
-			Ok(EvaluatedArg {
+			evaluated.push(EvaluatedArg {
 				name: arg.inner.name,
 				value: Spanned::new(val, arg.inner.expr.span),
 				span: full_span
-			})
-		}).collect()
+			});
+		}
+		Ok(evaluated)
 	}
 
 	/// Dispatches execution to a callable `Value<'t>` using pre-evaluated arguments.
@@ -329,6 +389,22 @@ impl<'t> Environment<'t> {
 				body,
 				captured_env,
 			} => {
+				// Fast path: every parameter supplied exactly once — assert and
+				// bind directly, skipping slot-vector allocation in bind_parameters.
+				if let Some(mapping) = try_fast_param_mapping(&parameters, evaluated_args) {
+					for (param_idx, &arg_idx) in mapping.iter().enumerate() {
+						let arg = &evaluated_args[arg_idx];
+						self.assert_value_type(&arg.value.inner, arg.value.span, &parameters[param_idx].ty)?;
+					}
+					let mut child_env = captured_env.enter_scope();
+					for (param_idx, &arg_idx) in mapping.iter().enumerate() {
+						child_env.bind(parameters[param_idx].name.inner, evaluated_args[arg_idx].value.clone());
+					}
+					let return_val = child_env.eval_expr(&body)?;
+					self.assert_value_type(&return_val, body.span, &return_type)?;
+					return Ok(return_val);
+				}
+
 				let fn_span = parameters
 					.first()
 					.map(|p| (p.name.span.start..body.span.end).into())
@@ -339,7 +415,7 @@ impl<'t> Environment<'t> {
 
 				// 2. Strict static check: every bound argument must match mandatory param.ty
 				for (bound, param) in bound_args.iter().zip(parameters.iter()) {
-					self.assert_value_type(&bound.value, &param.ty)?;
+					self.assert_value_type(&bound.value.inner, bound.value.span, &param.ty)?;
 				}
 
 				// 3. Spawn child scope rooted at closure's captured environment
@@ -352,8 +428,7 @@ impl<'t> Environment<'t> {
 				let return_val = child_env.eval_expr(&body)?;
 
 				// 5. Strict static check: return value must match mandatory return_type
-				let actual_spanned = Spanned::new(return_val.clone(), body.span.clone());
-				self.assert_value_type(&actual_spanned, &return_type)?;
+				self.assert_value_type(&return_val, body.span, &return_type)?;
 
 				Ok(return_val)
 			},
