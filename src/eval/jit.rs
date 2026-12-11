@@ -1,0 +1,1659 @@
+//! Cranelift JIT for pure scalar/record-of-scalar functions.
+//!
+//! AST tracing (`ULAM_TRACE=1`, see `eval::trace`) showed compile time is
+//! dominated by a small set of pure helper functions (`river_pair_hit`,
+//! `dual_land_lock`, `smoothstep`, `has_bit`, ...) invoked millions of times
+//! through the tree-walking interpreter. Those functions compile cleanly to
+//! native code: scalar/record types only, calls only to other eligible
+//! functions or whitelisted scalar builtins (`sin`, `worley`, ...), and
+//! scalar globals baked in as constants at compile time.
+//!
+//! Anything outside the eligible subset falls back to the interpreter
+//! unchanged, so JIT bugs cannot affect correctness of unsupported code —
+//! and every JIT eligibility check is conservative (doubt → bail).
+//!
+//! ABI: every compiled function has signature `(args_ptr, rets_ptr) -> i64`
+//! where the arrays hold one 8-byte slot per flattened scalar
+//! (f32 in low bits, i64 bits, bool as i32 0/1), simplifying the Rust side
+//! to a single extern "C" fn-pointer type.
+//!
+//! Disable with `ULAM_NO_JIT=1`.
+
+use std::{cell::RefCell, collections::{HashMap, HashSet}, rc::Rc, sync::OnceLock};
+
+use cranelift_codegen::{
+	ir::{AbiParam, Block as CBlock, InstBuilder, MemFlagsData, Signature, StackSlotData, StackSlotKind, condcodes::{FloatCC, IntCC}, types::{self as ct, Type as CType}},
+	Context,
+};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use cranelift_jit::{JITBuilder, JITModule};
+use cranelift_codegen::settings::Configurable as _;
+use cranelift_module::{Linkage, Module, default_libcall_names};
+
+use super::{
+	Environment, EvaluatedArg, Value,
+	ast::{BinaryOp, Block, CallArg, Expr, Parameter, Statement, TypeKind, UnaryOp},
+	span::Spanned,
+};
+
+pub fn trace_jit_enabled() -> bool {
+	static ON: OnceLock<bool> = OnceLock::new();
+	*ON.get_or_init(|| std::env::var_os("ULAM_TRACE_JIT").is_some())
+}
+
+/// Comma-separated function names excluded from JIT (debugging aid).
+pub fn excluded(name: &str) -> bool {
+	static EXCLUDED: OnceLock<HashSet<String>> = OnceLock::new();
+	let set = EXCLUDED.get_or_init(|| {
+		std::env::var("ULAM_NO_JIT_NAMES")
+			.map(|v| v.split(',').filter(|n| !n.is_empty()).map(|n| n.to_string()).collect())
+			.unwrap_or_default()
+	});
+	set.contains(name)
+}
+
+pub fn disabled() -> bool {
+	static DISABLED: OnceLock<bool> = OnceLock::new();
+	*DISABLED.get_or_init(|| std::env::var_os("ULAM_NO_JIT").is_some())
+}
+
+// ---------------------------------------------------------------------------
+// Scalar value packing (Rust side <-> JIT arrays)
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SVal {
+	F(f32),
+	I(i64),
+	B(bool),
+}
+
+impl SVal {
+	fn pack(self) -> u64 {
+		match self {
+			SVal::F(v) => v.to_bits() as u64,
+			SVal::I(v) => v as u64,
+			SVal::B(b) => b as u64,
+		}
+	}
+	fn unpack(kind: JKind, bits: u64) -> SVal {
+		match kind {
+			JKind::Float => SVal::F(f32::from_bits(bits as u32)),
+			JKind::Int => SVal::I(bits as i64),
+			JKind::Bool => SVal::B(bits != 0),
+		}
+	}
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum JKind {
+	Float,
+	Int,
+	Bool,
+}
+
+impl JKind {
+	fn ctype(self) -> CType {
+		match self {
+			JKind::Float => ct::F32,
+			JKind::Int => ct::I64,
+			JKind::Bool => ct::I32,
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// JIT types: scalars and (nested) records of scalars.
+// `JType` borrows AST field names during compilation; `OwnedJType` owns them
+// (leaked to `&'static str` when rebuilding interpreter `Value`s).
+
+#[derive(Clone, Debug, PartialEq)]
+enum JType<'t> {
+	Float,
+	Int,
+	Bool,
+	Record(Vec<(&'t str, JType<'t>)>),
+}
+
+impl<'t> JType<'t> {
+	fn flat_kinds(&self, out: &mut Vec<JKind>) {
+		match self {
+			JType::Float => out.push(JKind::Float),
+			JType::Int => out.push(JKind::Int),
+			JType::Bool => out.push(JKind::Bool),
+			JType::Record(fields) => {
+				for (_, field_ty) in fields {
+					field_ty.flat_kinds(out);
+				}
+			},
+		}
+	}
+	fn flat_arity(&self) -> usize {
+		let mut out = Vec::new();
+		self.flat_kinds(&mut out);
+		out.len()
+	}
+	fn from_value(value: &Value<'t>) -> Option<(JType<'t>, Vec<SVal>)> {
+		match value {
+			Value::Float(v) => Some((JType::Float, vec![SVal::F(*v)])),
+			Value::Integer(v) => Some((JType::Int, vec![SVal::I(*v)])),
+			Value::Bool(v) => Some((JType::Bool, vec![SVal::B(*v)])),
+			Value::Record(fields) => {
+				let mut flat = Vec::new();
+				let mut field_tys = Vec::with_capacity(fields.len());
+				for (name, field_value) in fields.iter() {
+					let (field_ty, mut field_flat) = JType::from_value(field_value)?;
+					field_tys.push((*name, field_ty));
+					flat.append(&mut field_flat);
+				}
+				Some((JType::Record(field_tys), flat))
+			},
+			_ => None,
+		}
+	}
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum OwnedJType {
+	Float,
+	Int,
+	Bool,
+	Record(Vec<(&'static str, OwnedJType)>),
+}
+
+impl OwnedJType {
+	fn from_borrowed(ty: &JType) -> OwnedJType {
+		match ty {
+			JType::Float => OwnedJType::Float,
+			JType::Int => OwnedJType::Int,
+			JType::Bool => OwnedJType::Bool,
+			JType::Record(fields) => OwnedJType::Record(
+				fields
+					.iter()
+					.map(|(name, field_ty)| {
+						// Leak once per compiled function (bounded by #compiled
+						// functions × record fields); gives the &'static str
+						// that Value::Record requires for rebuilt values.
+						let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
+						(leaked, OwnedJType::from_borrowed(field_ty))
+					})
+					.collect(),
+			),
+		}
+	}
+	fn extract(value: &Value, ty: &OwnedJType, out: &mut Vec<SVal>) -> Option<()> {
+		match (ty, value) {
+			(OwnedJType::Float, Value::Float(v)) => {
+				out.push(SVal::F(*v));
+				Some(())
+			},
+			(OwnedJType::Int, Value::Integer(v)) => {
+				out.push(SVal::I(*v));
+				Some(())
+			},
+			(OwnedJType::Bool, Value::Bool(v)) => {
+				out.push(SVal::B(*v));
+				Some(())
+			},
+			(OwnedJType::Record(field_tys), Value::Record(fields)) => {
+				if field_tys.len() != fields.len() {
+					return None;
+				}
+				for (field_name, field_ty) in field_tys.iter() {
+					let field_value = fields.iter().find(|(runtime_name, _)| runtime_name == field_name).map(|(_, v)| v)?;
+					Self::extract(field_value, field_ty, out)?;
+				}
+				Some(())
+			},
+			_ => None,
+		}
+	}
+	fn build(svals: &[SVal], ty: &OwnedJType, cursor: &mut usize) -> Option<Value<'static>> {
+		match ty {
+			OwnedJType::Float => match svals.get(*cursor)? {
+				SVal::F(v) => {
+					*cursor += 1;
+					Some(Value::Float(*v))
+				},
+				_ => None,
+			},
+			OwnedJType::Int => match svals.get(*cursor)? {
+				SVal::I(v) => {
+					*cursor += 1;
+					Some(Value::Integer(*v))
+				},
+				_ => None,
+			},
+			OwnedJType::Bool => match svals.get(*cursor)? {
+				SVal::B(v) => {
+					*cursor += 1;
+					Some(Value::Bool(*v))
+				},
+				_ => None,
+			},
+			OwnedJType::Record(field_tys) => {
+				let mut fields = Vec::with_capacity(field_tys.len());
+				for (name, field_ty) in field_tys {
+					fields.push((*name, Self::build(svals, field_ty, cursor)?));
+				}
+				Some(Value::Record(Rc::new(fields)))
+			},
+		}
+	}
+}
+
+/// Structural equality of JIT types modulo record field order.
+fn types_equal_modulo_order(a: &JType, b: &JType) -> bool {
+	match (a, b) {
+		(JType::Record(fa), JType::Record(fb)) => {
+			fa.len() == fb.len()
+				&& fb.iter().all(|(name_b, ty_b)| {
+					fa.iter().find(|(name_a, _)| name_a == name_b).is_some_and(|(_, ty_a)| types_equal_modulo_order(ty_a, ty_b))
+				})
+		},
+		_ => a == b,
+	}
+}
+
+/// Reorders flat SSA values from `from` layout to `to` layout when both are
+/// the same record type modulo field order (resolved types sort fields
+/// alphabetically; record constructions keep source order).
+fn permute_to_match<'t>(from: &JType<'t>, vals: Vec<CVal>, to: &JType<'t>) -> GenResult<Vec<CVal>> {
+	match (from, to) {
+		(JType::Record(from_fields), JType::Record(to_fields)) => {
+			// Width subtyping (like the interpreter's record check): the
+			// produced record may carry extra fields; only declared fields
+			// are carried across the boundary.
+			if from_fields.len() < to_fields.len() {
+				return None;
+			}
+			let mut offset = 0usize;
+			let mut spans: HashMap<&'t str, (usize, usize, JType<'t>)> = HashMap::new();
+			for (name, field_ty) in from_fields {
+				let arity = field_ty.flat_arity();
+				spans.insert(name, (offset, arity, field_ty.clone()));
+				offset += arity;
+			}
+			let mut out = Vec::with_capacity(vals.len());
+			for (name, to_ty) in to_fields {
+				let (off, arity, from_ty) = spans.get(name)?.clone();
+				let sub = vals[off..off + arity].to_vec();
+				out.extend(permute_to_match(&from_ty, sub, to_ty)?);
+			}
+			Some(out)
+		},
+		_ if from == to => Some(vals),
+		_ => None,
+	}
+}
+
+fn jtype_of_type<'t>(
+	registry: &super::types::TypeRegistry<'t>,
+	ty: &Spanned<super::ast::Type<'t>>,
+) -> Option<JType<'t>> {
+	let resolved = registry.resolve_type_rc(ty).ok()?;
+	fn convert<'t>(ty: &super::ast::Type<'t>) -> Option<JType<'t>> {
+		match &ty.kind {
+			TypeKind::Float => Some(JType::Float),
+			TypeKind::Integer => Some(JType::Int),
+			TypeKind::Bool => Some(JType::Bool),
+			TypeKind::Record(fields) => {
+				let mut out = Vec::with_capacity(fields.len());
+				for (name, field_ty) in fields {
+					out.push((*name, convert(&field_ty.inner)?));
+				}
+				Some(JType::Record(out))
+			},
+			_ => None,
+		}
+	}
+	convert(&resolved)
+}
+
+// ---------------------------------------------------------------------------
+// Function info / dependency collection
+
+struct FnInfo<'t> {
+	params: Vec<(&'t str, JType<'t>)>,
+	ret: JType<'t>,
+	body: Rc<Spanned<Expr<'t>>>,
+	globals: HashMap<&'t str, (JType<'t>, Vec<SVal>)>,
+}
+
+const SCALAR_BUILTINS: [&str; 15] = [
+	"sin", "cos", "tan", "asin", "acos", "exp", "ln", "floor", "ceil", "round", "fract", "sqrt", "abs", "atan2", "int",
+];
+
+struct Walker<'t> {
+	free: HashSet<&'t str>,
+	callees: HashSet<&'t str>,
+	unsupported: bool,
+	unsupported_reason: &'static str,
+}
+
+impl<'t> Walker<'t> {
+	fn walk_expr(&mut self, expr: &Spanned<Expr<'t>>, bound: &mut HashSet<&'t str>) {
+		match &expr.inner {
+			Expr::Ident(name) => {
+				if !bound.contains(name) {
+					self.free.insert(name);
+				}
+			},
+			Expr::Call { callee, args } => {
+				match &callee.inner {
+					Expr::Ident(name) => {
+						if bound.contains(name) {
+							self.unsupported = true;
+							self.unsupported_reason = "callee bound locally";
+						} else {
+							self.callees.insert(name);
+						}
+					},
+					_ => {
+						self.unsupported = true;
+						self.unsupported_reason = "complex callee";
+						self.walk_expr(callee, bound);
+					},
+				}
+				for arg in args {
+					self.walk_expr(&arg.expr, bound);
+				}
+			},
+			Expr::Block(block) => self.walk_block(block, bound),
+			Expr::If { cond, then_branch, else_branch } => {
+				self.walk_expr(cond, bound);
+				self.walk_block(&then_branch.inner, bound);
+				self.walk_block(&else_branch.inner, bound);
+			},
+			Expr::Closure { .. } => {
+				self.unsupported = true;
+				self.unsupported_reason = "nested closure";
+			},
+			Expr::List(elements) => {
+				for element in elements {
+					self.walk_expr(element, bound);
+				}
+			},
+			Expr::Record(fields) => {
+				for (_, field_expr) in fields {
+					self.walk_expr(field_expr, bound);
+				}
+			},
+			Expr::Unary { operand, .. } => self.walk_expr(operand, bound),
+			Expr::Binary { lhs, rhs, .. } => {
+				self.walk_expr(lhs, bound);
+				self.walk_expr(rhs, bound);
+			},
+			Expr::FieldAccess { base, .. } => self.walk_expr(base, bound),
+			Expr::Index { base, index } => {
+				self.walk_expr(base, bound);
+				self.walk_expr(index, bound);
+			},
+			Expr::Bool(_) | Expr::Integer(_) | Expr::Float(_) | Expr::String(_) => {},
+		}
+	}
+
+	fn walk_block(&mut self, block: &Block<'t>, bound: &mut HashSet<&'t str>) {
+		let mut inner: HashSet<&'t str> = bound.clone();
+		for stmt in &block.statements {
+			match stmt {
+				Statement::Binding { name, expr } => {
+					self.walk_expr(expr, &mut inner);
+					inner.insert(*name);
+				},
+				Statement::Expr(e) => self.walk_expr(e, &mut inner),
+			}
+		}
+		self.walk_expr(&block.tail_expression, &mut inner);
+		for name in inner.drain() {
+			bound.insert(name);
+		}
+	}
+}
+
+/// Builds (but does not yet insert) the `FnInfo` for one function value,
+/// collecting its free scalar globals and callee names via `walker_out`.
+fn make_fn_info<'t>(
+	name: &str,
+	parameters: &[Parameter<'t>],
+	return_type: &Spanned<super::ast::Type<'t>>,
+	body: Rc<Spanned<Expr<'t>>>,
+	captured: &Environment<'t>,
+) -> Option<(FnInfo<'t>, Walker<'t>)> {
+	let registry = captured.type_registry.borrow();
+	let mut param_tys = Vec::with_capacity(parameters.len());
+	for param in parameters {
+		param_tys.push((param.name.inner, jtype_of_type(&registry, &param.ty)?));
+	}
+	let ret = jtype_of_type(&registry, return_type)?;
+	drop(registry);
+
+	let mut walker = Walker { free: HashSet::new(), callees: HashSet::new(), unsupported: false, unsupported_reason: "" };
+	let mut bound: HashSet<&'t str> = parameters.iter().map(|p| p.name.inner).collect();
+	walker.walk_expr(&body, &mut bound);
+	if walker.unsupported {
+		if trace_jit_enabled() {
+			eprintln!("[jit-bail] collect: unsupported AST ({}) in {name}", walker.unsupported_reason);
+		}
+		return None;
+	}
+	Some((
+		FnInfo {
+			params: param_tys,
+			ret,
+			body,
+			globals: HashMap::new(),
+		},
+		walker,
+	))
+}
+
+fn resolve_globals<'t>(
+	info: &mut FnInfo<'t>,
+	walker: &Walker<'t>,
+	captured: &Environment<'t>,
+) -> Option<()> {
+	for free_name in &walker.free {
+		if walker.callees.contains(free_name) {
+			continue;
+		}
+		let value = captured.get(free_name)?;
+		let (jty, flat) = JType::from_value(&value.inner)?;
+		if matches!(jty, JType::Record(_)) {
+			return None;
+		}
+		info.globals.insert(free_name, (jty, flat));
+	}
+	Some(())
+}
+
+fn collect_fn<'t>(
+	name: &str,
+	from_env: &Environment<'t>,
+	stack: &mut Vec<String>,
+	infos: &mut HashMap<String, FnInfo<'t>>,
+) -> Option<()> {
+	if infos.contains_key(name) {
+		return Some(());
+	}
+	if stack.iter().any(|n| n == name) {
+		return None;
+	}
+	let callee = from_env.get(name)?;
+	let (parameters, return_type, body, captured) = match &callee.inner {
+		Value::Function { parameters, return_type, body, captured_env, .. } => {
+			(parameters.clone(), (**return_type).clone(), body.clone(), captured_env.clone())
+		},
+		_ => return None,
+	};
+	stack.push(name.to_string());
+	let result = collect_fn_inner(name, &parameters, &return_type, body, &captured, stack, infos);
+	stack.pop();
+	result
+}
+
+fn collect_fn_inner<'t>(
+	name: &str,
+	parameters: &[Parameter<'t>],
+	return_type: &Spanned<super::ast::Type<'t>>,
+	body: Rc<Spanned<Expr<'t>>>,
+	captured: &Environment<'t>,
+	stack: &mut Vec<String>,
+	infos: &mut HashMap<String, FnInfo<'t>>,
+) -> Option<()> {
+	let (mut info, walker) = match make_fn_info(name, parameters, return_type, body, captured) {
+		Some(v) => v,
+		None => {
+			if trace_jit_enabled() {
+				eprintln!("[jit-bail] make_fn_info failed for {name}");
+			}
+			return None;
+		},
+	};
+	let callees: Vec<&'t str> = walker.callees.iter().copied().collect();
+	for callee_name in callees {
+		if SCALAR_BUILTINS.contains(&callee_name) || callee_name == "worley" {
+			continue;
+		}
+		if collect_fn(callee_name, captured, stack, infos).is_none() {
+			if trace_jit_enabled() {
+				eprintln!("[jit-bail] dep collect failed: {name} -> {callee_name}");
+			}
+			return None;
+		}
+	}
+	if resolve_globals(&mut info, &walker, captured).is_none() {
+		if trace_jit_enabled() {
+			eprintln!("[jit-bail] resolve_globals failed for {name}, free={:?}", walker.free);
+		}
+		return None;
+	}
+	infos.insert(name.to_string(), info);
+	Some(())
+}
+
+// ---------------------------------------------------------------------------
+// Compilation
+
+struct CompiledFn {
+	// Kept alive for the process lifetime: dropping it would unmap the JIT code.
+	#[allow(dead_code)]
+	module: JITModule,
+	addr: usize,
+	param_names: Vec<String>,
+	param_tys: Vec<OwnedJType>,
+	ret_ty: OwnedJType,
+	flat_ret: Vec<JKind>,
+}
+
+thread_local! {
+	static JIT_CACHE: RefCell<HashMap<usize, Option<(Rc<Spanned<Expr<'static>>>, Rc<CompiledFn>)>>> =
+		RefCell::new(HashMap::new(),);
+}
+
+type CallFn = unsafe extern "C" fn(i64, i64) -> i64;
+
+/// JIT builder targeting a baseline ISA (no native CPU features such as
+/// FMA/AVX), ensuring deterministic, contraction-free FP codegen.
+fn jit_builder_baseline() -> Option<JITBuilder> {
+	let mut flag_builder = cranelift_codegen::settings::builder();
+	flag_builder.set("use_colocated_libcalls", "false").ok()?;
+	flag_builder.set("is_pic", if cfg!(target_arch = "x86_64") { "true" } else { "false" }).ok()?;
+	let triple_name = match (std::env::consts::ARCH, std::env::consts::OS) {
+		("x86_64", "linux") => "x86_64-unknown-linux-gnu",
+		("aarch64", "linux") => "aarch64-unknown-linux-gnu",
+		("x86_64", "macos") => "x86_64-apple-darwin",
+		("aarch64", "macos") => "aarch64-apple-darwin",
+		("x86_64", "windows") => "x86_64-pc-windows-msvc",
+		("aarch64", "windows") => "aarch64-pc-windows-msvc",
+		_ => return None,
+	};
+	let isa_builder = cranelift_codegen::isa::lookup_by_name(triple_name).ok()?;
+	let isa = isa_builder.finish(cranelift_codegen::settings::Flags::new(flag_builder)).ok()?;
+	Some(JITBuilder::with_isa(isa, default_libcall_names()))
+}
+
+fn abi_signature(module: &JITModule) -> Signature {
+	let ptr_ty = module.target_config().pointer_type();
+	let mut sig = Signature::new(module.target_config().default_call_conv);
+	sig.params.push(AbiParam::new(ptr_ty));
+	sig.params.push(AbiParam::new(ptr_ty));
+	sig.returns.push(AbiParam::new(ct::I64));
+	sig
+}
+
+fn sanitize_symbol(name: &str) -> String {
+	name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect()
+}
+
+fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key: &str) -> Option<Rc<CompiledFn>> {
+	let mut max_in = 0usize;
+	let mut max_out = 0usize;
+	for info in infos.values() {
+		let mut kinds = Vec::new();
+		for (_, ty) in &info.params {
+			ty.flat_kinds(&mut kinds);
+		}
+		max_in = max_in.max(kinds.len());
+		let mut ret_kinds = Vec::new();
+		info.ret.flat_kinds(&mut ret_kinds);
+		max_out = max_out.max(ret_kinds.len());
+	}
+	let slot_bytes = (max_in.max(max_out).max(4) * 8) as u32;
+
+	// Build the ISA from a baseline triple without the native CPU preset:
+	// no FMA/AVX means no FP contraction, so JIT arithmetic stays
+	// bit-identical to the interpreter's sequential f32 ops on any host.
+	let mut builder = match jit_builder_baseline() {
+		Some(b) => b,
+		None => {
+			if trace_jit_enabled() {
+				eprintln!("[jit-bail] baseline JITBuilder construction failed");
+			}
+			return None;
+		},
+	};
+	builder.symbol("ulam_worley", crate::builtins::ulam_worley as *const u8);
+	builder.symbol("ulam_float_to_int", crate::builtins::ulam_float_to_int as *const u8);
+	let mut module = JITModule::new(builder);
+	let sig = abi_signature(&module);
+
+	let mut order: Vec<String> = infos.keys().cloned().collect();
+	order.sort();
+	let mut func_ids: HashMap<String, cranelift_module::FuncId> = HashMap::new();
+	for (idx, name) in order.iter().enumerate() {
+		let id = match module.declare_function(&format!("ulam_jit_{idx}_{}", sanitize_symbol(name)), Linkage::Export, &sig) {
+			Ok(id) => id,
+			Err(e) => {
+				if trace_jit_enabled() {
+					eprintln!("[jit-bail] declare_function failed for {name}: {e:?}");
+				}
+				return None;
+			},
+		};
+		func_ids.insert(name.clone(), id);
+	}
+
+	let ptr_ty = module.target_config().pointer_type();
+	for name in order.iter() {
+		let info = &infos[name];
+		let func_id = func_ids[name];
+		let mut ctx = Context::new();
+		ctx.func.signature = sig.clone();
+		ctx.func.name = cranelift_codegen::ir::UserFuncName::user(0, func_id.as_u32()).into();
+		{
+			let mut fbc = FunctionBuilderContext::new();
+			let fb = FunctionBuilder::new(&mut ctx.func, &mut fbc);
+			let result = {
+				let mut codegen = CodeGen {
+					fb,
+					infos,
+					func_ids: &func_ids,
+					module_ptr_ty: ptr_ty,
+					slot_bytes,
+					imports: HashMap::new(),
+					leak_stack: Vec::new(),
+					leak_bail: HashSet::new(),
+					sealed_blocks: HashSet::new(),
+				};
+				let r = codegen.gen_function(info, &mut module);
+				codegen.fb.finalize(module.isa().frontend_config());
+				r
+			};
+			if result.is_none() && trace_jit_enabled() {
+				eprintln!("[jit-bail] codegen failed for fn {name}");
+			}
+			result?;
+		}
+		if let Err(e) = module.define_function(func_id, &mut ctx) {
+			if trace_jit_enabled() {
+				eprintln!("[jit-bail] define_function failed for {name}: {e:?}");
+			}
+			return None;
+		}
+	}
+
+	if let Err(e) = module.finalize_definitions() {
+		if trace_jit_enabled() {
+			eprintln!("[jit-bail] finalize_definitions failed: {e:?}");
+		}
+		return None;
+	}
+	let addr = module.get_finalized_function(func_ids[entry_key]) as usize;
+	let entry = &infos[entry_key];
+	let param_names: Vec<String> = entry.params.iter().map(|(name, _)| name.to_string()).collect();
+	let owned_params: Vec<OwnedJType> = entry.params.iter().map(|(_, ty)| OwnedJType::from_borrowed(ty)).collect();
+	let mut flat_ret = Vec::new();
+	entry.ret.flat_kinds(&mut flat_ret);
+	Some(Rc::new(CompiledFn {
+		module,
+		addr,
+		param_names,
+		param_tys: owned_params,
+		ret_ty: OwnedJType::from_borrowed(&entry.ret),
+		flat_ret,
+	}))
+}
+
+fn compile_entry<'t>(
+	_name_hint: &str,
+	parameters: &[Parameter<'t>],
+	return_type: &Spanned<super::ast::Type<'t>>,
+	body: Rc<Spanned<Expr<'t>>>,
+	captured: &Environment<'t>,
+	body_key: usize,
+) -> Option<Rc<CompiledFn>> {
+	let entry_key = format!("#entry#{body_key:x}");
+	let mut infos: HashMap<String, FnInfo<'t>> = HashMap::new();
+	let mut stack = vec![entry_key.clone()];
+	collect_fn_inner(&entry_key, parameters, return_type, body, captured, &mut stack, &mut infos)?;
+	compile_module(&infos, &entry_key)
+}
+
+// ---------------------------------------------------------------------------
+// IR generation
+
+type GenResult<T> = Option<T>;
+type CVal = cranelift_codegen::ir::Value;
+type Locals<'t> = Vec<HashMap<&'t str, (JType<'t>, Vec<CVal>)>>;
+
+struct CodeGen<'f, 'i, 't> {
+	fb: FunctionBuilder<'f>,
+	infos: &'i HashMap<String, FnInfo<'t>>,
+	func_ids: &'i HashMap<String, cranelift_module::FuncId>,
+	module_ptr_ty: CType,
+	slot_bytes: u32,
+	imports: HashMap<String, cranelift_codegen::ir::FuncRef>,
+	leak_stack: Vec<HashSet<&'t str>>,
+	leak_bail: HashSet<&'t str>,
+	sealed_blocks: HashSet<CBlock>,
+}
+
+impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
+	fn seal_once(&mut self, block: CBlock) {
+		if self.sealed_blocks.insert(block) {
+			self.fb.seal_block(block);
+		}
+	}
+
+	fn import(&mut self, name: &str, sig: &Signature, module: &mut JITModule) -> GenResult<cranelift_codegen::ir::FuncRef> {
+		if let Some(existing) = self.imports.get(name) {
+			return Some(*existing);
+		}
+		let id = module.declare_function(name, Linkage::Import, sig).ok()?;
+		let func_ref = module.declare_func_in_func(id, &mut self.fb.func);
+		self.imports.insert(name.to_string(), func_ref);
+		Some(func_ref)
+	}
+
+	fn gen_function(&mut self, info: &FnInfo<'t>, module: &mut JITModule) -> GenResult<()> {
+		let entry = self.fb.create_block();
+		self.fb.append_block_param(entry, self.module_ptr_ty);
+		self.fb.append_block_param(entry, self.module_ptr_ty);
+		self.fb.switch_to_block(entry);
+		self.seal_once(entry);
+		let params = self.fb.block_params(entry).to_vec();
+		let (args_ptr, rets_ptr) = (params[0], params[1]);
+
+		let mut flat_values: Vec<CVal> = Vec::new();
+		let mut flat_idx = 0usize;
+		for (_, ty) in &info.params {
+			let mut kinds = Vec::new();
+			ty.flat_kinds(&mut kinds);
+			for kind in kinds {
+				let addr = self.fb.ins().iadd_imm_s(args_ptr, (flat_idx * 8) as i64);
+				flat_values.push(self.fb.ins().load(kind.ctype(), MemFlagsData::new(), addr, 0));
+				flat_idx += 1;
+			}
+		}
+
+		let mut frames: Locals<'t> = vec![HashMap::new()];
+		let mut offset = 0usize;
+		for (param_name, ty) in &info.params {
+			let arity = ty.flat_arity();
+			frames[0].insert(param_name, (ty.clone(), flat_values[offset..offset + arity].to_vec()));
+			offset += arity;
+		}
+
+		let (ret_ty, ret_vals) = self.gen_expr(&info.body, &mut frames, info, module)?;
+		let ret_vals = if ret_ty != info.ret {
+			// Strict-superset returns (e.g. Vertex + biome_weight) must stay
+			// interpreted: subset-permuting here would silently drop fields
+			// the gridmesh consumer reads from the returned record.
+			if !types_equal_modulo_order(&ret_ty, &info.ret) {
+				if trace_jit_enabled() {
+					eprintln!("[jit-bail] return type is strict superset/subset of declared: got {ret_ty:?} want {:?}", info.ret);
+				}
+				return None;
+			}
+			match permute_to_match(&ret_ty, ret_vals, &info.ret) {
+				Some(permuted) => permuted,
+				None => {
+					if trace_jit_enabled() {
+						eprintln!("[jit-bail] return type mismatch: got {ret_ty:?} want {:?}", info.ret);
+					}
+					return None;
+				},
+			}
+		} else {
+			ret_vals
+		};
+		let mut ret_kinds = Vec::new();
+		info.ret.flat_kinds(&mut ret_kinds);
+		for (idx, (val, _kind)) in ret_vals.iter().zip(ret_kinds.iter()).enumerate() {
+			let addr = self.fb.ins().iadd_imm_s(rets_ptr, (idx * 8) as i64);
+			self.fb.ins().store(MemFlagsData::new(), *val, addr, 0);
+		}
+		let zero = self.fb.ins().iconst(ct::I64, 0);
+		self.fb.ins().return_(&[zero]);
+		Some(())
+	}
+
+	fn lookup_local(&self, frames: &Locals<'t>, name: &str) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		for frame in frames.iter().rev() {
+			if let Some(found) = frame.get(name) {
+				return Some(found.clone());
+			}
+		}
+		None
+	}
+
+	fn const_values(&mut self, svals: &[SVal]) -> Vec<CVal> {
+		svals
+			.iter()
+			.map(|sval| match sval {
+				SVal::F(v) => self.fb.ins().f32const(*v),
+				SVal::I(v) => self.fb.ins().iconst(ct::I64, *v),
+				SVal::B(v) => self.fb.ins().iconst(ct::I32, *v as i64),
+			})
+			.collect()
+	}
+
+	fn to_float(&mut self, ty: &JType<'t>, vals: &[CVal]) -> GenResult<CVal> {
+		match ty {
+			JType::Float => Some(vals[0]),
+			JType::Int => Some(self.fb.ins().fcvt_from_sint(ct::F32, vals[0])),
+			_ => None,
+		}
+	}
+
+	fn bool_from_b1(&mut self, b1: CVal) -> CVal {
+		let one = self.fb.ins().iconst(ct::I32, 1);
+		let zero = self.fb.ins().iconst(ct::I32, 0);
+		self.fb.ins().select(b1, one, zero)
+	}
+
+	fn gen_block(
+		&mut self,
+		block: &Block<'t>,
+		frames: &mut Locals<'t>,
+		info: &FnInfo<'t>,
+		module: &mut JITModule,
+	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		let base_depth = frames.len();
+		frames.push(HashMap::new());
+		self.leak_stack.push(HashSet::new());
+		let mut failure = false;
+		for stmt in &block.statements {
+			match stmt {
+				Statement::Binding { name, expr } => {
+					let value = match self.gen_expr(expr, frames, info, module) {
+						Some(value) => value,
+						None => {
+							failure = true;
+							break;
+						},
+					};
+					let target_idx = if frames.len() >= 2 { frames.len() - 2 } else { 0 };
+					frames[target_idx].insert(*name, value);
+					if target_idx < base_depth {
+						for set in self.leak_stack.iter_mut() {
+							set.insert(*name);
+						}
+					}
+				},
+				Statement::Expr(e) => {
+					if self.gen_expr(e, frames, info, module).is_none() {
+						failure = true;
+						break;
+					}
+				},
+			}
+		}
+		let result = if failure { None } else { self.gen_expr(&block.tail_expression, frames, info, module) };
+		frames.pop();
+		self.leak_stack.pop();
+		result
+	}
+
+	fn gen_expr(
+		&mut self,
+		expr: &Spanned<Expr<'t>>,
+		frames: &mut Locals<'t>,
+		info: &FnInfo<'t>,
+		module: &mut JITModule,
+	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		match &expr.inner {
+			Expr::Bool(b) => {
+				let v = self.fb.ins().iconst(ct::I32, *b as i64);
+				Some((JType::Bool, vec![v]))
+			},
+			Expr::Integer(i) => {
+				let v = self.fb.ins().iconst(ct::I64, *i);
+				Some((JType::Int, vec![v]))
+			},
+			Expr::Float(f) => {
+				let v = self.fb.ins().f32const(*f);
+				Some((JType::Float, vec![v]))
+			},
+			Expr::Ident(name) => {
+				if let Some(found) = self.lookup_local(frames, name) {
+					return Some(found);
+				}
+				if self.leak_bail.contains(name) {
+					return None;
+				}
+				let (ty, svals) = match info.globals.get(name) {
+					Some(v) => v,
+					None => {
+						if trace_jit_enabled() {
+							eprintln!("[jit-bail] unresolved ident {name}");
+						}
+						return None;
+					},
+				};
+				let vals = self.const_values(svals);
+				Some((ty.clone(), vals))
+			},
+			Expr::Block(block) => self.gen_block(block, frames, info, module),
+			Expr::If { cond, then_branch, else_branch } => self.gen_if(cond, then_branch, else_branch, frames, info, module),
+			Expr::Unary { op, operand } => {
+				let (ty, vals) = self.gen_expr(operand, frames, info, module)?;
+				match op {
+					UnaryOp::Neg => match ty {
+						JType::Int => Some((JType::Int, vec![self.fb.ins().ineg(vals[0])])),
+						JType::Float => Some((JType::Float, vec![self.fb.ins().fneg(vals[0])])),
+						_ => None,
+					},
+					UnaryOp::Not => {
+						if ty != JType::Bool {
+							return None;
+						}
+						let b1 = self.fb.ins().icmp_imm_s(IntCC::Equal, vals[0], 0);
+						Some((JType::Bool, vec![self.bool_from_b1(b1)]))
+					},
+				}
+			},
+			Expr::Binary { op, lhs, rhs } => self.gen_binary(*op, lhs, rhs, frames, info, module),
+			Expr::Call { callee, args } => self.gen_call(callee, args, frames, info, module),
+			Expr::FieldAccess { base, field } => {
+				let (base_ty, base_vals) = self.gen_expr(base, frames, info, module)?;
+				let JType::Record(fields) = &base_ty else {
+					return None;
+				};
+				let mut offset = 0usize;
+				for (field_name, field_ty) in fields {
+					let arity = field_ty.flat_arity();
+					if *field_name == field.inner {
+						return Some((field_ty.clone(), base_vals[offset..offset + arity].to_vec()));
+					}
+					offset += arity;
+				}
+				None
+			},
+			Expr::Record(fields) => {
+				let mut tys = Vec::with_capacity(fields.len());
+				let mut vals = Vec::new();
+				for (field_name, field_expr) in fields {
+					let (field_ty, mut field_vals) = self.gen_expr(field_expr, frames, info, module)?;
+					tys.push((*field_name, field_ty));
+					vals.append(&mut field_vals);
+				}
+				Some((JType::Record(tys), vals))
+			},
+			other => {
+				if trace_jit_enabled() {
+					eprintln!("[jit-bail] unsupported expr kind {}", std::any::type_name_of_val(other));
+				}
+				None
+			},
+		}
+	}
+
+	fn gen_if(
+		&mut self,
+		cond: &Spanned<Expr<'t>>,
+		then_branch: &Spanned<Block<'t>>,
+		else_branch: &Spanned<Block<'t>>,
+		frames: &mut Locals<'t>,
+		info: &FnInfo<'t>,
+		module: &mut JITModule,
+	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		let (cond_ty, cond_vals) = self.gen_expr(cond, frames, info, module)?;
+		if cond_ty != JType::Bool {
+			return None;
+		}
+		let b1 = self.fb.ins().icmp_imm_s(IntCC::NotEqual, cond_vals[0], 0);
+		let then_bb = self.fb.create_block();
+		let else_bb = self.fb.create_block();
+		let merge_bb = self.fb.create_block();
+		self.fb.ins().brif(b1, then_bb, &[], else_bb, &[]);
+
+		let snapshot: Locals<'t> = frames.clone();
+		self.leak_stack.push(HashSet::new());
+		self.fb.switch_to_block(then_bb);
+		let then_result = self.gen_block(&then_branch.inner, frames, info, module);
+		let then_leaks = self.leak_stack.pop().unwrap_or_default();
+		let (then_ty, then_vals) = then_result?;
+		let mut flat_kinds = Vec::new();
+		then_ty.flat_kinds(&mut flat_kinds);
+		let merge_vars: Vec<Variable> = flat_kinds.iter().map(|kind| self.fb.declare_var(kind.ctype())).collect();
+		for (var, val) in merge_vars.iter().zip(then_vals.iter()) {
+			self.fb.def_var(*var, *val);
+		}
+		self.fb.ins().jump(merge_bb, &[]);
+		self.seal_once(then_bb);
+
+		*frames = snapshot.clone();
+		self.leak_stack.push(HashSet::new());
+		self.fb.switch_to_block(else_bb);
+		let else_result = self.gen_block(&else_branch.inner, frames, info, module);
+		let else_leaks = self.leak_stack.pop().unwrap_or_default();
+		let (else_ty, else_vals) = else_result?;
+		let else_vals = if else_ty != then_ty {
+			match permute_to_match(&else_ty, else_vals, &then_ty) {
+				Some(permuted) => permuted,
+				None => {
+					if trace_jit_enabled() {
+						eprintln!("[jit-bail] if branch type mismatch: {then_ty:?} vs {else_ty:?}");
+					}
+					return None;
+				},
+			}
+		} else {
+			else_vals
+		};
+		for (var, val) in merge_vars.iter().zip(else_vals.iter()) {
+			self.fb.def_var(*var, *val);
+		}
+		self.fb.ins().jump(merge_bb, &[]);
+		self.seal_once(else_bb);
+
+		self.fb.switch_to_block(merge_bb);
+		let merged_vals: Vec<CVal> = merge_vars.iter().map(|var| self.fb.use_var(*var)).collect();
+		self.seal_once(merge_bb);
+
+		*frames = snapshot;
+		for name in then_leaks.iter().chain(else_leaks.iter()) {
+			for frame in frames.iter_mut() {
+				frame.remove(name);
+			}
+			self.leak_bail.insert(name);
+		}
+		Some((then_ty, merged_vals))
+	}
+
+	fn gen_binary(
+		&mut self,
+		op: BinaryOp,
+		lhs: &Spanned<Expr<'t>>,
+		rhs: &Spanned<Expr<'t>>,
+		frames: &mut Locals<'t>,
+		info: &FnInfo<'t>,
+		module: &mut JITModule,
+	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		let (left_ty, left_vals) = self.gen_expr(lhs, frames, info, module)?;
+		let (right_ty, right_vals) = self.gen_expr(rhs, frames, info, module)?;
+		match op {
+			BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
+				if left_ty == JType::Int && right_ty == JType::Int {
+					let v = match op {
+						BinaryOp::Add => self.fb.ins().iadd(left_vals[0], right_vals[0]),
+						BinaryOp::Sub => self.fb.ins().isub(left_vals[0], right_vals[0]),
+						_ => self.fb.ins().imul(left_vals[0], right_vals[0]),
+					};
+					Some((JType::Int, vec![v]))
+				} else {
+					let a = self.to_float(&left_ty, &left_vals)?;
+					let b = self.to_float(&right_ty, &right_vals)?;
+					let v = match op {
+						BinaryOp::Add => self.fb.ins().fadd(a, b),
+						BinaryOp::Sub => self.fb.ins().fsub(a, b),
+						_ => self.fb.ins().fmul(a, b),
+					};
+					Some((JType::Float, vec![v]))
+				}
+			},
+			BinaryOp::Div => {
+				let a = self.to_float(&left_ty, &left_vals)?;
+				let b = self.to_float(&right_ty, &right_vals)?;
+				Some((JType::Float, vec![self.fb.ins().fdiv(a, b)]))
+			},
+			BinaryOp::Mod => {
+				if left_ty != JType::Int || right_ty != JType::Int {
+					return None;
+				}
+				Some((JType::Int, vec![self.fb.ins().srem(left_vals[0], right_vals[0])]))
+			},
+			BinaryOp::Eq | BinaryOp::NotEq => {
+				let eq = self.gen_numeric_eq(&left_ty, &left_vals, &right_ty, &right_vals)?;
+				let b1 = if op == BinaryOp::Eq { eq } else { self.fb.ins().bnot(eq) };
+				Some((JType::Bool, vec![self.bool_from_b1(b1)]))
+			},
+			BinaryOp::Lt | BinaryOp::Lte | BinaryOp::Gt | BinaryOp::Gte => {
+				let a = self.to_float(&left_ty, &left_vals)?;
+				let b = self.to_float(&right_ty, &right_vals)?;
+				let cc = match op {
+					BinaryOp::Lt => FloatCC::LessThan,
+					BinaryOp::Lte => FloatCC::LessThanOrEqual,
+					BinaryOp::Gt => FloatCC::GreaterThan,
+					_ => FloatCC::GreaterThanOrEqual,
+				};
+				let b1 = self.fb.ins().fcmp(cc, a, b);
+				Some((JType::Bool, vec![self.bool_from_b1(b1)]))
+			},
+			BinaryOp::And | BinaryOp::Or => {
+				if left_ty != JType::Bool || right_ty != JType::Bool {
+					return None;
+				}
+				let v = match op {
+					BinaryOp::And => self.fb.ins().band(left_vals[0], right_vals[0]),
+					_ => self.fb.ins().bor(left_vals[0], right_vals[0]),
+				};
+				Some((JType::Bool, vec![v]))
+			},
+			BinaryOp::Pipe | BinaryOp::PipeMap => None,
+		}
+	}
+
+	fn gen_numeric_eq(
+		&mut self,
+		left_ty: &JType<'t>,
+		left_vals: &[CVal],
+		right_ty: &JType<'t>,
+		right_vals: &[CVal],
+	) -> GenResult<CVal> {
+		match (left_ty, right_ty) {
+			(JType::Int, JType::Int) => Some(self.fb.ins().icmp(IntCC::Equal, left_vals[0], right_vals[0])),
+			(JType::Bool, JType::Bool) => Some(self.fb.ins().icmp(IntCC::Equal, left_vals[0], right_vals[0])),
+			(JType::Float | JType::Int, JType::Float | JType::Int) => {
+				let a = self.to_float(left_ty, left_vals)?;
+				let b = self.to_float(right_ty, right_vals)?;
+				Some(self.fb.ins().fcmp(FloatCC::Equal, a, b))
+			},
+			_ => None,
+		}
+	}
+
+	fn gen_call(
+		&mut self,
+		callee: &Spanned<Expr<'t>>,
+		args: &[CallArg<'t>],
+		frames: &mut Locals<'t>,
+		info: &FnInfo<'t>,
+		module: &mut JITModule,
+	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		let Expr::Ident(callee_name) = &callee.inner else {
+			return None;
+		};
+		if self.infos.contains_key(*callee_name) {
+			let dep_name = (*callee_name).to_string();
+			let dep = &self.infos[&dep_name];
+			// Clone the small descriptor pieces we need so the borrow of
+			// self.infos does not conflict with mutable gen state below.
+			let dep_params: Vec<(&'t str, JType<'t>)> = dep.params.clone();
+			let dep_ret = dep.ret.clone();
+			return self.gen_call_user(&dep_name, &dep_params, &dep_ret, args, frames, info, module);
+		}
+		match *callee_name {
+			"sin" | "cos" | "tan" | "asin" | "acos" | "exp" | "ln" | "floor" | "ceil" | "round" => {
+				self.gen_libm1(callee_name, args, frames, info, module)
+			},
+			"sqrt" => {
+				let (arg_ty, arg_vals) = self.gen_single_arg(args, frames, info, module)?;
+				let f = self.to_float(&arg_ty, &arg_vals)?;
+				Some((JType::Float, vec![self.fb.ins().sqrt(f)]))
+			},
+			"abs" => {
+				let (arg_ty, arg_vals) = self.gen_single_arg(args, frames, info, module)?;
+				let f = self.to_float(&arg_ty, &arg_vals)?;
+				Some((JType::Float, vec![self.fb.ins().fabs(f)]))
+			},
+			"fract" => {
+				let (arg_ty, arg_vals) = self.gen_single_arg(args, frames, info, module)?;
+				let f = self.to_float(&arg_ty, &arg_vals)?;
+				let t = self.fb.ins().trunc(f);
+				Some((JType::Float, vec![self.fb.ins().fsub(f, t)]))
+			},
+			"atan2" => self.gen_atan2(args, frames, info, module),
+			"int" => {
+				let (arg_ty, arg_vals) = self.gen_single_arg(args, frames, info, module)?;
+				let f = self.to_float(&arg_ty, &arg_vals)?;
+				let mut sig = Signature::new(module.target_config().default_call_conv);
+				sig.params.push(AbiParam::new(ct::F32));
+				sig.returns.push(AbiParam::new(ct::I64));
+				let func_ref = self.import("ulam_float_to_int", &sig, module)?;
+				Some((JType::Int, { let inst = self.fb.ins().call(func_ref, &[f]); vec![self.fb.inst_results(inst)[0]] }))
+			},
+			"worley" => self.gen_worley(args, frames, info, module),
+			_ => {
+				if trace_jit_enabled() {
+					eprintln!("[jit-bail] unknown callee {callee_name}");
+				}
+				None
+			},
+		}
+	}
+
+	fn gen_single_arg(
+		&mut self,
+		args: &[CallArg<'t>],
+		frames: &mut Locals<'t>,
+		info: &FnInfo<'t>,
+		module: &mut JITModule,
+	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		if args.len() != 1 || args[0].name.is_some() {
+			return None;
+		}
+		self.gen_expr(&args[0].expr, frames, info, module)
+	}
+
+	fn gen_libm1(
+		&mut self,
+		name: &str,
+		args: &[CallArg<'t>],
+		frames: &mut Locals<'t>,
+		info: &FnInfo<'t>,
+		module: &mut JITModule,
+	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		let (arg_ty, arg_vals) = self.gen_single_arg(args, frames, info, module)?;
+		let f = self.to_float(&arg_ty, &arg_vals)?;
+		let libm_name = match name {
+			"ln" => "logf",
+			"sin" => "sinf",
+			"cos" => "cosf",
+			"tan" => "tanf",
+			"asin" => "asinf",
+			"acos" => "acosf",
+			"exp" => "expf",
+			"floor" => "floorf",
+			"ceil" => "ceilf",
+			"round" => "roundf",
+			_ => return None,
+		};
+		let mut sig = Signature::new(module.target_config().default_call_conv);
+		sig.params.push(AbiParam::new(ct::F32));
+		sig.returns.push(AbiParam::new(ct::F32));
+		let func_ref = self.import(libm_name, &sig, module)?;
+		Some((JType::Float, { let inst = self.fb.ins().call(func_ref, &[f]); vec![self.fb.inst_results(inst)[0]] }))
+	}
+
+	fn gen_atan2(
+		&mut self,
+		args: &[CallArg<'t>],
+		frames: &mut Locals<'t>,
+		info: &FnInfo<'t>,
+		module: &mut JITModule,
+	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		if args.len() != 2 {
+			return None;
+		}
+		let mut by_name: HashMap<&'t str, &CallArg<'t>> = HashMap::new();
+		let mut positional: Vec<&CallArg<'t>> = Vec::new();
+		for arg in args {
+			match &arg.name {
+				Some(name) => {
+					by_name.insert(name.inner, arg);
+				},
+				None => positional.push(arg),
+			}
+		}
+		let y_arg = by_name.get("y").copied().or_else(|| positional.first().copied())?;
+		let x_arg = by_name.get("x").copied().or_else(|| positional.get(1).copied())?;
+		let (y_ty, y_vals) = self.gen_expr(&y_arg.expr, frames, info, module)?;
+		let y = self.to_float(&y_ty, &y_vals)?;
+		let (x_ty, x_vals) = self.gen_expr(&x_arg.expr, frames, info, module)?;
+		let x = self.to_float(&x_ty, &x_vals)?;
+		let mut sig = Signature::new(module.target_config().default_call_conv);
+		sig.params.push(AbiParam::new(ct::F32));
+		sig.params.push(AbiParam::new(ct::F32));
+		sig.returns.push(AbiParam::new(ct::F32));
+		let func_ref = self.import("atan2f", &sig, module)?;
+		Some((JType::Float, { let inst = self.fb.ins().call(func_ref, &[y, x]); vec![self.fb.inst_results(inst)[0]] }))
+	}
+
+	fn gen_worley(
+		&mut self,
+		args: &[CallArg<'t>],
+		frames: &mut Locals<'t>,
+		info: &FnInfo<'t>,
+		module: &mut JITModule,
+	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		let mut by_name: HashMap<&'t str, &CallArg<'t>> = HashMap::new();
+		let mut positional: Vec<&CallArg<'t>> = Vec::new();
+		for arg in args {
+			match &arg.name {
+				Some(name) => {
+					by_name.insert(name.inner, arg);
+				},
+				None => positional.push(arg),
+			}
+		}
+		let pick = |idx: usize, param_name: &'t str| by_name.get(param_name).copied().or_else(|| positional.get(idx).copied());
+		let seed_arg = pick(0, "seed")?;
+		let x_arg = pick(1, "x")?;
+		let y_arg = pick(2, "y")?;
+		let z_arg = pick(3, "z");
+
+		let (seed_ty, seed_vals) = self.gen_expr(&seed_arg.expr, frames, info, module)?;
+		if seed_ty != JType::Int {
+			return None;
+		}
+		let (x_ty, x_vals) = self.gen_expr(&x_arg.expr, frames, info, module)?;
+		let x = self.to_float(&x_ty, &x_vals)?;
+		let (y_ty, y_vals) = self.gen_expr(&y_arg.expr, frames, info, module)?;
+		let y = self.to_float(&y_ty, &y_vals)?;
+		let (z_val, has_z) = match z_arg {
+			Some(z_arg) => {
+				let (z_ty, z_vals) = self.gen_expr(&z_arg.expr, frames, info, module)?;
+				(self.to_float(&z_ty, &z_vals)?, 1i64)
+			},
+			None => (self.fb.ins().f32const(0.0), 0i64),
+		};
+		let has_z_val = self.fb.ins().iconst(ct::I32, has_z);
+
+		let out_slot = self.fb.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+		let out_addr = self.fb.ins().stack_addr(self.module_ptr_ty, out_slot, 0);
+		let mut sig = Signature::new(module.target_config().default_call_conv);
+		sig.params.push(AbiParam::new(ct::I64));
+		sig.params.push(AbiParam::new(ct::F32));
+		sig.params.push(AbiParam::new(ct::F32));
+		sig.params.push(AbiParam::new(ct::F32));
+		sig.params.push(AbiParam::new(ct::I32));
+		sig.params.push(AbiParam::new(self.module_ptr_ty));
+		sig.returns.push(AbiParam::new(ct::I64));
+		let func_ref = self.import("ulam_worley", &sig, module)?;
+		let call_inst = self.fb.ins().call(func_ref, &[seed_vals[0], x, y, z_val, has_z_val, out_addr]);
+		let id = self.fb.inst_results(call_inst)[0];
+		let load_f = |codegen: &mut Self, idx: i64| {
+			let addr = codegen.fb.ins().iadd_imm_s(out_addr, idx * 4);
+			codegen.fb.ins().load(ct::F32, MemFlagsData::new(), addr, 0)
+		};
+		let d1 = load_f(self, 0);
+		let d2 = load_f(self, 1);
+		let edge = load_f(self, 2);
+		let hash = load_f(self, 3);
+		Some((
+			JType::Record(vec![
+				("d1", JType::Float),
+				("d2", JType::Float),
+				("edge", JType::Float),
+				("hash", JType::Float),
+				("id", JType::Int),
+			]),
+			vec![d1, d2, edge, hash, id],
+		))
+	}
+
+	fn gen_call_user(
+		&mut self,
+		dep_name: &str,
+		dep_params: &[(&'t str, JType<'t>)],
+		dep_ret: &JType<'t>,
+		args: &[CallArg<'t>],
+		frames: &mut Locals<'t>,
+		info: &FnInfo<'t>,
+		module: &mut JITModule,
+	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		if args.len() != dep_params.len() {
+			return None;
+		}
+		let mut param_exprs: Vec<Option<&Spanned<Expr<'t>>>> = vec![None; dep_params.len()];
+		let mut positional_idx = 0usize;
+		let mut named_seen = false;
+		for arg in args {
+			let param_idx = match &arg.name {
+				Some(name) => {
+					named_seen = true;
+					dep_params.iter().position(|(param_name, _)| *param_name == name.inner)?
+				},
+				None => {
+					if named_seen {
+						return None;
+					}
+					let idx = positional_idx;
+					positional_idx += 1;
+					idx
+				},
+			};
+			if param_idx >= dep_params.len() || param_exprs[param_idx].is_some() {
+				return None;
+			}
+			param_exprs[param_idx] = Some(&arg.expr);
+		}
+		if param_exprs.iter().any(|expr| expr.is_none()) {
+			return None;
+		}
+
+		let args_slot = self.fb.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, self.slot_bytes, 3));
+		let rets_slot = self.fb.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, self.slot_bytes, 3));
+		let args_addr = self.fb.ins().stack_addr(self.module_ptr_ty, args_slot, 0);
+		let rets_addr = self.fb.ins().stack_addr(self.module_ptr_ty, rets_slot, 0);
+
+		let mut flat_idx = 0usize;
+		for (param_idx, (_, param_ty)) in dep_params.iter().enumerate() {
+			let expr = param_exprs[param_idx].unwrap();
+			let (arg_ty, arg_vals) = self.gen_expr(expr, frames, info, module)?;
+			let arg_vals = if arg_ty != *param_ty {
+				match permute_to_match(&arg_ty, arg_vals, param_ty) {
+					Some(permuted) => permuted,
+					None => {
+						if trace_jit_enabled() {
+							eprintln!("[jit-bail] call arg type mismatch for {}", dep_name);
+						}
+						return None;
+					},
+				}
+			} else {
+				arg_vals
+			};
+			let mut param_kinds = Vec::new();
+			param_ty.flat_kinds(&mut param_kinds);
+			for (val, _kind) in arg_vals.iter().zip(param_kinds.iter()) {
+				let addr = self.fb.ins().iadd_imm_s(args_addr, (flat_idx * 8) as i64);
+				self.fb.ins().store(MemFlagsData::new(), *val, addr, 0);
+				flat_idx += 1;
+			}
+		}
+
+		let func_ref = module.declare_func_in_func(self.func_ids[dep_name], &mut self.fb.func);
+		self.fb.ins().call(func_ref, &[args_addr, rets_addr]);
+
+		let mut ret_kinds = Vec::new();
+		dep_ret.flat_kinds(&mut ret_kinds);
+		let mut ret_vals = Vec::with_capacity(ret_kinds.len());
+		for (idx, kind) in ret_kinds.iter().enumerate() {
+			let addr = self.fb.ins().iadd_imm_s(rets_addr, (idx * 8) as i64);
+			ret_vals.push(self.fb.ins().load(kind.ctype(), MemFlagsData::new(), addr, 0));
+		}
+		Some((dep_ret.clone(), ret_vals))
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Invocation entry point
+
+fn try_map_args(param_names: &[String], args: &[EvaluatedArg], out: &mut [usize]) -> bool {
+	if args.len() != param_names.len() || param_names.len() >= 64 || out.len() < param_names.len() {
+		return false;
+	}
+	for slot in out.iter_mut() {
+		*slot = usize::MAX;
+	}
+	let mut seen_mask: u64 = 0;
+	let mut positional_idx = 0usize;
+	let mut named_seen = false;
+	for (arg_idx, arg) in args.iter().enumerate() {
+		let param_idx = match &arg.name {
+			Some(name) => {
+				named_seen = true;
+				match param_names.iter().position(|param_name| param_name == name.inner) {
+					Some(idx) => idx,
+					None => return false,
+				}
+			},
+			None => {
+				if named_seen {
+					return false;
+				}
+				let idx = positional_idx;
+				positional_idx += 1;
+				idx
+			},
+		};
+		if param_idx >= param_names.len() || seen_mask & (1u64 << param_idx) != 0 {
+			return false;
+		}
+		seen_mask |= 1u64 << param_idx;
+		out[param_idx] = arg_idx;
+	}
+	!out[..param_names.len()].iter().any(|&idx| idx == usize::MAX)
+}
+
+/// Counts AST expression nodes, stopping early at `cap`.
+fn count_exprs_capped(expr: &Spanned<Expr>, cap: usize) -> usize {
+	use std::cell::Cell;
+	let count = Cell::new(0usize);
+	fn walk(expr: &Spanned<Expr>, count: &Cell<usize>, cap: usize) {
+		if count.get() >= cap {
+			return;
+		}
+		count.set(count.get() + 1);
+		match &expr.inner {
+			Expr::Block(block) => {
+				for stmt in &block.statements {
+					match stmt {
+						Statement::Binding { expr, .. } => walk(expr, count, cap),
+						Statement::Expr(e) => walk(e, count, cap),
+					}
+				}
+				walk(&block.tail_expression, count, cap);
+			},
+			Expr::Call { callee, args } => {
+				walk(callee, count, cap);
+				for arg in args {
+					walk(&arg.expr, count, cap);
+				}
+			},
+			Expr::If { cond, then_branch, else_branch } => {
+				walk(cond, count, cap);
+				walk_block(&then_branch.inner, count, cap);
+				walk_block(&else_branch.inner, count, cap);
+			},
+			Expr::Closure { body, .. } => walk(body, count, cap),
+			Expr::List(elements) => {
+				for element in elements {
+					walk(element, count, cap);
+				}
+			},
+			Expr::Record(fields) => {
+				for (_, field_expr) in fields {
+					walk(field_expr, count, cap);
+				}
+			},
+			Expr::Unary { operand, .. } => walk(operand, count, cap),
+			Expr::Binary { lhs, rhs, .. } => {
+				walk(lhs, count, cap);
+				walk(rhs, count, cap);
+			},
+			Expr::FieldAccess { base, .. } => walk(base, count, cap),
+			Expr::Index { base, index } => {
+				walk(base, count, cap);
+				walk(index, count, cap);
+			},
+			_ => {},
+		}
+	}
+	fn walk_block(block: &Block, count: &Cell<usize>, cap: usize) {
+		if count.get() >= cap {
+			return;
+		}
+		count.set(count.get() + 1);
+		for stmt in &block.statements {
+			match stmt {
+				Statement::Binding { expr, .. } => walk(expr, count, cap),
+				Statement::Expr(e) => walk(e, count, cap),
+			}
+		}
+		walk(&block.tail_expression, count, cap);
+	}
+	walk(expr, &count, cap);
+	count.get()
+}
+
+/// Attempts to run `callee` (a user function value) via JIT-compiled code.
+/// Returns `None` to fall back to the interpreter (ineligible function, or
+/// an argument type mismatch the interpreter should diagnose).
+pub fn try_invoke<'t>(callee: &Value<'t>, args: &[EvaluatedArg<'t>]) -> Option<Value<'t>> {
+	if disabled() {
+		return None;
+	}
+	let (parameters, return_type, body, captured, is_named) = match callee {
+		Value::Function { name, parameters, return_type, body, captured_env } => {
+			if let Some(n) = name {
+				if excluded(n) {
+					return None;
+				}
+			}
+			(parameters.clone(), (**return_type).clone(), body.clone(), captured_env.clone(), name.is_some())
+		},
+		_ => return None,
+	};
+	// Per-instance anonymous closures (pebble/canopy eval_points) are tiny
+	// and numerous: compiling each costs more than interpreting it. Only
+	// substantial closures (gridmesh eval_points) are worth JIT attempts.
+	if !is_named && count_exprs_capped(&body, 40) < 40 {
+		return None;
+	}
+	let body_key = Rc::as_ptr(&body) as usize;
+	let callee_name = match callee {
+		Value::Function { name, .. } => name.unwrap_or("<closure>"),
+		_ => "?",
+	};
+	let compiled = JIT_CACHE.with(|cache| {
+		let mut cache = cache.borrow_mut();
+		if let Some(entry) = cache.get(&body_key) {
+			match entry {
+				Some((cached_body, cached)) if Rc::as_ptr(cached_body) as usize == body_key => {
+					return Some(cached.clone());
+				},
+				None => return None,
+				Some(_) => {}, // stale address reuse: fall through and replace
+			}
+		}
+		let compiled = compile_entry("<jit-entry>", &parameters, &return_type, body.clone(), &captured, body_key);
+		if trace_jit_enabled() {
+			eprintln!("[jit-compile] {callee_name}: {}", if compiled.is_some() { "OK" } else { "FAIL" });
+		}
+		if cache.len() >= 4096 {
+			cache.clear();
+		}
+		// Keep the body allocation alive alongside the cache entry so its
+		// address can never be reused by a different body while cached.
+		// (Only used for identity/address purposes, never evaluated.)
+		let owned_body: Rc<Spanned<Expr<'static>>> = unsafe { std::mem::transmute(body.clone()) };
+		cache.insert(body_key, compiled.clone().map(|c| (owned_body, c)));
+		compiled
+	})?;
+	if args.len() != compiled.param_names.len() {
+		return None;
+	}
+	let mut mapping_buf = [usize::MAX; 64];
+	if !try_map_args(&compiled.param_names, args, &mut mapping_buf) {
+		if trace_jit_enabled() {
+			eprintln!("[jit-bail] try_map_args failed, args={} params={}", args.len(), compiled.param_names.len());
+		}
+		return None;
+	}
+	let mapping = &mapping_buf[..compiled.param_names.len()];
+	let mut flat: Vec<SVal> = Vec::new();
+	for (param_idx, &arg_idx) in mapping.iter().enumerate() {
+		if OwnedJType::extract(&args[arg_idx].value.inner, &compiled.param_tys[param_idx], &mut flat).is_none() {
+			if trace_jit_enabled() {
+				eprintln!("[jit-bail] extract failed param {param_idx}");
+			}
+			return None;
+		}
+	}
+	let max_slots = flat.len().max(compiled.flat_ret.len()).max(4);
+	if max_slots > 128 {
+		return None;
+	}
+	let mut slots_buf = [0u64; 128];
+	let slots = &mut slots_buf[..max_slots];
+	for (idx, sval) in flat.iter().enumerate() {
+		slots[idx] = sval.pack();
+	}
+	let call_fn: CallFn = unsafe { std::mem::transmute(compiled.addr) };
+	unsafe {
+		call_fn(slots.as_ptr() as i64, slots.as_mut_ptr() as i64);
+	}
+	let ret_svals: Vec<SVal> = compiled
+		.flat_ret
+		.iter()
+		.enumerate()
+		.map(|(idx, kind)| SVal::unpack(*kind, slots[idx]))
+		.collect();
+	let mut cursor = 0usize;
+	let built_static: Value<'static> = match OwnedJType::build(&ret_svals, &compiled.ret_ty, &mut cursor) {
+		Some(v) => v,
+		None => {
+			if trace_jit_enabled() {
+				eprintln!("[jit-bail] build failed for {callee_name}");
+			}
+			return None;
+		},
+	};
+	// Sound here: the built value contains only owned scalars and leaked
+	// &'static field names — no references into the caller's AST lifetime.
+	Some(unsafe { std::mem::transmute::<Value<'static>, Value<'t>>(built_static) })
+}

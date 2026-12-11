@@ -450,6 +450,8 @@ fn main() -> ExitCode {
 		}
 	};
 
+	eval::trace::print_report();
+
 	match result {
 		eval::Value::Surface(s) => {
 			glb::export_surface_glb(&output_path, &s).expect("Failed to write GLB");

@@ -13,6 +13,10 @@ ariadne = '*'
 strsim = '*'
 image = { version = '*', default-features = false, features = ['png'] }
 syntect = { version = '*', default-features = false, features = ['parsing', 'yaml-load', 'default-themes', 'regex-fancy'] }
+cranelift-jit = "*"
+cranelift-codegen = "*"
+cranelift-frontend = "*"
+cranelift-module = "*"
 
 [profile.profile]
 inherits = "release"

@@ -96,12 +96,10 @@ impl<'t> FromValue<'t> for rgb3 {
 	}
 }
 
-pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
-	register_core_builtins(env);
-
-	// --- Spatial Hash ---
-	#[inline]
-	fn hash_u64(seed: u64, x: i64, y: i64, z: i64) -> u64 {
+/// Spatial-hash mixing used by `rand`/`hash`/Worley noise (module level so
+/// the JIT extern helpers below can share it).
+#[inline]
+fn hash_u64(seed: u64, x: i64, y: i64, z: i64) -> u64 {
 		// 64-bit primes for coordinate mixing
 		const P1: u64 = 0x9e3779b97f4a7c15;
 		const P2: u64 = 0xbf58476d1ce4e5b9;
@@ -122,6 +120,85 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 	fn hash_coords(seed: u64, x: i64, y: i64, z: i64) -> f64 {
 		(hash_u64(seed, x, y, z) >> 11) as f64 / ((1u64 << 53) as f64) // [0.0, 1.0)
 	}
+
+/// Core Worley noise shared by the `worley` builtin and the JIT extern
+/// helper below. Returns `(d1, d2, edge, hash, cell_id)`.
+pub fn worley_core(seed: u64, px: f32, py: f32, pz_opt: Option<f32>) -> (f32, f32, f32, f32, i64) {
+	let ix = px.floor() as i64;
+	let iy = py.floor() as i64;
+
+	let mut d1_sq = f32::INFINITY;
+	let mut d2_sq = f32::INFINITY;
+	let mut best_hash = 0u64;
+
+	let mut eval_cell = |cx: i64, cy: i64, cz: i64, pz_val: Option<f32>| {
+		let h_base = hash_u64(seed, cx, cy, cz);
+		let jx = 0.08 + 0.84 * (hash_coords(h_base, 1, 0, 0) as f32);
+		let jy = 0.08 + 0.84 * (hash_coords(h_base, 2, 0, 0) as f32);
+		let dx = px - (cx as f32 + jx);
+		let dy = py - (cy as f32 + jy);
+		let dz = match pz_val {
+			Some(pz) => {
+				let jz = 0.08 + 0.84 * (hash_coords(h_base, 3, 0, 0) as f32);
+				pz - (cz as f32 + jz)
+			},
+			None => 0.0,
+		};
+		let dist_sq = dx * dx + dy * dy + dz * dz;
+		if dist_sq < d1_sq {
+			d2_sq = d1_sq;
+			d1_sq = dist_sq;
+			best_hash = h_base;
+		} else if dist_sq < d2_sq {
+			d2_sq = dist_sq;
+		}
+	};
+
+	if let Some(pz) = pz_opt {
+		let iz = pz.floor() as i64;
+		for dx in -1..=1 {
+			for dy in -1..=1 {
+				for dz in -1..=1 {
+					eval_cell(ix + dx, iy + dy, iz + dz, Some(pz));
+				}
+			}
+		}
+	} else {
+		for dx in -1..=1 {
+			for dy in -1..=1 {
+				eval_cell(ix + dx, iy + dy, 0, None);
+			}
+		}
+	}
+
+	let d1 = d1_sq.sqrt();
+	let d2 = d2_sq.sqrt();
+	let edge = d2 - d1;
+	let cell_id = (best_hash & 0x7fff_ffff_ffff_ffff) as i64;
+	let cell_hash = ((best_hash >> 11) as f64 / ((1u64 << 53) as f64)) as f32;
+	(d1, d2, edge, cell_hash, cell_id)
+}
+
+/// C ABI entry for JIT-compiled code: `ulam_worley(seed, x, y, z, has_z, out)`
+/// writes `(d1, d2, edge, hash)` to `out[0..4]` and returns the cell id.
+#[unsafe(no_mangle)]
+pub extern "C" fn ulam_worley(seed: u64, x: f32, y: f32, z: f32, has_z: i32, out: *mut f32) -> i64 {
+	let (d1, d2, edge, hash, id) = worley_core(seed, x, y, if has_z != 0 { Some(z) } else { None });
+	unsafe {
+		*out = d1;
+		*out.add(1) = d2;
+		*out.add(2) = edge;
+		*out.add(3) = hash;
+	}
+	id
+}
+
+/// C ABI entry for JIT-compiled code: exact Rust `f32 as i64` semantics.
+#[unsafe(no_mangle)]
+pub extern "C" fn ulam_float_to_int(x: f32) -> i64 { x as i64 }
+
+pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
+	register_core_builtins(env);
 
 	simple_register(
 		env,
@@ -198,59 +275,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let px = args.get::<f32>("x")?;
 			let py = args.get::<f32>("y")?;
 			let pz_opt = args.named::<f32>("z")?;
-
-			let ix = px.floor() as i64;
-			let iy = py.floor() as i64;
-
-			let mut d1_sq = f32::INFINITY;
-			let mut d2_sq = f32::INFINITY;
-			let mut best_hash = 0u64;
-
-			let mut eval_cell = |cx: i64, cy: i64, cz: i64, pz_val: Option<f32>| {
-				let h_base = hash_u64(seed, cx, cy, cz);
-				let jx = 0.08 + 0.84 * (hash_coords(h_base, 1, 0, 0) as f32);
-				let jy = 0.08 + 0.84 * (hash_coords(h_base, 2, 0, 0) as f32);
-				let dx = px - (cx as f32 + jx);
-				let dy = py - (cy as f32 + jy);
-				let dz = match pz_val {
-					Some(pz) => {
-						let jz = 0.08 + 0.84 * (hash_coords(h_base, 3, 0, 0) as f32);
-						pz - (cz as f32 + jz)
-					},
-					None => 0.0,
-				};
-				let dist_sq = dx * dx + dy * dy + dz * dz;
-				if dist_sq < d1_sq {
-					d2_sq = d1_sq;
-					d1_sq = dist_sq;
-					best_hash = h_base;
-				} else if dist_sq < d2_sq {
-					d2_sq = dist_sq;
-				}
-			};
-
-			if let Some(pz) = pz_opt {
-				let iz = pz.floor() as i64;
-				for dx in -1..=1 {
-					for dy in -1..=1 {
-						for dz in -1..=1 {
-							eval_cell(ix + dx, iy + dy, iz + dz, Some(pz));
-						}
-					}
-				}
-			} else {
-				for dx in -1..=1 {
-					for dy in -1..=1 {
-						eval_cell(ix + dx, iy + dy, 0, None);
-					}
-				}
-			}
-
-			let d1 = d1_sq.sqrt();
-			let d2 = d2_sq.sqrt();
-			let edge = d2 - d1;
-			let cell_id = (best_hash & 0x7fff_ffff_ffff_ffff) as i64;
-			let cell_hash = ((best_hash >> 11) as f64 / ((1u64 << 53) as f64)) as f32;
+			let (d1, d2, edge, cell_hash, cell_id) = worley_core(seed, px, py, pz_opt);
 
 			Ok(Value::Record(Rc::new(vec![
 				("d1", Value::Float(d1)),

@@ -381,6 +381,34 @@ impl<'t> Environment<'t> {
 		evaluated_args: &[EvaluatedArg<'t>],
 		call_span: Span,
 	) -> Result<'t, Value<'t>> {
+		let trace_name = if super::trace::enabled() {
+			match &callee_value.inner {
+				Value::Function { name, .. } => Some(name.unwrap_or("<closure>").to_string()),
+				Value::Builtin(builtin) => Some(builtin.name.to_string()),
+				_ => Some("<other>".to_string()),
+			}
+		} else {
+			None
+		};
+		let trace_start = std::time::Instant::now();
+		let result = self.invoke_callable_inner(callee_value, evaluated_args, call_span);
+		super::trace::InvokeGuard::start(trace_name).finish(trace_start.elapsed());
+		result
+	}
+
+	fn invoke_callable_inner(
+		&mut self,
+		callee_value: Spanned<Value<'t>>,
+		evaluated_args: &[EvaluatedArg<'t>],
+		call_span: Span,
+	) -> Result<'t, Value<'t>> {
+		// JIT fast path for eligible pure functions (see eval::jit);
+		// falls back to interpretation on any ineligibility.
+		if !super::jit::disabled() {
+			if let Some(jit_value) = super::jit::try_invoke(&callee_value.inner, evaluated_args) {
+				return Ok(jit_value);
+			}
+		}
 		match callee_value.inner {
 			Value::Function {
 				name: _,

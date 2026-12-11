@@ -1,4 +1,6 @@
 pub(crate) mod error;
+pub(crate) mod trace;
+pub(crate) mod jit;
 pub(crate) mod call;
 pub(crate) mod args;
 pub(crate) mod value;
@@ -17,6 +19,23 @@ pub(crate) use super::{Spline, Surface}; // for Value (fixme: dynamic register o
 
 impl<'t> Environment<'t> {
 	pub fn eval_expr(&mut self, Spanned { inner, span }: &Spanned<Expr<'t>>) -> Result<'t> {
+		trace::record_expr(match inner {
+			Expr::Bool(_) => 0,
+			Expr::Integer(_) => 1,
+			Expr::Float(_) => 2,
+			Expr::String(_) => 3,
+			Expr::List(_) => 4,
+			Expr::Record(_) => 5,
+			Expr::Ident(_) => 6,
+			Expr::Block(_) => 7,
+			Expr::Call { .. } => 8,
+			Expr::If { .. } => 9,
+			Expr::Closure { .. } => 10,
+			Expr::Unary { .. } => 11,
+			Expr::Binary { .. } => 12,
+			Expr::FieldAccess { .. } => 13,
+			Expr::Index { .. } => 14,
+		});
 		match inner {
 			// --- Literals ---
 			Expr::Bool(b) => Ok(Value::Bool(*b)),
