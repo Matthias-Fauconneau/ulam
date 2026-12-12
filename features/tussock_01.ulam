@@ -1,2 +1,0 @@
-// Arid Gravel & Tussock Savanna — Variant 01
-fn main(seed: int) -> Surface = tussock_savanna(seed: seed + 401, idx: 1);

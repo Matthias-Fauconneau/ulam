@@ -1,2 +1,0 @@
-// Weathered Deadwood Snag — Variant 02
-fn main(seed: int) -> Surface = deadwood_snag(seed: seed + 302, snag_idx: 2);

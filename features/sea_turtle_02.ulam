@@ -1,2 +1,0 @@
-// Sea Turtle — Variant 02
-fn main(seed: int) -> Surface = sea_turtle(seed: seed + 972, idx: 2);
