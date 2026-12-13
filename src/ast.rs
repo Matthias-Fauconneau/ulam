@@ -1,4 +1,4 @@
-pub(crate) mod span;
+pub mod span;
 use std::fmt;
 pub(crate) use span::{Span, Spanned};
 

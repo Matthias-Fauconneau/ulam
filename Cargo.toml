@@ -12,6 +12,7 @@ chumsky = '*'
 ariadne = '*'
 strsim = '*'
 image = { version = '*', default-features = false, features = ['png'] }
+ouroboros = "*"
 syntect = { version = '*', default-features = false, features = ['parsing', 'yaml-load', 'default-themes', 'regex-fancy'] }
 cranelift-jit = "*"
 cranelift-codegen = "*"

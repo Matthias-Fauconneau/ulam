@@ -1,20 +1,20 @@
-pub(crate) mod error;
-pub(crate) mod trace;
-pub(crate) mod jit;
-pub(crate) mod call;
-pub(crate) mod args;
-pub(crate) mod value;
-pub(crate) mod env;
-pub(crate) mod builtins;
-pub(crate) mod types;
+pub mod error;
+pub mod trace;
+pub mod jit;
+pub mod call;
+pub mod args;
+pub mod value;
+pub mod env;
+pub mod builtins;
+pub mod types;
 use std::rc::Rc;
 use crate::ast::{self, *};
 pub(crate) use ast::span::{Span, nospan};
-pub(crate) use value::Value;
-pub(crate) use error::{Result, TypeError};
-pub(crate) use env::Environment;
-pub(crate) use args::{FromValue, extract};
-pub(crate) use call::EvaluatedArg;
+pub use value::Value;
+pub use error::{Result, TypeError};
+pub use env::Environment;
+pub use args::{FromValue, extract};
+pub use call::EvaluatedArg;
 pub(crate) use super::{Spline, Surface}; // for Value (fixme: dynamic register of pluggable opaque types)
 
 impl<'t> Environment<'t> {

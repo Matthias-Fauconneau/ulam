@@ -5,7 +5,7 @@ use super::{
 	Type, TypeKind, UnaryOp, BinaryOp, Value,
 };
 
-pub(crate) type Result<'t, T = Value<'t>> = std::result::Result<T, TypeError<'t>>;
+pub type Result<'t, T = Value<'t>> = std::result::Result<T, TypeError<'t>>;
 
 pub fn find_similar<'a>(target: &str, candidates: &[&'a str]) -> Option<&'a str> {
 	let target_len = target.len();

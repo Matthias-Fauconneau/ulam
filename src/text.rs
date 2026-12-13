@@ -110,6 +110,134 @@ pub fn is_text_file<P: AsRef<Path>>(path: P) -> Result<bool> {
 	Ok(is_text_buffer(&buffer[..bytes_read]))
 }
 
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+fn parse_shebang_modules(first_line: &str) -> Option<Vec<&str>> {
+	let rest = first_line.strip_prefix("#!")?.trim();
+	let mut tokens = rest.split_whitespace();
+	let first = tokens.next()?;
+	let after_env = if Path::new(first).file_name().is_some_and(|name| name == "env") {
+		let next = tokens.next()?;
+		if next == "-S" { tokens.next()? } else { next }
+	} else {
+		first
+	};
+	if !Path::new(after_env).file_name().is_some_and(|name| name == "ulam") {
+		return None;
+	}
+	let modules: Vec<&str> = tokens.collect();
+	if modules.is_empty() { None } else { Some(modules) }
+}
+
+pub fn expand_shebang_dependencies(path: &Path) -> std::result::Result<Vec<PathBuf>, String> {
+	let display = path.to_string_lossy();
+	match is_text_file(path) {
+		Ok(true) => {},
+		Ok(false) => {
+			return Err(format!(
+				"Error: '{}' appears to be a binary file, expected UTF-8 text source.",
+				display
+			));
+		},
+		Err(err) => {
+			return Err(format!("Error: Failed to read '{}': {}", display, err));
+		},
+	}
+
+	let code = std::fs::read_to_string(path)
+		.map_err(|err| format!("Error: Failed to read '{}': {}", display, err))?;
+	let Some(first_line) = code.lines().next() else {
+		return Ok(vec![path.to_path_buf()]);
+	};
+	let Some(modules) = parse_shebang_modules(first_line) else {
+		return Ok(vec![path.to_path_buf()]);
+	};
+
+	let base_dir = path.parent().filter(|p| !p.as_os_str().is_empty());
+	let mut resolved: Vec<PathBuf> = modules
+		.into_iter()
+		.map(|module| match base_dir {
+			Some(dir) => dir.join(module),
+			None => PathBuf::from(module),
+		})
+		.collect();
+
+	let canonical_self = std::fs::canonicalize(path).ok();
+	let has_self = resolved.iter().any(|candidate| {
+		if let Some(ref self_canon) = canonical_self {
+			std::fs::canonicalize(candidate).ok().as_ref() == Some(self_canon)
+		} else {
+			candidate == path
+		}
+	});
+	if !has_self {
+		resolved.push(path.to_path_buf());
+	}
+
+	Ok(resolved)
+}
+
+pub fn resolve_input_paths(paths: &[PathBuf]) -> std::result::Result<Vec<PathBuf>, String> {
+	if paths.len() == 1 {
+		return expand_shebang_dependencies(&paths[0]);
+	}
+
+	let fallback_dir = paths
+		.last()
+		.and_then(|p| p.parent())
+		.filter(|p| !p.as_os_str().is_empty());
+
+	let mut seen_canonical: HashSet<PathBuf> = HashSet::new();
+	let mut resolved = Vec::with_capacity(paths.len());
+	for path in paths {
+		let candidate = if path.exists() {
+			path.clone()
+		} else if path.is_relative() {
+			match fallback_dir.map(|dir| dir.join(path)) {
+				Some(joined) if joined.exists() => joined,
+				_ => path.clone(),
+			}
+		} else {
+			path.clone()
+		};
+
+		if let Ok(canon) = std::fs::canonicalize(&candidate) {
+			if !seen_canonical.insert(canon) {
+				continue;
+			}
+		}
+		resolved.push(candidate);
+	}
+
+	Ok(resolved)
+}
+
+pub fn load_modules(paths: &[PathBuf]) -> std::result::Result<SourceMap, String> {
+	let mut source_map = SourceMap::new();
+	for path in paths {
+		let display = path.to_string_lossy();
+		match is_text_file(path) {
+			Ok(true) => {},
+			Ok(false) => {
+				return Err(format!(
+					"Error: '{}' appears to be a binary file, expected UTF-8 text source.",
+					display
+				));
+			},
+			Err(err) => {
+				return Err(format!("Error: Failed to read '{}': {}", display, err));
+			},
+		}
+
+		let code = std::fs::read_to_string(path)
+			.map_err(|err| format!("Error: Failed to read '{}': {}", display, err))?;
+
+		source_map.push(display.into_owned(), code);
+	}
+	Ok(source_map)
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
