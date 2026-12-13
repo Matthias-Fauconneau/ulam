@@ -1096,7 +1096,7 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 			},
 			BinaryOp::Eq | BinaryOp::NotEq => {
 				let eq = self.gen_numeric_eq(&left_ty, &left_vals, &right_ty, &right_vals)?;
-				let b1 = if op == BinaryOp::Eq { eq } else { self.fb.ins().bnot(eq) };
+				let b1 = if op == BinaryOp::Eq { eq } else { self.fb.ins().icmp_imm_s(IntCC::Equal, eq, 0) };
 				Some((JType::Bool, vec![self.bool_from_b1(b1)]))
 			},
 			BinaryOp::Lt | BinaryOp::Lte | BinaryOp::Gt | BinaryOp::Gte => {
