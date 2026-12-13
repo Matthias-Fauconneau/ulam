@@ -25,7 +25,7 @@ use text::SourceMap;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Scalar {
 	Int(i64),
-	Float(f64),
+	Float(f32),
 	Bool(bool),
 }
 
@@ -33,7 +33,7 @@ impl Scalar {
 	fn to_value<'t>(self) -> eval::Value<'t> {
 		match self {
 			Scalar::Int(i) => eval::Value::Integer(i),
-			Scalar::Float(f) => eval::Value::Float(f as f32),
+			Scalar::Float(f) => eval::Value::Float(f),
 			Scalar::Bool(b) => eval::Value::Bool(b),
 		}
 	}
@@ -41,16 +41,16 @@ impl Scalar {
 	fn from_value(value: &eval::Value) -> Option<Scalar> {
 		match value {
 			eval::Value::Integer(i) => Some(Scalar::Int(*i)),
-			eval::Value::Float(f) => Some(Scalar::Float(*f as f64)),
+			eval::Value::Float(f) => Some(Scalar::Float(*f)),
 			eval::Value::Bool(b) => Some(Scalar::Bool(*b)),
 			_ => None,
 		}
 	}
 
-	pub fn as_f64(self) -> f64 {
+	pub fn as_f32(self) -> f32 {
 		match self {
 			Scalar::Float(f) => f,
-			Scalar::Int(i) => i as f64,
+			Scalar::Int(i) => i as f32,
 			other => panic!("expected number, got {other:?}"),
 		}
 	}
