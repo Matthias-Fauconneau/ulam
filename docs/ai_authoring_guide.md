@@ -358,10 +358,20 @@ Render exported `.glb` models directly with `glbviewer` to inspect geometry, pro
 glbviewer --output preview.png --size 1280x960 --view iso model.glb
 ```
 
-You can also pass `--uv-grid` to `glbviewer` to overlay a UV checker/grid and spot UV stretching, pole pinches, or wrap seams:
+`glbviewer` supports multiple visualization modes (`--mode`, repeatable with `--output`), wireframe overlay (`--wireframe`), and contact-sheet rendering (`--sheet`) for multi-angle inspection in a single image:
+
+- `--mode lit` (default): Standard lit PBR rendering
+- `--mode albedo`: Unlit flat base-color albedo
+- `--mode normals`: World-space surface normals (spot flipped/inverted normals or creases)
+- `--mode uv-grid`: Procedural UV test grid (spot UV stretching, pole pinches, or wrap seams)
+- `--mode world-y`: World-space Y height
+- `--mode shadow`: Directional sun shadow-map visibility
+- `--wireframe`: Overlay triangle wireframe (press `W` in interactive mode)
+- `--sheet`: Composite multiple `--view` / `--mode` passes into one contact-sheet PNG
 
 ```fish
-glbviewer --uv-grid --output uv_check.png --size 1280x960 --view iso model.glb
+glbviewer --sheet --output sheet.png --size 640x480 --view front --view right --view iso --view top model.glb
+glbviewer --wireframe --mode normals --output debug.png --size 1280x960 --view iso model.glb
 ```
 
 When running the compiler in an automated generation or VLM critique loop:
