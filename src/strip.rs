@@ -1,0 +1,580 @@
+use std::collections::HashMap;
+
+use crate::ast::{Block, Expr, Item, Program, Statement, Type, TypeKind};
+use crate::text::SourceMap;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovedItem {
+	pub file_id: String,
+	pub kind: &'static str,
+	pub name: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct StripResult {
+	/// `(file_id, stripped_content)` for each file in `SourceMap` order.
+	pub files: Vec<(String, String)>,
+	pub removed: Vec<RemovedItem>,
+	pub kept_count: usize,
+}
+
+impl StripResult {
+	/// Returns a single bundled `.ulam` source combining all non-empty stripped files
+	/// (with `#!` shebang lines removed so the output is self-contained).
+	pub fn bundled(&self) -> String {
+		let mut out = String::new();
+		for (_, content) in &self.files {
+			let without_shebang = strip_shebang_line(content);
+			let trimmed = without_shebang.trim();
+			if trimmed.is_empty() {
+				continue;
+			}
+			if !out.is_empty() {
+				out.push_str("\n\n");
+			}
+			out.push_str(trimmed);
+		}
+		if !out.is_empty() && !out.ends_with('\n') {
+			out.push('\n');
+		}
+		out
+	}
+}
+
+fn strip_shebang_line(s: &str) -> &str {
+	if s.starts_with("#!") {
+		match s.find('\n') {
+			Some(pos) => &s[pos + 1..],
+			None => "",
+		}
+	} else {
+		s
+	}
+}
+
+/// Computes which top-level items in `program` are reachable from `entries`.
+pub fn find_used_items<'t>(program: &Program<'t>, entries: &[&str]) -> Result<Vec<bool>, String> {
+	let entry_names: Vec<&str> = if entries.is_empty() {
+		vec!["main"]
+	} else {
+		entries.to_vec()
+	};
+
+	let mut type_alias_idx: HashMap<&'t str, usize> = HashMap::new();
+	let mut final_value_idx: HashMap<&'t str, usize> = HashMap::new();
+	let mut value_defs_by_name: HashMap<&'t str, Vec<usize>> = HashMap::new();
+
+	for (idx, spanned) in program.items.iter().enumerate() {
+		match &spanned.inner {
+			Item::TypeAlias { name, .. } => {
+				type_alias_idx.insert(name.inner, idx);
+			},
+			Item::Binding { name, .. } | Item::FunctionDef { name, .. } => {
+				final_value_idx.insert(name.inner, idx);
+				value_defs_by_name.entry(name.inner).or_default().push(idx);
+			},
+		}
+	}
+
+	let mut used = vec![false; program.items.len()];
+	let mut worklist: Vec<usize> = Vec::new();
+
+	for entry in entry_names {
+		let Some(&idx) = final_value_idx.get(entry) else {
+			return Err(format!(
+				"Entry point '{}' not found. Use --entry <name> to specify entry points.",
+				entry
+			));
+		};
+		if !used[idx] {
+			used[idx] = true;
+			worklist.push(idx);
+		}
+	}
+
+	while let Some(idx) = worklist.pop() {
+		let mut value_refs: Vec<&'t str> = Vec::new();
+		let mut type_refs: Vec<&'t str> = Vec::new();
+		let is_binding = matches!(program.items[idx].inner, Item::Binding { .. });
+
+		match &program.items[idx].inner {
+			Item::TypeAlias { target, .. } => {
+				collect_type_refs(&target.inner, &mut type_refs);
+			},
+			Item::Binding { ty, expr, .. } => {
+				if let Some(ty) = ty {
+					collect_type_refs(&ty.inner, &mut type_refs);
+				}
+				let mut locals = Vec::new();
+				collect_expr_refs(&expr.inner, &mut locals, &mut value_refs, &mut type_refs);
+			},
+			Item::FunctionDef {
+				parameters,
+				return_type,
+				body,
+				..
+			} => {
+				let mut locals: Vec<&'t str> = Vec::with_capacity(parameters.len());
+				for param in parameters {
+					collect_type_refs(&param.ty.inner, &mut type_refs);
+					if let Some(default) = &param.default {
+						collect_expr_refs(&default.inner, &mut locals, &mut value_refs, &mut type_refs);
+					}
+					locals.push(param.name.inner);
+				}
+				collect_type_refs(&return_type.inner, &mut type_refs);
+				collect_expr_refs(&body.inner, &mut locals, &mut value_refs, &mut type_refs);
+			},
+		}
+
+		for tname in type_refs {
+			if let Some(&target_idx) = type_alias_idx.get(tname)
+				&& !used[target_idx]
+			{
+				used[target_idx] = true;
+				worklist.push(target_idx);
+			}
+		}
+
+		for vname in value_refs {
+			let target_idx = if is_binding {
+				value_defs_by_name
+					.get(vname)
+					.and_then(|defs| defs.iter().rfind(|&&d| d < idx).copied())
+			} else {
+				final_value_idx.get(vname).copied()
+			};
+			if let Some(target_idx) = target_idx
+				&& !used[target_idx]
+			{
+				used[target_idx] = true;
+				worklist.push(target_idx);
+			}
+		}
+	}
+
+	Ok(used)
+}
+
+fn collect_type_refs<'t>(ty: &Type<'t>, type_refs: &mut Vec<&'t str>) {
+	if let Some(alias) = ty.alias {
+		type_refs.push(alias);
+	}
+	match &ty.kind {
+		TypeKind::List(elem) => collect_type_refs(&elem.inner, type_refs),
+		TypeKind::Record(fields) => {
+			for (_, field_ty) in fields {
+				collect_type_refs(&field_ty.inner, type_refs);
+			}
+		},
+		TypeKind::Function {
+			parameter_types,
+			return_type,
+		} => {
+			for param_ty in parameter_types {
+				collect_type_refs(&param_ty.inner, type_refs);
+			}
+			collect_type_refs(&return_type.inner, type_refs);
+		},
+		TypeKind::Unresolved
+		| TypeKind::Bool
+		| TypeKind::Integer
+		| TypeKind::Float
+		| TypeKind::String
+		| TypeKind::Spline
+		| TypeKind::Surface
+		| TypeKind::Any => {},
+	}
+}
+
+fn collect_block_refs<'t>(
+	block: &Block<'t>,
+	locals: &mut Vec<&'t str>,
+	value_refs: &mut Vec<&'t str>,
+	type_refs: &mut Vec<&'t str>,
+) {
+	let saved_len = locals.len();
+	for stmt in &block.statements {
+		match stmt {
+			Statement::Binding { name, expr } => {
+				collect_expr_refs(&expr.inner, locals, value_refs, type_refs);
+				locals.push(name);
+			},
+			Statement::Expr(expr) => {
+				collect_expr_refs(&expr.inner, locals, value_refs, type_refs);
+			},
+		}
+	}
+	collect_expr_refs(&block.tail_expression.inner, locals, value_refs, type_refs);
+	locals.truncate(saved_len);
+}
+
+fn collect_expr_refs<'t>(
+	expr: &Expr<'t>,
+	locals: &mut Vec<&'t str>,
+	value_refs: &mut Vec<&'t str>,
+	type_refs: &mut Vec<&'t str>,
+) {
+	match expr {
+		Expr::Bool(_) | Expr::Integer(_) | Expr::Float(_) | Expr::String(_) => {},
+		Expr::Ident(name) => {
+			if !locals.contains(name) {
+				value_refs.push(name);
+			}
+		},
+		Expr::List(elems) => {
+			for elem in elems {
+				collect_expr_refs(&elem.inner, locals, value_refs, type_refs);
+			}
+		},
+		Expr::Record(fields) => {
+			for (_, val) in fields {
+				collect_expr_refs(&val.inner, locals, value_refs, type_refs);
+			}
+		},
+		Expr::Block(block) => {
+			collect_block_refs(block, locals, value_refs, type_refs);
+		},
+		Expr::Call { callee, args } => {
+			collect_expr_refs(&callee.inner, locals, value_refs, type_refs);
+			for arg in args {
+				collect_expr_refs(&arg.expr.inner, locals, value_refs, type_refs);
+			}
+		},
+		Expr::If {
+			cond,
+			then_branch,
+			else_branch,
+		} => {
+			collect_expr_refs(&cond.inner, locals, value_refs, type_refs);
+			collect_block_refs(&then_branch.inner, locals, value_refs, type_refs);
+			collect_block_refs(&else_branch.inner, locals, value_refs, type_refs);
+		},
+		Expr::Closure {
+			parameters,
+			return_type,
+			body,
+		} => {
+			let saved_len = locals.len();
+			for param in parameters {
+				collect_type_refs(&param.ty.inner, type_refs);
+				if let Some(default) = &param.default {
+					collect_expr_refs(&default.inner, locals, value_refs, type_refs);
+				}
+				locals.push(param.name.inner);
+			}
+			collect_type_refs(&return_type.inner, type_refs);
+			collect_expr_refs(&body.inner, locals, value_refs, type_refs);
+			locals.truncate(saved_len);
+		},
+		Expr::Unary { operand, .. } => {
+			collect_expr_refs(&operand.inner, locals, value_refs, type_refs);
+		},
+		Expr::Binary { lhs, rhs, .. } => {
+			collect_expr_refs(&lhs.inner, locals, value_refs, type_refs);
+			collect_expr_refs(&rhs.inner, locals, value_refs, type_refs);
+		},
+		Expr::FieldAccess { base, .. } => {
+			collect_expr_refs(&base.inner, locals, value_refs, type_refs);
+		},
+		Expr::Index { base, index } => {
+			collect_expr_refs(&base.inner, locals, value_refs, type_refs);
+			collect_expr_refs(&index.inner, locals, value_refs, type_refs);
+		},
+	}
+}
+
+/// Skips whitespace and line comments (`//`, `--`, `#`), matching `parser::parser()`'s `ws`.
+fn skip_ws_and_comments(s: &str, mut pos: usize) -> usize {
+	let bytes = s.as_bytes();
+	while pos < bytes.len() {
+		if bytes[pos].is_ascii_whitespace() {
+			pos += 1;
+		} else if bytes[pos..].starts_with(b"//") || bytes[pos..].starts_with(b"--") || bytes[pos] == b'#' {
+			while pos < bytes.len() && bytes[pos] != b'\n' {
+				pos += 1;
+			}
+		} else {
+			break;
+		}
+	}
+	pos
+}
+
+fn is_comment_line(line: &str) -> bool {
+	let trimmed = line.trim_start();
+	if trimmed.starts_with("#!") {
+		return false;
+	}
+	trimmed.starts_with("//") || trimmed.starts_with("--") || trimmed.starts_with('#')
+}
+
+/// Computes the byte range `[start, end)` to delete for an unused item within `content`,
+/// including immediately attached leading doc/comment lines and the trailing newline.
+fn item_removal_range(content: &str, local_span_start: usize, local_span_end: usize) -> (usize, usize) {
+	let kw_start = skip_ws_and_comments(content, local_span_start).min(local_span_end);
+
+	// Start of the line containing `kw_start`
+	let mut remove_start = content[..kw_start].rfind('\n').map_or(0, |p| p + 1);
+	// Only walk up if everything before `kw_start` on that line is whitespace
+	if content[remove_start..kw_start].trim().is_empty() {
+		let mut cursor = remove_start;
+		while cursor > 0 {
+			let prev_line_end = cursor - 1; // points to '\n'
+			let prev_line_start = content[..prev_line_end].rfind('\n').map_or(0, |p| p + 1);
+			let prev_line = &content[prev_line_start..prev_line_end];
+			let prev_line = prev_line.strip_suffix('\r').unwrap_or(prev_line);
+			if is_comment_line(prev_line) {
+				remove_start = prev_line_start;
+				cursor = prev_line_start;
+			} else {
+				break;
+			}
+		}
+	} else {
+		// Another item or code precedes `kw_start` on the same line.
+		remove_start = kw_start;
+	}
+
+	// Advance `remove_end` past horizontal whitespace, optional trailing line comment, and newline.
+	let mut remove_end = local_span_end.min(content.len());
+	let rest = &content[remove_end..];
+	let line_len = rest.find('\n').map_or(rest.len(), |p| p + 1);
+	let rest_of_line = &rest[..line_len];
+	let trimmed = rest_of_line.trim();
+	if trimmed.is_empty() || is_comment_line(trimmed) {
+		remove_end += line_len;
+	}
+
+	(remove_start, remove_end)
+}
+
+fn apply_removals(content: &str, ranges: &mut [(usize, usize)]) -> String {
+	if ranges.is_empty() {
+		return content.to_string();
+	}
+	ranges.sort_unstable_by_key(|&(start, end)| (start, end));
+
+	// Merge overlapping or adjacent ranges
+	let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+	for &(start, end) in ranges.iter() {
+		if let Some(last) = merged.last_mut()
+			&& start <= last.1
+		{
+			last.1 = last.1.max(end);
+			continue;
+		}
+		merged.push((start, end));
+	}
+
+	let mut out = String::with_capacity(content.len());
+	let mut cursor = 0;
+	for (start, end) in merged {
+		let chunk = &content[cursor..start];
+		out.push_str(chunk);
+
+		// Avoid leaving 3+ consecutive newlines across a removed item boundary
+		let trailing_newlines = out.bytes().rev().take_while(|&b| b == b'\n').count();
+		let mut next_cursor = end;
+		if trailing_newlines >= 2 {
+			while next_cursor < content.len() && content.as_bytes()[next_cursor] == b'\n' {
+				next_cursor += 1;
+			}
+		} else if trailing_newlines == 1 {
+			let leading_newlines = content[next_cursor..]
+				.bytes()
+				.take_while(|&b| b == b'\n')
+				.count();
+			if leading_newlines > 1 {
+				next_cursor += leading_newlines - 1;
+			}
+		}
+		cursor = next_cursor;
+	}
+	out.push_str(&content[cursor..]);
+	out
+}
+
+/// Strips unused top-level items from `source_map` according to `program` reachability from `entries`.
+pub fn strip_program<'t>(
+	source_map: &SourceMap,
+	program: &Program<'t>,
+	entries: &[&str],
+) -> Result<StripResult, String> {
+	let used = find_used_items(program, entries)?;
+	let files = source_map.files();
+	let combined = source_map.combined();
+
+	let mut removals_per_file: Vec<Vec<(usize, usize)>> = vec![Vec::new(); files.len()];
+	let mut removed: Vec<RemovedItem> = Vec::new();
+	let mut kept_count = 0usize;
+
+	for (idx, spanned) in program.items.iter().enumerate() {
+		if used[idx] {
+			kept_count += 1;
+			continue;
+		}
+
+		let kw_abs = skip_ws_and_comments(combined, spanned.span.start).min(spanned.span.end);
+		let Some(file_idx) = files.iter().position(|f| kw_abs >= f.start && kw_abs < f.end) else {
+			continue;
+		};
+		let file = &files[file_idx];
+		let local_start = spanned
+			.span
+			.start
+			.saturating_sub(file.start)
+			.min(file.content.len());
+		let local_end = spanned
+			.span
+			.end
+			.saturating_sub(file.start)
+			.min(file.content.len())
+			.max(local_start);
+
+		let range = item_removal_range(&file.content, local_start, local_end);
+		removals_per_file[file_idx].push(range);
+
+		let (kind, name) = match &spanned.inner {
+			Item::TypeAlias { name, .. } => ("type", name.inner),
+			Item::Binding { name, .. } => ("let", name.inner),
+			Item::FunctionDef { name, .. } => ("fn", name.inner),
+		};
+		removed.push(RemovedItem {
+			file_id: file.id.clone(),
+			kind,
+			name: name.to_string(),
+		});
+	}
+
+	let stripped_files = files
+		.iter()
+		.zip(removals_per_file.iter_mut())
+		.map(|(file, ranges)| (file.id.clone(), apply_removals(&file.content, ranges)))
+		.collect();
+
+	Ok(StripResult {
+		files: stripped_files,
+		removed,
+		kept_count,
+	})
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::parser;
+	use chumsky::Parser as _;
+
+	fn strip_single(src: &str, entries: &[&str]) -> (String, Vec<RemovedItem>) {
+		let mut sm = SourceMap::new();
+		sm.push("test.ulam", src.to_string());
+		let (program, errors) = parser::parser().parse(sm.combined()).into_output_errors();
+		assert!(errors.is_empty(), "parse errors: {:?}", errors);
+		let program = program.unwrap();
+		let res = strip_program(&sm, &program, entries).unwrap();
+		(res.files.into_iter().next().unwrap().1, res.removed)
+	}
+
+	#[test]
+	fn strips_unused_fn_binding_and_type_alias() {
+		let src = "\
+#!/usr/bin/env ulam test.ulam
+// File header
+
+type UnusedVec = (x: float, y: float);
+type UsedNum = int;
+
+let UNUSED_CONST = 99;
+let USED_CONST = 41;
+
+/// Doc for unused helper
+fn unused_helper(x: int) -> int = x * 2;
+
+fn used_helper(x: UsedNum) -> UsedNum = x + USED_CONST;
+
+fn main() -> int = used_helper(1);
+";
+		let (stripped, removed) = strip_single(src, &["main"]);
+		let names: Vec<(&str, &str)> = removed.iter().map(|r| (r.kind, r.name.as_str())).collect();
+		assert_eq!(
+			names,
+			vec![("type", "UnusedVec"), ("let", "UNUSED_CONST"), ("fn", "unused_helper")]
+		);
+		assert!(stripped.contains("#!/usr/bin/env ulam test.ulam"));
+		assert!(stripped.contains("// File header"));
+		assert!(stripped.contains("type UsedNum = int;"));
+		assert!(stripped.contains("let USED_CONST = 41;"));
+		assert!(stripped.contains("fn used_helper"));
+		assert!(stripped.contains("fn main()"));
+		assert!(!stripped.contains("UnusedVec"));
+		assert!(!stripped.contains("UNUSED_CONST"));
+		assert!(!stripped.contains("unused_helper"));
+		assert!(!stripped.contains("Doc for unused helper"));
+	}
+
+	#[test]
+	fn respects_local_shadowing_of_top_level_names() {
+		let src = "\
+fn foo() -> int = 10;
+
+fn main() -> int {
+    foo = 5;
+    foo + 1
+}
+";
+		let (stripped, removed) = strip_single(src, &["main"]);
+		assert_eq!(removed.len(), 1);
+		assert_eq!(removed[0].name, "foo");
+		assert!(!stripped.contains("fn foo()"));
+	}
+
+	#[test]
+	fn keeps_transitive_type_and_closure_and_pipe_dependencies() {
+		let src = "\
+type Inner = float;
+type Outer = [Inner];
+type Dead = bool;
+
+fn step(x: Inner) -> Inner = x + 1.0;
+
+fn run(xs: Outer) -> Outer = xs |>> step;
+
+fn main() -> Outer = run([1.0, 2.0]);
+";
+		let (stripped, removed) = strip_single(src, &["main"]);
+		assert_eq!(removed.len(), 1);
+		assert_eq!(removed[0].name, "Dead");
+		assert!(stripped.contains("type Inner = float;"));
+		assert!(stripped.contains("type Outer = [Inner];"));
+		assert!(stripped.contains("fn step"));
+		assert!(stripped.contains("fn run"));
+	}
+
+	#[test]
+	fn handles_top_level_shadowing_and_binding_order() {
+		let src = "\
+let x = 10;
+let y = x + 1;
+let x = 20;
+
+fn main() -> int = y;
+";
+		let (stripped, removed) = strip_single(src, &["main"]);
+		// `y` depends on the first `x = 10`, so the second `x = 20` is unused!
+		assert_eq!(removed.len(), 1);
+		assert_eq!(removed[0].name, "x");
+		assert!(stripped.contains("let x = 10;"));
+		assert!(!stripped.contains("let x = 20;"));
+	}
+
+	#[test]
+	fn errors_on_missing_entry_point() {
+		let src = "fn helper() -> int = 1;";
+		let mut sm = SourceMap::new();
+		sm.push("test.ulam", src.to_string());
+		let (program, _) = parser::parser().parse(sm.combined()).into_output_errors();
+		let err = strip_program(&sm, &program.unwrap(), &["main"]).unwrap_err();
+		assert!(err.contains("Entry point 'main' not found"), "got: {err}");
+	}
+}

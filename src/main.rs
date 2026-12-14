@@ -1,4 +1,4 @@
-use ulam::{ast, builtins, eval, frame, glb, highlight, mat4, parser, spline, surface, text};
+use ulam::{ast, builtins, eval, frame, glb, highlight, mat4, parser, spline, strip, surface, text};
 use ulam::{expand_shebang_dependencies, load_modules, resolve_input_paths};
 
 use std::{
@@ -18,7 +18,7 @@ use builtins::register_std_builtins;
 
 fn print_usage(program: &str) {
 	eprintln!(
-		"Usage: {} [--highlight] [--inspect] <input.ulam>... [output.glb] [-o <output.glb>] [--<param>[=<value>]]...",
+		"Usage: {} [--highlight] [--inspect] [--strip [-i|--in-place] [--bundle] [--entry <name>]...] <input.ulam>... [output.glb] [-o <output>] [--<param>[=<value>]]...",
 		program
 	);
 }
@@ -33,9 +33,14 @@ struct CliParam {
 struct CliArgs {
 	input_paths: Vec<PathBuf>,
 	output_path: PathBuf,
+	explicit_output: Option<PathBuf>,
 	script_params: Vec<CliParam>,
 	highlight: bool,
 	inspect: bool,
+	strip: bool,
+	in_place: bool,
+	bundle: bool,
+	entries: Vec<String>,
 }
 
 fn is_script_or_output_path(arg: &str) -> bool {
@@ -45,7 +50,7 @@ fn is_script_or_output_path(arg: &str) -> bool {
 }
 
 fn should_consume_param_value(next: &str) -> bool {
-	if next == "-o" || next == "--" || next.starts_with("--") {
+	if next == "-o" || next == "-i" || next == "--" || next.starts_with("--") {
 		return false;
 	}
 	if next.starts_with('-') {
@@ -66,6 +71,10 @@ where
 	let mut script_params: Vec<CliParam> = Vec::new();
 	let mut highlight = false;
 	let mut inspect = false;
+	let mut strip = false;
+	let mut in_place = false;
+	let mut bundle = false;
+	let mut entries: Vec<String> = Vec::new();
 
 	while let Some(arg) = iter.next() {
 		if arg == "--" {
@@ -75,6 +84,25 @@ where
 			highlight = true;
 		} else if arg == "--inspect" {
 			inspect = true;
+		} else if arg == "--strip" {
+			strip = true;
+		} else if arg == "-i" || arg == "--in-place" {
+			in_place = true;
+		} else if arg == "--bundle" {
+			bundle = true;
+		} else if arg == "--entry" {
+			let entry = iter
+				.next()
+				.ok_or_else(|| "Error: '--entry' requires a function or binding name.".to_string())?;
+			if entry.is_empty() {
+				return Err("Error: '--entry' requires a non-empty name.".to_string());
+			}
+			entries.push(entry);
+		} else if let Some(entry) = arg.strip_prefix("--entry=") {
+			if entry.is_empty() {
+				return Err("Error: '--entry=' requires a non-empty name.".to_string());
+			}
+			entries.push(entry.to_string());
 		} else if arg == "-o" || arg == "--output" {
 			let out = iter
 				.next()
@@ -109,8 +137,24 @@ where
 		}
 	}
 
-	let output_path = if let Some(out) = explicit_output {
-		out
+	if in_place && !strip {
+		return Err("Error: '--in-place' can only be used with '--strip'.".to_string());
+	}
+	if bundle && !strip {
+		return Err("Error: '--bundle' can only be used with '--strip'.".to_string());
+	}
+	if !entries.is_empty() && !strip {
+		return Err("Error: '--entry' can only be used with '--strip'.".to_string());
+	}
+	if in_place && explicit_output.is_some() {
+		return Err("Error: '--in-place' and '--output' cannot be used together.".to_string());
+	}
+	if in_place && bundle {
+		return Err("Error: '--in-place' cannot be used with '--bundle'.".to_string());
+	}
+
+	let output_path = if let Some(out) = &explicit_output {
+		out.clone()
 	} else if positional.len() >= 2
 		&& positional
 			.last()
@@ -131,9 +175,14 @@ where
 	Ok(CliArgs {
 		input_paths: positional,
 		output_path,
+		explicit_output,
 		script_params,
 		highlight,
 		inspect,
+		strip,
+		in_place,
+		bundle,
+		entries,
 	})
 }
 
@@ -250,9 +299,14 @@ fn main() -> ExitCode {
 	let CliArgs {
 		input_paths,
 		output_path,
+		explicit_output,
 		script_params,
 		highlight,
 		inspect,
+		strip,
+		in_place,
+		bundle,
+		entries,
 	} = match parse_args(args.clone()) {
 		Ok(parsed) => parsed,
 		Err(err) => {
@@ -299,6 +353,61 @@ fn main() -> ExitCode {
 	}
 
 	let Some(program) = program else { return ExitCode::FAILURE };
+
+	if strip {
+		let entry_refs: Vec<&str> = entries.iter().map(String::as_str).collect();
+		let strip_res = match strip::strip_program(&source_map, &program, &entry_refs) {
+			Ok(res) => res,
+			Err(err) => {
+				eprintln!("Error: {}", err);
+				return ExitCode::FAILURE;
+			},
+		};
+
+		let (out_text, target_label, removed_list): (String, String, Vec<&strip::RemovedItem>) = if bundle {
+			(
+				strip_res.bundled(),
+				"bundled output".to_string(),
+				strip_res.removed.iter().collect(),
+			)
+		} else if let Some((file_id, content)) = strip_res.files.last() {
+			let list = strip_res
+				.removed
+				.iter()
+				.filter(|r| &r.file_id == file_id)
+				.collect();
+			(content.clone(), file_id.clone(), list)
+		} else {
+			eprintln!("Error: No input files to strip.");
+			return ExitCode::FAILURE;
+		};
+
+		if in_place {
+			let target_path = module_paths.last().unwrap_or(&input_paths[input_paths.len() - 1]);
+			if let Err(err) = std::fs::write(target_path, &out_text) {
+				eprintln!("Error writing {}: {}", target_path.display(), err);
+				return ExitCode::FAILURE;
+			}
+		} else if let Some(out_path) = explicit_output {
+			if let Err(err) = std::fs::write(&out_path, &out_text) {
+				eprintln!("Error writing {}: {}", out_path.display(), err);
+				return ExitCode::FAILURE;
+			}
+		} else {
+			print!("{}", out_text);
+		}
+
+		if removed_list.is_empty() {
+			eprintln!("No unused items found in {}.", target_label);
+		} else {
+			eprintln!("Stripped {} unused item(s) from {}:", removed_list.len(), target_label);
+			for item in removed_list {
+				eprintln!("  - {} {}", item.kind, item.name);
+			}
+		}
+		return ExitCode::SUCCESS;
+	}
+
 	let result = {
 		let ref mut env = Environment::new_root();
 		if let Err(err) = env.load_program(&program) {
@@ -701,5 +810,44 @@ fn main(seed: int) -> int = # inline hash comment
 		let _ = fs::remove_file(&dep_only_shebang);
 		let _ = fs::remove_file(&no_shebang);
 		let _ = fs::remove_dir(&dir);
+	}
+
+	#[test]
+	fn test_parse_args_strip() {
+		let parsed = parse_args(to_args(&[
+			"ulam",
+			"--strip",
+			"-i",
+			"--entry",
+			"main",
+			"--entry=extra",
+			"scene.ulam",
+		]))
+		.unwrap();
+		assert!(parsed.strip);
+		assert!(parsed.in_place);
+		assert!(!parsed.bundle);
+		assert_eq!(parsed.entries, vec!["main".to_string(), "extra".to_string()]);
+		assert_eq!(parsed.input_paths, vec![PathBuf::from("scene.ulam")]);
+
+		let bundled = parse_args(to_args(&[
+			"ulam",
+			"--strip",
+			"--bundle",
+			"-o",
+			"out.ulam",
+			"common.ulam",
+			"scene.ulam",
+		]))
+		.unwrap();
+		assert!(bundled.strip);
+		assert!(bundled.bundle);
+		assert_eq!(bundled.explicit_output, Some(PathBuf::from("out.ulam")));
+
+		assert!(parse_args(to_args(&["ulam", "-i", "scene.ulam"])).is_err());
+		assert!(parse_args(to_args(&["ulam", "--bundle", "scene.ulam"])).is_err());
+		assert!(parse_args(to_args(&["ulam", "--entry", "main", "scene.ulam"])).is_err());
+		assert!(parse_args(to_args(&["ulam", "--strip", "-i", "-o", "out.ulam", "scene.ulam"])).is_err());
+		assert!(parse_args(to_args(&["ulam", "--strip", "-i", "--bundle", "scene.ulam"])).is_err());
 	}
 }

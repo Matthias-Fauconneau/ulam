@@ -44,6 +44,10 @@ impl SourceMap {
 		&self.combined
 	}
 
+	pub fn files(&self) -> &[SourceFile] {
+		&self.files
+	}
+
 	pub fn sources(&self) -> impl Iterator<Item = (String, &str)> {
 		self.files
 			.iter()

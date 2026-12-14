@@ -167,6 +167,17 @@ cargo run --release -- scene.ulam --seed 123 --scale=1.5 --hollow
 
 If `main` declares `seed: int` without a default value and `--seed` is omitted, the CLI passes `seed: 47`.
 
+### Strip Unused Items
+Remove unreachable top-level `fn`, `let`, and `type` items from a `.ulam` script (resolving shebang dependencies for reachability without modifying them):
+
+```fish
+cargo run --release -- --strip examples/lion.ulam              # print stripped file to stdout
+cargo run --release -- --strip -i examples/lion.ulam           # strip in-place
+cargo run --release -- --strip -o clean.ulam scene.ulam        # write to output file
+cargo run --release -- --strip --bundle examples/lion.ulam     # bundle all used items into one standalone file
+cargo run --release -- --strip --entry helper lib.ulam         # keep custom entry point(s) instead of main
+```
+
 ## Syntax Highlighting & Symbol Lookup
 
 * **CLI Highlighting (`syntect`):** Print 24-bit ANSI-highlighted `.ulam` source using the embedded [`Ulam.sublime-syntax`](editors/sublime-ulam/Ulam.sublime-syntax) grammar (also usable with Sublime Text and `bat`):
