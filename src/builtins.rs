@@ -15,7 +15,7 @@ use crate::{
 use super::{
 	frame::Frame,
 	spline::Spline,
-	surface::{Surface, TextureData},
+	surface::{AlphaMode, Surface, TextureData},
 };
 
 // fixme: glam?
@@ -496,6 +496,11 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				ty: nospan(f32::expected_type()),
 				default: None,
 			},
+			Parameter {
+				name: nospan("alpha_mode"),
+				ty: nospan(String::expected_type()),
+				default: Some(nospan(crate::ast::Expr::String(String::new()))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_, args: &mut Args| {
@@ -506,11 +511,34 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let name = (!raw_name.is_empty()).then_some(raw_name);
 			let raw_cutoff = args.get_or::<f32>("alpha_cutoff", -1.0)?;
 			let alpha_cutoff = (raw_cutoff >= 0.0).then_some(raw_cutoff);
+			let raw_mode = args.get_or::<String>("alpha_mode", String::new())?;
+			let alpha_mode = if raw_mode.is_empty() {
+				None
+			} else {
+				match raw_mode.to_ascii_lowercase().as_str() {
+					"opaque" => Some(AlphaMode::Opaque),
+					"mask" => Some(AlphaMode::Mask),
+					"blend" => Some(AlphaMode::Blend),
+					_ => {
+						return Err(TypeError::Mismatch {
+							expected: Spanned::new(
+								Type {
+									kind: TypeKind::String,
+									alias: Some("alpha_mode (\"opaque\" | \"mask\" | \"blend\")"),
+								},
+								args.call_span,
+							),
+							actual: Spanned::new(Type::anonymous(TypeKind::String), args.call_span),
+						});
+					},
+				}
+			};
 			Ok(Value::Surface(Rc::new(surface.with_material(
 				roughness,
 				metallic,
 				name,
 				alpha_cutoff,
+				alpha_mode,
 			))))
 		},
 	);

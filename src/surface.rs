@@ -5,12 +5,20 @@ use crate::{
 };
 use super::mat4::Mat4;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlphaMode {
+	Opaque,
+	Mask,
+	Blend,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PbrMaterial {
 	pub name: Option<String>,
 	pub roughness: f32,
 	pub metallic: f32,
 	pub alpha_cutoff: Option<f32>,
+	pub alpha_mode: Option<AlphaMode>,
 }
 
 impl Default for PbrMaterial {
@@ -20,6 +28,7 @@ impl Default for PbrMaterial {
 			roughness: 0.6,
 			metallic: 0.0,
 			alpha_cutoff: None,
+			alpha_mode: None,
 		}
 	}
 }
@@ -124,6 +133,7 @@ impl Surface {
 		metallic: f32,
 		name: Option<String>,
 		alpha_cutoff: Option<f32>,
+		alpha_mode: Option<AlphaMode>,
 	) -> Self {
 		let r = roughness.clamp(0.0, 1.0);
 		let m = metallic.clamp(0.0, 1.0);
@@ -143,6 +153,7 @@ impl Surface {
 						roughness: r,
 						metallic: m,
 						alpha_cutoff: ac,
+						alpha_mode,
 					},
 					texture: sm.texture.clone(),
 				})

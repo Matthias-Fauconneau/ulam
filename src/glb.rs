@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 use image::{ColorType, ImageEncoder, codecs::png::PngEncoder};
-use crate::surface::{PbrMaterial, SubMesh, Surface};
+use crate::surface::{AlphaMode, PbrMaterial, SubMesh, Surface};
 #[cfg(test)]
 use crate::surface::TextureData;
 
@@ -381,10 +381,22 @@ fn export_submeshes_glb<P: AsRef<Path>>(path: P, submeshes: &[SubMesh]) -> io::R
             }
         }
 
-        if let Some(cutoff) = sm.material.alpha_cutoff {
-            mat_extra_json.push_str(&format!(r#","alphaMode":"MASK","alphaCutoff":{}"#, cutoff));
-        } else if has_alpha {
-            mat_extra_json.push_str(r#","alphaMode":"MASK","alphaCutoff":0.5"#);
+        match sm.material.alpha_mode {
+            Some(AlphaMode::Opaque) => {},
+            Some(AlphaMode::Mask) => {
+                let cutoff = sm.material.alpha_cutoff.unwrap_or(0.5);
+                mat_extra_json.push_str(&format!(r#","alphaMode":"MASK","alphaCutoff":{}"#, cutoff));
+            },
+            Some(AlphaMode::Blend) => {
+                mat_extra_json.push_str(r#","alphaMode":"BLEND""#);
+            },
+            None => {
+                if let Some(cutoff) = sm.material.alpha_cutoff {
+                    mat_extra_json.push_str(&format!(r#","alphaMode":"MASK","alphaCutoff":{}"#, cutoff));
+                } else if has_alpha {
+                    mat_extra_json.push_str(r#","alphaMode":"MASK","alphaCutoff":0.5"#);
+                }
+            },
         }
 
         let base_color_factor = if has_colors || sm.texture.is_some() {
@@ -554,13 +566,13 @@ mod tests {
             vec![[1.0, 0.0, 0.0]; 3],
             vec![[0, 1, 2]],
         )
-        .with_material(0.15, 0.0, None, None);
+        .with_material(0.15, 0.0, None, None, None);
         let s2 = Surface::from_mesh(
             vec![[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]],
             vec![[0.0, 1.0, 0.0]; 3],
             vec![[0, 1, 2]],
         )
-        .with_material(0.85, 0.9, None, None);
+        .with_material(0.85, 0.9, None, None, None);
         let combined = Surface::combine([&s1, &s2]);
         export_surface_glb(&path, &combined).expect("multi-material export should succeed");
 
@@ -623,7 +635,7 @@ mod tests {
             vec![[0, 1, 2]],
             tex,
         )
-        .with_material(0.6, 0.0, Some("FurCard".into()), Some(0.45));
+        .with_material(0.6, 0.0, Some("FurCard".into()), Some(0.45), None);
         export_surface_glb(&path, &s).expect("pbr maps export should succeed");
 
         let bytes = fs::read(&path).unwrap();
@@ -633,6 +645,17 @@ mod tests {
         assert!(json_str.contains(r#""metallicRoughnessTexture":{"index":1}"#));
         assert!(json_str.contains(r#""normalTexture":{"index":2}"#));
         assert!(json_str.contains(r#""alphaMode":"MASK","alphaCutoff":0.45"#));
+
+        let s_blend = s.with_material(0.8, 0.0, Some("FurBlend".into()), None, Some(AlphaMode::Blend));
+        let blend_path = std::env::temp_dir().join("test_pbr_blend.glb");
+        export_surface_glb(&blend_path, &s_blend).expect("blend export should succeed");
+        let b2 = fs::read(&blend_path).unwrap();
+        let jlen2 = u32::from_le_bytes(b2[12..16].try_into().unwrap()) as usize;
+        let jstr2 = std::str::from_utf8(&b2[20..20 + jlen2]).unwrap().trim();
+        assert!(jstr2.contains(r#""alphaMode":"BLEND""#));
+        assert!(!jstr2.contains("alphaCutoff"));
+
+        let _ = fs::remove_file(&blend_path);
 
         let _ = fs::remove_file(&path);
     }
