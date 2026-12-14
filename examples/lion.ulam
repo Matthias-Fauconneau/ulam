@@ -16,7 +16,7 @@ fn eval_yz_frame(curve: Spline, t: float) -> (pos: Vec3, side: Vec3, fwd: Vec3) 
     (pos: f.position, side: side, fwd: fwd)
 }
 
-/// Smoothly sweeps an elliptical tube along a spline using higher-order radius and color callbacks.
+/// Smoothly sweeps an elliptical tube along a spline using Bishop (RMF) frames.
 fn swept_tube(
     curve: Spline,
     rad_fn: fn(float) -> (rx: float, rz: float),
@@ -25,7 +25,8 @@ fn swept_tube(
     res_v: int = 28
 ) -> Surface {
     gridmesh(res_u: res_u, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
-        lf = eval_yz_frame(curve, v);
+        f = eval_rmf(curve, v);
+        lf = (pos: f.position, side: f.normal, fwd: f.binormal);
         a = u * 2.0 * pi;
         rad = rad_fn(v);
         p = limb_ring_point(lf, v, a, rad.rx, rad.rz);
@@ -525,33 +526,46 @@ fn lion_tail(seed: int) -> Surface {
     combine([shaft, tuft])
 }
 
-/// Alpha-cutout wispy fur fringe cards around the mane hem & chest bib
-fn mane_hair_cards(seed: int) -> Surface {
-    cards = range(0, 18) |>> fn(i: int) -> Surface {
-        ang = (i / 18.0) * 2.0 * pi;
+/// Alpha-blended wispy fur fringe cards snapped onto the outer surface of `collar`.
+fn mane_hair_cards(seed: int, collar: Surface) -> Surface {
+    cards = range(0, 40) |>> fn(i: int) -> Surface {
+        layer = i % 2;
+        ang = ((i / 40.0) + layer * 0.012) * 2.0 * pi;
         ca = cos(ang);
         sa = sin(ang);
-        r_base = 0.28 + 0.05 * rand(seed, i, 7, 0);
-        drop_y = if sa < 0.0 { 0.18 * (-sa) } else { 0.0 };
-        card = gridmesh(res_u: 4, res_v: 6, tex_res: 96, eval_point: fn(u: float, v: float) -> Vertex {
+        ring_z = if layer == 0 { 0.48 } else { 0.64 };
+        probe = v3(ca * 0.65, 0.88 + sa * 0.55 - (if sa < 0.0 { 0.14 * (-sa) } else { 0.0 }), ring_z);
+        f = snap_to(collar, probe);
+
+        out_n = f.tangent;
+        // Hug closely along the mane contour (-Z and slightly down)
+        sweep_dir = norm3(add3(scale3(out_n, 0.08), v3(ca * 0.08, -0.35, -0.92)));
+        side_dir = norm3(cross3(sweep_dir, out_n));
+
+        card_len = 0.085 + 0.03 * rand(seed, i, 7, 0);
+        card_half_w = 0.085 + 0.02 * rand(seed, i, 8, 0);
+
+        gridmesh(res_u: 6, res_v: 8, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
             s = (u - 0.5) * 2.0;
-            lx = s * 0.085;
-            ly = -v * 0.16;
-            lz = 0.025 * sin(v * pi);
-            // Tapered wispy hair strands in alpha channel
-            strand = 0.5 + 0.5 * sin(u * 36.0 + noise(seed + i * 7, u * 6.0, v * 3.0) * 2.5);
-            taper_edge = (1.0 - s * s) * (1.0 - smoothstep(0.45, 1.0, v + 0.25 * (1.0 - strand)));
-            col = mane_color(seed, v3(ca * r_base, 0.90 + sa * r_base, 0.52), 0.75 + v * 0.25, strand * 0.3);
-            (
-                position: v3(lx, ly, lz),
-                color: col,
-                alpha: clamp(taper_edge * 1.4, 0.0, 1.0)
-            )
-        });
-        card_rot = rotate_y(rotate_x(card, 0.35), ang);
-        translate_surface(card_rot, v3(ca * r_base, 0.90 + sa * r_base - drop_y, 0.55 - 0.06 * abs(ca)))
+            lift = 0.004 * sin(v * pi);
+            p = vec3_add3(
+                f.position,
+                scale3(side_dir, s * card_half_w * (1.0 - 0.35 * v)),
+                add3(scale3(sweep_dir, v * card_len), scale3(out_n, lift))
+            );
+            // Organic clumped hair wisps (noise-modulated, no regular comb grating)
+            wisp = 0.5 + 0.5 * noise(seed + i * 13, u * 26.0, v * 3.0);
+            fine = 0.5 + 0.5 * noise(seed + i * 29, u * 52.0, v * 5.0);
+            strand = clamp(wisp * 0.65 + fine * 0.35, 0.0, 1.0);
+            edge_fade = (1.0 - s * s) * smoothstep(0.0, 0.18, v);
+            tip_fade = 1.0 - smoothstep(0.20, 1.0, v + 0.42 * (1.0 - strand));
+            alpha_val = clamp(edge_fade * tip_fade * strand * 0.72, 0.0, 1.0);
+
+            col = mane_color(seed, p, 0.68 + v * 0.32, (strand - 0.5) * 0.12);
+            (position: p, color: col, alpha: alpha_val)
+        })
     };
-    material(combine(cards), roughness: 0.92, metallic: 0.0, alpha_cutoff: 0.45)
+    material(combine(cards), roughness: 0.92, metallic: 0.0, alpha_mode: "blend")
 }
 
 // --- Main Assembly ---
@@ -571,16 +585,18 @@ fn main(seed: int) -> Surface {
         metallic: 0.0
     );
 
+    collar = lion_mane_collar(seed);
     mane = material(
         combine([
-            lion_mane_collar(seed),
+            collar,
             mane_ruff_locks(seed),
         ]),
         roughness: 0.92,
         metallic: 0.0
     );
+    cards = mane_hair_cards(seed, collar);
 
     head = material(lion_head(seed), roughness: 0.74, metallic: 0.0);
 
-    combine([body, mane, mane_hair_cards(seed), head])
+    combine([body, mane, cards, head])
 }
