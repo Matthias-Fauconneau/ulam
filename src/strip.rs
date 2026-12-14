@@ -460,6 +460,171 @@ pub fn strip_program<'t>(
 	})
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnusedLocal {
+	pub file_id: String,
+	pub owner: String,
+	pub name: String,
+}
+
+/// Finds unused local `x = ...;` bindings inside functions, closures, and top-level bindings.
+/// Names starting with `_` are ignored.
+pub fn find_unused_locals<'t>(source_map: &SourceMap, program: &Program<'t>) -> Vec<UnusedLocal> {
+	struct LocalEntry<'t> {
+		name: &'t str,
+		used: bool,
+		is_binding: bool,
+	}
+
+	fn mark_used<'t>(stack: &mut [LocalEntry<'t>], name: &str) {
+		if let Some(entry) = stack.iter_mut().rev().find(|e| e.name == name) {
+			entry.used = true;
+		}
+	}
+
+	fn walk_block<'t>(
+		block: &Block<'t>,
+		stack: &mut Vec<LocalEntry<'t>>,
+		owner: &str,
+		file_id: &str,
+		out: &mut Vec<UnusedLocal>,
+	) {
+		let saved = stack.len();
+		for stmt in &block.statements {
+			match stmt {
+				Statement::Binding { name, expr } => {
+					walk_expr(&expr.inner, stack, owner, file_id, out);
+					stack.push(LocalEntry {
+						name,
+						used: false,
+						is_binding: true,
+					});
+				},
+				Statement::Expr(expr) => {
+					walk_expr(&expr.inner, stack, owner, file_id, out);
+				},
+			}
+		}
+		walk_expr(&block.tail_expression.inner, stack, owner, file_id, out);
+		for entry in stack.drain(saved..) {
+			if entry.is_binding && !entry.used && !entry.name.starts_with('_') {
+				out.push(UnusedLocal {
+					file_id: file_id.to_string(),
+					owner: owner.to_string(),
+					name: entry.name.to_string(),
+				});
+			}
+		}
+	}
+
+	fn walk_expr<'t>(
+		expr: &Expr<'t>,
+		stack: &mut Vec<LocalEntry<'t>>,
+		owner: &str,
+		file_id: &str,
+		out: &mut Vec<UnusedLocal>,
+	) {
+		match expr {
+			Expr::Bool(_) | Expr::Integer(_) | Expr::Float(_) | Expr::String(_) => {},
+			Expr::Ident(name) => mark_used(stack, name),
+			Expr::List(elems) => {
+				for e in elems {
+					walk_expr(&e.inner, stack, owner, file_id, out);
+				}
+			},
+			Expr::Record(fields) => {
+				for (_, v) in fields {
+					walk_expr(&v.inner, stack, owner, file_id, out);
+				}
+			},
+			Expr::Block(block) => walk_block(block, stack, owner, file_id, out),
+			Expr::Call { callee, args } => {
+				walk_expr(&callee.inner, stack, owner, file_id, out);
+				for arg in args {
+					walk_expr(&arg.expr.inner, stack, owner, file_id, out);
+				}
+			},
+			Expr::If {
+				cond,
+				then_branch,
+				else_branch,
+			} => {
+				walk_expr(&cond.inner, stack, owner, file_id, out);
+				walk_block(&then_branch.inner, stack, owner, file_id, out);
+				walk_block(&else_branch.inner, stack, owner, file_id, out);
+			},
+			Expr::Closure {
+				parameters, body, ..
+			} => {
+				let saved = stack.len();
+				for p in parameters {
+					if let Some(def) = &p.default {
+						walk_expr(&def.inner, stack, owner, file_id, out);
+					}
+					stack.push(LocalEntry {
+						name: p.name.inner,
+						used: true,
+						is_binding: false,
+					});
+				}
+				walk_expr(&body.inner, stack, owner, file_id, out);
+				stack.truncate(saved);
+			},
+			Expr::Unary { operand, .. } => walk_expr(&operand.inner, stack, owner, file_id, out),
+			Expr::Binary { lhs, rhs, .. } => {
+				walk_expr(&lhs.inner, stack, owner, file_id, out);
+				walk_expr(&rhs.inner, stack, owner, file_id, out);
+			},
+			Expr::FieldAccess { base, .. } => walk_expr(&base.inner, stack, owner, file_id, out),
+			Expr::Index { base, index } => {
+				walk_expr(&base.inner, stack, owner, file_id, out);
+				walk_expr(&index.inner, stack, owner, file_id, out);
+			},
+		}
+	}
+
+	let files = source_map.files();
+	let combined = source_map.combined();
+	let mut out = Vec::new();
+
+	for spanned in &program.items {
+		let kw_abs = skip_ws_and_comments(combined, spanned.span.start).min(spanned.span.end);
+		let file_id = files
+			.iter()
+			.find(|f| kw_abs >= f.start && kw_abs < f.end)
+			.map_or("<unknown>", |f| f.id.as_str());
+
+		match &spanned.inner {
+			Item::TypeAlias { .. } => {},
+			Item::Binding { name, expr, .. } => {
+				let mut stack = Vec::new();
+				walk_expr(&expr.inner, &mut stack, name.inner, file_id, &mut out);
+			},
+			Item::FunctionDef {
+				name,
+				parameters,
+				body,
+				..
+			} => {
+				let mut stack: Vec<LocalEntry<'t>> = Vec::with_capacity(parameters.len());
+				for p in parameters {
+					if let Some(def) = &p.default {
+						walk_expr(&def.inner, &mut stack, name.inner, file_id, &mut out);
+					}
+					stack.push(LocalEntry {
+						name: p.name.inner,
+						used: true,
+						is_binding: false,
+					});
+				}
+				walk_expr(&body.inner, &mut stack, name.inner, file_id, &mut out);
+			},
+		}
+	}
+
+	out
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -576,5 +741,25 @@ fn main() -> int = y;
 		let (program, _) = parser::parser().parse(sm.combined()).into_output_errors();
 		let err = strip_program(&sm, &program.unwrap(), &["main"]).unwrap_err();
 		assert!(err.contains("Entry point 'main' not found"), "got: {err}");
+	}
+
+	#[test]
+	fn finds_unused_local_bindings_and_ignores_underscore() {
+		let src = "\
+fn main() -> int {
+    used = 10;
+    unused = 20;
+    _ignored = 30;
+    used + 1
+}
+";
+		let mut sm = SourceMap::new();
+		sm.push("test.ulam", src.to_string());
+		let (program, errors) = parser::parser().parse(sm.combined()).into_output_errors();
+		assert!(errors.is_empty(), "parse errors: {:?}", errors);
+		let locals = find_unused_locals(&sm, &program.unwrap());
+		assert_eq!(locals.len(), 1);
+		assert_eq!(locals[0].owner, "main");
+		assert_eq!(locals[0].name, "unused");
 	}
 }

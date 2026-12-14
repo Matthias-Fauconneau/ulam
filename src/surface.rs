@@ -340,4 +340,201 @@ impl Surface {
 
 		Self { submeshes: grouped }
 	}
+
+	/// Blends vertices of `self` within `radius` of `base` by flaring a smooth fillet
+	/// along `base`'s tangent plane and blending vertex colors toward `base`.
+	pub fn blend_seam(&self, base: &Surface, radius: f32, flare: f32) -> Self {
+		if radius <= 0.0 {
+			return self.clone();
+		}
+		let (bmin, bmax) = base.bounds();
+		if bmin[0] > bmax[0] {
+			return self.clone();
+		}
+
+		let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+		let add = |a: [f32; 3], b: [f32; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+		let mul = |a: [f32; 3], s: f32| [a[0] * s, a[1] * s, a[2] * s];
+		let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+		let cross = |a: [f32; 3], b: [f32; 3]| {
+			[
+				a[1] * b[2] - a[2] * b[1],
+				a[2] * b[0] - a[0] * b[2],
+				a[0] * b[1] - a[1] * b[0],
+			]
+		};
+
+		let r_sq = radius * radius;
+		let new_submeshes = self
+			.submeshes
+			.iter()
+			.map(|sm| {
+				let mut out = sm.clone();
+				let mut v_normals = vec![[0.0f32; 3]; sm.positions.len()];
+				for tri in &sm.indices {
+					let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+					if i0 >= sm.positions.len() || i1 >= sm.positions.len() || i2 >= sm.positions.len() {
+						continue;
+					}
+					let fn_dir = cross(
+						sub(sm.positions[i1], sm.positions[i0]),
+						sub(sm.positions[i2], sm.positions[i0]),
+					);
+					for idx in [i0, i1, i2] {
+						v_normals[idx] = add(v_normals[idx], fn_dir);
+					}
+				}
+				for n in &mut v_normals {
+					let len = dot(*n, *n).sqrt();
+					if len > 1e-8 {
+						*n = mul(*n, 1.0 / len);
+					}
+				}
+
+				for (vi, p) in sm.positions.iter().copied().enumerate() {
+					if p[0] < bmin[0] - radius
+						|| p[0] > bmax[0] + radius
+						|| p[1] < bmin[1] - radius
+						|| p[1] > bmax[1] + radius
+						|| p[2] < bmin[2] - radius
+						|| p[2] > bmax[2] + radius
+					{
+						continue;
+					}
+
+					let mut best_dist_sq = r_sq;
+					let mut best_pt = p;
+					let mut best_normal = [0.0, 1.0, 0.0];
+					let mut best_col: Option<[f32; 3]> = None;
+
+					for bsm in &base.submeshes {
+						let has_cols = bsm.colors.len() == bsm.positions.len();
+						for tri in &bsm.indices {
+							let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+							if i0 >= bsm.positions.len() || i1 >= bsm.positions.len() || i2 >= bsm.positions.len() {
+								continue;
+							}
+							let (a, b, c) = (bsm.positions[i0], bsm.positions[i1], bsm.positions[i2]);
+							// Quick triangle AABB reject
+							let tmin_x = a[0].min(b[0]).min(c[0]) - radius;
+							let tmax_x = a[0].max(b[0]).max(c[0]) + radius;
+							if p[0] < tmin_x || p[0] > tmax_x {
+								continue;
+							}
+							let tmin_y = a[1].min(b[1]).min(c[1]) - radius;
+							let tmax_y = a[1].max(b[1]).max(c[1]) + radius;
+							if p[1] < tmin_y || p[1] > tmax_y {
+								continue;
+							}
+							let tmin_z = a[2].min(b[2]).min(c[2]) - radius;
+							let tmax_z = a[2].max(b[2]).max(c[2]) + radius;
+							if p[2] < tmin_z || p[2] > tmax_z {
+								continue;
+							}
+
+							// Closest point on triangle (barycentric via snap_to logic)
+							let ab = sub(b, a);
+							let ac = sub(c, a);
+							let ap = sub(p, a);
+							let d1 = dot(ab, ap);
+							let d2 = dot(ac, ap);
+							let (q, b0, b1, b2) = if d1 <= 0.0 && d2 <= 0.0 {
+								(a, 1.0, 0.0, 0.0)
+							} else {
+								let bp = sub(p, b);
+								let d3 = dot(ab, bp);
+								let d4 = dot(ac, bp);
+								if d3 >= 0.0 && d4 <= d3 {
+									(b, 0.0, 1.0, 0.0)
+								} else {
+									let vc = d1 * d4 - d3 * d2;
+									if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+										let v = d1 / (d1 - d3);
+										(add(a, mul(ab, v)), 1.0 - v, v, 0.0)
+									} else {
+										let cp = sub(p, c);
+										let d5 = dot(ab, cp);
+										let d6 = dot(ac, cp);
+										if d6 >= 0.0 && d5 <= d6 {
+											(c, 0.0, 0.0, 1.0)
+										} else {
+											let vb = d5 * d2 - d1 * d6;
+											if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+												let w = d2 / (d2 - d6);
+												(add(a, mul(ac, w)), 1.0 - w, 0.0, w)
+											} else {
+												let va = d3 * d6 - d5 * d4;
+												if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+													let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+													(add(b, mul(sub(c, b), w)), 0.0, 1.0 - w, w)
+												} else {
+													let denom = 1.0 / (va + vb + vc);
+													let v = vb * denom;
+													let w = vc * denom;
+													(add(a, add(mul(ab, v), mul(ac, w))), 1.0 - v - w, v, w)
+												}
+											}
+										}
+									}
+								}
+							};
+
+							let delta = sub(q, p);
+							let dist_sq = dot(delta, delta);
+							if dist_sq < best_dist_sq {
+								best_dist_sq = dist_sq;
+								best_pt = q;
+								let n = cross(ab, ac);
+								let len = dot(n, n).sqrt();
+								if len > 1e-8 {
+									best_normal = mul(n, 1.0 / len);
+								}
+								if has_cols {
+									let ca = bsm.colors[i0];
+									let cb = bsm.colors[i1];
+									let cc = bsm.colors[i2];
+									best_col = Some([
+										ca[0] * b0 + cb[0] * b1 + cc[0] * b2,
+										ca[1] * b0 + cb[1] * b1 + cc[1] * b2,
+										ca[2] * b0 + cb[2] * b1 + cc[2] * b2,
+									]);
+								}
+							}
+						}
+					}
+
+					if best_dist_sq < r_sq {
+						let d = best_dist_sq.sqrt();
+						let t = (d / radius).clamp(0.0, 1.0);
+						let w = 1.0 - (t * t * (3.0 - 2.0 * t));
+
+						if vi < out.colors.len()
+							&& let Some(bc) = best_col
+						{
+							let cw = w * 0.85;
+							let oc = out.colors[vi];
+							out.colors[vi] = [
+								oc[0] + (bc[0] - oc[0]) * cw,
+								oc[1] + (bc[1] - oc[1]) * cw,
+								oc[2] + (bc[2] - oc[2]) * cw,
+							];
+						}
+
+						if flare != 0.0 && dot(sub(p, best_pt), best_normal) > -radius * 0.25 {
+							let vn = v_normals[vi];
+							let tang = sub(vn, mul(best_normal, dot(vn, best_normal)));
+							let tlen = dot(tang, tang).sqrt();
+							if tlen > 1e-6 {
+								let tang_dir = mul(tang, 1.0 / tlen);
+								out.positions[vi] = add(p, mul(tang_dir, w * w * flare));
+							}
+						}
+					}
+				}
+				out
+			})
+			.collect();
+
+		Self { submeshes: new_submeshes }
+	}
 }

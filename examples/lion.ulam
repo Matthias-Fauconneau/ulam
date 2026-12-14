@@ -194,8 +194,8 @@ fn lion_mane_collar(seed: int) -> Surface {
         st = sin(theta); // +1 = top crest, -1 = chest bib
 
         // Spine of the mane sweeps back from face ruff (v=0) over shoulders & brisket (v=1)
-        z_center = lerp(0.99, 0.44, v) + st * 0.08 * (1.0 - v);
-        y_center = lerp(1.14, 0.78, v) + st * 0.04;
+        z_center = lerp(1.04, 0.44, v) + st * 0.08 * (1.0 - v);
+        y_center = lerp(1.13, 0.78, v) + st * 0.04;
 
         cap = smoothstep(0.0, 0.05, v) * (1.0 - smoothstep(0.90, 1.0, v));
 
@@ -203,10 +203,10 @@ fn lion_mane_collar(seed: int) -> Surface {
         widow_peak = if st > 0.4 { 0.035 * exp(-18.0 * ct * ct) * (1.0 - smoothstep(0.0, 0.22, v)) } else { 0.0 };
 
         // Heavy chest bib & tall dorsal shoulder crest
-        bib_drop = smoothstep(-0.1, -0.95, st) * 0.28 * smoothstep(0.15, 0.88, v);
+        bib_drop = smoothstep(-0.05, -0.95, st) * 0.30 * smoothstep(0.04, 0.88, v);
         crest_lift = smoothstep(0.15, 0.95, st) * 0.14 * smoothstep(0.08, 0.72, v);
 
-        base_r = (0.185 + 0.175 * sin(v * pi * 0.82)) * cap;
+        base_r = (0.195 + 0.170 * sin(v * pi * 0.82)) * cap;
         rx = base_r * (1.10 - 0.10 * abs(st));
         ry = base_r * (1.00 + crest_lift + bib_drop);
 
@@ -248,20 +248,20 @@ fn mane_ruff_locks(seed: int) -> Surface {
         sa = sin(ang);
         // Keep top-center forehead clean for the widow's peak; fuller on cheeks & chest
         cheek_boost = 1.0 + 0.25 * (1.0 - abs(sa));
-        r_ring = 0.185 + 0.020 * rand(seed, i, 1, 0);
+        r_ring = 0.175 + 0.018 * rand(seed, i, 1, 0);
         len_var = (0.28 + 0.10 * rand(seed, i, 2, 0)) * cheek_boost + (if sa < 0.0 { 0.09 * (-sa) } else { 0.0 });
         swirl = (rand(seed, i, 3, 0) - 0.5) * 0.10;
 
-        p0 = v3(ca * r_ring, 1.15 + sa * r_ring * 1.02, 0.99);
-        p1 = v3(ca * (r_ring + 0.085) + swirl * 0.5, 1.13 + sa * (r_ring + 0.095) - 0.05, 0.99 - len_var * 0.50);
-        p2 = v3(ca * (r_ring + 0.11) + swirl, 1.06 + sa * (r_ring + 0.11) - 0.13, 0.99 - len_var);
+        p0 = v3(ca * r_ring, 1.14 + sa * r_ring * 1.02, 1.03);
+        p1 = v3(ca * (r_ring + 0.075) + swirl * 0.5, 1.12 + sa * (r_ring + 0.085) - 0.05, 1.03 - len_var * 0.50);
+        p2 = v3(ca * (r_ring + 0.095) + swirl, 1.05 + sa * (r_ring + 0.10) - 0.13, 1.03 - len_var);
         c = spline([p0, p1, p2]);
 
         gridmesh(res_u: 10, res_v: 14, eval_point: fn(u: float, v: float) -> Vertex {
             lf = eval_yz_frame(c, v);
             taper = sin(clamp(v, 0.04, 0.96) * pi) * (1.0 - 0.45 * v);
-            rx = 0.056 * taper + 0.012 * (1.0 - v);
-            rz = 0.032 * taper + 0.008 * (1.0 - v);
+            rx = 0.052 * taper + 0.008 * (1.0 - v);
+            rz = 0.018 * taper + 0.005 * (1.0 - v);
             p = limb_ring_point(lf, v, u * 2.0 * pi, rx, rz);
             n_s = noise(seed + 91, p.x * 28.0, p.y * 28.0, p.z * 28.0);
             (position: p, color: mane_color(seed, p, 0.22 + v * 0.78, n_s * 0.35))
@@ -306,9 +306,9 @@ fn lion_head(seed: int) -> Surface {
         // 1. Wide cheekbones (zygomatic arches) around v = 0.45
         cheek = bump(v, 0.44, 0.16) * 0.036;
         // 2. Heavy brow ridges above eyes around v = 0.58, st > 0.2
-        brow = bump(v, 0.58, 0.10) * smoothstep(0.10, 0.65, st) * bump(abs(ct), 0.40, 0.26) * 0.042;
+        brow = bump(v, 0.58, 0.10) * smoothstep(0.10, 0.65, st) * bump(abs(ct), 0.40, 0.26) * 0.048;
         // 3. Recessed eye sockets just below brow
-        eye_socket = bump(v, 0.61, 0.08) * bump(abs(ct) - 0.52, 0.0, 0.18) * bump(st, 0.18, 0.18) * 0.020;
+        eye_socket = bump(v, 0.61, 0.08) * bump(abs(ct) - 0.52, 0.0, 0.18) * bump(st, 0.18, 0.18) * 0.028;
         // 4. Straight/Roman nose bridge (stays high along top of muzzle v = 0.55..0.95)
         bridge_lift = muzzle_zone * smoothstep(0.15, 0.85, st) * exp(-4.0 * ct * ct) * 0.035;
         // 5. Swollen whisker pads on lower-front sides + philtrum cleft
@@ -374,17 +374,17 @@ fn lion_head(seed: int) -> Surface {
 
     // Hooded, forward-facing amber predator eyes with dark rims & pupils
     make_eye = fn(side: float) -> Surface {
-        ex = side * 0.072;
-        ey = 1.214;
-        ez = 1.236;
-        rim = ellipsoid(v3(ex, ey, ez - 0.002), 0.025, 0.018, 0.018, rgb(0.010, 0.007, 0.006), 14, 10);
+        ex = side * 0.075;
+        ey = 1.202;
+        ez = 1.233;
+        rim = ellipsoid(v3(ex, ey, ez - 0.002), 0.024, 0.015, 0.015, rgb(0.010, 0.007, 0.006), 14, 10);
         iris = material(
-            ellipsoid(v3(ex + side * 0.002, ey, ez + 0.005), 0.019, 0.014, 0.015, rgb(0.48, 0.23, 0.015), 14, 10),
+            ellipsoid(v3(ex + side * 0.002, ey, ez + 0.005), 0.017, 0.011, 0.012, rgb(0.48, 0.23, 0.015), 14, 10),
             roughness: 0.12,
             metallic: 0.0
         );
         pupil = material(
-            ellipsoid(v3(ex + side * 0.003, ey, ez + 0.014), 0.008, 0.009, 0.007, rgb(0.004, 0.004, 0.004), 10, 8),
+            ellipsoid(v3(ex + side * 0.003, ey, ez + 0.012), 0.005, 0.008, 0.006, rgb(0.004, 0.004, 0.004), 10, 8),
             roughness: 0.06,
             metallic: 0.0
         );
@@ -465,16 +465,16 @@ fn hindleg(seed: int, side: float, stride_z: float) -> Surface {
     // Broad muscular thigh & gaskin, forward stifle, low spring-loaded hock joint
     x_paw = side * 0.195;
     leg_curve = spline([
-        v3(side * 0.11, 0.78, -0.70 + stride_z * 0.2),
-        v3(side * 0.195, 0.56, -0.56 + stride_z * 0.45),
-        v3(side * 0.195, 0.34, -0.82 + stride_z * 0.75),
+        v3(side * 0.070, 0.80, -0.68 + stride_z * 0.2),
+        v3(side * 0.165, 0.57, -0.58 + stride_z * 0.45),
+        v3(side * 0.185, 0.34, -0.82 + stride_z * 0.75),
         v3(x_paw, 0.13, -0.79 + stride_z * 0.95),
         v3(x_paw, 0.025, -0.75 + stride_z),
     ]);
     shaft = swept_tube(
         curve: leg_curve,
         rad_fn: fn(t: float) -> (rx: float, rz: float) {
-            thigh = 0.148 * (1.0 - smoothstep(0.0, 0.55, t));
+            thigh = 0.132 * (1.0 - smoothstep(0.0, 0.58, t));
             shin = 0.062 * smoothstep(0.15, 0.75, t);
             hock = 0.016 * bump(t, 0.58, 0.10);
             (rx: thigh + shin * 0.85, rz: thigh * 1.24 + shin + hock)
@@ -539,18 +539,18 @@ fn mane_hair_cards(seed: int, collar: Surface) -> Surface {
 
         out_n = f.tangent;
         // Hug closely along the mane contour (-Z and slightly down)
-        sweep_dir = norm3(add3(scale3(out_n, 0.08), v3(ca * 0.08, -0.35, -0.92)));
+        sweep_dir = norm3(add3(scale3(out_n, -0.04), v3(ca * 0.03, -0.36, -0.93)));
         side_dir = norm3(cross3(sweep_dir, out_n));
 
-        card_len = 0.085 + 0.03 * rand(seed, i, 7, 0);
-        card_half_w = 0.085 + 0.02 * rand(seed, i, 8, 0);
+        card_len = 0.055 + 0.02 * rand(seed, i, 7, 0);
+        card_half_w = 0.070 + 0.02 * rand(seed, i, 8, 0);
 
         gridmesh(res_u: 6, res_v: 8, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
             s = (u - 0.5) * 2.0;
-            lift = 0.004 * sin(v * pi);
+            lift = 0.002 * sin(v * pi);
             p = vec3_add3(
                 f.position,
-                scale3(side_dir, s * card_half_w * (1.0 - 0.35 * v)),
+                scale3(side_dir, s * card_half_w * (1.0 - 0.45 * v)),
                 add3(scale3(sweep_dir, v * card_len), scale3(out_n, lift))
             );
             // Organic clumped hair wisps (noise-modulated, no regular comb grating)
@@ -559,13 +559,13 @@ fn mane_hair_cards(seed: int, collar: Surface) -> Surface {
             strand = clamp(wisp * 0.65 + fine * 0.35, 0.0, 1.0);
             edge_fade = (1.0 - s * s) * smoothstep(0.0, 0.18, v);
             tip_fade = 1.0 - smoothstep(0.20, 1.0, v + 0.42 * (1.0 - strand));
-            alpha_val = clamp(edge_fade * tip_fade * strand * 0.72, 0.0, 1.0);
+            alpha_val = clamp(edge_fade * tip_fade * strand * 0.95, 0.0, 1.0);
 
             col = mane_color(seed, p, 0.68 + v * 0.32, (strand - 0.5) * 0.12);
             (position: p, color: col, alpha: alpha_val)
         })
     };
-    material(combine(cards), roughness: 0.92, metallic: 0.0, alpha_mode: "blend")
+    material(combine(cards), roughness: 0.92, metallic: 0.0, alpha_mode: "mask")
 }
 
 // --- Main Assembly ---

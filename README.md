@@ -167,10 +167,11 @@ cargo run --release -- scene.ulam --seed 123 --scale=1.5 --hollow
 
 If `main` declares `seed: int` without a default value and `--seed` is omitted, the CLI passes `seed: 47`.
 
-### Strip Unused Items
-Remove unreachable top-level `fn`, `let`, and `type` items from a `.ulam` script (resolving shebang dependencies for reachability without modifying them):
+### Strip & Check Unused Items
+Check for unused top-level items and unused local bindings without running `main`, or strip unreachable top-level `fn`, `let`, and `type` items (resolving shebang dependencies for reachability without modifying them):
 
 ```fish
+cargo run --release -- --check examples/lion.ulam              # warn on unused top-level items & local bindings
 cargo run --release -- --strip examples/lion.ulam              # print stripped file to stdout
 cargo run --release -- --strip -i examples/lion.ulam           # strip in-place
 cargo run --release -- --strip -o clean.ulam scene.ulam        # write to output file

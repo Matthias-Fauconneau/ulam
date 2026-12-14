@@ -205,6 +205,7 @@ These functions support both positional and named arguments:
 | `place` | `place(model: Surface, on: Frame) -> Surface` | Transforms `model` into `Frame`'s coordinate system: `p' = position + normal * (scale.x * p.x) + tangent * (scale.y * p.y) + binormal * (scale.z * p.z)`. |
 | `bounds` | `bounds(surface: Surface) -> (min: Vec3, max: Vec3, center: Vec3, size: Vec3)` | Computes the axis-aligned bounding box of `surface`. |
 | `snap_to` | `snap_to(surface: Surface, point: Vec3) -> Frame` | Finds the closest point on `surface` to `point` and returns a `Frame` there with `tangent` aligned to the surface's outward normal. |
+| `blend_seam` | `blend_seam(surface: Surface, base: Surface, radius: float = 0.08, flare: float = 0.025) -> Surface` | Smoothly flares vertices of `surface` within `radius` of `base` along `base`'s tangent plane (by `flare`) and blends their vertex colors toward `base` to soften intersection seams. |
 
 > [!IMPORTANT]
 > **`gridmesh` callback parameter names:** `gridmesh` invokes `eval_point` using named arguments `u` and `v`. Your callback parameters **must** be named `u` and `v` (e.g. `fn(u: float, v: float) -> Vertex { ... }`).
@@ -358,7 +359,7 @@ Render exported `.glb` models directly with `glbviewer` to inspect geometry, pro
 glbviewer --output preview.png --size 1280x960 --view iso model.glb
 ```
 
-`glbviewer` supports multiple visualization modes (`--mode`, repeatable with `--output`), wireframe overlay (`--wireframe`), and contact-sheet rendering (`--sheet`) for multi-angle inspection in a single image:
+`glbviewer` supports multiple visualization modes (`--mode`, repeatable with `--output`), wireframe overlay (`--wireframe`, or `W` interactively), overwriting existing renders (`--overwrite` / `-f`), and contact-sheet rendering (`--sheet`) for multi-angle inspection in a single image:
 
 - `--mode lit` (default): Standard lit PBR rendering
 - `--mode albedo`: Unlit flat base-color albedo

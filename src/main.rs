@@ -1,24 +1,20 @@
-use ulam::{ast, builtins, eval, frame, glb, highlight, mat4, parser, spline, strip, surface, text};
-use ulam::{expand_shebang_dependencies, load_modules, resolve_input_paths};
+use ulam::{ast, builtins, eval, glb, highlight, parser, spline, strip, surface, text};
+use ulam::{load_modules, resolve_input_paths};
 
 use std::{
 	collections::HashSet,
 	env,
-	fs::read_to_string,
 	path::{Path, PathBuf},
 	process::ExitCode,
 };
-use text::{is_text_file, SourceMap};
 use parser::{Parser, EmitParseError};
 use ast::{Type, TypeKind, span::{Span, Spanned}};
 use eval::{Value, Environment, EvaluatedArg};
-use spline::Spline;
-use surface::Surface;
 use builtins::register_std_builtins;
 
 fn print_usage(program: &str) {
 	eprintln!(
-		"Usage: {} [--highlight] [--inspect] [--strip [-i|--in-place] [--bundle] [--entry <name>]...] <input.ulam>... [output.glb] [-o <output>] [--<param>[=<value>]]...",
+		"Usage: {} [--highlight] [--inspect] [--check] [--strip [-i|--in-place] [--bundle] [--entry <name>]...] <input.ulam>... [output.glb] [-o <output>] [--<param>[=<value>]]...",
 		program
 	);
 }
@@ -37,6 +33,7 @@ struct CliArgs {
 	script_params: Vec<CliParam>,
 	highlight: bool,
 	inspect: bool,
+	check: bool,
 	strip: bool,
 	in_place: bool,
 	bundle: bool,
@@ -71,6 +68,7 @@ where
 	let mut script_params: Vec<CliParam> = Vec::new();
 	let mut highlight = false;
 	let mut inspect = false;
+	let mut check = false;
 	let mut strip = false;
 	let mut in_place = false;
 	let mut bundle = false;
@@ -84,6 +82,8 @@ where
 			highlight = true;
 		} else if arg == "--inspect" {
 			inspect = true;
+		} else if arg == "--check" {
+			check = true;
 		} else if arg == "--strip" {
 			strip = true;
 		} else if arg == "-i" || arg == "--in-place" {
@@ -143,8 +143,8 @@ where
 	if bundle && !strip {
 		return Err("Error: '--bundle' can only be used with '--strip'.".to_string());
 	}
-	if !entries.is_empty() && !strip {
-		return Err("Error: '--entry' can only be used with '--strip'.".to_string());
+	if !entries.is_empty() && !strip && !check {
+		return Err("Error: '--entry' can only be used with '--strip' or '--check'.".to_string());
 	}
 	if in_place && explicit_output.is_some() {
 		return Err("Error: '--in-place' and '--output' cannot be used together.".to_string());
@@ -179,6 +179,7 @@ where
 		script_params,
 		highlight,
 		inspect,
+		check,
 		strip,
 		in_place,
 		bundle,
@@ -303,6 +304,7 @@ fn main() -> ExitCode {
 		script_params,
 		highlight,
 		inspect,
+		check,
 		strip,
 		in_place,
 		bundle,
@@ -353,6 +355,42 @@ fn main() -> ExitCode {
 	}
 
 	let Some(program) = program else { return ExitCode::FAILURE };
+
+	if check {
+		let target_file_id = source_map.files().last().map(|f| f.id.as_str()).unwrap_or("");
+		let entry_refs: Vec<&str> = entries.iter().map(String::as_str).collect();
+		let strip_res = match strip::strip_program(&source_map, &program, &entry_refs) {
+			Ok(res) => res,
+			Err(err) => {
+				eprintln!("Error: {}", err);
+				return ExitCode::FAILURE;
+			},
+		};
+		let unused_items: Vec<_> = strip_res
+			.removed
+			.into_iter()
+			.filter(|r| r.file_id == target_file_id)
+			.collect();
+		let unused_locals: Vec<_> = strip::find_unused_locals(&source_map, &program)
+			.into_iter()
+			.filter(|l| l.file_id == target_file_id)
+			.collect();
+
+		if unused_items.is_empty() && unused_locals.is_empty() {
+			println!("OK: no unused items or local bindings in {}.", target_file_id);
+		} else {
+			for item in &unused_items {
+				eprintln!("warning: unused {} `{}` in {}", item.kind, item.name, item.file_id);
+			}
+			for local in &unused_locals {
+				eprintln!(
+					"warning: unused local `{}` in `{}` ({})",
+					local.name, local.owner, local.file_id
+				);
+			}
+		}
+		return ExitCode::SUCCESS;
+	}
 
 	if strip {
 		let entry_refs: Vec<&str> = entries.iter().map(String::as_str).collect();
@@ -505,6 +543,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use ulam::expand_shebang_dependencies;
 	use std::fs;
 
 	fn to_args(items: &[&str]) -> Vec<String> {

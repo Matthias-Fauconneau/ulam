@@ -578,6 +578,41 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 
 	register(
 		env,
+		"blend_seam",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("base"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("radius"),
+				ty: nospan(Type::anonymous(TypeKind::Float)),
+				default: Some(nospan(crate::Expr::Float(0.08))),
+			},
+			Parameter {
+				name: nospan("flare"),
+				ty: nospan(Type::anonymous(TypeKind::Float)),
+				default: Some(nospan(crate::Expr::Float(0.025))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let base = args.get::<Rc<Surface>>("base")?;
+			let radius = args.get::<f32>("radius")?;
+			let flare = args.get::<f32>("flare")?;
+			Ok(Value::Surface(Rc::new(surface.blend_seam(&base, radius, flare))))
+		},
+	);
+
+	register(
+		env,
 		"bounds",
 		vec![Parameter {
 			name: nospan("surface"),
