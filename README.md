@@ -33,6 +33,11 @@
     <td><a href="examples/fern_plant.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/fern_plant.png" alt="fern_plant" /></a></td>
     <td><a href="examples/angelfish.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/angelfish.png" alt="angelfish" /></a></td>
     <td><a href="examples/schloss_tuerelbach.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/schloss_tuerelbach.png" alt="schloss_tuerelbach" /></a></td>
+    <td><a href="examples/paxtons_tower.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/paxtons_tower.png" alt="paxtons_tower" /></a></td>
+  </tr>
+  <tr>
+    <td><a href="examples/marienburg.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/marienburg.png" alt="marienburg" /></a></td>
+    <td><a href="examples/schloss_marienburg.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/schloss_marienburg.png" alt="schloss_marienburg" /></a></td>
   </tr>
 </table>
 

@@ -1,0 +1,359 @@
+#!/usr/bin/env -S ulam common.ulam marienburg.ulam
+// Ordensburg Marienburg (Malbork Castle), Poland
+// World's largest Brick Gothic (Backsteingotik) fortress, built by the Teutonic Order:
+// - Nogat Riverfront quay and grassy castle embankment
+// - High Castle (Hochschloss) quadrangle with crow-stepped gables & soaring Main Tower
+// - Gdanisko (Dansker) tower jutting over the river on a multi-arched brick viaduct
+// - Middle Castle & Grand Master's Palace with slender vertical riverfront buttresses
+// - Perimeter curtain walls, corner watchtowers, and twin-turret gatehouse
+
+// --- Color Palette (Linear RGB Albedo) ---
+
+let brick_red    = rgb(0.27, 0.075, 0.044);
+let brick_dark   = rgb(0.14, 0.038, 0.024);
+let brick_warm   = rgb(0.32, 0.095, 0.050);
+let plaster_lime = rgb(0.50, 0.46, 0.40);
+let roof_tile    = rgb(0.15, 0.034, 0.022);
+let roof_dark    = rgb(0.09, 0.022, 0.016);
+let spire_copper = rgb(0.06, 0.14, 0.11);
+let glass_dark   = rgb(0.02, 0.025, 0.035);
+let grass_bank   = rgb(0.06, 0.13, 0.04);
+let water_nogat  = rgb(0.025, 0.075, 0.105);
+
+// --- Procedural Brick & Roof Coloring ---
+
+/// Evaluates weathered Brick Gothic masonry color at world position `p`.
+fn brick_color(seed: int, p: Vec3, base: Color) -> Color {
+    course_h = 0.09;
+    row = floor(p.y / course_h);
+    fy = fract(p.y / course_h);
+    stagger = if int(row) % 2 == 0 { 0.0 } else { 0.5 };
+    proj = (p.x + p.z) * 1.4;
+    fx = fract(proj / 0.22 + stagger);
+
+    mortar = smoothstep(0.0, 0.12, fy) * smoothstep(1.0, 0.88, fy)
+           * smoothstep(0.0, 0.08, fx) * smoothstep(1.0, 0.92, fx);
+    n = noise(seed, p.x * 1.6, p.y * 2.0, p.z * 1.6);
+    var = 0.84 + 0.22 * rand(seed + 11, floor(proj / 0.22 + stagger), row, 0.0);
+    damp = smoothstep(1.1, 0.55, p.y) * 0.28;
+
+    c = lerp_color(brick_dark, base, 0.45 + 0.55 * mortar);
+    c = lerp_color(c, brick_warm, clamp(n * 0.5 + 0.5, 0.0, 1.0) * 0.35);
+    c = lerp_color(c, brick_dark, damp);
+    rgb(
+        clamp(c.r * var, 0.01, 0.80),
+        clamp(c.g * var, 0.01, 0.80),
+        clamp(c.b * var, 0.01, 0.80),
+    )
+}
+
+/// Evaluates clay-tile roof color with subtle tile-course ribbing.
+fn tile_color(seed: int, p: Vec3) -> Color {
+    rib = 0.5 + 0.5 * sin((p.x + p.z) * 26.0);
+    n = noise(seed, p.x * 2.5, p.y * 2.5, p.z * 2.5);
+    c = lerp_color(roof_dark, roof_tile, 0.55 + 0.35 * rib + 0.10 * n);
+    c
+}
+
+// --- Reusable Architectural Primitives ---
+
+/// Textured brick box spanning `[x0, x1] x [y0, y1] x [z0, z1]`.
+fn brick_box(seed: int, x0: float, x1: float, y0: float, y1: float, z0: float, z1: float, base: Color = brick_red) -> Surface {
+    c000 = v3(x0, y0, z0);
+    c100 = v3(x1, y0, z0);
+    c110 = v3(x1, y1, z0);
+    c010 = v3(x0, y1, z0);
+    c001 = v3(x0, y0, z1);
+    c101 = v3(x1, y0, z1);
+    c111 = v3(x1, y1, z1);
+    c011 = v3(x0, y1, z1);
+
+    quad = fn(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3) -> Surface {
+        gridmesh(res_u: 6, res_v: 6, tex_res: 32, eval_point: fn(u: float, v: float) -> Vertex {
+            px = lerp(lerp(p0.x, p1.x, u), lerp(p3.x, p2.x, u), v);
+            py = lerp(lerp(p0.y, p1.y, u), lerp(p3.y, p2.y, u), v);
+            pz = lerp(lerp(p0.z, p1.z, u), lerp(p3.z, p2.z, u), v);
+            pos = v3(px, py, pz);
+            (position: pos, color: brick_color(seed, pos, base))
+        })
+    };
+
+    combine([
+        quad(c001, c101, c111, c011),
+        quad(c100, c000, c010, c110),
+        quad(c101, c100, c110, c111),
+        quad(c000, c001, c011, c010),
+        quad(c011, c111, c110, c010),
+        quad(c000, c100, c101, c001),
+    ]) |> material(roughness: 0.86, metallic: 0.0)
+}
+
+/// Pitched gable roof over `[x0, x1] x [z0, z1]` rising from `y0` to ridge `y1`.
+/// `ridge_along_x` = true puts ridge along X, false puts ridge along Z.
+fn pitched_roof(seed: int, x0: float, x1: float, z0: float, z1: float, y0: float, y1: float, ridge_along_x: bool) -> Surface {
+    xm = (x0 + x1) * 0.5;
+    zm = (z0 + z1) * 0.5;
+    slope = fn(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3) -> Surface {
+        gridmesh(res_u: 8, res_v: 6, tex_res: 32, eval_point: fn(u: float, v: float) -> Vertex {
+            px = lerp(lerp(p0.x, p1.x, u), lerp(p3.x, p2.x, u), v);
+            py = lerp(lerp(p0.y, p1.y, u), lerp(p3.y, p2.y, u), v);
+            pz = lerp(lerp(p0.z, p1.z, u), lerp(p3.z, p2.z, u), v);
+            pos = v3(px, py, pz);
+            (position: pos, color: tile_color(seed, pos))
+        })
+    };
+    if ridge_along_x {
+        s1 = slope(v3(x0, y0, z1), v3(x1, y0, z1), v3(x1, y1, zm), v3(x0, y1, zm));
+        s2 = slope(v3(x1, y0, z0), v3(x0, y0, z0), v3(x0, y1, zm), v3(x1, y1, zm));
+        g1 = quad_face(v3(x0, y0, z0), v3(x0, y0, z1), v3(x0, y1, zm), v3(x0, y1, zm), brick_red);
+        g2 = quad_face(v3(x1, y0, z1), v3(x1, y0, z0), v3(x1, y1, zm), v3(x1, y1, zm), brick_red);
+        combine([s1, s2, g1, g2]) |> material(roughness: 0.72, metallic: 0.05)
+    } else {
+        s1 = slope(v3(x0, y0, z0), v3(x0, y0, z1), v3(xm, y1, z1), v3(xm, y1, z0));
+        s2 = slope(v3(x1, y0, z1), v3(x1, y0, z0), v3(xm, y1, z0), v3(xm, y1, z1));
+        g1 = quad_face(v3(x0, y0, z1), v3(x1, y0, z1), v3(xm, y1, z1), v3(xm, y1, z1), brick_red);
+        g2 = quad_face(v3(x1, y0, z0), v3(x0, y0, z0), v3(xm, y1, z0), v3(xm, y1, z0), brick_red);
+        combine([s1, s2, g1, g2]) |> material(roughness: 0.72, metallic: 0.05)
+    }
+}
+
+/// Brick-Gothic crow-stepped gable (`Treppengiebel`) centered at `(cx, y_base, cz)` facing `+Z` (or rotated).
+fn stepped_gable(seed: int, cx: float, y_base: float, cz: float, half_w: float, height: float, steps: int, yaw: float) -> Surface {
+    tiers = combine(range(0, steps) |>> fn(i: int) -> Surface {
+        t0 = i / (steps * 1.0);
+        t1 = (i + 1.0) / steps;
+        w = half_w * (1.0 - t0 * 0.85);
+        yb = y_base + t0 * height;
+        yt = y_base + t1 * height;
+        tier = brick_box(seed + i * 3, -w, w, yb, yt, -0.10, 0.10, brick_red);
+        // Whitewashed Gothic blind-arch niche on alternating tiers
+        niche = if i < steps - 1 {
+            box_mesh(-w * 0.55, w * 0.55, yb + 0.04, yt - 0.04, 0.09, 0.12, plaster_lime)
+        } else {
+            brick_box(seed + 99, -0.05, 0.05, yt, yt + 0.14, -0.05, 0.05, brick_warm)
+        };
+        combine([tier, niche])
+    });
+    place(model: tiers, on: yaw_frame(v3(cx, 0.0, cz), yaw, 1.0))
+}
+
+/// Rectangular brick watchtower with conical clay-tile roof.
+fn corner_tower(seed: int, cx: float, cz: float, y0: float, y_top: float, rad: float, roof_h: float, is_round: bool) -> Surface {
+    res = if is_round { 20 } else { 4 };
+    ang_off = if is_round { 0.0 } else { pi * 0.25 };
+    shaft = gridmesh(res_u: res, res_v: 10, tex_res: 32, eval_point: fn(u: float, v: float) -> Vertex {
+        a = u * 2.0 * pi + ang_off;
+        y = lerp(y0, y_top, v);
+        pos = v3(cx + cos(a) * rad, y, cz + sin(a) * rad);
+        (position: pos, color: brick_color(seed, pos, brick_red))
+    }) |> material(roughness: 0.86, metallic: 0.0);
+
+    // Whitewashed Prussian frieze band just below eaves
+    frieze = gridmesh(res_u: res, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+        a = u * 2.0 * pi + ang_off;
+        y = lerp(y_top - 0.16, y_top - 0.04, v);
+        r = rad + 0.015;
+        (position: v3(cx + cos(a) * r, y, cz + sin(a) * r), color: plaster_lime)
+    }) |> material(roughness: 0.82, metallic: 0.0);
+
+    roof = gridmesh(res_u: res, res_v: 6, tex_res: 24, eval_point: fn(u: float, v: float) -> Vertex {
+        a = u * 2.0 * pi + ang_off;
+        r = lerp(rad + 0.08, 0.02, v);
+        y = lerp(y_top, y_top + roof_h, v);
+        pos = v3(cx + cos(a) * r, y, cz + sin(a) * r);
+        (position: pos, color: tile_color(seed + 7, pos))
+    }) |> material(roughness: 0.70, metallic: 0.05);
+
+    combine([shaft, frieze, roof])
+}
+
+// --- Major Castle Complexes ---
+
+/// Nogat River & raised fortified brick quay / grassy embankment.
+fn terrain_and_river(seed: int) -> Surface {
+    river = gridmesh(res_u: 32, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
+        px = lerp(-6.2, 6.2, u);
+        pz = lerp(2.0, 5.4, v);
+        ripple = 0.015 * sin(px * 3.5 + pz * 4.2);
+        col = lerp_color(water_nogat, rgb(0.04, 0.10, 0.13), 0.5 + 0.5 * sin(px * 2.0 - pz * 3.0));
+        (position: v3(px, ripple, pz), color: col)
+    }) |> material(roughness: 0.14, metallic: 0.10);
+
+    // Castle mound / terrace (y = -0.15 .. 0.65)
+    mound = gridmesh(res_u: 44, res_v: 28, tex_res: 64, eval_point: fn(u: float, v: float) -> Vertex {
+        px = lerp(-6.2, 6.2, u);
+        pz = lerp(-4.8, 2.8, v);
+        // Flat castle plateau for x in [-4.8, 4.7], z in [-3.2, 1.9]
+        dx = max_f(0.0, abs(px) - 4.8);
+        dz = if pz > 1.9 { pz - 1.9 } else if pz < -3.2 { -3.2 - pz } else { 0.0 };
+        d = sqrt(dx * dx + dz * dz);
+        py = lerp(0.65, -0.18, smoothstep(0.0, 1.05, d));
+        n = noise(seed + 3, px * 1.1, 0.0, pz * 1.1);
+        col = lerp_color(grass_bank, rgb(0.09, 0.16, 0.05), 0.5 + 0.5 * n);
+        col = if pz > 1.85 && abs(px) < 5.0 { lerp_color(col, brick_dark, smoothstep(0.6, 0.2, py)) } else { col };
+        (position: v3(px, py, pz), color: col)
+    }) |> material(roughness: 0.90, metallic: 0.0);
+
+    // Brick riverside quay wall along z = 2.05
+    quay = brick_box(seed + 19, -5.0, 4.9, -0.05, 0.72, 1.90, 2.15, brick_dark);
+
+    combine([river, mound, quay])
+}
+
+/// High Castle (Hochschloss) quadrangle, Church apse, Main Belfry Tower, and Gdanisko viaduct.
+fn high_castle(seed: int) -> Surface {
+    // 4 quadrangle wings around courtyard (x in [0.5, 4.2], z in [-2.6, 1.3])
+    w_south = brick_box(seed + 1, 0.5, 4.2, 0.65, 2.75, 0.75, 1.35);
+    r_south = pitched_roof(seed + 2, 0.45, 4.25, 0.70, 1.40, 2.75, 3.60, true);
+
+    w_north = brick_box(seed + 3, 0.5, 4.2, 0.65, 2.75, -2.65, -2.05);
+    r_north = pitched_roof(seed + 4, 0.45, 4.25, -2.70, -2.00, 2.75, 3.60, true);
+
+    w_east  = brick_box(seed + 5, 3.6, 4.2, 0.65, 2.85, -2.05, 0.75);
+    r_east  = pitched_roof(seed + 6, 3.55, 4.25, -2.10, 0.80, 2.85, 3.70, false);
+
+    w_west  = brick_box(seed + 7, 0.5, 1.1, 0.65, 2.75, -2.05, 0.75);
+    r_west  = pitched_roof(seed + 8, 0.45, 1.15, -2.10, 0.80, 2.75, 3.60, false);
+
+    // Courtyard paving
+    court = brick_box(seed + 9, 1.1, 3.6, 0.62, 0.68, -2.05, 0.75, brick_dark);
+
+    // Tall Gothic lancet windows on the High Castle riverfront (+Z) & east church wing
+    south_windows = combine(range(0, 5) |>> fn(i: int) -> Surface {
+        wx = lerp(0.95, 3.75, i / 4.0);
+        win = box_mesh(wx - 0.11, wx + 0.11, 1.45, 2.35, 1.32, 1.38, glass_dark)
+            |> material(roughness: 0.15, metallic: 0.08);
+        trim = box_mesh(wx - 0.14, wx + 0.14, 2.35, 2.46, 1.33, 1.37, plaster_lime)
+            |> material(roughness: 0.82, metallic: 0.0);
+        combine([win, trim])
+    });
+
+    // Polygonal Church Apse projecting from the East wing
+    apse = cyl_y(4.25, 0.65, 2.85, -0.65, 0.55, 0.55, 6, brick_red)
+        |> material(roughness: 0.86, metallic: 0.0);
+    apse_roof = cyl_y(4.25, 2.85, 3.60, -0.65, 0.60, 0.02, 6, roof_tile)
+        |> material(roughness: 0.72, metallic: 0.05);
+
+    // Crow-stepped gables on High Castle
+    gable_e = stepped_gable(seed + 31, 4.22, 2.75, 1.05, 0.36, 0.92, 5, pi * 0.5);
+    gable_w = stepped_gable(seed + 32, 0.48, 2.75, 1.05, 0.36, 0.92, 5, -pi * 0.5);
+
+    // Soaring Main Belfry Tower (Wieza Glowna) at (2.25, -1.35)
+    tx = 2.25;
+    tz = -1.35;
+    tower_shaft = brick_box(seed + 40, tx - 0.52, tx + 0.52, 0.65, 5.25, tz - 0.52, tz + 0.52);
+    tower_belfry = brick_box(seed + 41, tx - 0.46, tx + 0.46, 5.25, 6.05, tz - 0.46, tz + 0.46, brick_warm);
+    // Whitewashed belfry arch recesses on all 4 sides
+    belfry_arches = combine(range(0, 4) |>> fn(i: int) -> Surface {
+        ang = i * pi * 0.5;
+        arch = box_mesh(-0.18, 0.18, 5.38, 5.88, 0.45, 0.49, glass_dark);
+        place(model: arch, on: yaw_frame(v3(tx, 0.0, tz), ang, 1.0))
+    }) |> material(roughness: 0.25, metallic: 0.05);
+    // Tall crisp 4-sided copper-patina pyramidal spire
+    s_apex = v3(tx, 7.68, tz);
+    s_r = 0.48;
+    s_y = 6.05;
+    s0 = v3(tx - s_r, s_y, tz + s_r);
+    s1 = v3(tx + s_r, s_y, tz + s_r);
+    s2 = v3(tx + s_r, s_y, tz - s_r);
+    s3 = v3(tx - s_r, s_y, tz - s_r);
+    spire = combine([
+        quad_face(s0, s1, s_apex, s_apex, spire_copper),
+        quad_face(s1, s2, s_apex, s_apex, spire_copper),
+        quad_face(s2, s3, s_apex, s_apex, spire_copper),
+        quad_face(s3, s0, s_apex, s_apex, spire_copper),
+    ]) |> material(roughness: 0.45, metallic: 0.35);
+
+    // Whitewashed eaves frieze along High Castle riverfront
+    frieze_s = box_mesh(0.5, 4.2, 2.63, 2.75, 1.34, 1.37, plaster_lime)
+        |> material(roughness: 0.82, metallic: 0.0);
+
+    // Gdanisko (Dansker) Sanitary Tower jutting out to the Nogat River on a 3-arch viaduct
+    gx = 2.35;
+    g_tower = brick_box(seed + 50, gx - 0.48, gx + 0.48, 0.0, 3.85, 2.55, 3.45);
+    g_roof  = pitched_roof(seed + 51, gx - 0.52, gx + 0.52, 2.50, 3.50, 3.85, 4.65, false);
+    // Arched viaduct bridge connecting High Castle (z = 1.35) to Gdanisko (z = 2.55)
+    viaduct_deck = brick_box(seed + 52, gx - 0.28, gx + 0.28, 2.10, 2.65, 1.30, 2.60);
+    viaduct_pier = brick_box(seed + 53, gx - 0.26, gx + 0.26, 0.0, 2.10, 1.82, 2.12, brick_dark);
+
+    combine([
+        w_south, r_south, w_north, r_north, w_east, r_east, w_west, r_west, court,
+        south_windows, apse, apse_roof, gable_e, gable_w,
+        tower_shaft, tower_belfry, belfry_arches, spire, frieze_s,
+        g_tower, g_roof, viaduct_deck, viaduct_pier,
+    ])
+}
+
+/// Grand Master's Palace & Middle Castle wings on the western side.
+fn middle_castle_and_palace(seed: int) -> Surface {
+    // Grand Master's Palace along the riverfront (x in [-3.5, -0.5], z in [0.1, 1.45])
+    palace_body = brick_box(seed + 1, -3.5, -0.5, 0.65, 3.20, 0.15, 1.45);
+    palace_roof = pitched_roof(seed + 2, -3.55, -0.45, 0.10, 1.50, 3.20, 4.05, true);
+
+    // Iconic slender vertical brick buttress piers & tall Gothic windows on the Palace river facade
+    piers = combine(range(0, 6) |>> fn(i: int) -> Surface {
+        px = lerp(-3.38, -0.62, i / 5.0);
+        brick_box(seed + 10 + i, px - 0.10, px + 0.10, 0.65, 3.28, 1.42, 1.62, brick_warm)
+    });
+    palace_windows = combine(range(0, 5) |>> fn(i: int) -> Surface {
+        wx = lerp(-3.10, -0.90, i / 4.0);
+        win = box_mesh(wx - 0.13, wx + 0.13, 1.40, 2.75, 1.43, 1.48, glass_dark)
+            |> material(roughness: 0.14, metallic: 0.08);
+        sill = box_mesh(wx - 0.15, wx + 0.15, 2.75, 2.86, 1.44, 1.48, plaster_lime)
+            |> material(roughness: 0.82, metallic: 0.0);
+        combine([win, sill])
+    });
+
+    // Great Refectory & Middle Castle wings enclosing the Middle Courtyard
+    mc_west  = brick_box(seed + 20, -4.2, -3.45, 0.65, 2.25, -2.55, 1.25);
+    mc_west_r = pitched_roof(seed + 21, -4.25, -3.40, -2.60, 1.30, 2.25, 3.00, false);
+
+    mc_north = brick_box(seed + 22, -4.2, -0.2, 0.65, 2.15, -2.65, -1.95);
+    mc_north_r = pitched_roof(seed + 23, -4.25, -0.15, -2.70, -1.90, 2.15, 2.85, true);
+
+    // Stepped gable on the Grand Master's Palace west end
+    palace_gable = stepped_gable(seed + 30, -3.52, 3.20, 0.80, 0.68, 0.95, 5, -pi * 0.5);
+
+    combine([
+        palace_body, palace_roof, piers, palace_windows,
+        mc_west, mc_west_r, mc_north, mc_north_r, palace_gable,
+    ])
+}
+
+/// Outer defensive curtain walls, corner watchtowers, and twin-turret gatehouse.
+fn fortifications(seed: int) -> Surface {
+    // Curtain walls
+    wall_s_mid = brick_box(seed + 1, -0.5, 0.5, 0.65, 2.10, 1.10, 1.45, brick_dark);
+    wall_e     = brick_box(seed + 2, 4.45, 4.75, 0.65, 1.85, -2.85, 1.65, brick_dark);
+    wall_w     = brick_box(seed + 3, -4.65, -4.35, 0.65, 1.85, -2.85, 1.65, brick_dark);
+    wall_n     = brick_box(seed + 4, -4.65, 4.75, 0.65, 1.85, -3.05, -2.75, brick_dark);
+
+    // Corner watchtowers
+    t_sw = corner_tower(seed + 10, -4.55, 1.75, 0.55, 3.10, 0.44, 0.95, true);
+    t_se = corner_tower(seed + 11,  4.60, 1.65, 0.55, 3.00, 0.42, 0.90, true);
+    t_nw = corner_tower(seed + 12, -4.55, -2.90, 0.65, 2.85, 0.40, 0.85, false);
+    t_ne = corner_tower(seed + 13,  4.60, -2.90, 0.65, 2.85, 0.40, 0.85, false);
+
+    // Twin-turret landward Gatehouse at x = -0.1, z = -2.95
+    gate_l = corner_tower(seed + 20, -0.65, -3.00, 0.65, 2.95, 0.34, 0.78, true);
+    gate_r = corner_tower(seed + 21,  0.45, -3.00, 0.65, 2.95, 0.34, 0.78, true);
+    gate_arch = brick_box(seed + 22, -0.45, 0.25, 1.55, 2.55, -3.12, -2.72);
+    gate_roof = pitched_roof(seed + 23, -0.50, 0.30, -3.15, -2.70, 2.55, 3.10, true);
+
+    combine([
+        wall_s_mid, wall_e, wall_w, wall_n,
+        t_sw, t_se, t_nw, t_ne,
+        gate_l, gate_r, gate_arch, gate_roof,
+    ])
+}
+
+// --- Entry Point ---
+
+fn main(seed: int) -> Surface {
+    combine([
+        terrain_and_river(seed),
+        high_castle(seed + 100),
+        middle_castle_and_palace(seed + 200),
+        fortifications(seed + 300),
+    ])
+}

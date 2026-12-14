@@ -1,0 +1,415 @@
+#!/usr/bin/env -S ulam common.ulam paxtons_tower.ulam
+// Paxton's Tower (Nelson's Tower), Carmarthenshire, Wales
+// Early 19th-century Neo-Gothic triangular folly by Samuel Pepys Cockerell:
+// - Triangular main body with three large open Gothic carriageway arches
+// - Three round corner turrets with spiral-staircase slits and battlements
+// - First-floor Banqueting Room with pointed Gothic lancet windows & tracery
+// - Upper hexagonal Prospect Room with blind/bricked-up Gothic arches,
+//   corbelled machicolations, and crenellated parapet on a grassy hilltop.
+
+// --- Color Palette (Linear RGB Albedo) ---
+
+let stone_base   = rgb(0.22, 0.20, 0.17);
+let stone_light  = rgb(0.30, 0.28, 0.24);
+let stone_dark   = rgb(0.13, 0.12, 0.10);
+let stone_moss   = rgb(0.14, 0.16, 0.11);
+let glass_dark   = rgb(0.02, 0.025, 0.035);
+let grass_rich   = rgb(0.06, 0.14, 0.04);
+let grass_warm   = rgb(0.10, 0.18, 0.05);
+
+// --- Procedural Stone Coloring ---
+
+/// Evaluates weathered coursed limestone color at world position `p`.
+fn stone_color(seed: int, p: Vec3, base: Color) -> Color {
+    // Horizontal masonry courses + staggered vertical joints
+    course_h = 0.24;
+    row = floor(p.y / course_h);
+    fy = fract(p.y / course_h);
+    stagger = if int(row) % 2 == 0 { 0.0 } else { 0.5 };
+    proj = (p.x * 0.866 + p.z * 0.5) + (p.z * 0.866 - p.x * 0.5);
+    fx = fract(proj / 0.48 + stagger);
+
+    mortar_y = smoothstep(0.0, 0.07, fy) * smoothstep(1.0, 0.93, fy);
+    mortar_x = smoothstep(0.0, 0.05, fx) * smoothstep(1.0, 0.95, fx);
+    mortar = mortar_y * mortar_x;
+
+    n = noise(seed, p.x * 1.8, p.y * 2.2, p.z * 1.8);
+    block_var = 0.88 + 0.16 * rand(seed + 13, floor(proj / 0.48 + stagger), row, 0.0);
+    weather = 0.92 + 0.10 * n;
+    // Slight moss/dampness near the ground
+    damp = smoothstep(1.2, 0.0, p.y) * 0.25;
+
+    c = lerp_color(stone_dark, base, 0.35 + 0.65 * mortar);
+    c = lerp_color(c, stone_moss, damp * (0.5 + 0.5 * n));
+    rgb(
+        clamp(c.r * block_var * weather, 0.01, 0.85),
+        clamp(c.g * block_var * weather, 0.01, 0.85),
+        clamp(c.b * block_var * weather, 0.01, 0.85),
+    )
+}
+
+// --- Gothic Arch Wall Builder ---
+
+/// Exact two-centered pointed Gothic arch curve parameter `s` in [0, 1] -> (x, y)
+/// for half-width `w`, jamb height `y0`..`y_spring`, and pointed apex `y_apex` (requires `y_apex - y_spring >= w`).
+fn arch_profile(s: float, w: float, y0: float, y_spring: float, y_apex: float) -> (x: float, y: float) {
+    h = y_apex - y_spring;
+    cx = (h * h - w * w) / (2.0 * w);
+    arc_r = w + cx;
+    ang_apex = atan2(h, -cx);
+    if s < 0.2 {
+        t = s / 0.2;
+        (x: -w, y: lerp(y0, y_spring, t))
+    } else if s < 0.5 {
+        t = (s - 0.2) / 0.3;
+        ang = lerp(pi, ang_apex, t);
+        (x: cx + cos(ang) * arc_r, y: y_spring + sin(ang) * arc_r)
+    } else if s < 0.8 {
+        t = (s - 0.5) / 0.3;
+        ang = lerp(pi - ang_apex, 0.0, t);
+        (x: -cx + cos(ang) * arc_r, y: y_spring + sin(ang) * arc_r)
+    } else {
+        t = (s - 0.8) / 0.2;
+        (x: w, y: lerp(y_spring, y0, t))
+    }
+}
+
+/// Outer rectangular boundary matching `arch_profile` parameter `s` in [0, 1].
+fn outer_profile(s: float, x_edge: float, y0: float, y_spring: float, y_top: float) -> (x: float, y: float) {
+    if s < 0.2 {
+        t = s / 0.2;
+        (x: -x_edge, y: lerp(y0, y_spring, t))
+    } else if s < 0.35 {
+        t = (s - 0.2) / 0.15;
+        (x: -x_edge, y: lerp(y_spring, y_top, t))
+    } else if s < 0.65 {
+        t = (s - 0.35) / 0.30;
+        (x: lerp(-x_edge, x_edge, t), y: y_top)
+    } else if s < 0.8 {
+        t = (s - 0.65) / 0.15;
+        (x: x_edge, y: lerp(y_top, y_spring, t))
+    } else {
+        t = (s - 0.8) / 0.2;
+        (x: x_edge, y: lerp(y_spring, y0, t))
+    }
+}
+
+/// Builds a thick wall along +Z (`z_front` to `z_back`) with a pointed Gothic arch opening.
+fn gothic_arch_wall(
+    seed: int,
+    x_edge: float,
+    y0: float,
+    y_top: float,
+    z_front: float,
+    z_back: float,
+    w_arch: float,
+    y_spring: float,
+    y_apex: float,
+    base_col: Color
+) -> Surface {
+    res_u = 44;
+    res_v = 8;
+
+    face_mesh = fn(z_val: float) -> Surface {
+        gridmesh(res_u: res_u, res_v: res_v, tex_res: 64, eval_point: fn(u: float, v: float) -> Vertex {
+            inner = arch_profile(u, w_arch, y0, y_spring, y_apex);
+            outer = outer_profile(u, x_edge, y0, y_spring, y_top);
+            px = lerp(inner.x, outer.x, v);
+            py = lerp(inner.y, outer.y, v);
+            pos = v3(px, py, z_val);
+            (position: pos, color: stone_color(seed, pos, base_col))
+        })
+    };
+
+    // Arch intrados (reveal connecting front and back faces)
+    intrados = gridmesh(res_u: res_u, res_v: 3, tex_res: 32, eval_point: fn(u: float, v: float) -> Vertex {
+        inner = arch_profile(u, w_arch, y0, y_spring, y_apex);
+        pz = lerp(z_front, z_back, v);
+        pos = v3(inner.x, inner.y, pz);
+        // Slightly darker inside the arch reveal
+        col = stone_color(seed + 5, pos, lerp_color(base_col, stone_dark, 0.25));
+        (position: pos, color: col)
+    });
+
+    // Raised stone hood-mould / archivolt trim around the pointed arch above springing line
+    hood = gridmesh(res_u: 32, res_v: 4, eval_point: fn(u: float, v: float) -> Vertex {
+        s = lerp(0.2, 0.8, u);
+        inner = arch_profile(s, w_arch, y0, y_spring, y_apex);
+        outer = arch_profile(s, w_arch + 0.075, y0, y_spring, y_apex + 0.085);
+        t = if v < 0.33 { v / 0.33 } else if v < 0.66 { 1.0 } else { (1.0 - v) / 0.34 };
+        pz = z_front + 0.055 * t;
+        px = lerp(inner.x, outer.x, v);
+        py = lerp(inner.y, outer.y, v);
+        pos = v3(px, py, pz);
+        (position: pos, color: stone_color(seed + 19, pos, stone_light))
+    });
+
+    combine([face_mesh(z_front), face_mesh(z_back), intrados, hood])
+        |> material(roughness: 0.86, metallic: 0.0)
+}
+
+// --- Architectural Components ---
+
+/// One full triangular-wall facade facing +Z (replicated 3x around Y).
+fn main_facade(seed: int, z_outer: float, x_half: float) -> Surface {
+    z_inner = z_outer - 0.36;
+
+    // 1. Ground-floor open carriageway arch (y = 0.08 .. 2.85)
+    ground_wall = gothic_arch_wall(
+        seed + 10, x_half, 0.08, 2.85, z_outer, z_inner,
+        0.92, 1.50, 2.48, stone_base,
+    );
+
+    // 2. First-floor Banqueting Room wall with pointed Gothic window (y = 3.00 .. 5.10)
+    upper_wall = gothic_arch_wall(
+        seed + 20, x_half, 3.00, 5.10, z_outer, z_inner,
+        0.48, 3.95, 4.65, stone_base,
+    );
+
+    // Recessed Gothic window glass + stone sill + mullions in the upper arch
+    win_glass = gridmesh(res_u: 16, res_v: 4, eval_point: fn(u: float, v: float) -> Vertex {
+        // Fill the pointed arch profile
+        p = arch_profile(u, 0.48, 3.28, 3.95, 4.65);
+        px = lerp(0.0, p.x, v);
+        py = lerp(3.28, p.y, v);
+        (position: v3(px, py, z_outer - 0.14), color: glass_dark)
+    }) |> material(roughness: 0.14, metallic: 0.08);
+
+    win_sill = box_mesh(-0.56, 0.56, 3.00, 3.30, z_inner, z_outer + 0.05, stone_light)
+        |> material(roughness: 0.82, metallic: 0.0);
+
+    // Central vertical mullion & transom bar
+    mullion_c = box_mesh(-0.03, 0.03, 3.28, 4.58, z_outer - 0.15, z_outer - 0.09, stone_light)
+        |> material(roughness: 0.82, metallic: 0.0);
+    mullion_l = box_mesh(-0.24, -0.20, 3.28, 4.25, z_outer - 0.15, z_outer - 0.10, stone_light)
+        |> material(roughness: 0.82, metallic: 0.0);
+    mullion_r = box_mesh(0.20, 0.24, 3.28, 4.25, z_outer - 0.15, z_outer - 0.10, stone_light)
+        |> material(roughness: 0.82, metallic: 0.0);
+    transom = box_mesh(-0.48, 0.48, 3.88, 3.94, z_outer - 0.15, z_outer - 0.09, stone_light)
+        |> material(roughness: 0.82, metallic: 0.0);
+
+    // 3. Horizontal string courses (moulding bands) & pier plinths flanking the carriageway
+    band_low_l = box_mesh(-x_half, -0.92, 0.0, 0.26, z_inner - 0.04, z_outer + 0.06, stone_light)
+        |> material(roughness: 0.84, metallic: 0.0);
+    band_low_r = box_mesh(0.92, x_half, 0.0, 0.26, z_inner - 0.04, z_outer + 0.06, stone_light)
+        |> material(roughness: 0.84, metallic: 0.0);
+    band_mid = box_mesh(-x_half, x_half, 2.85, 3.00, z_inner - 0.02, z_outer + 0.06, stone_light)
+        |> material(roughness: 0.80, metallic: 0.0);
+    band_top = box_mesh(-x_half, x_half, 5.10, 5.24, z_inner - 0.02, z_outer + 0.06, stone_light)
+        |> material(roughness: 0.80, metallic: 0.0);
+
+    // 4. Crenellated parapet (merlons & crenels) along y = 5.24 .. 5.72
+    parapet_base = box_mesh(-x_half, x_half, 5.24, 5.40, z_inner, z_outer, stone_base)
+        |> material(roughness: 0.86, metallic: 0.0);
+
+    merlons = combine(range(0, 5) |>> fn(i: int) -> Surface {
+        t = (i + 0.5) / 5.0;
+        cx = lerp(-x_half + 0.55, x_half - 0.55, t);
+        mw = 0.24;
+        merlon = box_mesh(cx - mw, cx + mw, 5.40, 5.72, z_inner, z_outer, stone_base);
+        cap = box_mesh(cx - mw - 0.03, cx + mw + 0.03, 5.72, 5.78, z_inner - 0.02, z_outer + 0.03, stone_light);
+        combine([merlon, cap])
+    }) |> material(roughness: 0.85, metallic: 0.0);
+
+    combine([
+        ground_wall, upper_wall,
+        win_glass, win_sill, mullion_c, mullion_l, mullion_r, transom,
+        band_low_l, band_low_r, band_mid, band_top,
+        parapet_base, merlons,
+    ])
+}
+
+/// Round corner turret with string courses, stair-slit windows, and battlements.
+fn corner_turret(seed: int, cx: float, cz: float, angle_out: float) -> Surface {
+    r_turret = 0.70;
+
+    // Main cylindrical stone shaft (y = 0.0 .. 5.75)
+    shaft = gridmesh(res_u: 32, res_v: 24, tex_res: 64, eval_point: fn(u: float, v: float) -> Vertex {
+        a = u * 2.0 * pi;
+        y = lerp(0.0, 5.75, v);
+        // Subtle plinth flare at the very bottom
+        flare = if y < 0.28 { lerp(0.06, 0.0, y / 0.28) } else { 0.0 };
+        r = r_turret + flare;
+        pos = v3(cx + cos(a) * r, y, cz + sin(a) * r);
+        (position: pos, color: stone_color(seed, pos, stone_base))
+    }) |> material(roughness: 0.86, metallic: 0.0);
+
+    // Turret string courses matching the main facade bands
+    ring_mid = cyl_y(cx, 2.85, 3.00, cz, r_turret + 0.05, r_turret + 0.05, 32, stone_light)
+        |> material(roughness: 0.80, metallic: 0.0);
+    ring_top = cyl_y(cx, 5.10, 5.24, cz, r_turret + 0.05, r_turret + 0.05, 32, stone_light)
+        |> material(roughness: 0.80, metallic: 0.0);
+    ring_corbel = cyl_y(cx, 5.65, 5.78, cz, r_turret, r_turret + 0.06, 32, stone_light)
+        |> material(roughness: 0.80, metallic: 0.0);
+
+    // Turret roof cap
+    cap = cyl_y(cx, 5.72, 5.82, cz, r_turret, r_turret, 24, stone_dark)
+        |> material(roughness: 0.88, metallic: 0.0);
+
+    // Narrow stair-light slits facing outward at two heights
+    slit_angles = [-0.35, 0.35];
+    slits = combine(range(0, 2) |>> fn(lvl: int) -> Surface {
+        y_lo = if lvl == 0 { 1.45 } else { 3.70 };
+        y_hi = y_lo + 0.55;
+        a_slit = angle_out + slit_angles[lvl];
+        sx = cx + cos(a_slit) * (r_turret - 0.01);
+        sz = cz + sin(a_slit) * (r_turret - 0.01);
+        slit = box_mesh(-0.045, 0.045, y_lo, y_hi, -0.04, 0.05, glass_dark);
+        place(model: slit, on: yaw_frame(v3(sx, 0.0, sz), -a_slit + pi * 0.5, 1.0))
+    }) |> material(roughness: 0.18, metallic: 0.05);
+
+    // 8 radial battlements (merlons) around the turret crown (y = 5.78 .. 6.22)
+    battlements = combine(range(0, 8) |>> fn(i: int) -> Surface {
+        ang = (i / 8.0) * 2.0 * pi;
+        mx = cx + cos(ang) * (r_turret - 0.05);
+        mz = cz + sin(ang) * (r_turret - 0.05);
+        merlon = box_mesh(-0.15, 0.15, 5.78, 6.16, -0.09, 0.11, stone_base);
+        coping = box_mesh(-0.17, 0.17, 6.16, 6.22, -0.11, 0.13, stone_light);
+        place(model: combine([merlon, coping]), on: yaw_frame(v3(mx, 0.0, mz), -ang + pi * 0.5, 1.0))
+    }) |> material(roughness: 0.85, metallic: 0.0);
+
+    combine([shaft, ring_mid, ring_top, ring_corbel, cap, slits, battlements])
+}
+
+/// Interior floor and vaulted ceiling of the ground-floor carriageway, plus roof terrace.
+fn interior_slabs(r_tri: float) -> Surface {
+    // Triangular slabs (using 3-sided radial fan)
+    tri_slab = fn(y0: float, y1: float, rad: float, col: Color) -> Surface {
+        side = gridmesh(res_u: 3, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+            a = u * 2.0 * pi + pi / 6.0;
+            y = lerp(y0, y1, v);
+            (position: v3(cos(a) * rad, y, sin(a) * rad), color: col)
+        });
+        cap = fn(y_val: float) -> Surface {
+            gridmesh(res_u: 3, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+                a = u * 2.0 * pi + pi / 6.0;
+                r = v * rad;
+                (position: v3(cos(a) * r, y_val, sin(a) * r), color: col)
+            })
+        };
+        combine([side, cap(y0), cap(y1)])
+    };
+
+    // Flagstone ground floor (y = 0.0 .. 0.12)
+    floor_slab = tri_slab(0.0, 0.12, r_tri, stone_dark)
+        |> material(roughness: 0.90, metallic: 0.0);
+    // Carriageway ceiling / Banqueting floor (y = 2.72 .. 2.95)
+    mid_slab = tri_slab(2.72, 2.95, r_tri - 0.1, stone_dark)
+        |> material(roughness: 0.90, metallic: 0.0);
+    // Roof terrace deck (y = 5.05 .. 5.20)
+    roof_slab = tri_slab(5.05, 5.20, r_tri - 0.1, stone_base)
+        |> material(roughness: 0.88, metallic: 0.0);
+
+    combine([floor_slab, mid_slab, roof_slab])
+}
+
+/// Upper hexagonal Prospect Room (y = 5.20 .. 7.88) with bricked-up Gothic windows & machicolations.
+fn hexagonal_prospect_room(seed: int) -> Surface {
+    r_hex = 1.36;
+    apothem = r_hex * 0.8660254; // distance to flat face
+    face_half = r_hex * 0.50;
+
+    one_hex_face = fn(idx: int) -> Surface {
+        // Wall with recessed bricked-up Gothic arch
+        wall = gothic_arch_wall(
+            seed + 100 + idx * 7, face_half + 0.04, 5.20, 7.22,
+            apothem, apothem - 0.24,
+            0.34, 6.05, 6.65, stone_base,
+        );
+
+        // Bricked-up infill inside the pointed arch (iconic detail of Paxton's Tower)
+        infill = gridmesh(res_u: 16, res_v: 4, eval_point: fn(u: float, v: float) -> Vertex {
+            p = arch_profile(u, 0.34, 5.45, 6.05, 6.65);
+            px = lerp(0.0, p.x, v);
+            py = lerp(5.45, p.y, v);
+            pos = v3(px, py, apothem - 0.08);
+            (position: pos, color: stone_color(seed + 200 + idx, pos, stone_dark))
+        }) |> material(roughness: 0.90, metallic: 0.0);
+
+        sill = box_mesh(-0.40, 0.40, 5.20, 5.46, apothem - 0.22, apothem + 0.04, stone_light)
+            |> material(roughness: 0.82, metallic: 0.0);
+
+        // Corbelled machicolations along the top of the hexagonal face (y = 7.18 .. 7.36)
+        corbels = combine(range(0, 4) |>> fn(c: int) -> Surface {
+            cx = lerp(-face_half + 0.14, face_half - 0.14, c / 3.0);
+            box_mesh(cx - 0.06, cx + 0.06, 7.16, 7.32, apothem - 0.05, apothem + 0.09, stone_light)
+        }) |> material(roughness: 0.84, metallic: 0.0);
+
+        cornice = box_mesh(-face_half - 0.06, face_half + 0.06, 7.30, 7.42, apothem - 0.24, apothem + 0.10, stone_light)
+            |> material(roughness: 0.80, metallic: 0.0);
+
+        // Crenellated battlements on each hexagonal face (y = 7.42 .. 7.86)
+        parapet = box_mesh(-face_half - 0.04, face_half + 0.04, 7.42, 7.56, apothem - 0.18, apothem + 0.08, stone_base)
+            |> material(roughness: 0.86, metallic: 0.0);
+        merlons = combine(range(0, 2) |>> fn(m: int) -> Surface {
+            mx = if m == 0 { -0.32 } else { 0.32 };
+            merlon = box_mesh(mx - 0.16, mx + 0.16, 7.56, 7.82, apothem - 0.18, apothem + 0.08, stone_base);
+            cap = box_mesh(mx - 0.18, mx + 0.18, 7.82, 7.88, apothem - 0.20, apothem + 0.10, stone_light);
+            combine([merlon, cap])
+        }) |> material(roughness: 0.85, metallic: 0.0);
+
+        combine([wall, infill, sill, corbels, cornice, parapet, merlons])
+    };
+
+    faces = combine(range(0, 6) |>> fn(i: int) -> Surface {
+        rotate_y(one_hex_face(i), (i / 6.0) * 2.0 * pi)
+    });
+
+    // Hexagonal roof slab (y = 7.32 .. 7.46)
+    hex_roof = cyl_y(0.0, 7.32, 7.46, 0.0, r_hex, r_hex, 6, stone_dark)
+        |> material(roughness: 0.90, metallic: 0.0);
+
+    combine([faces, hex_roof])
+}
+
+/// Grassy Carmarthenshire hilltop mound beneath the tower.
+fn hilltop_mound(seed: int) -> Surface {
+    gridmesh(res_u: 56, res_v: 28, tex_res: 96, eval_point: fn(u: float, v: float) -> Vertex {
+        a = u * 2.0 * pi;
+        r = v * 5.20;
+        px = cos(a) * r;
+        pz = sin(a) * r;
+
+        n_macro = noise(seed + 7, px * 0.55, 0.0, pz * 0.55);
+        n_micro = noise(seed + 23, px * 1.9, 0.0, pz * 1.9);
+        undul = 0.14 * n_macro + 0.04 * n_micro;
+        // Flat plateau under the tower (r < 3.3), sloping down smoothly to -0.68 at rim
+        py = lerp(0.0, -0.68 + undul, smoothstep(0.62, 1.0, v));
+
+        // Subtle mossy/clover patches and occasional weathered stone near outer slope
+        grass_col = lerp_color(grass_rich, grass_warm, 0.5 + 0.5 * n_macro);
+        grass_col = lerp_color(grass_col, stone_moss, 0.25 * clamp(n_micro, 0.0, 1.0));
+        outcrop = smoothstep(0.45, 0.72, n_macro) * smoothstep(0.72, 0.92, v) * 0.45;
+        col = lerp_color(grass_col, stone_base, outcrop);
+        (position: v3(px, py, pz), color: col)
+    }) |> material(roughness: 0.92, metallic: 0.0)
+}
+
+// --- Entry Point ---
+
+fn main(seed: int) -> Surface {
+    r_tri = 2.60;
+    z_face = r_tri * 0.5;          // 1.30
+    x_half = r_tri * 0.8660254;    // 2.2517
+
+    // 3 identical Gothic facades rotated 0, 120, 240 degrees
+    facades = combine(range(0, 3) |>> fn(i: int) -> Surface {
+        rotate_y(main_facade(seed + i * 31, z_face, x_half), (i / 3.0) * 2.0 * pi)
+    });
+
+    // 3 round corner turrets at the triangle vertices (pi/6, 5*pi/6, 3*pi/2)
+    turrets = combine(range(0, 3) |>> fn(i: int) -> Surface {
+        ang = (i / 3.0) * 2.0 * pi + pi / 6.0;
+        cx = cos(ang) * r_tri;
+        cz = sin(ang) * r_tri;
+        corner_turret(seed + 50 + i * 17, cx, cz, ang)
+    });
+
+    combine([
+        hilltop_mound(seed),
+        interior_slabs(r_tri),
+        facades,
+        turrets,
+        hexagonal_prospect_room(seed),
+    ])
+}

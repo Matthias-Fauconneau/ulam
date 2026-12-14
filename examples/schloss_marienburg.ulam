@@ -1,0 +1,325 @@
+#!/usr/bin/env -S ulam common.ulam schloss_marienburg.ulam
+// Schloss Marienburg (Marienburg Castle), Pattensen near Hanover, Germany
+// 19th-century Romantic Neo-Gothic fairytale palace by Conrad Wilhelm Hase:
+// - Wooded Marienberg hilltop with stone retaining terrace
+// - Asymmetrical four-wing limestone/sandstone ashlar complex around an inner courtyard
+// - Multi-pitched clay-tile roofs with stepped gables, dormers, and projecting bay oriels
+// - Soaring 48m Main Tower with crenellated gallery, corner bartizan spirelets & tall spire
+// - Picturesque array of slender corner turrets, watchtowers, and Castle Chapel apse
+
+// --- Color Palette (Linear RGB Albedo) ---
+
+let stone_warm   = rgb(0.31, 0.28, 0.23);
+let stone_trim   = rgb(0.38, 0.35, 0.29);
+let stone_shadow = rgb(0.18, 0.16, 0.13);
+let roof_clay    = rgb(0.22, 0.058, 0.034);
+let roof_clay_dk = rgb(0.13, 0.034, 0.020);
+let spire_slate  = rgb(0.08, 0.10, 0.12);
+let glass_dark   = rgb(0.02, 0.028, 0.040);
+let hill_green   = rgb(0.06, 0.14, 0.04);
+let foliage_dk   = rgb(0.035, 0.095, 0.028);
+
+// --- Procedural Stone & Roof Coloring ---
+
+/// Evaluates Hanoverian limestone/sandstone ashlar masonry with pin-joint variation.
+fn ashlar_color(seed: int, p: Vec3, base: Color) -> Color {
+    course_h = 0.16;
+    row = floor(p.y / course_h);
+    fy = fract(p.y / course_h);
+    stagger = if int(row) % 2 == 0 { 0.0 } else { 0.5 };
+    proj = p.x + p.z * 0.85;
+    fx = fract(proj / 0.34 + stagger);
+
+    mortar = smoothstep(0.0, 0.08, fy) * smoothstep(1.0, 0.92, fy)
+           * smoothstep(0.0, 0.06, fx) * smoothstep(1.0, 0.94, fx);
+    n = noise(seed, p.x * 1.5, p.y * 1.8, p.z * 1.5);
+    block_var = 0.90 + 0.14 * rand(seed + 17, floor(proj / 0.34 + stagger), row, 0.0);
+    damp = smoothstep(1.2, 0.5, p.y) * 0.18;
+
+    c = lerp_color(stone_shadow, base, 0.42 + 0.58 * mortar);
+    c = lerp_color(c, stone_trim, clamp(n * 0.5 + 0.5, 0.0, 1.0) * 0.20);
+    c = lerp_color(c, stone_shadow, damp);
+    rgb(
+        clamp(c.r * block_var, 0.01, 0.85),
+        clamp(c.g * block_var, 0.01, 0.85),
+        clamp(c.b * block_var, 0.01, 0.85),
+    )
+}
+
+/// Evaluates clay roof-tile color with subtle ribbing.
+fn clay_roof_color(seed: int, p: Vec3) -> Color {
+    rib = 0.5 + 0.5 * sin((p.x + p.z) * 28.0);
+    n = noise(seed, p.x * 2.2, p.y * 2.2, p.z * 2.2);
+    lerp_color(roof_clay_dk, roof_clay, 0.50 + 0.38 * rib + 0.12 * n)
+}
+
+// --- Architectural Primitives ---
+
+/// Ashlar stone box spanning `[x0, x1] x [y0, y1] x [z0, z1]`.
+fn stone_box(seed: int, x0: float, x1: float, y0: float, y1: float, z0: float, z1: float, base: Color = stone_warm) -> Surface {
+    c000 = v3(x0, y0, z0);
+    c100 = v3(x1, y0, z0);
+    c110 = v3(x1, y1, z0);
+    c010 = v3(x0, y1, z0);
+    c001 = v3(x0, y0, z1);
+    c101 = v3(x1, y0, z1);
+    c111 = v3(x1, y1, z1);
+    c011 = v3(x0, y1, z1);
+
+    quad = fn(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3) -> Surface {
+        gridmesh(res_u: 6, res_v: 6, tex_res: 32, eval_point: fn(u: float, v: float) -> Vertex {
+            px = lerp(lerp(p0.x, p1.x, u), lerp(p3.x, p2.x, u), v);
+            py = lerp(lerp(p0.y, p1.y, u), lerp(p3.y, p2.y, u), v);
+            pz = lerp(lerp(p0.z, p1.z, u), lerp(p3.z, p2.z, u), v);
+            pos = v3(px, py, pz);
+            (position: pos, color: ashlar_color(seed, pos, base))
+        })
+    };
+
+    combine([
+        quad(c001, c101, c111, c011),
+        quad(c100, c000, c010, c110),
+        quad(c101, c100, c110, c111),
+        quad(c000, c001, c011, c010),
+        quad(c011, c111, c110, c010),
+        quad(c000, c100, c101, c001),
+    ]) |> material(roughness: 0.84, metallic: 0.0)
+}
+
+/// Steep pitched clay-tile roof over `[x0, x1] x [z0, z1]` from `y0` to `y1`.
+fn pitched_roof(seed: int, x0: float, x1: float, z0: float, z1: float, y0: float, y1: float, ridge_along_x: bool) -> Surface {
+    xm = (x0 + x1) * 0.5;
+    zm = (z0 + z1) * 0.5;
+    slope = fn(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3) -> Surface {
+        gridmesh(res_u: 8, res_v: 6, tex_res: 32, eval_point: fn(u: float, v: float) -> Vertex {
+            px = lerp(lerp(p0.x, p1.x, u), lerp(p3.x, p2.x, u), v);
+            py = lerp(lerp(p0.y, p1.y, u), lerp(p3.y, p2.y, u), v);
+            pz = lerp(lerp(p0.z, p1.z, u), lerp(p3.z, p2.z, u), v);
+            pos = v3(px, py, pz);
+            (position: pos, color: clay_roof_color(seed, pos))
+        })
+    };
+    if ridge_along_x {
+        s1 = slope(v3(x0, y0, z1), v3(x1, y0, z1), v3(x1, y1, zm), v3(x0, y1, zm));
+        s2 = slope(v3(x1, y0, z0), v3(x0, y0, z0), v3(x0, y1, zm), v3(x1, y1, zm));
+        g1 = quad_face(v3(x0, y0, z0), v3(x0, y0, z1), v3(x0, y1, zm), v3(x0, y1, zm), stone_warm);
+        g2 = quad_face(v3(x1, y0, z1), v3(x1, y0, z0), v3(x1, y1, zm), v3(x1, y1, zm), stone_warm);
+        combine([s1, s2, g1, g2]) |> material(roughness: 0.72, metallic: 0.04)
+    } else {
+        s1 = slope(v3(x0, y0, z0), v3(x0, y0, z1), v3(xm, y1, z1), v3(xm, y1, z0));
+        s2 = slope(v3(x1, y0, z1), v3(x1, y0, z0), v3(xm, y1, z0), v3(xm, y1, z1));
+        g1 = quad_face(v3(x0, y0, z1), v3(x1, y0, z1), v3(xm, y1, z1), v3(xm, y1, z1), stone_warm);
+        g2 = quad_face(v3(x1, y0, z0), v3(x0, y0, z0), v3(xm, y1, z0), v3(xm, y1, z0), stone_warm);
+        combine([s1, s2, g1, g2]) |> material(roughness: 0.72, metallic: 0.04)
+    }
+}
+
+/// Neo-Gothic stepped gable with pinnacle finial.
+fn stepped_gable(seed: int, cx: float, y_base: float, cz: float, half_w: float, height: float, steps: int, yaw: float) -> Surface {
+    tiers = combine(range(0, steps) |>> fn(i: int) -> Surface {
+        t0 = i / (steps * 1.0);
+        t1 = (i + 1.0) / steps;
+        w = half_w * (1.0 - t0 * 0.84);
+        yb = y_base + t0 * height;
+        yt = y_base + t1 * height;
+        tier = stone_box(seed + i * 5, -w, w, yb, yt, -0.09, 0.09, stone_warm);
+        coping = box_mesh(-w - 0.03, w + 0.03, yt - 0.04, yt + 0.02, -0.11, 0.11, stone_trim);
+        combine([tier, coping])
+    });
+    finial = cyl_y(0.0, y_base + height, y_base + height + 0.24, 0.0, 0.05, 0.01, 6, stone_trim);
+    place(model: combine([tiers, finial]), on: yaw_frame(v3(cx, 0.0, cz), yaw, 1.0))
+        |> material(roughness: 0.82, metallic: 0.0)
+}
+
+/// Slender Neo-Gothic turret with corbelled eaves, crenellations, and tall slate spire.
+fn fairy_turret(seed: int, cx: float, cz: float, y0: float, y_top: float, rad: float, spire_h: float, sides: int) -> Surface {
+    shaft = gridmesh(res_u: sides, res_v: 12, tex_res: 32, eval_point: fn(u: float, v: float) -> Vertex {
+        a = u * 2.0 * pi;
+        y = lerp(y0, y_top, v);
+        pos = v3(cx + cos(a) * rad, y, cz + sin(a) * rad);
+        (position: pos, color: ashlar_color(seed, pos, stone_warm))
+    }) |> material(roughness: 0.84, metallic: 0.0);
+
+    // Corbelled string course & ornamental parapet ring
+    corbel = cyl_y(cx, y_top - 0.14, y_top, cz, rad, rad + 0.06, sides, stone_trim)
+        |> material(roughness: 0.80, metallic: 0.0);
+
+    // Crenellations around turret top
+    merlons = combine(range(0, 6) |>> fn(i: int) -> Surface {
+        ang = (i / 6.0) * 2.0 * pi;
+        mx = cx + cos(ang) * (rad + 0.02);
+        mz = cz + sin(ang) * (rad + 0.02);
+        m = box_mesh(-0.07, 0.07, y_top, y_top + 0.18, -0.05, 0.05, stone_trim);
+        place(model: m, on: yaw_frame(v3(mx, 0.0, mz), -ang + pi * 0.5, 1.0))
+    }) |> material(roughness: 0.82, metallic: 0.0);
+
+    // Steep slate spire
+    spire = gridmesh(res_u: sides, res_v: 6, eval_point: fn(u: float, v: float) -> Vertex {
+        a = u * 2.0 * pi;
+        r = lerp(rad + 0.04, 0.015, v);
+        y = lerp(y_top + 0.06, y_top + spire_h, v);
+        (position: v3(cx + cos(a) * r, y, cz + sin(a) * r), color: spire_slate)
+    }) |> material(roughness: 0.55, metallic: 0.15);
+
+    combine([shaft, corbel, merlons, spire])
+}
+
+/// Row of pointed/lancet Neo-Gothic windows along X or Z.
+fn window_row_z(x_start: float, x_end: float, count: int, y0: float, y1: float, z_face: float) -> Surface {
+    combine(range(0, count) |>> fn(i: int) -> Surface {
+        t = if count == 1 { 0.5 } else { i / (count - 1.0) };
+        wx = lerp(x_start, x_end, t);
+        glass = box_mesh(wx - 0.10, wx + 0.10, y0, y1, z_face - 0.03, z_face + 0.03, glass_dark)
+            |> material(roughness: 0.14, metallic: 0.08);
+        frame = box_mesh(wx - 0.13, wx + 0.13, y0 - 0.04, y0, z_face - 0.02, z_face + 0.05, stone_trim)
+            |> material(roughness: 0.80, metallic: 0.0);
+        hood = box_mesh(wx - 0.13, wx + 0.13, y1, y1 + 0.05, z_face - 0.02, z_face + 0.05, stone_trim)
+            |> material(roughness: 0.80, metallic: 0.0);
+        combine([glass, frame, hood])
+    })
+}
+
+fn window_row_x(z_start: float, z_end: float, count: int, y0: float, y1: float, x_face: float) -> Surface {
+    combine(range(0, count) |>> fn(i: int) -> Surface {
+        t = if count == 1 { 0.5 } else { i / (count - 1.0) };
+        wz = lerp(z_start, z_end, t);
+        glass = box_mesh(x_face - 0.03, x_face + 0.03, y0, y1, wz - 0.10, wz + 0.10, glass_dark)
+            |> material(roughness: 0.14, metallic: 0.08);
+        frame = box_mesh(x_face - 0.05, x_face + 0.05, y0 - 0.04, y0, wz - 0.13, wz + 0.13, stone_trim)
+            |> material(roughness: 0.80, metallic: 0.0);
+        hood = box_mesh(x_face - 0.05, x_face + 0.05, y1, y1 + 0.05, wz - 0.13, wz + 0.13, stone_trim)
+            |> material(roughness: 0.80, metallic: 0.0);
+        combine([glass, frame, hood])
+    })
+}
+
+// --- Marienberg Hilltop & Forest ---
+
+fn marienberg_hill(seed: int) -> Surface {
+    mound = gridmesh(res_u: 52, res_v: 26, tex_res: 80, eval_point: fn(u: float, v: float) -> Vertex {
+        a = u * 2.0 * pi;
+        r = v * 6.2;
+        px = cos(a) * r;
+        pz = sin(a) * r;
+        n = noise(seed + 5, px * 0.55, 0.0, pz * 0.55);
+        py = lerp(0.85, -0.95 + 0.22 * n, smoothstep(0.56, 1.0, v));
+        col = lerp_color(hill_green, foliage_dk, 0.35 + 0.45 * clamp(n + 0.5, 0.0, 1.0));
+        (position: v3(px, py, pz), color: col)
+    }) |> material(roughness: 0.92, metallic: 0.0);
+
+    // Stone retaining terrace wall around the castle plateau
+    terrace = stone_box(seed + 11, -3.55, 3.55, 0.55, 1.02, -3.10, 3.10, stone_shadow);
+
+    // Scattered wooded trees on the lower slopes
+    trees = combine(range(0, 18) |>> fn(i: int) -> Surface {
+        ang = (i / 18.0) * 2.0 * pi + 0.15 * sin(i * 2.3);
+        rad = lerp(4.5, 5.6, rand(seed + 31, i * 1.0, 0.0, 0.0));
+        tx = cos(ang) * rad;
+        tz = sin(ang) * rad;
+        n = noise(seed + 5, tx * 0.55, 0.0, tz * 0.55);
+        ty = lerp(0.85, -0.95 + 0.22 * n, smoothstep(0.56, 1.0, rad / 6.2));
+        trunk = cyl_y(tx, ty - 0.15, ty + 0.30, tz, 0.07, 0.05, 6, stone_shadow)
+            |> material(roughness: 0.92, metallic: 0.0);
+        canopy = cyl_y(tx, ty + 0.18, ty + 0.92, tz, 0.40, 0.04, 8, foliage_dk)
+            |> material(roughness: 0.90, metallic: 0.0);
+        combine([trunk, canopy])
+    });
+
+    combine([mound, terrace, trees])
+}
+
+// --- Schloss Marienburg Four-Wing Complex & Towers ---
+
+fn main_palace(seed: int) -> Surface {
+    y_base = 1.00;
+
+    // 1. South Wing (Entrance & Gatehouse facade facing +Z)
+    w_south = stone_box(seed + 1, -2.9, 2.7, y_base, 2.95, 1.75, 2.65);
+    r_south = pitched_roof(seed + 2, -2.95, 2.75, 1.70, 2.70, 2.95, 3.85, true);
+    // Projecting Gatehouse bay at center-left (x in [-0.6, 0.8])
+    gate_bay = stone_box(seed + 3, -0.55, 0.75, y_base, 3.35, 2.55, 2.95, stone_trim);
+    gate_arch = box_mesh(-0.22, 0.42, y_base, 2.25, 2.90, 2.98, glass_dark)
+        |> material(roughness: 0.22, metallic: 0.05);
+    gate_gable = stepped_gable(seed + 4, 0.10, 3.35, 2.86, 0.68, 0.95, 5, 0.0);
+    // Gatehouse flanking turrets
+    g_turret_l = fairy_turret(seed + 5, -0.60, 2.85, y_base, 3.55, 0.24, 0.85, 8);
+    g_turret_r = fairy_turret(seed + 6,  0.80, 2.85, y_base, 3.55, 0.24, 0.85, 8);
+    s_wins_l = window_row_z(-2.45, -1.10, 3, 1.45, 2.35, 2.66);
+    s_wins_r = window_row_z(1.25, 2.35, 3, 1.45, 2.35, 2.66);
+
+    // 2. West Wing (Knights' Hall & Castle Chapel facing -X)
+    w_west = stone_box(seed + 10, -3.10, -2.15, y_base, 3.15, -2.45, 2.55);
+    r_west = pitched_roof(seed + 11, -3.15, -2.10, -2.50, 2.60, 3.15, 4.10, false);
+    w_wins = window_row_x(-2.05, 1.40, 6, 1.55, 2.55, -3.11);
+    w_gable_s = stepped_gable(seed + 12, -2.62, 3.15, 2.58, 0.50, 0.95, 4, 0.0);
+    // Projecting polygonal Castle Chapel apse on the west side
+    chapel_apse = cyl_y(-3.20, y_base, 2.85, -0.35, 0.55, 0.55, 6, stone_warm)
+        |> material(roughness: 0.84, metallic: 0.0);
+    chapel_roof = cyl_y(-3.20, 2.85, 3.65, -0.35, 0.60, 0.02, 6, roof_clay)
+        |> material(roughness: 0.72, metallic: 0.04);
+    // Slender Chapel ridge fleche (spirelet)
+    fleche = fairy_turret(seed + 13, -2.62, -0.35, 3.85, 4.35, 0.14, 0.95, 8);
+
+    // 3. North Wing (Queens' & Garden Wing facing -Z)
+    w_north = stone_box(seed + 20, -2.95, 2.85, y_base, 3.05, -2.75, -1.85);
+    r_north = pitched_roof(seed + 21, -3.00, 2.90, -2.80, -1.80, 3.05, 3.95, true);
+    n_wins = window_row_z(-2.30, 2.20, 7, 1.50, 2.45, -2.76);
+    // Projecting Bay Oriel on North Wing
+    oriel = stone_box(seed + 22, -0.45, 0.45, 1.55, 3.15, -3.02, -2.75, stone_trim);
+    oriel_r = pitched_roof(seed + 23, -0.48, 0.48, -3.05, -2.72, 3.15, 3.65, false);
+
+    // 4. East Wing (Staggered Residential Wing facing +X)
+    w_east = stone_box(seed + 30, 2.05, 3.05, y_base, 2.95, -2.55, 2.35);
+    r_east = pitched_roof(seed + 31, 2.00, 3.10, -2.60, 2.40, 2.95, 3.85, false);
+    e_wins = window_row_x(-1.90, 1.65, 6, 1.45, 2.35, 3.06);
+    e_gable_s = stepped_gable(seed + 32, 2.55, 2.95, 2.38, 0.52, 0.92, 4, 0.0);
+
+    // 5. Inner Courtyard Paving & Dormers
+    courtyard = stone_box(seed + 40, -2.15, 2.05, 0.98, 1.06, -1.85, 1.75, stone_shadow);
+    dormer_s1 = stone_box(seed + 41, -1.95, -1.45, 3.10, 3.60, 2.15, 2.55, stone_trim);
+    dormer_s2 = stone_box(seed + 42,  1.45,  1.95, 3.10, 3.60, 2.15, 2.55, stone_trim);
+
+    // 6. Soaring 48m Main Tower (at northeast inner corner: x = 1.95, z = -1.75)
+    tx = 1.95;
+    tz = -1.75;
+    main_shaft = cyl_y(tx, y_base, 6.25, tz, 0.62, 0.58, 8, stone_warm)
+        |> material(roughness: 0.84, metallic: 0.0);
+    main_gallery = cyl_y(tx, 6.20, 6.55, tz, 0.58, 0.72, 8, stone_trim)
+        |> material(roughness: 0.80, metallic: 0.0);
+    main_spire = cyl_y(tx, 6.55, 8.35, tz, 0.58, 0.02, 8, spire_slate)
+        |> material(roughness: 0.52, metallic: 0.18);
+    // 4 delicate corner bartizan spirelets around the Main Tower gallery
+    bartizans = combine(range(0, 4) |>> fn(i: int) -> Surface {
+        ang = i * pi * 0.5 + pi * 0.25;
+        bx = tx + cos(ang) * 0.64;
+        bz = tz + sin(ang) * 0.64;
+        fairy_turret(seed + 60 + i, bx, bz, 6.15, 6.75, 0.14, 0.65, 8)
+    });
+
+    // 7. Picturesque Corner & Stair Turrets
+    t_sw = fairy_turret(seed + 70, -3.05,  2.55, y_base, 4.45, 0.36, 1.15, 12);
+    t_se = fairy_turret(seed + 71,  3.00,  2.40, y_base, 4.15, 0.34, 1.05, 8);
+    t_nw = fairy_turret(seed + 72, -3.05, -2.65, y_base, 4.65, 0.38, 1.25, 12);
+    t_ne = fairy_turret(seed + 73,  2.95, -2.60, y_base, 4.25, 0.34, 1.05, 8);
+    // Inner courtyard stair turret
+    t_court = fairy_turret(seed + 74, -1.95, -1.65, y_base, 4.55, 0.32, 1.05, 10);
+
+    combine([
+        w_south, r_south, gate_bay, gate_arch, gate_gable, g_turret_l, g_turret_r, s_wins_l, s_wins_r,
+        w_west, r_west, w_wins, w_gable_s, chapel_apse, chapel_roof, fleche,
+        w_north, r_north, n_wins, oriel, oriel_r,
+        w_east, r_east, e_wins, e_gable_s,
+        courtyard, dormer_s1, dormer_s2,
+        main_shaft, main_gallery, main_spire, bartizans,
+        t_sw, t_se, t_nw, t_ne, t_court,
+    ])
+}
+
+// --- Entry Point ---
+
+fn main(seed: int) -> Surface {
+    combine([
+        marienberg_hill(seed),
+        main_palace(seed + 100),
+    ])
+}
