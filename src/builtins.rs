@@ -491,6 +491,11 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				ty: nospan(String::expected_type()),
 				default: Some(nospan(crate::ast::Expr::String(String::new()))),
 			},
+			Parameter {
+				name: nospan("alpha_cutoff"),
+				ty: nospan(f32::expected_type()),
+				default: None,
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_, args: &mut Args| {
@@ -499,7 +504,14 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let metallic = args.get_or::<f32>("metallic", 0.0)?;
 			let raw_name = args.get_or::<String>("name", String::new())?;
 			let name = (!raw_name.is_empty()).then_some(raw_name);
-			Ok(Value::Surface(Rc::new(surface.with_material(roughness, metallic, name))))
+			let raw_cutoff = args.get_or::<f32>("alpha_cutoff", -1.0)?;
+			let alpha_cutoff = (raw_cutoff >= 0.0).then_some(raw_cutoff);
+			Ok(Value::Surface(Rc::new(surface.with_material(
+				roughness,
+				metallic,
+				name,
+				alpha_cutoff,
+			))))
 		},
 	);
 
@@ -566,7 +578,17 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let eps_sq = 1e-8;
 			let span = args.call_span;
 
-			let eval_uv = |env: &mut Environment<'t>, u: f32, v: f32| -> Result<'t, (vec3, rgb3, Option<f32>)> {
+			struct EvalSample {
+				pos: vec3,
+				col: rgb3,
+				biome_weight: Option<f32>,
+				alpha: Option<f32>,
+				bump: Option<f32>,
+				roughness: Option<f32>,
+				metallic: Option<f32>,
+			}
+
+			let eval_uv = |env: &mut Environment<'t>, u: f32, v: f32| -> Result<'t, EvalSample> {
 				let p = env.invoke_callable(
 					Spanned::new(eval_point.clone(), span),
 					&[
@@ -598,12 +620,21 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						actual: Spanned::new(p.type_of(), Span::default()),
 					});
 				};
-				let bw = p
-					.iter()
-					.find(|(k, _)| *k == "biome_weight")
-					.map(|(_, v)| f32::from_value(v, span))
-					.transpose()?;
-				Ok((extract::<vec3>(p, "position", span)?, extract::<rgb3>(p, "color", span)?, bw))
+				let opt_f32 = |field: &str| -> Result<'t, Option<f32>> {
+					p.iter()
+						.find(|(k, _)| *k == field)
+						.map(|(_, v)| f32::from_value(v, span))
+						.transpose()
+				};
+				Ok(EvalSample {
+					pos: extract::<vec3>(p, "position", span)?,
+					col: extract::<rgb3>(p, "color", span)?,
+					biome_weight: opt_f32("biome_weight")?,
+					alpha: opt_f32("alpha")?,
+					bump: opt_f32("bump")?,
+					roughness: opt_f32("roughness")?,
+					metallic: opt_f32("metallic")?,
+				})
 			};
 
 			for i in 0..=res_u {
@@ -612,7 +643,10 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 
 				for j in 0..=res_v {
 					let v = j as f32 / res_v as f32;
-					let (vec3(position), rgb3(color), bw) = eval_uv(env, u, v)?;
+					let sample = eval_uv(env, u, v)?;
+					let vec3(position) = sample.pos;
+					let rgb3(color) = sample.col;
+					let bw = sample.biome_weight;
 
 					// Detect collapsed edges (e.g. apex tip at u=1.0 or base at u=0.0)
 					let mut deduplicated_id = None;
@@ -717,7 +751,14 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			if tex_res > 0 {
 				let w = tex_res as u32;
 				let h = tex_res as u32;
-				let mut rgb = Vec::with_capacity(tex_res * tex_res * 3);
+				let texel_count = tex_res * tex_res;
+				let mut rgb = Vec::with_capacity(texel_count * 3);
+				let mut alpha_buf = Vec::new();
+				let mut has_alpha = false;
+				let mut bump_buf = Vec::new();
+				let mut has_bump = false;
+				let mut mr_buf = Vec::new();
+				let mut has_mr = false;
 				let mut mask = Vec::new();
 				let mut has_mask = false;
 				let linear_to_srgb_u8 = |c: f32| -> u8 {
@@ -729,30 +770,103 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					};
 					(s * 255.0 + 0.5).clamp(0.0, 255.0) as u8
 				};
+				let norm_u8 = |x: f32| -> u8 { (x.clamp(0.0, 1.0) * 255.0 + 0.5).clamp(0.0, 255.0) as u8 };
+
 				// Row 0 = top of image (v = 0 in glTF UV space)
 				for py in 0..tex_res {
 					let v = (py as f32 + 0.5) / tex_res as f32;
 					for px in 0..tex_res {
 						let u = (px as f32 + 0.5) / tex_res as f32;
-						let (_, rgb3(color), bw) = eval_uv(env, u, v)?;
+						let sample = eval_uv(env, u, v)?;
+						let rgb3(color) = sample.col;
 						rgb.push(linear_to_srgb_u8(color[0]));
 						rgb.push(linear_to_srgb_u8(color[1]));
 						rgb.push(linear_to_srgb_u8(color[2]));
-						if let Some(bw_val) = bw {
+
+						let idx = py * tex_res + px;
+						if let Some(a) = sample.alpha {
+							if !has_alpha {
+								has_alpha = true;
+								alpha_buf.resize(idx, 255);
+							}
+							alpha_buf.push(norm_u8(a));
+						} else if has_alpha {
+							alpha_buf.push(255);
+						}
+
+						if let Some(b) = sample.bump {
+							if !has_bump {
+								has_bump = true;
+								bump_buf.resize(idx, 0.0);
+							}
+							bump_buf.push(b);
+						} else if has_bump {
+							bump_buf.push(0.0);
+						}
+
+						if sample.roughness.is_some() || sample.metallic.is_some() {
+							if !has_mr {
+								has_mr = true;
+								mr_buf.resize(idx * 3, 0);
+								for k in 0..idx {
+									mr_buf[k * 3 + 1] = 153; // default roughness 0.6
+								}
+							}
+							mr_buf.push(0);
+							mr_buf.push(norm_u8(sample.roughness.unwrap_or(0.6)));
+							mr_buf.push(norm_u8(sample.metallic.unwrap_or(0.0)));
+						} else if has_mr {
+							mr_buf.push(0);
+							mr_buf.push(153);
+							mr_buf.push(0);
+						}
+
+						if let Some(bw_val) = sample.biome_weight {
 							if !has_mask {
 								has_mask = true;
-								mask.resize(py * tex_res + px, 0);
+								mask.resize(idx, 0);
 							}
-							mask.push((bw_val.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+							mask.push(norm_u8(bw_val));
 						} else if has_mask {
 							mask.push(0);
 						}
 					}
 				}
+
+				let normal_rgb = if has_bump && tex_res >= 2 {
+					let mut n_rgb = Vec::with_capacity(texel_count * 3);
+					let scale = tex_res as f32 * 0.5;
+					for py in 0..tex_res {
+						let y0 = py.saturating_sub(1);
+						let y1 = (py + 1).min(tex_res - 1);
+						let dy_span = if py == 0 || py == tex_res - 1 { 1.0 } else { 2.0 };
+						for px in 0..tex_res {
+							let x0 = px.saturating_sub(1);
+							let x1 = (px + 1).min(tex_res - 1);
+							let dx_span = if px == 0 || px == tex_res - 1 { 1.0 } else { 2.0 };
+							let dh_du = (bump_buf[py * tex_res + x1] - bump_buf[py * tex_res + x0]) * (scale * 2.0 / dx_span);
+							let dh_dv = (bump_buf[y1 * tex_res + px] - bump_buf[y0 * tex_res + px]) * (scale * 2.0 / dy_span);
+							let nx = -dh_du;
+							let ny = -dh_dv;
+							let nz = 1.0f32;
+							let inv_len = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
+							n_rgb.push(norm_u8(nx * inv_len * 0.5 + 0.5));
+							n_rgb.push(norm_u8(ny * inv_len * 0.5 + 0.5));
+							n_rgb.push(norm_u8(nz * inv_len * 0.5 + 0.5));
+						}
+					}
+					Some(n_rgb)
+				} else {
+					None
+				};
+
 				let tex = Rc::new(TextureData {
 					width: w,
 					height: h,
 					rgb,
+					alpha: if has_alpha { Some(alpha_buf) } else { None },
+					normal_rgb,
+					metallic_roughness_rgb: if has_mr { Some(mr_buf) } else { None },
 					biome_mask: if has_mask { Some(mask) } else { None },
 				});
 				Ok(Value::Surface(Rc::new(Surface::from_textured_mesh(positions, uvs, indices, tex))))

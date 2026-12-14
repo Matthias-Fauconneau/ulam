@@ -2,7 +2,9 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 use image::{ColorType, ImageEncoder, codecs::png::PngEncoder};
-use crate::surface::{PbrMaterial, SubMesh, Surface, TextureData};
+use crate::surface::{PbrMaterial, SubMesh, Surface};
+#[cfg(test)]
+use crate::surface::TextureData;
 
 #[cfg(test)]
 pub struct MeshData {
@@ -11,10 +13,25 @@ pub struct MeshData {
     pub indices: Vec<u32>,
 }
 
-fn encode_png_rgb(tex: &TextureData) -> io::Result<Vec<u8>> {
+fn encode_png_rgb_bytes(rgb: &[u8], width: u32, height: u32) -> io::Result<Vec<u8>> {
     let mut png_bytes = Vec::new();
     PngEncoder::new(&mut png_bytes)
-        .write_image(&tex.rgb, tex.width, tex.height, ColorType::Rgb8.into())
+        .write_image(rgb, width, height, ColorType::Rgb8.into())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    Ok(png_bytes)
+}
+
+fn encode_png_rgba_bytes(rgb: &[u8], alpha: &[u8], width: u32, height: u32) -> io::Result<Vec<u8>> {
+    let mut rgba = Vec::with_capacity(rgb.len() / 3 * 4);
+    for (c, &a) in rgb.chunks_exact(3).zip(alpha.iter()) {
+        rgba.push(c[0]);
+        rgba.push(c[1]);
+        rgba.push(c[2]);
+        rgba.push(a);
+    }
+    let mut png_bytes = Vec::new();
+    PngEncoder::new(&mut png_bytes)
+        .write_image(&rgba, width, height, ColorType::Rgba8.into())
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     Ok(png_bytes)
 }
@@ -25,6 +42,34 @@ fn encode_png_l8(mask: &[u8], width: u32, height: u32) -> io::Result<Vec<u8>> {
         .write_image(mask, width, height, ColorType::L8.into())
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     Ok(png_bytes)
+}
+
+fn embed_png_texture(
+    png_bytes: &[u8],
+    bin_data: &mut Vec<u8>,
+    buffer_views_json: &mut Vec<String>,
+    images_json: &mut Vec<String>,
+    textures_json: &mut Vec<String>,
+) -> usize {
+    while bin_data.len() % 4 != 0 {
+        bin_data.push(0x00);
+    }
+    let bv = buffer_views_json.len();
+    let offset = bin_data.len();
+    bin_data.extend_from_slice(png_bytes);
+    let len = bin_data.len() - offset;
+    while bin_data.len() % 4 != 0 {
+        bin_data.push(0x00);
+    }
+    buffer_views_json.push(format!(
+        r#"{{"buffer":0,"byteOffset":{},"byteLength":{}}}"#,
+        offset, len
+    ));
+    let img_idx = images_json.len();
+    images_json.push(format!(r#"{{"bufferView":{},"mimeType":"image/png"}}"#, bv));
+    let tex_idx = textures_json.len();
+    textures_json.push(format!(r#"{{"sampler":0,"source":{}}}"#, img_idx));
+    tex_idx
 }
 
 fn compute_smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
@@ -276,71 +321,81 @@ fn export_submeshes_glb<P: AsRef<Path>>(path: P, submeshes: &[SubMesh]) -> io::R
             attr_fields.push(format!(r#""TEXCOORD_1":{}"#, bw_acc));
         }
 
-        // Optional Embedded PNG Texture (+ optional biome mask in occlusionTexture)
-        let (tex_json, occ_json) = if let Some(ref tex) = sm.texture {
-            while bin_data.len() % 4 != 0 {
-                bin_data.push(0x00);
-            }
-            let png_bytes = encode_png_rgb(tex)?;
-            let img_bv = buffer_views_json.len();
-            let img_offset = bin_data.len();
-            bin_data.extend_from_slice(&png_bytes);
-            let img_length = bin_data.len() - img_offset;
-            while bin_data.len() % 4 != 0 {
-                bin_data.push(0x00);
-            }
-            buffer_views_json.push(format!(
-                r#"{{"buffer":0,"byteOffset":{},"byteLength":{}}}"#,
-                img_offset, img_length
-            ));
-            let img_idx = images_json.len();
-            images_json.push(format!(
-                r#"{{"bufferView":{},"mimeType":"image/png"}}"#,
-                img_bv
-            ));
-            let tex_idx = textures_json.len();
-            textures_json.push(format!(
-                r#"{{"sampler":0,"source":{}}}"#,
-                img_idx
-            ));
-            let base_tex = format!(r#","baseColorTexture":{{"index":{}}}"#, tex_idx);
+        // Optional Embedded PNG Textures (baseColor, metallicRoughness, normal, occlusion)
+        let mut pbr_tex_json = String::new();
+        let mut mat_extra_json = String::new();
+        let mut has_alpha = false;
+        let mut has_mr_tex = false;
 
-            let occ_tex = if let Some(ref mask) = tex.biome_mask {
-                let mask_png = encode_png_l8(mask, tex.width, tex.height)?;
-                let m_bv = buffer_views_json.len();
-                let m_offset = bin_data.len();
-                bin_data.extend_from_slice(&mask_png);
-                let m_len = bin_data.len() - m_offset;
-                while bin_data.len() % 4 != 0 {
-                    bin_data.push(0x00);
-                }
-                buffer_views_json.push(format!(
-                    r#"{{"buffer":0,"byteOffset":{},"byteLength":{}}}"#,
-                    m_offset, m_len
-                ));
-                let m_img_idx = images_json.len();
-                images_json.push(format!(
-                    r#"{{"bufferView":{},"mimeType":"image/png"}}"#,
-                    m_bv
-                ));
-                let m_tex_idx = textures_json.len();
-                textures_json.push(format!(
-                    r#"{{"sampler":0,"source":{}}}"#,
-                    m_img_idx
-                ));
-                format!(r#","occlusionTexture":{{"index":{}}}"#, m_tex_idx)
+        if let Some(ref tex) = sm.texture {
+            let base_png = if let Some(ref alpha) = tex.alpha {
+                has_alpha = true;
+                encode_png_rgba_bytes(&tex.rgb, alpha, tex.width, tex.height)?
             } else {
-                String::new()
+                encode_png_rgb_bytes(&tex.rgb, tex.width, tex.height)?
             };
-            (base_tex, occ_tex)
-        } else {
-            (String::new(), String::new())
-        };
+            let base_idx = embed_png_texture(
+                &base_png,
+                &mut bin_data,
+                &mut buffer_views_json,
+                &mut images_json,
+                &mut textures_json,
+            );
+            pbr_tex_json.push_str(&format!(r#","baseColorTexture":{{"index":{}}}"#, base_idx));
+
+            if let Some(ref mr_rgb) = tex.metallic_roughness_rgb {
+                has_mr_tex = true;
+                let mr_png = encode_png_rgb_bytes(mr_rgb, tex.width, tex.height)?;
+                let mr_idx = embed_png_texture(
+                    &mr_png,
+                    &mut bin_data,
+                    &mut buffer_views_json,
+                    &mut images_json,
+                    &mut textures_json,
+                );
+                pbr_tex_json.push_str(&format!(r#","metallicRoughnessTexture":{{"index":{}}}"#, mr_idx));
+            }
+
+            if let Some(ref normal_rgb) = tex.normal_rgb {
+                let n_png = encode_png_rgb_bytes(normal_rgb, tex.width, tex.height)?;
+                let n_idx = embed_png_texture(
+                    &n_png,
+                    &mut bin_data,
+                    &mut buffer_views_json,
+                    &mut images_json,
+                    &mut textures_json,
+                );
+                mat_extra_json.push_str(&format!(r#","normalTexture":{{"index":{}}}"#, n_idx));
+            }
+
+            if let Some(ref mask) = tex.biome_mask {
+                let mask_png = encode_png_l8(mask, tex.width, tex.height)?;
+                let m_idx = embed_png_texture(
+                    &mask_png,
+                    &mut bin_data,
+                    &mut buffer_views_json,
+                    &mut images_json,
+                    &mut textures_json,
+                );
+                mat_extra_json.push_str(&format!(r#","occlusionTexture":{{"index":{}}}"#, m_idx));
+            }
+        }
+
+        if let Some(cutoff) = sm.material.alpha_cutoff {
+            mat_extra_json.push_str(&format!(r#","alphaMode":"MASK","alphaCutoff":{}"#, cutoff));
+        } else if has_alpha {
+            mat_extra_json.push_str(r#","alphaMode":"MASK","alphaCutoff":0.5"#);
+        }
 
         let base_color_factor = if has_colors || sm.texture.is_some() {
             "[1.0,1.0,1.0,1.0]"
         } else {
             "[0.3,0.7,0.3,1.0]"
+        };
+        let (roughness_factor, metallic_factor) = if has_mr_tex {
+            (1.0, 1.0)
+        } else {
+            (sm.material.roughness, sm.material.metallic)
         };
 
         let mat_name = match &sm.material.name {
@@ -351,10 +406,10 @@ fn export_submeshes_glb<P: AsRef<Path>>(path: P, submeshes: &[SubMesh]) -> io::R
             r#"{{"name":"{}","doubleSided":true,"pbrMetallicRoughness":{{"baseColorFactor":{},"roughnessFactor":{},"metallicFactor":{}{}}}{}}}"#,
             mat_name,
             base_color_factor,
-            sm.material.roughness,
-            sm.material.metallic,
-            tex_json,
-            occ_json
+            roughness_factor,
+            metallic_factor,
+            pbr_tex_json,
+            mat_extra_json
         ));
 
         primitives_json.push(format!(
@@ -499,13 +554,13 @@ mod tests {
             vec![[1.0, 0.0, 0.0]; 3],
             vec![[0, 1, 2]],
         )
-        .with_material(0.15, 0.0, None);
+        .with_material(0.15, 0.0, None, None);
         let s2 = Surface::from_mesh(
             vec![[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]],
             vec![[0.0, 1.0, 0.0]; 3],
             vec![[0, 1, 2]],
         )
-        .with_material(0.85, 0.9, None);
+        .with_material(0.85, 0.9, None, None);
         let combined = Surface::combine([&s1, &s2]);
         export_surface_glb(&path, &combined).expect("multi-material export should succeed");
 
@@ -527,6 +582,9 @@ mod tests {
             width: 2,
             height: 2,
             rgb: vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255],
+            alpha: None,
+            normal_rgb: None,
+            metallic_roughness_rgb: None,
             biome_mask: None,
         });
         let s = Surface::from_textured_mesh(
@@ -543,6 +601,38 @@ mod tests {
         assert!(json_str.contains(r#""TEXCOORD_0":3"#));
         assert!(json_str.contains(r#""mimeType":"image/png""#));
         assert!(json_str.contains(r#""baseColorTexture":{"index":0}"#));
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_export_surface_glb_with_pbr_maps_and_alpha_mask() {
+        let path = std::env::temp_dir().join("test_pbr_maps_alpha.glb");
+        let tex = Rc::new(TextureData {
+            width: 2,
+            height: 2,
+            rgb: vec![[200, 150, 100]; 4].into_iter().flatten().collect(),
+            alpha: Some(vec![255, 0, 255, 0]),
+            normal_rgb: Some(vec![[128, 128, 255]; 4].into_iter().flatten().collect()),
+            metallic_roughness_rgb: Some(vec![[0, 200, 0]; 4].into_iter().flatten().collect()),
+            biome_mask: None,
+        });
+        let s = Surface::from_textured_mesh(
+            vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            vec![[0, 1, 2]],
+            tex,
+        )
+        .with_material(0.6, 0.0, Some("FurCard".into()), Some(0.45));
+        export_surface_glb(&path, &s).expect("pbr maps export should succeed");
+
+        let bytes = fs::read(&path).unwrap();
+        let json_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let json_str = std::str::from_utf8(&bytes[20..20 + json_len]).unwrap().trim();
+        assert!(json_str.contains(r#""baseColorTexture":{"index":0}"#));
+        assert!(json_str.contains(r#""metallicRoughnessTexture":{"index":1}"#));
+        assert!(json_str.contains(r#""normalTexture":{"index":2}"#));
+        assert!(json_str.contains(r#""alphaMode":"MASK","alphaCutoff":0.45"#));
 
         let _ = fs::remove_file(&path);
     }

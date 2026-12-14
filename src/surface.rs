@@ -10,6 +10,7 @@ pub struct PbrMaterial {
 	pub name: Option<String>,
 	pub roughness: f32,
 	pub metallic: f32,
+	pub alpha_cutoff: Option<f32>,
 }
 
 impl Default for PbrMaterial {
@@ -18,6 +19,7 @@ impl Default for PbrMaterial {
 			name: None,
 			roughness: 0.6,
 			metallic: 0.0,
+			alpha_cutoff: None,
 		}
 	}
 }
@@ -28,6 +30,12 @@ pub struct TextureData {
 	pub height: u32,
 	/// Row-major sRGB bytes (width * height * 3)
 	pub rgb: Vec<u8>,
+	/// Optional row-major linear alpha channel (width * height * 1)
+	pub alpha: Option<Vec<u8>>,
+	/// Optional row-major tangent-space normal map RGB8 bytes (width * height * 3)
+	pub normal_rgb: Option<Vec<u8>>,
+	/// Optional row-major glTF metallicRoughness RGB8 bytes (R=0, G=roughness, B=metallic)
+	pub metallic_roughness_rgb: Option<Vec<u8>>,
 	/// Optional row-major linear biome weight mask (width * height * 1)
 	pub biome_mask: Option<Vec<u8>>,
 }
@@ -110,9 +118,16 @@ impl Surface {
 		}
 	}
 
-	pub fn with_material(&self, roughness: f32, metallic: f32, name: Option<String>) -> Self {
+	pub fn with_material(
+		&self,
+		roughness: f32,
+		metallic: f32,
+		name: Option<String>,
+		alpha_cutoff: Option<f32>,
+	) -> Self {
 		let r = roughness.clamp(0.0, 1.0);
 		let m = metallic.clamp(0.0, 1.0);
+		let ac = alpha_cutoff.map(|c| c.clamp(0.0, 1.0));
 		Self {
 			submeshes: self
 				.submeshes
@@ -127,6 +142,7 @@ impl Surface {
 						name: name.clone(),
 						roughness: r,
 						metallic: m,
+						alpha_cutoff: ac,
 					},
 					texture: sm.texture.clone(),
 				})

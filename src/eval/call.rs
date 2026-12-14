@@ -256,6 +256,48 @@ impl<'t> Environment<'t> {
 		self.value_matches_type(value, &canonical)
 	}
 
+	/// Structural type equality ignoring source `Span`s and type aliases.
+	fn types_structurally_equal(expected: &Type<'t>, actual: &Type<'t>) -> bool {
+		match (&expected.kind, &actual.kind) {
+			(TypeKind::Any, _) | (_, TypeKind::Any) => true,
+			(TypeKind::Bool, TypeKind::Bool)
+			| (TypeKind::Integer, TypeKind::Integer)
+			| (TypeKind::Float, TypeKind::Float)
+			| (TypeKind::String, TypeKind::String)
+			| (TypeKind::Spline, TypeKind::Spline)
+			| (TypeKind::Surface, TypeKind::Surface) => true,
+			(TypeKind::List(e_elem), TypeKind::List(a_elem)) => {
+				Self::types_structurally_equal(&e_elem.inner, &a_elem.inner)
+			},
+			(TypeKind::Record(e_fields), TypeKind::Record(a_fields)) => {
+				e_fields.iter().all(|(name, e_ty)| {
+					a_fields
+						.iter()
+						.find(|(a_name, _)| a_name == name)
+						.is_some_and(|(_, a_ty)| Self::types_structurally_equal(&e_ty.inner, &a_ty.inner))
+				})
+			},
+			(
+				TypeKind::Function {
+					parameter_types: e_params,
+					return_type: e_ret,
+				},
+				TypeKind::Function {
+					parameter_types: a_params,
+					return_type: a_ret,
+				},
+			) => {
+				e_params.len() == a_params.len()
+					&& e_params
+						.iter()
+						.zip(a_params.iter())
+						.all(|(ep, ap)| Self::types_structurally_equal(&ep.inner, &ap.inner))
+					&& Self::types_structurally_equal(&e_ret.inner, &a_ret.inner)
+			},
+			_ => false,
+		}
+	}
+
 	/// Structural type conformance check.
 	fn value_matches_type(&self, value: &Value<'t>, expected: &Type<'t>) -> Result<'t, bool> {
 		match (&expected.kind, value) {
@@ -310,23 +352,45 @@ impl<'t> Environment<'t> {
 					return Ok(false);
 				}
 
-				// Check parameter types
+				// Check parameter types (ignoring source spans and type aliases)
 				for (expected_parameter, actual_parameter) in expected_parameters.iter().zip(actual_parameters.iter()) {
 					let exp_resolved = self.type_registry.borrow().resolve_type(expected_parameter)?;
 					let act_resolved = self.type_registry.borrow().resolve_type(&actual_parameter.ty)?;
-					if exp_resolved != act_resolved {
+					if !Self::types_structurally_equal(&exp_resolved, &act_resolved) {
 						return Ok(false);
 					}
 				}
 
-				// Check return type
+				// Check return type (ignoring source spans and type aliases)
 				let exp_ret_resolved = self.type_registry.borrow().resolve_type(expected_return)?;
 				let act_ret_resolved = self.type_registry.borrow().resolve_type(actual_return)?;
-				if exp_ret_resolved != act_ret_resolved {
+				if !Self::types_structurally_equal(&exp_ret_resolved, &act_ret_resolved) {
 					return Ok(false);
 				}
 
 				Ok(true)
+			},
+
+			(
+				TypeKind::Function {
+					parameter_types: expected_parameters,
+					return_type: expected_return,
+				},
+				Value::Builtin(b),
+			) => {
+				if expected_parameters.len() != b.parameters.len() {
+					return Ok(false);
+				}
+				for (expected_parameter, actual_parameter) in expected_parameters.iter().zip(b.parameters.iter()) {
+					let exp_resolved = self.type_registry.borrow().resolve_type(expected_parameter)?;
+					let act_resolved = self.type_registry.borrow().resolve_type(&actual_parameter.ty)?;
+					if !Self::types_structurally_equal(&exp_resolved, &act_resolved) {
+						return Ok(false);
+					}
+				}
+				let exp_ret_resolved = self.type_registry.borrow().resolve_type(expected_return)?;
+				let act_ret_resolved = self.type_registry.borrow().resolve_type(&b.return_type)?;
+				Ok(Self::types_structurally_equal(&exp_ret_resolved, &act_ret_resolved))
 			},
 
 			_ => Ok(false),
