@@ -165,6 +165,116 @@ impl Surface {
 
 	pub fn triangle_count(&self) -> usize { self.submeshes.iter().map(|sm| sm.indices.len()).sum() }
 
+	/// Computes axis-aligned bounding box `(min, max)` across all vertices of the surface.
+	/// Returns `([0,0,0], [0,0,0])` if the surface has no vertices.
+	pub fn bounds(&self) -> ([f32; 3], [f32; 3]) {
+		let mut min = [f32::INFINITY; 3];
+		let mut max = [f32::NEG_INFINITY; 3];
+		let mut any = false;
+		for sm in &self.submeshes {
+			for p in &sm.positions {
+				any = true;
+				min[0] = min[0].min(p[0]);
+				min[1] = min[1].min(p[1]);
+				min[2] = min[2].min(p[2]);
+				max[0] = max[0].max(p[0]);
+				max[1] = max[1].max(p[1]);
+				max[2] = max[2].max(p[2]);
+			}
+		}
+		if any {
+			(min, max)
+		} else {
+			([0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
+		}
+	}
+
+	/// Finds the closest point on any triangle of the surface to `target` and returns
+	/// a `Frame` positioned there with `tangent` aligned to the triangle's outward normal.
+	pub fn snap_to(&self, target: [f32; 3]) -> crate::frame::Frame {
+		let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+		let add = |a: [f32; 3], b: [f32; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+		let mul = |a: [f32; 3], s: f32| [a[0] * s, a[1] * s, a[2] * s];
+		let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+		let cross = |a: [f32; 3], b: [f32; 3]| {
+			[
+				a[1] * b[2] - a[2] * b[1],
+				a[2] * b[0] - a[0] * b[2],
+				a[0] * b[1] - a[1] * b[0],
+			]
+		};
+
+		let closest_on_tri = |p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]| -> [f32; 3] {
+			let ab = sub(b, a);
+			let ac = sub(c, a);
+			let ap = sub(p, a);
+			let d1 = dot(ab, ap);
+			let d2 = dot(ac, ap);
+			if d1 <= 0.0 && d2 <= 0.0 {
+				return a;
+			}
+			let bp = sub(p, b);
+			let d3 = dot(ab, bp);
+			let d4 = dot(ac, bp);
+			if d3 >= 0.0 && d4 <= d3 {
+				return b;
+			}
+			let vc = d1 * d4 - d3 * d2;
+			if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+				let v = d1 / (d1 - d3);
+				return add(a, mul(ab, v));
+			}
+			let cp = sub(p, c);
+			let d5 = dot(ab, cp);
+			let d6 = dot(ac, cp);
+			if d6 >= 0.0 && d5 <= d6 {
+				return c;
+			}
+			let vb = d5 * d2 - d1 * d6;
+			if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+				let w = d2 / (d2 - d6);
+				return add(a, mul(ac, w));
+			}
+			let va = d3 * d6 - d5 * d4;
+			if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+				let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+				return add(b, mul(sub(c, b), w));
+			}
+			let denom = 1.0 / (va + vb + vc);
+			let v = vb * denom;
+			let w = vc * denom;
+			add(a, add(mul(ab, v), mul(ac, w)))
+		};
+
+		let mut best_dist_sq = f32::INFINITY;
+		let mut best_pt = target;
+		let mut best_normal = [0.0, 1.0, 0.0];
+
+		for sm in &self.submeshes {
+			for tri in &sm.indices {
+				let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+				if i0 >= sm.positions.len() || i1 >= sm.positions.len() || i2 >= sm.positions.len() {
+					continue;
+				}
+				let (a, b, c) = (sm.positions[i0], sm.positions[i1], sm.positions[i2]);
+				let q = closest_on_tri(target, a, b, c);
+				let d = sub(q, target);
+				let dist_sq = dot(d, d);
+				if dist_sq < best_dist_sq {
+					best_dist_sq = dist_sq;
+					best_pt = q;
+					let n = cross(sub(b, a), sub(c, a));
+					let len = dot(n, n).sqrt();
+					if len > 1e-8 {
+						best_normal = mul(n, 1.0 / len);
+					}
+				}
+			}
+		}
+
+		crate::frame::Frame::from_tangent(best_pt, best_normal, [1.0, 1.0, 1.0])
+	}
+
 	pub fn transformed(&self, mat: &Mat4) -> Self {
 		Self {
 			submeshes: self

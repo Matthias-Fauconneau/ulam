@@ -149,4 +149,90 @@ impl Spline {
 		let (position, tangent) = self.eval(t);
 		Frame::from_tangent(position, tangent, [1., 1., 1.])
 	}
+
+	/// Evaluates a twist-free Bishop / Rotation-Minimizing Frame (RMF) at `t` in `[0.0, 1.0]`
+	/// using Wang et al.'s double-reflection method.
+	pub fn eval_rmf(&self, t: f32) -> Frame {
+		let t_target = t.clamp(0.0, 1.0);
+		let steps = ((self.0.len().saturating_sub(1)) * 16).clamp(32, 128);
+		let (mut p0, mut t0) = self.eval(0.0);
+		let initial = Frame::from_tangent(p0, t0, [1.0, 1.0, 1.0]);
+		let mut r0 = initial.normal;
+
+		let double_reflect = |p_a: [f32; 3], t_a: [f32; 3], r_a: [f32; 3], p_b: [f32; 3], t_b: [f32; 3]| -> [f32; 3] {
+			let v1 = [p_b[0] - p_a[0], p_b[1] - p_a[1], p_b[2] - p_a[2]];
+			let c1 = v1[0] * v1[0] + v1[1] * v1[1] + v1[2] * v1[2];
+			if c1 < 1e-10 {
+				return r_a;
+			}
+			let dot_v1_r = v1[0] * r_a[0] + v1[1] * r_a[1] + v1[2] * r_a[2];
+			let r_l = [
+				r_a[0] - (2.0 / c1) * dot_v1_r * v1[0],
+				r_a[1] - (2.0 / c1) * dot_v1_r * v1[1],
+				r_a[2] - (2.0 / c1) * dot_v1_r * v1[2],
+			];
+			let dot_v1_t = v1[0] * t_a[0] + v1[1] * t_a[1] + v1[2] * t_a[2];
+			let t_l = [
+				t_a[0] - (2.0 / c1) * dot_v1_t * v1[0],
+				t_a[1] - (2.0 / c1) * dot_v1_t * v1[1],
+				t_a[2] - (2.0 / c1) * dot_v1_t * v1[2],
+			];
+			let v2 = [t_b[0] - t_l[0], t_b[1] - t_l[1], t_b[2] - t_l[2]];
+			let c2 = v2[0] * v2[0] + v2[1] * v2[1] + v2[2] * v2[2];
+			let r_b = if c2 < 1e-10 {
+				r_l
+			} else {
+				let dot_v2_r = v2[0] * r_l[0] + v2[1] * r_l[1] + v2[2] * r_l[2];
+				[
+					r_l[0] - (2.0 / c2) * dot_v2_r * v2[0],
+					r_l[1] - (2.0 / c2) * dot_v2_r * v2[1],
+					r_l[2] - (2.0 / c2) * dot_v2_r * v2[2],
+				]
+			};
+			// Re-orthonormalize against t_b
+			let dot = r_b[0] * t_b[0] + r_b[1] * t_b[1] + r_b[2] * t_b[2];
+			let rx = r_b[0] - dot * t_b[0];
+			let ry = r_b[1] - dot * t_b[1];
+			let rz = r_b[2] - dot * t_b[2];
+			let len = (rx * rx + ry * ry + rz * rz).sqrt().max(1e-8);
+			[rx / len, ry / len, rz / len]
+		};
+
+		for i in 1..=steps {
+			let ti = (i as f32) / (steps as f32);
+			if ti >= t_target {
+				let (pt, tt) = self.eval(t_target);
+				let rt = double_reflect(p0, t0, r0, pt, tt);
+				let binormal = [
+					tt[1] * rt[2] - tt[2] * rt[1],
+					tt[2] * rt[0] - tt[0] * rt[2],
+					tt[0] * rt[1] - tt[1] * rt[0],
+				];
+				return Frame {
+					position: pt,
+					tangent: tt,
+					normal: rt,
+					binormal,
+					scale: [1.0, 1.0, 1.0],
+				};
+			}
+			let (p1, t1) = self.eval(ti);
+			r0 = double_reflect(p0, t0, r0, p1, t1);
+			p0 = p1;
+			t0 = t1;
+		}
+
+		let binormal = [
+			t0[1] * r0[2] - t0[2] * r0[1],
+			t0[2] * r0[0] - t0[0] * r0[2],
+			t0[0] * r0[1] - t0[1] * r0[0],
+		];
+		Frame {
+			position: p0,
+			tangent: t0,
+			normal: r0,
+			binormal,
+			scale: [1.0, 1.0, 1.0],
+		}
+	}
 }

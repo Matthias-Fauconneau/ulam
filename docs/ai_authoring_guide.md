@@ -201,7 +201,10 @@ These functions support both positional and named arguments:
 | `material` | `material(surface: Surface, roughness: float = 0.6, metallic: float = 0.0, name: string = "", alpha_cutoff: float = -1.0, alpha_mode: string = "") -> Surface` | Sets PBR `roughness` and `metallic` factors (clamped to `[0.0, 1.0]`), optional material `name`, optional `alpha_cutoff` in `[0.0, 1.0]`, and optional `alpha_mode` (`"opaque"`, `"mask"`, or `"blend"`). |
 | `spline` | `spline(points: [Vec3]) -> Spline` | Builds a $C^1$-continuous centripetal Catmull-Rom spline through `points`. |
 | `eval_frame` | `eval_frame(spline: Spline, t: float) -> Frame` | Evaluates `spline` at `t ∈ [0.0, 1.0]`, returning a `Frame` with `position`, unit `tangent`, orthonormal `normal` and `binormal`, and `scale = (x: 1.0, y: 1.0, z: 1.0)`. |
+| `eval_rmf` | `eval_rmf(spline: Spline, t: float) -> Frame` | Evaluates a twist-free Bishop / rotation-minimizing `Frame` along `spline` at `t ∈ [0.0, 1.0]` using double-reflection parallel transport. |
 | `place` | `place(model: Surface, on: Frame) -> Surface` | Transforms `model` into `Frame`'s coordinate system: `p' = position + normal * (scale.x * p.x) + tangent * (scale.y * p.y) + binormal * (scale.z * p.z)`. |
+| `bounds` | `bounds(surface: Surface) -> (min: Vec3, max: Vec3, center: Vec3, size: Vec3)` | Computes the axis-aligned bounding box of `surface`. |
+| `snap_to` | `snap_to(surface: Surface, point: Vec3) -> Frame` | Finds the closest point on `surface` to `point` and returns a `Frame` there with `tangent` aligned to the surface's outward normal. |
 
 > [!IMPORTANT]
 > **`gridmesh` callback parameter names:** `gridmesh` invokes `eval_point` using named arguments `u` and `v`. Your callback parameters **must** be named `u` and `v` (e.g. `fn(u: float, v: float) -> Vertex { ... }`).
@@ -229,9 +232,11 @@ A script's entry point is `main` returning a `Surface`. Both forms are valid:
 Pass one or more `.ulam` module files followed by an optional `.glb` output path (or specify `-o <output.glb>` / `--output <output.glb>`), plus any `--<param>[=<value>]` overrides for `main`:
 
 ```fish
-cargo run --release -- <input.ulam>... [output.glb] [--<param>[=<value>]]...
+cargo run --release -- [--inspect] <input.ulam>... [output.glb] [--<param>[=<value>]]...
 cargo run --release -- -o <output.glb> <input.ulam>... [--<param>[=<value>]]...
 ```
+
+Pass `--inspect` to print the exported surface's overall AABB and per-submesh vertex/triangle counts, materials, textures, and bounds.
 
 Multiple input modules are concatenated in order before parsing, while diagnostics still report each original file name and line/column numbers. If no output path is specified, the compiler writes to `<last-input>.glb` alongside the last input file.
 

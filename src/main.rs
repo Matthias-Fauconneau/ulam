@@ -18,7 +18,7 @@ use builtins::register_std_builtins;
 
 fn print_usage(program: &str) {
 	eprintln!(
-		"Usage: {} [--highlight] <input.ulam>... [output.glb] [-o <output.glb>] [--<param>[=<value>]]...",
+		"Usage: {} [--highlight] [--inspect] <input.ulam>... [output.glb] [-o <output.glb>] [--<param>[=<value>]]...",
 		program
 	);
 }
@@ -35,6 +35,7 @@ struct CliArgs {
 	output_path: PathBuf,
 	script_params: Vec<CliParam>,
 	highlight: bool,
+	inspect: bool,
 }
 
 fn is_script_or_output_path(arg: &str) -> bool {
@@ -64,6 +65,7 @@ where
 	let mut explicit_output: Option<PathBuf> = None;
 	let mut script_params: Vec<CliParam> = Vec::new();
 	let mut highlight = false;
+	let mut inspect = false;
 
 	while let Some(arg) = iter.next() {
 		if arg == "--" {
@@ -71,6 +73,8 @@ where
 			break;
 		} else if arg == "--highlight" {
 			highlight = true;
+		} else if arg == "--inspect" {
+			inspect = true;
 		} else if arg == "-o" || arg == "--output" {
 			let out = iter
 				.next()
@@ -129,6 +133,7 @@ where
 		output_path,
 		script_params,
 		highlight,
+		inspect,
 	})
 }
 
@@ -247,6 +252,7 @@ fn main() -> ExitCode {
 		output_path,
 		script_params,
 		highlight,
+		inspect,
 	} = match parse_args(args.clone()) {
 		Ok(parsed) => parsed,
 		Err(err) => {
@@ -320,6 +326,59 @@ fn main() -> ExitCode {
 
 	match result {
 		eval::Value::Surface(s) => {
+			if inspect {
+				let (min, max) = s.bounds();
+				println!(
+					"Surface: {} submeshes, {} vertices, {} triangles",
+					s.submeshes.len(),
+					s.vertex_count(),
+					s.triangle_count()
+				);
+				println!(
+					"  AABB min=({:.3}, {:.3}, {:.3}) max=({:.3}, {:.3}, {:.3}) size=({:.3}, {:.3}, {:.3})",
+					min[0],
+					min[1],
+					min[2],
+					max[0],
+					max[1],
+					max[2],
+					max[0] - min[0],
+					max[1] - min[1],
+					max[2] - min[2]
+				);
+				for (i, sm) in s.submeshes.iter().enumerate() {
+					let mut s_min = [f32::INFINITY; 3];
+					let mut s_max = [f32::NEG_INFINITY; 3];
+					for p in &sm.positions {
+						for k in 0..3 {
+							s_min[k] = s_min[k].min(p[k]);
+							s_max[k] = s_max[k].max(p[k]);
+						}
+					}
+					let label = sm.material.name.as_deref().unwrap_or("-");
+					let tex_info = sm
+						.texture
+						.as_ref()
+						.map(|t| format!("{}x{}", t.width, t.height))
+						.unwrap_or_else(|| "none".into());
+					println!(
+						"  [{}] name={} verts={} tris={} rough={:.2} metal={:.2} tex={} min=({:.3},{:.3},{:.3}) max=({:.3},{:.3},{:.3})",
+						i,
+						label,
+						sm.positions.len(),
+						sm.indices.len(),
+						sm.material.roughness,
+						sm.material.metallic,
+						tex_info,
+						s_min[0],
+						s_min[1],
+						s_min[2],
+						s_max[0],
+						s_max[1],
+						s_max[2],
+					);
+				}
+			}
 			glb::export_surface_glb(&output_path, &s).expect("Failed to write GLB");
 			println!(
 				"Exported surface mesh to '{}' ({} vertices, {} triangles)",

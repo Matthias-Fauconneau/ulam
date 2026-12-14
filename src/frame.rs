@@ -62,6 +62,23 @@ impl<'t> FromValue<'t> for Frame {
 }
 
 impl Frame {
+	pub fn to_value<'t>(&self) -> Value<'t> {
+		let to_vec3 = |p: [f32; 3]| {
+			Value::Record(std::rc::Rc::new(vec![
+				("x", Value::Float(p[0])),
+				("y", Value::Float(p[1])),
+				("z", Value::Float(p[2])),
+			]))
+		};
+		Value::Record(std::rc::Rc::new(vec![
+			("position", to_vec3(self.position)),
+			("tangent", to_vec3(self.tangent)),
+			("normal", to_vec3(self.normal)),
+			("binormal", to_vec3(self.binormal)),
+			("scale", to_vec3(self.scale)),
+		]))
+	}
+
 	/// Derives an orthonormal reference basis given a position and tangent direction
 	pub fn from_tangent(position: [f32; 3], tangent: [f32; 3], scale: [f32; 3]) -> Self {
 		// Reference up vector for parallel transport / rotation minimization

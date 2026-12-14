@@ -450,20 +450,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		Frame::expected_type(),
 		|_, args: &mut Args| {
 			let f = args.get::<Rc<Spline>>("spline")?.eval_frame(args.get("t")?);
-			let to_vec3 = |p: [f32; 3]| {
-				Value::Record(Rc::new(vec![
-					("x", Value::Float(p[0])),
-					("y", Value::Float(p[1])),
-					("z", Value::Float(p[2])),
-				]))
-			};
-			Ok(Value::Record(Rc::new(vec![
-				("position", to_vec3(f.position)),
-				("tangent", to_vec3(f.tangent)),
-				("normal", to_vec3(f.normal)),
-				("binormal", to_vec3(f.binormal)),
-				("scale", to_vec3(f.scale)),
-			])))
+			Ok(f.to_value())
 		},
 	);
 
@@ -540,6 +527,91 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				alpha_cutoff,
 				alpha_mode,
 			))))
+		},
+	);
+
+	register(
+		env,
+		"eval_rmf",
+		vec![
+			Parameter {
+				name: nospan("spline"),
+				ty: nospan(Rc::<Spline>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("t"),
+				ty: nospan(f32::expected_type()),
+				default: None,
+			},
+		],
+		Frame::expected_type(),
+		|_, args: &mut Args| {
+			let spline = args.get::<Rc<Spline>>("spline")?;
+			let t = args.get::<f32>("t")?;
+			Ok(spline.eval_rmf(t).to_value())
+		},
+	);
+
+	register(
+		env,
+		"snap_to",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("point"),
+				ty: nospan(vec3::expected_type()),
+				default: None,
+			},
+		],
+		Frame::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let vec3(point) = args.get::<vec3>("point")?;
+			Ok(surface.snap_to(point).to_value())
+		},
+	);
+
+	register(
+		env,
+		"bounds",
+		vec![Parameter {
+			name: nospan("surface"),
+			ty: nospan(Rc::<Surface>::expected_type()),
+			default: None,
+		}],
+		Type::anonymous(TypeKind::Record(vec![
+			("min", nospan(vec3::expected_type())),
+			("max", nospan(vec3::expected_type())),
+			("center", nospan(vec3::expected_type())),
+			("size", nospan(vec3::expected_type())),
+		])),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let (min, max) = surface.bounds();
+			let center = [
+				0.5 * (min[0] + max[0]),
+				0.5 * (min[1] + max[1]),
+				0.5 * (min[2] + max[2]),
+			];
+			let size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+			let mk_v3 = |v: [f32; 3]| {
+				Value::Record(Rc::new(vec![
+					("x", Value::Float(v[0])),
+					("y", Value::Float(v[1])),
+					("z", Value::Float(v[2])),
+				]))
+			};
+			Ok(Value::Record(Rc::new(vec![
+				("min", mk_v3(min)),
+				("max", mk_v3(max)),
+				("center", mk_v3(center)),
+				("size", mk_v3(size)),
+			])))
 		},
 	);
 
