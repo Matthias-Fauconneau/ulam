@@ -1,0 +1,12 @@
+## `.ulam` Authoring & Module Rules
+- **Reference guide**: Read `docs/ai_authoring_guide.md` when authoring new `.ulam` examples.
+- **Creating new examples**: Add new files in `examples/` reusing `examples/common.ulam` without redeclaring its shared `type` aliases or helpers. Leave unrelated examples untouched unless refactoring is requested.
+- **Improve `examples/common.ulam` upstream**: If a shared helper in `examples/common.ulam` has a bug or limitation, stop and suggest fixing it rather than working around it locally.
+- **Multi-module composition**: When layering modules (`common.ulam`, `<base>.ulam`, `<composite>.ulam`), never redeclare `type` aliases from earlier modules, and define a new `fn main` in `<composite>.ulam` to shadow the base `main`.
+- **Canonical object-space coordinates**: Keep models in clean canonical object-space coordinates. Never tilt/rotate just for framing. Pose via the viewer instead.
+- **Linear RGB albedo vertex colors**: `Vertex.color` (`rgb(r, g, b)` / glTF `COLOR_0`) is **linear-RGB PBR albedo**, not sRGB (sRGB values render washed-out).
+
+## Building & Rendering Workflow
+- **Compile via shebang**: Each `.ulam` script declares its dependencies on line 1 (`#!/usr/bin/env ulam ...`). Make new scripts executable (`chmod +x`) and run `./<name>.ulam` directly from `examples/` (ensure `target/release` is built/in `PATH`) rather than repeating the module list on the CLI.
+- **Render with `--sheet` in `examples/`**: Save compiled `.glb` models and multi-angle contact sheets (`glbviewer --sheet --output examples/<name>.png examples/<name>.glb`; also supports `--view`, `--wireframe`, and `-f`) directly in `examples/`.
+- **Iteration scratchpad (`examples/TODO.md`)**: Maintain a brief `examples/TODO.md` tracking the active target, latest `glbviewer` critique, and next change so work can resume cleanly in a fresh thread.

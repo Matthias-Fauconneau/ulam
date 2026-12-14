@@ -1,0 +1,3 @@
+- **Target:** `examples/<model_name>.ulam` (`examples/<model_name>.png`)
+- **Last Render Critique:** [What still looks off in the latest sheet]
+- **Next Change:** [tweaks to apply next]
