@@ -225,12 +225,30 @@ fn solve_cell_qef<F: FnMut([f32; 3]) -> f32>(
 	(pos, avg_n)
 }
 
+/// Computes isotropic per-axis cell counts `[nx, ny, nz]` from a bounding box
+/// and a target resolution along the longest axis.
+pub fn isotropic_grid_resolution(min: [f32; 3], max: [f32; 3], res: usize) -> [usize; 3] {
+	let extent = [
+		(max[0] - min[0]).max(1e-4),
+		(max[1] - min[1]).max(1e-4),
+		(max[2] - min[2]).max(1e-4),
+	];
+	let max_ext = extent[0].max(extent[1]).max(extent[2]);
+	let res = res.max(4);
+	let cell_size = max_ext / res as f32;
+	[
+		((extent[0] / cell_size).ceil() as usize).max(2),
+		((extent[1] / cell_size).ceil() as usize).max(2),
+		((extent[2] / cell_size).ceil() as usize).max(2),
+	]
+}
+
 /// Extracts a watertight triangle mesh from an implicit SDF using block-culled
 /// Dual Contouring with QEF vertex placement.
 pub fn extract_dual_contouring<F>(
 	min: [f32; 3],
 	max: [f32; 3],
-	res: usize,
+	res: [usize; 3],
 	jit: Option<&SdfJit<'_>>,
 	mut fallback_eval: F,
 ) -> SdfMeshData
@@ -242,12 +260,9 @@ where
 		(max[1] - min[1]).max(1e-4),
 		(max[2] - min[2]).max(1e-4),
 	];
-	let max_ext = extent[0].max(extent[1]).max(extent[2]);
-	let res = res.max(4);
-	let cell_size = max_ext / res as f32;
-	let nx = ((extent[0] / cell_size).ceil() as usize).max(2);
-	let ny = ((extent[1] / cell_size).ceil() as usize).max(2);
-	let nz = ((extent[2] / cell_size).ceil() as usize).max(2);
+	let nx = res[0].max(2);
+	let ny = res[1].max(2);
+	let nz = res[2].max(2);
 	let dx = extent[0] / nx as f32;
 	let dy = extent[1] / ny as f32;
 	let dz = extent[2] / nz as f32;
@@ -392,7 +407,8 @@ where
 		}
 	}
 
-	let grad_h = cell_size * 0.01;
+	let min_cell = dx.min(dy).min(dz);
+	let grad_h = (min_cell * 0.01).max(1e-5);
 	let cell_vertices_raw: Vec<([f32; 3], [f32; 3])> = if let Some(j) = jit {
 		surface_cells
 			.par_iter()
@@ -513,5 +529,48 @@ where
 		positions,
 		normals,
 		indices,
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn test_isotropic_grid_resolution() {
+		let counts = isotropic_grid_resolution([-1.0, -0.5, -2.0], [1.0, 0.5, 2.0], 40);
+		assert_eq!(counts, [20, 10, 40]);
+	}
+
+	#[test]
+	fn test_anisotropic_dual_contouring_sphere() {
+		let min = [-1.0, -1.0, -1.0];
+		let max = [1.0, 1.0, 1.0];
+		let sphere = |p: [f32; 3]| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() - 0.65;
+
+		let low = extract_dual_contouring(min, max, [8, 8, 8], None, sphere);
+		let aniso = extract_dual_contouring(min, max, [8, 16, 32], None, sphere);
+
+		assert!(!low.positions.is_empty());
+		assert!(!low.indices.is_empty());
+		assert!(
+			aniso.positions.len() > low.positions.len(),
+			"anisotropic higher-res mesh ({}) should have more vertices than isotropic low-res ({})",
+			aniso.positions.len(),
+			low.positions.len()
+		);
+		for p in &aniso.positions {
+			assert!(p[0] >= min[0] && p[0] <= max[0]);
+			assert!(p[1] >= min[1] && p[1] <= max[1]);
+			assert!(p[2] >= min[2] && p[2] <= max[2]);
+		}
+		for n in &aniso.normals {
+			let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+			assert!((len - 1.0).abs() < 1e-3, "normal should be unit length, got {len}");
+		}
+		let vcount = aniso.positions.len() as u32;
+		for tri in &aniso.indices {
+			assert!(tri[0] < vcount && tri[1] < vcount && tri[2] < vcount);
+		}
 	}
 }

@@ -1079,6 +1079,48 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
+#[derive(Clone, Copy)]
+enum SdfResArg {
+	Isotropic(usize),
+	Anisotropic([usize; 3]),
+}
+
+fn parse_res_axis<'t>(val: &Value<'t>, span: Span) -> Result<'t, usize> {
+	match val {
+		Value::Integer(i) if *i >= 0 => Ok(*i as usize),
+		Value::Float(f) if f.is_finite() && *f >= 0.0 => Ok(f.round() as usize),
+		other => Err(TypeError::Mismatch {
+			expected: nospan(usize::expected_type()),
+			actual: Spanned::new(other.type_of(), span),
+		}),
+	}
+}
+
+impl<'t> FromValue<'t> for SdfResArg {
+	fn expected_type() -> Type<'t> {
+		Type {
+			kind: TypeKind::Integer,
+			alias: Some("int | (x, y, z)"),
+		}
+	}
+
+	fn from_value(value: &Value<'t>, span: Span) -> Result<'t, Self> {
+		match value {
+			Value::Integer(i) if *i >= 0 => Ok(Self::Isotropic(*i as usize)),
+			Value::Record(fields) if ["x", "y", "z"].iter().all(|k| get(fields, k).is_some()) => {
+				let rx = parse_res_axis(get(fields, "x").unwrap(), span)?;
+				let ry = parse_res_axis(get(fields, "y").unwrap(), span)?;
+				let rz = parse_res_axis(get(fields, "z").unwrap(), span)?;
+				Ok(Self::Anisotropic([rx, ry, rz]))
+			}
+			other => Err(TypeError::Mismatch {
+				expected: nospan(Self::expected_type()),
+				actual: Spanned::new(other.type_of(), span),
+			}),
+		}
+	}
+}
+
 	register(
 		env,
 		"sdf_mesh",
@@ -1095,7 +1137,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			},
 			Parameter {
 				name: nospan("res"),
-				ty: nospan(usize::expected_type()),
+				ty: nospan(SdfResArg::expected_type()),
 				default: Some(nospan(crate::ast::Expr::Integer(64))),
 			},
 			Parameter {
@@ -1120,21 +1162,53 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				}),
 				default: None,
 			},
+			Parameter {
+				name: nospan("res_x"),
+				ty: nospan(usize::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(0))),
+			},
+			Parameter {
+				name: nospan("res_y"),
+				ty: nospan(usize::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(0))),
+			},
+			Parameter {
+				name: nospan("res_z"),
+				ty: nospan(usize::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(0))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|env, args: &mut Args| {
 			let vec3(min) = args.get::<vec3>("min")?;
 			let vec3(max) = args.get::<vec3>("max")?;
-			let res = args.get_or("res", 64usize)?;
+			let res_arg = args.get_or("res", SdfResArg::Isotropic(64))?;
 			let eval_sdf = args.get::<Value>("eval_sdf")?;
 			let shade = args.get::<Value>("shade")?;
+			let res_x = args.named::<usize>("res_x")?;
+			let res_y = args.named::<usize>("res_y")?;
+			let res_z = args.named::<usize>("res_z")?;
 			let span = args.call_span;
+
+			let mut res_counts = match res_arg {
+				SdfResArg::Isotropic(r) => crate::sdf::isotropic_grid_resolution(min, max, r),
+				SdfResArg::Anisotropic(counts) => counts,
+			};
+			if let Some(rx) = res_x {
+				res_counts[0] = rx;
+			}
+			if let Some(ry) = res_y {
+				res_counts[1] = ry;
+			}
+			if let Some(rz) = res_z {
+				res_counts[2] = rz;
+			}
 
 			let compiled_sdf = crate::eval::jit::compile_closure(&eval_sdf);
 			let jit_sdf = compiled_sdf.as_ref().and_then(crate::sdf::SdfJit::new);
 			let mut eval_error: Option<TypeError<'t>> = None;
 
-			let mesh = crate::sdf::extract_dual_contouring(min, max, res, jit_sdf.as_ref(), |p| {
+			let mesh = crate::sdf::extract_dual_contouring(min, max, res_counts, jit_sdf.as_ref(), |p| {
 				if eval_error.is_some() {
 					return 1.0;
 				}
@@ -1272,4 +1346,61 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			Ok(Value::Float(sdf_capsule_chain_core(p, &pts, r0, r1)))
 		},
 	);
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::parser::parser;
+	use chumsky::Parser;
+
+	fn eval_surface_vertex_count(src: &str) -> Result<'_, usize> {
+		let program = parser().parse(src).into_result().expect("parse");
+		let program = Box::leak(Box::new(program));
+		let mut env = Environment::new_root();
+		register_std_builtins(&mut env);
+		env.load_program(program)?;
+		let val = env.invoke_entry("main", program.span, &[])?;
+		let surf = Rc::<Surface>::from_value(&val, program.span)?;
+		Ok(surf.vertex_count())
+	}
+
+	#[test]
+	fn test_sdf_mesh_resolution_variants() {
+		let base = |res_expr: &str| {
+			format!(
+				r#"
+				fn main() -> Surface {{
+					sdf_mesh(
+						min: (x: -1.0, y: -1.0, z: -1.0),
+						max: (x: 1.0, y: 1.0, z: 1.0),
+						{res_expr},
+						eval_sdf: fn(p: (x: float, y: float, z: float)) -> float {{
+							sqrt(p.x * p.x + p.y * p.y + p.z * p.z) - 0.65
+						}},
+						shade: fn(p: (x: float, y: float, z: float), n: (x: float, y: float, z: float)) -> (r: float, g: float, b: float) {{
+							(r: 1.0, g: 0.5, b: 0.25)
+						}},
+					)
+				}}
+				"#
+			)
+		};
+
+		let v_iso = eval_surface_vertex_count(&base("res: 8")).expect("isotropic");
+		let v_rec_int = eval_surface_vertex_count(&base("res: (x: 8, y: 12, z: 16)")).expect("record int");
+		let v_rec_float = eval_surface_vertex_count(&base("res: (x: 8.0, y: 12.0, z: 16.0)")).expect("record float");
+		let v_axes = eval_surface_vertex_count(&base("res_x: 8, res_y: 12, res_z: 16")).expect("res_x/y/z");
+		let v_mixed = eval_surface_vertex_count(&base("res: 8, res_z: 20")).expect("mixed override");
+
+		assert!(v_iso > 0);
+		assert_eq!(v_rec_int, v_rec_float);
+		assert_eq!(v_rec_int, v_axes);
+		assert!(v_rec_int > v_iso);
+		assert!(v_mixed > v_iso);
+
+		assert!(eval_surface_vertex_count(&base("res: -4")).is_err());
+		assert!(eval_surface_vertex_count(&base("res: \"bad\"")).is_err());
+		assert!(eval_surface_vertex_count(&base("res: (x: 8, y: -1, z: 12)")).is_err());
+	}
 }
