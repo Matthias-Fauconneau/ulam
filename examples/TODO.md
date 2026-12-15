@@ -1,3 +1,3 @@
 - **Target:** `examples/lion.ulam` (`examples/lion.glb`)
-- **Last Render Critique:** Rebuilt tail with `sdf_spline` builtin, bumped `sdf_mesh` resolution to `res: 190` (compiles in ~5.6s with Cranelift JIT), added sculpted philtrum cleft, seated eyes/eyelids, whiskers, and dark-horn paw claws.
-- **Next Change:** Optional roaring/open-mouth pose or further `ulam` compiler enhancements.
+- **Last Render Critique:** Refined lion face against Wikimedia Commons male lion reference (`lion_profile.jpg`): tucked neck behind jawline and pulled mane ruff forward under the chin, brought broad triangular nose leather proud of the muzzle, switched to round *Panthera* pupils in golden-amber irises with upward-tilted almond eyelids, and added white chin, pale under-eye/supraorbital markings, whisker-spot rows, and broader lip line.
+- **Next Change:** Optional roaring/open-mouth pose or further cheek/mane-transition feathering.

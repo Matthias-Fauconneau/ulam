@@ -175,6 +175,7 @@ fn lion_body_sdf_mesh(seed: int) -> Surface {
         min: v3(-0.42, -0.02, -1.86),
         max: v3(0.42, 1.40, 1.38),
         res: 190,
+        refine: [(min: v3(-0.15, 1.04, 1.06), max: v3(0.15, 1.28, 1.32), scale: 6)],
         eval_sdf: fn(p: Vec3) -> float {
             p_sym = v3(abs(p.x), p.y, p.z);
 
@@ -188,33 +189,45 @@ fn lion_body_sdf_mesh(seed: int) -> Surface {
             d_tuck    = sdf_ellipsoid(p, v3(0.0, 0.44, -0.36), v3(0.28, 0.19, 0.28));
             d_torso   = smax(d_torso, -d_tuck, 0.10);
 
-            // 2. Neck
-            d_neck = sdf_tapered_capsule(p, v3(0.0, 0.82, 0.48), v3(0.0, 1.11, 1.02), 0.22, 0.175);
+            // 2. Neck (tucked cleanly behind the jawline so the mane frames the chin)
+            d_neck = sdf_tapered_capsule(p, v3(0.0, 0.82, 0.48), v3(0.0, 1.13, 0.98), 0.22, 0.135);
             d_body = smin(d_torso, d_neck, 0.10);
 
-            // 3. Feline Skull & Tapered Blunt Muzzle
-            d_cranium = sdf_ellipsoid(p, v3(0.0, 1.155, 1.04), v3(0.160, 0.142, 0.185));
-            d_cheeks  = sdf_ellipsoid(p_sym, v3(0.092, 1.135, 1.08), v3(0.074, 0.072, 0.095));
-            d_muzzle  = sdf_box(p, v3(0.0, 1.120, 1.195), v3(0.044, 0.036, 0.056)) - 0.034;
-            d_bridge  = sdf_tapered_capsule(p, v3(0.0, 1.215, 1.11), v3(0.0, 1.162, 1.265), 0.052, 0.036);
-            d_pads    = sdf_ellipsoid(p_sym, v3(0.038, 1.114, 1.250), v3(0.040, 0.036, 0.040));
-            d_chin    = sdf_tapered_capsule(p, v3(0.0, 1.058, 1.08), v3(0.0, 1.068, 1.245), 0.072, 0.042);
-            d_brow    = sdf_capsule(p_sym, v3(0.036, 1.216, 1.192), v3(0.094, 1.206, 1.168), 0.028);
+            // 3. Feline Skull & Broad Boxy Muzzle
+            d_cranium = sdf_ellipsoid(p, v3(0.0, 1.175, 1.05), v3(0.152, 0.115, 0.170));
+            d_cheeks  = sdf_ellipsoid(p_sym, v3(0.088, 1.142, 1.09), v3(0.068, 0.060, 0.088));
+            d_muzzle  = sdf_box(p, v3(0.0, 1.128, 1.202), v3(0.046, 0.036, 0.054)) - 0.030;
+            d_bridge  = sdf_tapered_capsule(p, v3(0.0, 1.208, 1.13), v3(0.0, 1.158, 1.266), 0.048, 0.034);
+            d_pads    = sdf_ellipsoid(p_sym, v3(0.038, 1.114, 1.258), v3(0.038, 0.032, 0.035));
+            d_chin    = sdf_tapered_capsule(p, v3(0.0, 1.074, 1.14), v3(0.0, 1.066, 1.252), 0.050, 0.040);
+            d_brow    = sdf_capsule(p_sym, v3(0.025, 1.215, 1.200), v3(0.088, 1.214, 1.168), 0.025);
 
-            d_head = smin(d_cranium, d_cheeks, 0.05);
-            d_head = smin(d_head, d_muzzle, 0.040);
-            d_head = smin(d_head, d_bridge, 0.025);
-            d_head = smin(d_head, d_pads, 0.022);
-            d_head = smin(d_head, d_chin, 0.028);
+            d_head = smin(d_cranium, d_cheeks, 0.045);
+            d_head = smin(d_head, d_muzzle, 0.038);
+            d_head = smin(d_head, d_bridge, 0.024);
+            d_head = smin(d_head, d_pads, 0.020);
+            d_head = smin(d_head, d_chin, 0.024);
             d_head = smin(d_head, d_brow, 0.018);
 
-            // Carve eye sockets and mouth/philtrum cleft
-            d_socket = sdf_sphere(p_sym, v3(0.068, 1.190, 1.224), 0.028);
-            d_mouth  = sdf_box(p, v3(0.0, 1.086, 1.278), v3(0.030, 0.004, 0.022));
-            d_philtrum = sdf_capsule(p, v3(0.0, 1.088, 1.288), v3(0.0, 1.124, 1.292), 0.004);
-            d_head   = smax(d_head, -d_socket, 0.010);
-            d_head   = smax(d_head, -d_mouth, 0.006);
-            d_head   = smax(d_head, -d_philtrum, 0.004);
+            // Carve eye sockets, sculpt upward-tilted almond eyelids, and carve eye aperture
+            d_socket   = sdf_sphere(p_sym, v3(0.064, 1.191, 1.224), 0.023);
+            d_canthus  = sdf_capsule(p_sym, v3(0.042, 1.180, 1.236), v3(0.055, 1.187, 1.228), 0.0055);
+            d_head     = smax(d_head, -min_f(d_socket, d_canthus), 0.007);
+
+            d_lid_up   = sdf_ellipsoid_rot(p_sym, v3(0.064, 1.203, 1.223), v3(0.019, 0.0070, 0.015), v3(0.18, -0.28, 0.22));
+            d_lid_lo   = sdf_ellipsoid_rot(p_sym, v3(0.064, 1.178, 1.222), v3(0.018, 0.0050, 0.013), v3(-0.10, -0.28, 0.18));
+            d_head     = smin(d_head, d_lid_up, 0.005);
+            d_head     = smin(d_head, d_lid_lo, 0.005);
+
+            d_eye_open = sdf_ellipsoid_rot(p_sym, v3(0.064, 1.190, 1.226), v3(0.0185, 0.0122, 0.020), v3(0.0, -0.28, 0.20));
+            d_head     = smax(d_head, -d_eye_open, 0.0025);
+
+            // Sculpt broad feline mouth cleft (slightly upturned at corners) & crisp philtrum
+            d_mouth_in = sdf_capsule(p_sym, v3(0.0, 1.091, 1.290), v3(0.036, 1.087, 1.272), 0.0042);
+            d_mouth_up = sdf_capsule(p_sym, v3(0.036, 1.087, 1.272), v3(0.060, 1.094, 1.248), 0.0038);
+            d_philtrum = sdf_capsule(p, v3(0.0, 1.092, 1.290), v3(0.0, 1.132, 1.290), 0.0035);
+            d_head     = smax(d_head, -min_f(d_mouth_in, d_mouth_up), 0.003);
+            d_head     = smax(d_head, -d_philtrum, 0.0028);
 
             d_body = smin(d_body, d_head, 0.06);
 
@@ -229,18 +242,43 @@ fn lion_body_sdf_mesh(seed: int) -> Surface {
             // 5. Tail shaft
             smin(d_body, sdf_spline(p, tail_c, 0.044, 0.023, 8), 0.045)
         },
-        shade: fn(p: Vec3, n: Vec3) -> Color {
+        shade: fn(p: Vec3, n: Vec3) -> (color: Color, roughness: float, metallic: float) {
             // Continuous object-space coat, underbelly, facial & paw shading
+            ax = abs(p.x);
             is_head = smoothstep(0.95, 1.10, p.z) * smoothstep(0.95, 1.08, p.y);
-            belly_mix = smoothstep(0.10, -0.75, n.y) * (1.0 - smoothstep(0.05, 0.25, abs(p.x)) * 0.4) * 0.85;
-            chin_cream = is_head * smoothstep(1.12, 1.05, p.y) * smoothstep(1.12, 1.26, p.z) * 0.85;
+            belly_mix = smoothstep(0.10, -0.75, n.y) * (1.0 - smoothstep(0.05, 0.25, ax) * 0.4) * 0.85;
+            // Crisp white/cream chin directly under the lower lip + pale whisker pads
+            chin_white = is_head * smoothstep(1.092, 1.062, p.y) * smoothstep(1.17, 1.25, p.z) * smoothstep(0.068, 0.022, ax);
+            pad_pale = is_head * exp(-750.0 * ((ax - 0.036) * (ax - 0.036) + (p.y - 1.114) * (p.y - 1.114))) * smoothstep(1.22, 1.26, p.z) * 0.45;
+            // Signature lion cream under-eye crescent & supraorbital spot
+            under_eye = is_head * exp(-3200.0 * ((ax - 0.062) * (ax - 0.062) + (p.y - 1.172) * (p.y - 1.172))) * smoothstep(1.20, 1.23, p.z) * 0.75;
+            brow_spot = is_head * exp(-4200.0 * ((ax - 0.044) * (ax - 0.044) + (p.y - 1.216) * (p.y - 1.216))) * smoothstep(1.19, 1.22, p.z) * 0.65;
             dorsal_dark = exp(-28.0 * p.x * p.x) * smoothstep(0.55, 0.95, n.y) * (1.0 - is_head) * 0.22;
             under_shade = smoothstep(-0.35, -0.95, n.y) * 0.28;
-            // Darken eye socket & mouth cleft
-            socket_dark = exp(-1800.0 * ((abs(p.x) - 0.072) * (abs(p.x) - 0.072) + (p.y - 1.196) * (p.y - 1.196) + (p.z - 1.236) * (p.z - 1.236)));
-            mouth_dark  = exp(-2400.0 * (p.y - 1.088) * (p.y - 1.088)) * smoothstep(1.24, 1.29, p.z) * smoothstep(0.055, 0.02, abs(p.x));
-            col = coat_color(seed, p, clamp(belly_mix + chin_cream, 0.0, 1.0), dorsal_dark + under_shade);
-            lerp_color(col, rgb(0.025, 0.014, 0.008), clamp(socket_dark * 0.70 + mouth_dark * 0.85, 0.0, 1.0))
+            // Tilted almond eyeliner, medial canthus tear-line, and broad black lip margin
+            dx_e = ax - 0.064;
+            dy_e = p.y - 1.190;
+            dz_e = p.z - 1.225;
+            // Rotate local eye coords by +0.20 rad so lash-line matches upward-tilted almond opening
+            rx_e = dx_e * 0.98 + dy_e * 0.20;
+            ry_e = -dx_e * 0.20 + dy_e * 0.98;
+            eye_r = sqrt(rx_e * rx_e + ry_e * ry_e * 2.5 + dz_e * dz_e);
+            lash_dark = exp(-14000.0 * (eye_r - 0.0178) * (eye_r - 0.0178)) * smoothstep(1.204, 1.224, p.z);
+            tear_dark = exp(-14000.0 * ((ax - 0.051) * (ax - 0.051) + (p.y - 1.185) * (p.y - 1.185))) * smoothstep(1.210, 1.232, p.z) * 0.88;
+            socket_inner = smoothstep(0.020, 0.014, eye_r) * smoothstep(1.204, 1.224, p.z);
+            mouth_y = if ax < 0.036 { 1.091 - ax * 0.11 } else { 1.087 + (ax - 0.036) * 0.29 };
+            mouth_dark = exp(-1800.0 * (p.y - mouth_y) * (p.y - mouth_y)) * smoothstep(1.18, 1.24, p.z) * smoothstep(0.072, 0.048, ax);
+            // Subtle dark whisker-follicle rows on the pads & forehead frown crease
+            w_row1 = exp(-120000.0 * (p.y - 1.122 + ax * 0.10) * (p.y - 1.122 + ax * 0.10));
+            w_row2 = exp(-120000.0 * (p.y - 1.112 + ax * 0.10) * (p.y - 1.112 + ax * 0.10));
+            w_dots = (w_row1 + w_row2) * (0.5 + 0.5 * sin(ax * 480.0)) * smoothstep(0.022, 0.032, ax) * smoothstep(0.062, 0.050, ax) * smoothstep(1.24, 1.27, p.z) * 0.40;
+            frown_dark = exp(-18000.0 * ax * ax) * smoothstep(1.195, 1.210, p.y) * smoothstep(1.245, 1.220, p.y) * smoothstep(1.17, 1.21, p.z) * 0.28;
+
+            col = coat_color(seed, p, clamp(belly_mix + chin_white * 1.1 + pad_pale + under_eye + brow_spot, 0.0, 1.0), dorsal_dark + under_shade + frown_dark);
+            dark_mask = clamp(lash_dark * 0.90 + tear_dark + socket_inner * 0.75 + mouth_dark * 0.92 + w_dots, 0.0, 1.0);
+            final_col = lerp_color(col, rgb(0.018, 0.010, 0.006), dark_mask);
+            rough = lerp(0.80, 0.36, clamp(lash_dark + socket_inner + mouth_dark * 0.6, 0.0, 1.0));
+            (color: final_col, roughness: rough, metallic: 0.0)
         }
     )
 }
@@ -253,9 +291,9 @@ fn lion_mane_collar(seed: int) -> Surface {
         st = sin(theta); // +1 = top crest, -1 = chest bib
 
         // Spine of the mane sweeps back from face ruff (v=0) over shoulders & brisket (v=1)
-        chin_hug = smoothstep(-0.15, -0.90, st) * (1.0 - smoothstep(0.0, 0.30, v));
-        z_center = lerp(1.06, 0.44, v) + st * 0.08 * (1.0 - v) + chin_hug * 0.045;
-        y_center = lerp(1.13, 0.78, v) + st * 0.04 + chin_hug * 0.015;
+        chin_hug = smoothstep(-0.10, -0.90, st) * (1.0 - smoothstep(0.0, 0.38, v));
+        z_center = lerp(1.09, 0.44, v) + st * 0.08 * (1.0 - v) + chin_hug * 0.115;
+        y_center = lerp(1.145, 0.78, v) + st * 0.04 + chin_hug * 0.045;
 
         cap = smoothstep(0.0, 0.04, v) * (1.0 - smoothstep(0.90, 1.0, v));
 
@@ -277,7 +315,7 @@ fn lion_mane_collar(seed: int) -> Surface {
         front_blend = 1.0 - smoothstep(0.0, 0.28, v);
         front_tuft = (w1 * 0.55 + n_strand * 0.45) * front_blend;
 
-        base_r = (0.175 + 0.190 * sin(v * pi * 0.82) + front_tuft * 0.018) * cap;
+        base_r = (0.145 + 0.215 * sin(v * pi * 0.82) + front_tuft * 0.018) * cap;
         rx = base_r * (1.10 - 0.10 * abs(st));
         ry = base_r * (1.00 + crest_lift + bib_drop);
 
@@ -312,12 +350,12 @@ fn mane_ruff_locks(seed: int) -> Surface {
         sa = sin(ang);
         // Keep top-center forehead clean for the widow's peak; fuller on cheeks & chest
         cheek_boost = 1.0 + 0.25 * (1.0 - abs(sa));
-        r_ring = 0.158 + 0.018 * rand(seed, i, 1, 0);
+        r_ring = 0.138 + 0.016 * rand(seed, i, 1, 0);
         len_var = (0.30 + 0.10 * rand(seed, i, 2, 0)) * cheek_boost + (if sa < 0.0 { 0.10 * (-sa) } else { 0.0 });
         swirl = (rand(seed, i, 3, 0) - 0.5) * 0.10;
-        chin_fwd = if sa < -0.2 { 0.03 * (-sa) } else { 0.0 };
+        chin_fwd = if sa < -0.1 { 0.065 * (-sa) } else { 0.0 };
 
-        p0 = v3(ca * r_ring, 1.14 + sa * r_ring * 1.02, 1.05 + chin_fwd);
+        p0 = v3(ca * r_ring, 1.145 + sa * r_ring * 1.00, 1.08 + chin_fwd);
         p1 = v3(ca * (r_ring + 0.055) + swirl * 0.5, 1.12 + sa * (r_ring + 0.065) - 0.05, 1.05 - len_var * 0.48);
         p2 = v3(ca * (r_ring + 0.085) + swirl, 1.05 + sa * (r_ring + 0.095) - 0.13, 1.05 - len_var);
         c = spline([p0, p1, p2]);
@@ -338,7 +376,7 @@ fn mane_ruff_locks(seed: int) -> Surface {
 // --- Facial Features (Nose Leather, Hooded Eyes & Ears) ---
 
 fn lion_face_features(seed: int) -> Surface {
-    // Broad inverted-shield feline nose leather with pebbled Worley texture
+    // Broad flat-topped triangular feline nose leather with pebbled Worley texture
     nose = gridmesh(res_u: 22, res_v: 16, tex_res: 64, eval_point: fn(u: float, v: float) -> Vertex {
         theta = u * 2.0 * pi;
         phi = (v - 0.5) * pi;
@@ -347,98 +385,94 @@ fn lion_face_features(seed: int) -> Surface {
         lx = cp * cos(theta);
         ly = sp;
         lz = cp * sin(theta);
-        w_taper = 0.85 + 0.48 * ly;
-        nostril = bump(abs(lx) - 0.52, 0.0, 0.20) * bump(ly, -0.05, 0.25) * smoothstep(0.2, 0.9, lz);
+        // Wide flat top corners, tapering down to a crisp point at the philtrum
+        w_taper = 0.68 + 0.56 * smoothstep(-0.7, 0.5, ly);
+        top_flat = smoothstep(0.35, 0.95, ly) * 0.006;
+        nostril = bump(abs(lx) - 0.54, 0.0, 0.22) * bump(ly, -0.08, 0.28) * smoothstep(0.2, 0.9, lz);
         p = v3(
-            lx * 0.044 * w_taper,
-            1.150 + ly * 0.025 - 0.004 * smoothstep(0.4, 1.0, ly),
-            1.288 + lz * 0.022 - nostril * 0.008
+            lx * 0.042 * w_taper,
+            1.150 + ly * 0.023 - top_flat,
+            1.298 + lz * 0.018 - ly * 0.004 - nostril * 0.008
         );
         pebble = worley(seed + 101, u * 22.0, v * 16.0).d1;
-        base_n = lerp_color(rgb(0.015, 0.008, 0.008), rgb(0.060, 0.022, 0.020), smoothstep(-0.3, 0.6, ly));
-        col = lerp_color(base_n, rgb(0.005, 0.003, 0.003), nostril * 0.9);
+        base_n = lerp_color(rgb(0.012, 0.007, 0.007), rgb(0.055, 0.024, 0.022), smoothstep(-0.2, 0.65, ly) * (1.0 - smoothstep(0.5, 1.0, abs(lx))));
+        col = lerp_color(base_n, rgb(0.004, 0.002, 0.002), nostril * 0.92);
         (
             position: p,
             color: col,
-            bump: pebble * 0.003,
-            roughness: 0.26 + pebble * 0.18
+            bump: pebble * 0.0025,
+            roughness: 0.28 + pebble * 0.18
         )
     });
 
-    // Hooded, forward-facing amber predator eyes seated cleanly in the sculpted sockets
+    // Forward-facing amber predator eyeballs with round Panthera pupils seated inside SDF eyelids
     make_eye = fn(side: float) -> Surface {
-        ex = side * 0.068;
+        ex = side * 0.064;
         ey = 1.190;
-        ez = 1.222;
-        // Dark socket eyeliner rim
-        rim = material(
-            ellipsoid(v3(ex, ey, ez - 0.002), 0.022, 0.0145, 0.014, rgb(0.018, 0.010, 0.006), 14, 10),
-            roughness: 0.50,
+        ez = 1.219;
+        // Dark sclera/eyeball base seated in the socket
+        sclera = material(
+            ellipsoid(v3(ex, ey, ez), 0.0170, 0.0155, 0.0165, rgb(0.018, 0.010, 0.006), 16, 12),
+            roughness: 0.22,
             metallic: 0.0
         );
-        // Amber feline iris
+        // Warm golden-amber feline iris
         iris = material(
-            ellipsoid(v3(ex + side * 0.001, ey - 0.001, ez + 0.004), 0.0165, 0.011, 0.012, rgb(0.54, 0.27, 0.016), 14, 10),
-            roughness: 0.08,
+            ellipsoid(v3(ex + side * 0.0008, ey - 0.0002, ez + 0.0048), 0.0140, 0.0128, 0.0125, rgb(0.65, 0.36, 0.022), 16, 12),
+            roughness: 0.06,
             metallic: 0.0
         );
-        // Vertical slit pupil
+        // Round Panthera pupil (lions have round pupils, not vertical slits)
         pupil = material(
-            ellipsoid(v3(ex + side * 0.002, ey - 0.001, ez + 0.011), 0.0040, 0.0085, 0.006, rgb(0.004, 0.004, 0.004), 10, 8),
-            roughness: 0.05,
+            ellipsoid(v3(ex + side * 0.0012, ey - 0.0012, ez + 0.0132), 0.0056, 0.0056, 0.0060, rgb(0.003, 0.003, 0.003), 12, 10),
+            roughness: 0.04,
             metallic: 0.0
         );
-        // Integrated upper-eyelid fold tucked into the brow overhang
-        lid_base = ellipsoid(v3(0.0, 0.0, 0.0), 0.020, 0.0055, 0.014, rgb(0.030, 0.016, 0.009), 12, 8);
-        lid = material(
-            translate_surface(rotate_z(lid_base, -side * 0.14), v3(ex + side * 0.001, ey + 0.0072, ez + 0.001)),
-            roughness: 0.52,
-            metallic: 0.0
-        );
-        combine([rim, iris, pupil, lid])
+        combine([sclera, iris, pupil])
     };
 
-    // Subtle feline whiskers radiating from the whisker pads
+    // Fine natural feline whiskers sweeping outward and downward from the whisker pads
     make_whiskers = fn(side: float) -> Surface {
         rows = range(0, 8) |>> fn(i: int) -> Surface {
             row = i / 4;
             col_i = i % 4;
-            wy = 1.124 - row * 0.010 - col_i * 0.003;
-            wz = 1.258 - col_i * 0.008;
-            wx = side * (0.052 + col_i * 0.007);
-            len = 0.095 + 0.025 * rand(seed, i, 31, 0);
-            droop = 0.025 + row * 0.012;
+            wy = 1.122 - row * 0.010 - col_i * 0.0025;
+            wz = 1.272 - col_i * 0.006;
+            wx = side * (0.042 + col_i * 0.006);
+            len = 0.088 + 0.024 * rand(seed, i, 31, 0);
+            droop = 0.032 + row * 0.014;
             c = spline([
                 v3(wx, wy, wz),
-                v3(wx + side * len * 0.55, wy - droop * 0.35, wz - 0.012),
-                v3(wx + side * len, wy - droop, wz - 0.035),
+                v3(wx + side * len * 0.52, wy - droop * 0.38, wz - 0.016),
+                v3(wx + side * len, wy - droop, wz - 0.042),
             ]);
             gridmesh(res_u: 5, res_v: 6, eval_point: fn(u: float, v: float) -> Vertex {
                 lf = eval_yz_frame(c, v);
-                r = 0.0012 * (1.0 - 0.75 * v);
+                r = 0.00085 * (1.0 - 0.78 * v);
                 p = limb_ring_point(lf, v, u * 2.0 * pi, r, r);
-                (position: p, color: rgb(0.65, 0.58, 0.45))
+                (position: p, color: rgb(0.75, 0.70, 0.60))
             })
         };
         combine(rows)
     };
 
-    // Wide-set rounded feline ears peeking from the upper mane with dark backs & pale inner tufts
+    // Wide-set rounded feline ears peeking from the upper mane with dark backs & warm buff inner tufts
     make_ear = fn(side: float) -> Surface {
         ear_base = gridmesh(res_u: 20, res_v: 14, eval_point: fn(u: float, v: float) -> Vertex {
             theta = u * 2.0 * pi;
             h = v;
-            w = sin(h * pi * 0.85) * 0.060 * (1.0 - 0.20 * h);
+            w = sin(h * pi * 0.85) * 0.052 * (1.0 - 0.18 * h);
             lx = cos(theta) * w;
-            ly = h * 0.105;
-            lz = sin(theta) * 0.024 * sin(h * pi);
+            ly = h * 0.092;
+            hollow = max_f(0.0, sin(theta)) * sin(h * pi) * (1.0 - cos(theta) * cos(theta)) * 0.014;
+            lz = sin(theta) * 0.022 * sin(h * pi) - hollow;
             // Dark brown-black ear back & upper rim; warm cream-tawny inner ear
-            is_back = smoothstep(0.65, 1.0, h) + smoothstep(0.10, -0.45, sin(theta));
-            col = lerp_color(rgb(0.40, 0.25, 0.10), rgb(0.018, 0.010, 0.007), clamp(is_back * 0.90, 0.0, 1.0));
+            is_back = smoothstep(0.55, 0.95, h) + smoothstep(0.10, -0.45, sin(theta));
+            col = lerp_color(rgb(0.42, 0.27, 0.11), rgb(0.016, 0.009, 0.006), clamp(is_back * 0.92, 0.0, 1.0));
             (position: v3(lx, ly, lz), color: col)
         });
-        ear_tilted = rotate_x(rotate_y(rotate_z(ear_base, -side * 0.36), side * 0.22), 0.15);
-        translate_surface(ear_tilted, v3(side * 0.155, 1.305, 0.98))
+        ear_tilted = rotate_x(rotate_y(rotate_z(ear_base, -side * 0.42), side * 0.25), 0.12);
+        translate_surface(ear_tilted, v3(side * 0.165, 1.285, 0.99))
     };
 
     combine([
