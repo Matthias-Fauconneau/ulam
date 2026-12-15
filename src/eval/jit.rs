@@ -2011,9 +2011,7 @@ impl CompiledClosure {
 		None
 	}
 
-	/// Returns the flat output slot index for a top-level `float` field (`subfield == None`)
-	/// or a nested `float` field (`subfield == Some(sub)`) in a returned record.
-	pub fn ret_record_float_slot(&self, field: &str, subfield: Option<&str>) -> Option<usize> {
+	fn ret_record_typed_slot(&self, field: &str, subfield: Option<&str>, expected: &OwnedJType) -> Option<usize> {
 		let OwnedJType::Record(fields) = &self._keepalive.ret_ty else {
 			return None;
 		};
@@ -2021,12 +2019,12 @@ impl CompiledClosure {
 		for (fname, fty) in fields {
 			if *fname == field {
 				match subfield {
-					None if *fty == OwnedJType::Float => return Some(offset),
+					None if fty == expected => return Some(offset),
 					Some(sub) => {
 						if let OwnedJType::Record(subfields) = fty {
 							let mut sub_off = 0usize;
 							for (sname, sfty) in subfields {
-								if *sname == sub && *sfty == OwnedJType::Float {
+								if *sname == sub && sfty == expected {
 									return Some(offset + sub_off);
 								}
 								sub_off += sfty.flat_arity();
@@ -2040,6 +2038,18 @@ impl CompiledClosure {
 			offset += fty.flat_arity();
 		}
 		None
+	}
+
+	/// Returns the flat output slot index for a top-level `float` field (`subfield == None`)
+	/// or a nested `float` field (`subfield == Some(sub)`) in a returned record.
+	pub fn ret_record_float_slot(&self, field: &str, subfield: Option<&str>) -> Option<usize> {
+		self.ret_record_typed_slot(field, subfield, &OwnedJType::Float)
+	}
+
+	/// Returns the flat output slot index for a top-level `int` field (`subfield == None`)
+	/// or a nested `int` field (`subfield == Some(sub)`) in a returned record.
+	pub fn ret_record_int_slot(&self, field: &str, subfield: Option<&str>) -> Option<usize> {
+		self.ret_record_typed_slot(field, subfield, &OwnedJType::Int)
 	}
 
 	/// Invokes the compiled closure with caller-supplied 64-bit slot storage.

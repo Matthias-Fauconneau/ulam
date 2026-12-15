@@ -57,12 +57,22 @@ pub struct SdfGridInfo {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct JointDef {
+	pub name: String,
+	pub parent: i32,
+	pub position: [f32; 3],
+	pub radius: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct SubMesh {
 	pub positions: Vec<[f32; 3]>,
 	pub normals: Vec<[f32; 3]>,
 	pub colors: Vec<[f32; 3]>,
 	pub uvs: Vec<[f32; 2]>,
 	pub biome_weights: Vec<f32>,
+	pub joints: Vec<[u16; 4]>,
+	pub weights: Vec<[f32; 4]>,
 	pub indices: Vec<[u32; 3]>,
 	pub material: PbrMaterial,
 	pub texture: Option<Rc<TextureData>>,
@@ -72,6 +82,7 @@ pub struct SubMesh {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Surface {
 	pub submeshes: Vec<SubMesh>,
+	pub joints: Vec<JointDef>,
 }
 
 impl<'t> FromValue<'t> for Rc<Surface> {
@@ -111,11 +122,14 @@ impl Surface {
 				colors,
 				uvs: Vec::new(),
 				biome_weights,
+				joints: Vec::new(),
+				weights: Vec::new(),
 				indices,
 				material: PbrMaterial::default(),
 				texture: None,
 				sdf_info: None,
 			}],
+			joints: Vec::new(),
 		}
 	}
 
@@ -132,11 +146,14 @@ impl Surface {
 				colors: Vec::new(),
 				uvs,
 				biome_weights: Vec::new(),
+				joints: Vec::new(),
+				weights: Vec::new(),
 				indices,
 				material: PbrMaterial::default(),
 				texture: Some(texture),
 				sdf_info: None,
 			}],
+			joints: Vec::new(),
 		}
 	}
 
@@ -161,6 +178,8 @@ impl Surface {
 					colors: sm.colors.clone(),
 					uvs: sm.uvs.clone(),
 					biome_weights: sm.biome_weights.clone(),
+					joints: sm.joints.clone(),
+					weights: sm.weights.clone(),
 					indices: sm.indices.clone(),
 					material: PbrMaterial {
 						name: name.clone(),
@@ -173,6 +192,7 @@ impl Surface {
 					sdf_info: sm.sdf_info,
 				})
 				.collect(),
+			joints: self.joints.clone(),
 		}
 	}
 
@@ -302,9 +322,21 @@ impl Surface {
 					colors: sm.colors.clone(),
 					uvs: sm.uvs.clone(),
 					biome_weights: sm.biome_weights.clone(),
+					joints: sm.joints.clone(),
+					weights: sm.weights.clone(),
 					material: sm.material.clone(),
 					texture: sm.texture.clone(),
 					sdf_info: sm.sdf_info,
+				})
+				.collect(),
+			joints: self
+				.joints
+				.iter()
+				.map(|j| JointDef {
+					name: j.name.clone(),
+					parent: j.parent,
+					position: mat.transform_point(j.position),
+					radius: j.radius,
 				})
 				.collect(),
 		}
@@ -312,8 +344,12 @@ impl Surface {
 
 	pub fn combine<'t>(surfaces: impl IntoIterator<Item = &'t Surface>) -> Self {
 		let mut grouped: Vec<SubMesh> = Vec::new();
+		let mut joints: Vec<JointDef> = Vec::new();
 
 		for s in surfaces.into_iter() {
+			if joints.is_empty() && !s.joints.is_empty() {
+				joints = s.joints.clone();
+			}
 			for sm in &s.submeshes {
 				if sm.positions.is_empty() && sm.indices.is_empty() {
 					continue;
@@ -353,6 +389,19 @@ impl Surface {
 							target.normals.extend_from_slice(&sm.normals);
 						}
 					}
+					if !target.joints.is_empty() || !sm.joints.is_empty() {
+						if target.joints.is_empty() {
+							target.joints.resize(target.positions.len(), [0, 0, 0, 0]);
+							target.weights.resize(target.positions.len(), [1.0, 0.0, 0.0, 0.0]);
+						}
+						if sm.joints.is_empty() {
+							target.joints.resize(target.positions.len() + sm.positions.len(), [0, 0, 0, 0]);
+							target.weights.resize(target.positions.len() + sm.positions.len(), [1.0, 0.0, 0.0, 0.0]);
+						} else {
+							target.joints.extend_from_slice(&sm.joints);
+							target.weights.extend_from_slice(&sm.weights);
+						}
+					}
 					target.positions.extend_from_slice(&sm.positions);
 					target.colors.extend_from_slice(&sm.colors);
 					target.uvs.extend_from_slice(&sm.uvs);
@@ -365,7 +414,7 @@ impl Surface {
 			}
 		}
 
-		Self { submeshes: grouped }
+		Self { submeshes: grouped, joints }
 	}
 
 	/// Blends vertices of `self` within `radius` of `base` by flaring a smooth fillet
@@ -562,7 +611,7 @@ impl Surface {
 			})
 			.collect();
 
-		Self { submeshes: new_submeshes }
+		Self { submeshes: new_submeshes, joints: self.joints.clone() }
 	}
 
 	/// Computes area-weighted smooth vertex normals for a triangle mesh.
@@ -742,6 +791,99 @@ impl Surface {
 			})
 			.collect();
 
-		Self { submeshes: new_submeshes }
+		Self { submeshes: new_submeshes, joints: self.joints.clone() }
+	}
+
+	/// Binds `joints` to `self`, preserving any explicit per-vertex joint weights and
+	/// auto-skinning any unskinned submeshes via distance to each bone segment.
+	pub fn skin(&self, joints: &[JointDef], sharpness: f32) -> Self {
+		if joints.is_empty() {
+			return self.clone();
+		}
+		let max_j = joints.len().saturating_sub(1) as u16;
+		let sharp = sharpness.max(0.01);
+
+		let dist_sq_seg = |p: [f32; 3], a: [f32; 3], b: [f32; 3]| -> f32 {
+			let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+			let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+			let len_sq = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+			let t = if len_sq > 1e-10 {
+				((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / len_sq).clamp(0.0, 1.0)
+			} else {
+				0.0
+			};
+			let dx = ap[0] - ab[0] * t;
+			let dy = ap[1] - ab[1] * t;
+			let dz = ap[2] - ab[2] * t;
+			dx * dx + dy * dy + dz * dz
+		};
+
+		let new_submeshes = self
+			.submeshes
+			.iter()
+			.map(|sm| {
+				let mut out = sm.clone();
+				if sm.joints.len() == sm.positions.len() && sm.weights.len() == sm.positions.len() {
+					for (js, ws) in out.joints.iter_mut().zip(out.weights.iter_mut()) {
+						for k in 0..4 {
+							js[k] = js[k].min(max_j);
+							if !ws[k].is_finite() || ws[k] < 0.0 {
+								ws[k] = 0.0;
+							}
+						}
+						let sum = ws[0] + ws[1] + ws[2] + ws[3];
+						if sum > 1e-8 {
+							for w in ws.iter_mut() {
+								*w /= sum;
+							}
+						} else {
+							*ws = [1.0, 0.0, 0.0, 0.0];
+						}
+					}
+					return out;
+				}
+
+				let mut out_joints = Vec::with_capacity(sm.positions.len());
+				let mut out_weights = Vec::with_capacity(sm.positions.len());
+				for &p in &sm.positions {
+					let mut best = [(0u16, 0.0f32); 4];
+					for (ji, j) in joints.iter().enumerate() {
+						let a = if j.parent >= 0 && (j.parent as usize) < joints.len() {
+							joints[j.parent as usize].position
+						} else {
+							j.position
+						};
+						let d2 = dist_sq_seg(p, a, j.position);
+						let r = j.radius.max(0.04);
+						let w = (-sharp * d2 / (r * r)).exp();
+						if w > best[3].1 {
+							best[3] = (ji as u16, w);
+							// Insertion sort descending
+							for k in (0..3).rev() {
+								if best[k + 1].1 > best[k].1 {
+									best.swap(k, k + 1);
+								}
+							}
+						}
+					}
+					let sum = best[0].1 + best[1].1 + best[2].1 + best[3].1;
+					if sum > 1e-8 {
+						out_joints.push([best[0].0, best[1].0, best[2].0, best[3].0]);
+						out_weights.push([best[0].1 / sum, best[1].1 / sum, best[2].1 / sum, best[3].1 / sum]);
+					} else {
+						out_joints.push([0, 0, 0, 0]);
+						out_weights.push([1.0, 0.0, 0.0, 0.0]);
+					}
+				}
+				out.joints = out_joints;
+				out.weights = out_weights;
+				out
+			})
+			.collect();
+
+		Self {
+			submeshes: new_submeshes,
+			joints: joints.to_vec(),
+		}
 	}
 }

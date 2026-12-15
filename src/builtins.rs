@@ -698,8 +698,63 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		|_, args: &mut Args| {
 			let surface = args.get::<Rc<Surface>>("surface")?;
 			let base = args.get::<Rc<Surface>>("base")?;
-			let weight = args.get::<f32>("weight")?;
+			let weight = args.get_or::<f32>("weight", 1.0)?;
 			Ok(Value::Surface(Rc::new(surface.transfer_normals(&base, weight))))
+		},
+	);
+
+	register(
+		env,
+		"skin",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("joints"),
+				ty: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(Type::anonymous(
+					TypeKind::Record(vec![
+						("name", nospan(Type::anonymous(TypeKind::String))),
+						("parent", nospan(Type::anonymous(TypeKind::Integer))),
+						("position", nospan(vec3::expected_type())),
+						("radius", nospan(Type::anonymous(TypeKind::Float))),
+					]),
+				)))))),
+				default: None,
+			},
+			Parameter {
+				name: nospan("sharpness"),
+				ty: nospan(Type::anonymous(TypeKind::Float)),
+				default: Some(nospan(crate::Expr::Float(4.0))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let raw_joints = args.get::<Vec<Value>>("joints")?;
+			let sharpness = args.get_or::<f32>("sharpness", 4.0)?;
+			let mut joints = Vec::with_capacity(raw_joints.len());
+			for item in &raw_joints {
+				let Value::Record(fields) = item else {
+					return Err(TypeError::Mismatch {
+						expected: nospan(Type::anonymous(TypeKind::String)),
+						actual: Spanned::new(item.type_of(), args.call_span),
+					});
+				};
+				let name = extract::<String>(fields, "name", args.call_span)?;
+				let parent = extract::<i64>(fields, "parent", args.call_span)? as i32;
+				let vec3(position) = extract::<vec3>(fields, "position", args.call_span)?;
+				let radius = extract::<f32>(fields, "radius", args.call_span)?;
+				joints.push(crate::surface::JointDef {
+					name,
+					parent,
+					position,
+					radius,
+				});
+			}
+			Ok(Value::Surface(Rc::new(surface.skin(&joints, sharpness))))
 		},
 	);
 
@@ -802,6 +857,9 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let mut uvs = Vec::new();
 			let mut biome_weights: Vec<f32> = Vec::new();
 			let mut has_biome_weight = false;
+			let mut vert_joints: Vec<[u16; 4]> = Vec::new();
+			let mut vert_weights: Vec<[f32; 4]> = Vec::new();
+			let mut has_skin = false;
 			let mut grid_idx = vec![vec![0u32; res_v + 1]; res_u + 1];
 
 			let eps_sq = 1e-8;
@@ -816,6 +874,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				bump: Option<f32>,
 				roughness: Option<f32>,
 				metallic: Option<f32>,
+				skin: Option<([u16; 4], [f32; 4])>,
 			}
 
 			struct GridmeshJit {
@@ -831,6 +890,9 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				bump_slot: Option<usize>,
 				roughness_slot: Option<usize>,
 				metallic_slot: Option<usize>,
+				joint_slot: Option<usize>,
+				joints_slots: Option<[usize; 4]>,
+				weights_slots: Option<[usize; 4]>,
 			}
 
 			impl GridmeshJit {
@@ -850,6 +912,24 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						closure.ret_record_float_slot("normal", Some("z")),
 					) {
 						(Some(nx), Some(ny), Some(nz)) => Some([nx, ny, nz]),
+						_ => None,
+					};
+					let joints_slots = match (
+						closure.ret_record_int_slot("joints", Some("j0")),
+						closure.ret_record_int_slot("joints", Some("j1")),
+						closure.ret_record_int_slot("joints", Some("j2")),
+						closure.ret_record_int_slot("joints", Some("j3")),
+					) {
+						(Some(a), Some(b), Some(c), Some(d)) => Some([a, b, c, d]),
+						_ => None,
+					};
+					let weights_slots = match (
+						closure.ret_record_float_slot("weights", Some("w0")),
+						closure.ret_record_float_slot("weights", Some("w1")),
+						closure.ret_record_float_slot("weights", Some("w2")),
+						closure.ret_record_float_slot("weights", Some("w3")),
+					) {
+						(Some(a), Some(b), Some(c), Some(d)) => Some([a, b, c, d]),
 						_ => None,
 					};
 					Some(Self {
@@ -872,6 +952,9 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						bump_slot: closure.ret_record_float_slot("bump", None),
 						roughness_slot: closure.ret_record_float_slot("roughness", None),
 						metallic_slot: closure.ret_record_float_slot("metallic", None),
+						joint_slot: closure.ret_record_int_slot("joint", None),
+						joints_slots,
+						weights_slots,
 						closure,
 					})
 				}
@@ -884,6 +967,17 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					slots[self.v_slot] = v.to_bits() as u64;
 					self.closure.call_raw(slots);
 					let f = |slot: usize| f32::from_bits(slots[slot] as u32);
+					let iv = |slot: usize| slots[slot] as i64;
+					let skin = if let (Some(js), Some(ws)) = (self.joints_slots, self.weights_slots) {
+						Some((
+							[iv(js[0]).max(0) as u16, iv(js[1]).max(0) as u16, iv(js[2]).max(0) as u16, iv(js[3]).max(0) as u16],
+							[f(ws[0]), f(ws[1]), f(ws[2]), f(ws[3])],
+						))
+					} else if let Some(j) = self.joint_slot {
+						Some(([iv(j).max(0) as u16, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]))
+					} else {
+						None
+					};
 					EvalSample {
 						pos: vec3([f(self.pos_slots[0]), f(self.pos_slots[1]), f(self.pos_slots[2])]),
 						col: rgb3([f(self.col_slots[0]), f(self.col_slots[1]), f(self.col_slots[2])]),
@@ -893,6 +987,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						bump: self.bump_slot.map(f),
 						roughness: self.roughness_slot.map(f),
 						metallic: self.metallic_slot.map(f),
+						skin,
 					}
 				}
 			}
@@ -943,6 +1038,37 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						.map(|(_, v)| vec3::from_value(v, span))
 						.transpose()
 				};
+				let opt_skin = || -> Result<'t, Option<([u16; 4], [f32; 4])>> {
+					if let (Some((_, jv)), Some((_, wv))) = (
+						p.iter().find(|(k, _)| *k == "joints"),
+						p.iter().find(|(k, _)| *k == "weights"),
+					) {
+						let (Value::Record(jf), Value::Record(wf)) = (jv, wv) else {
+							return Err(TypeError::Mismatch {
+								expected: nospan(Type::anonymous(TypeKind::Integer)),
+								actual: Spanned::new(jv.type_of(), span),
+							});
+						};
+						let js = [
+							extract::<i64>(jf, "j0", span)?.max(0) as u16,
+							extract::<i64>(jf, "j1", span)?.max(0) as u16,
+							extract::<i64>(jf, "j2", span)?.max(0) as u16,
+							extract::<i64>(jf, "j3", span)?.max(0) as u16,
+						];
+						let ws = [
+							extract::<f32>(wf, "w0", span)?,
+							extract::<f32>(wf, "w1", span)?,
+							extract::<f32>(wf, "w2", span)?,
+							extract::<f32>(wf, "w3", span)?,
+						];
+						Ok(Some((js, ws)))
+					} else if let Some((_, jv)) = p.iter().find(|(k, _)| *k == "joint") {
+						let j = i64::from_value(jv, span)?.max(0) as u16;
+						Ok(Some(([j, 0, 0, 0], [1.0, 0.0, 0.0, 0.0])))
+					} else {
+						Ok(None)
+					}
+				};
 				Ok(EvalSample {
 					pos: extract::<vec3>(p, "position", span)?,
 					col: extract::<rgb3>(p, "color", span)?,
@@ -952,6 +1078,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					bump: opt_f32("bump")?,
 					roughness: opt_f32("roughness")?,
 					metallic: opt_f32("metallic")?,
+					skin: opt_skin()?,
 				})
 			};
 
@@ -1012,6 +1139,18 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 								});
 							} else if has_normal {
 								normals.push([0.0, 1.0, 0.0]);
+							}
+							if let Some((js, ws)) = sample.skin {
+								if !has_skin {
+									has_skin = true;
+									vert_joints.resize(positions.len() - 1, [0, 0, 0, 0]);
+									vert_weights.resize(positions.len() - 1, [1.0, 0.0, 0.0, 0.0]);
+								}
+								vert_joints.push(js);
+								vert_weights.push(ws);
+							} else if has_skin {
+								vert_joints.push([0, 0, 0, 0]);
+								vert_weights.push([1.0, 0.0, 0.0, 0.0]);
 							}
 							if tex_res == 0 {
 								colors.push(color);
@@ -1238,6 +1377,10 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				if has_normal {
 					surf.submeshes[0].normals = normals;
 				}
+				if has_skin {
+					surf.submeshes[0].joints = vert_joints;
+					surf.submeshes[0].weights = vert_weights;
+				}
 				Ok(Value::Surface(Rc::new(surf)))
 			} else {
 				let mut surf = Surface::from_mesh_with_biome(
@@ -1248,6 +1391,10 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				);
 				if has_normal {
 					surf.submeshes[0].normals = normals;
+				}
+				if has_skin {
+					surf.submeshes[0].joints = vert_joints;
+					surf.submeshes[0].weights = vert_weights;
 				}
 				Ok(Value::Surface(Rc::new(surf)))
 			}
@@ -1497,6 +1644,9 @@ impl<'t> FromValue<'t> for SdfResArg {
 			let mut positions = mesh.positions;
 			let mut normals: Vec<[f32; 3]> = Vec::new();
 			let mut has_custom_normals = false;
+			let mut vert_joints: Vec<[u16; 4]> = Vec::new();
+			let mut vert_weights: Vec<[f32; 4]> = Vec::new();
+			let mut has_skin = false;
 			let mut colors = Vec::with_capacity(positions.len());
 			let mut roughnesses: Vec<f32> = Vec::with_capacity(positions.len());
 			let mut metallics: Vec<f32> = Vec::with_capacity(positions.len());
@@ -1551,6 +1701,46 @@ impl<'t> FromValue<'t> for SdfResArg {
 							});
 						} else if has_custom_normals {
 							normals.push(norm);
+						}
+						if let (Some((_, jv)), Some((_, wv))) = (
+							fields.iter().find(|(k, _)| *k == "joints"),
+							fields.iter().find(|(k, _)| *k == "weights"),
+						) {
+							let (Value::Record(jf), Value::Record(wf)) = (jv, wv) else {
+								return Err(TypeError::Mismatch {
+									expected: nospan(Type::anonymous(TypeKind::Integer)),
+									actual: Spanned::new(jv.type_of(), span),
+								});
+							};
+							if !has_skin {
+								has_skin = true;
+								vert_joints.resize(i, [0, 0, 0, 0]);
+								vert_weights.resize(i, [1.0, 0.0, 0.0, 0.0]);
+							}
+							vert_joints.push([
+								extract::<i64>(jf, "j0", span)?.max(0) as u16,
+								extract::<i64>(jf, "j1", span)?.max(0) as u16,
+								extract::<i64>(jf, "j2", span)?.max(0) as u16,
+								extract::<i64>(jf, "j3", span)?.max(0) as u16,
+							]);
+							vert_weights.push([
+								extract::<f32>(wf, "w0", span)?,
+								extract::<f32>(wf, "w1", span)?,
+								extract::<f32>(wf, "w2", span)?,
+								extract::<f32>(wf, "w3", span)?,
+							]);
+						} else if let Some((_, jv)) = fields.iter().find(|(k, _)| *k == "joint") {
+							let j = i64::from_value(jv, span)?.max(0) as u16;
+							if !has_skin {
+								has_skin = true;
+								vert_joints.resize(i, [0, 0, 0, 0]);
+								vert_weights.resize(i, [1.0, 0.0, 0.0, 0.0]);
+							}
+							vert_joints.push([j, 0, 0, 0]);
+							vert_weights.push([1.0, 0.0, 0.0, 0.0]);
+						} else if has_skin {
+							vert_joints.push([0, 0, 0, 0]);
+							vert_weights.push([1.0, 0.0, 0.0, 0.0]);
 						}
 						if let Some((_, r_val)) = fields.iter().find(|(k, _)| *k == "roughness") {
 							v_rough = f32::from_value(r_val, span)?.clamp(0.0, 1.0);
@@ -1619,6 +1809,8 @@ impl<'t> FromValue<'t> for SdfResArg {
 					colors,
 					uvs,
 					biome_weights: Vec::new(),
+					joints: vert_joints,
+					weights: vert_weights,
 					indices: mesh.indices,
 					material: crate::surface::PbrMaterial::default(),
 					texture,
@@ -1628,6 +1820,7 @@ impl<'t> FromValue<'t> for SdfResArg {
 						max_voxel: mesh.max_voxel,
 					}),
 				}],
+				joints: Vec::new(),
 			})))
 		},
 	);
@@ -1812,5 +2005,58 @@ mod tests {
 		// Last submesh vertices came from `sdf_custom`, which should point +Z (0, 0, 1)
 		let last = sm.normals.last().expect("last normal");
 		assert!((last[2] - 1.0).abs() < 1e-4);
+	}
+
+	#[test]
+	fn test_skin_and_explicit_vertex_weights() {
+		let src = r#"
+			fn main() -> Surface {
+				joints = [
+					(name: "root", parent: -1, position: (x: 0.0, y: 0.0, z: 0.0), radius: 0.5),
+					(name: "head", parent: 0, position: (x: 0.0, y: 1.0, z: 0.0), radius: 0.5),
+				];
+				rigid = gridmesh(res_u: 2, res_v: 2, eval_point: fn(u: float, v: float) -> (
+					position: (x: float, y: float, z: float),
+					color: (r: float, g: float, b: float),
+					joint: int,
+				) {
+					(position: (x: u, y: 1.0, z: v), color: (r: 1.0, g: 1.0, b: 1.0), joint: 1)
+				});
+				blended = sdf_mesh(
+					min: (x: -0.6, y: -0.6, z: -0.6),
+					max: (x: 0.6, y: 1.6, z: 0.6),
+					res: 6,
+					eval_sdf: fn(p: (x: float, y: float, z: float)) -> float {
+						sqrt(p.x * p.x + (p.y - 0.5) * (p.y - 0.5) + p.z * p.z) - 0.45
+					},
+					shade: fn(p: (x: float, y: float, z: float), n: (x: float, y: float, z: float)) -> (
+						color: (r: float, g: float, b: float),
+						joints: (j0: int, j1: int, j2: int, j3: int),
+						weights: (w0: float, w1: float, w2: float, w3: float),
+					) {
+						t = if p.y > 0.5 { 0.8 } else { 0.2 };
+						(
+							color: (r: 0.5, g: 0.5, b: 0.5),
+							joints: (j0: 0, j1: 1, j2: 0, j3: 0),
+							weights: (w0: 1.0 - t, w1: t, w2: 0.0, w3: 0.0),
+						)
+					},
+				);
+				skin(combine([rigid, blended]), joints)
+			}
+		"#;
+		let program = parser().parse(src).into_result().expect("parse");
+		let program = Box::leak(Box::new(program));
+		let mut env = Environment::new_root();
+		register_std_builtins(&mut env);
+		env.load_program(program).expect("load");
+		let val = env.invoke_entry("main", program.span, &[]).expect("eval");
+		let surf = Rc::<Surface>::from_value(&val, program.span).expect("surface");
+		assert_eq!(surf.joints.len(), 2);
+		let sm = &surf.submeshes[0];
+		assert_eq!(sm.joints.len(), sm.positions.len());
+		assert_eq!(sm.weights.len(), sm.positions.len());
+		assert_eq!(sm.joints[0], [1, 0, 0, 0]);
+		assert!((sm.weights[0][0] - 1.0).abs() < 1e-5);
 	}
 }

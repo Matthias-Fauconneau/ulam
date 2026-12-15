@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 use image::{ColorType, ImageEncoder, codecs::png::PngEncoder};
-use crate::surface::{AlphaMode, PbrMaterial, SubMesh, Surface};
+use crate::surface::{AlphaMode, JointDef, PbrMaterial, SubMesh, Surface};
 #[cfg(test)]
 use crate::surface::TextureData;
 
@@ -292,12 +292,14 @@ pub fn export_glb<P: AsRef<Path>>(path: P, mesh: &MeshData) -> io::Result<()> {
         colors: mesh.colors.clone(),
         uvs: Vec::new(),
         biome_weights: Vec::new(),
+        joints: Vec::new(),
+        weights: Vec::new(),
         indices,
         material: PbrMaterial::default(),
         texture: None,
         sdf_info: None,
     };
-    export_submeshes_glb(path, &[submesh], None)
+    export_submeshes_glb(path, &[submesh], &[], None)
 }
 
 pub fn export_surface_glb<P: AsRef<Path>>(path: P, surface: &Surface) -> io::Result<()> {
@@ -316,19 +318,22 @@ pub fn export_surface_glb_with_metadata<P: AsRef<Path>>(
             colors: Vec::new(),
             uvs: Vec::new(),
             biome_weights: Vec::new(),
+            joints: Vec::new(),
+            weights: Vec::new(),
             indices: Vec::new(),
             material: PbrMaterial::default(),
             texture: None,
             sdf_info: None,
         };
-        return export_submeshes_glb(path, &[empty], metadata);
+        return export_submeshes_glb(path, &[empty], &[], metadata);
     }
-    export_submeshes_glb(path, &surface.submeshes, metadata)
+    export_submeshes_glb(path, &surface.submeshes, &surface.joints, metadata)
 }
 
 fn export_submeshes_glb<P: AsRef<Path>>(
     path: P,
     submeshes: &[SubMesh],
+    joints: &[JointDef],
     metadata: Option<&GlbMetadata>,
 ) -> io::Result<()> {
     let mut bin_data = Vec::new();
@@ -362,6 +367,9 @@ fn export_submeshes_glb<P: AsRef<Path>>(
         let has_uvs = !sm.uvs.is_empty() && sm.uvs.len() == sm.positions.len();
         let has_biome_weights =
             !sm.biome_weights.is_empty() && sm.biome_weights.len() == sm.positions.len();
+        let has_skin_attrs = !joints.is_empty()
+            && sm.joints.len() == sm.positions.len()
+            && sm.weights.len() == sm.positions.len();
 
         let mut min = [f32::INFINITY; 3];
         let mut max = [f32::NEG_INFINITY; 3];
@@ -509,6 +517,55 @@ fn export_submeshes_glb<P: AsRef<Path>>(
                 sm.colors.len()
             ));
             attr_fields.push(format!(r#""COLOR_0":{}"#, col_acc));
+        }
+
+        // Optional Skinning Attributes (JOINTS_0 + WEIGHTS_0)
+        if has_skin_attrs {
+            while bin_data.len() % 4 != 0 {
+                bin_data.push(0x00);
+            }
+            let j_bv = buffer_views_json.len();
+            let j_acc = accessors_json.len();
+            let j_offset = bin_data.len();
+            for js in &sm.joints {
+                for &j in js {
+                    bin_data.extend_from_slice(&j.to_le_bytes());
+                }
+            }
+            let j_length = bin_data.len() - j_offset;
+            buffer_views_json.push(format!(
+                r#"{{"buffer":0,"byteOffset":{},"byteLength":{},"target":34962}}"#,
+                j_offset, j_length
+            ));
+            accessors_json.push(format!(
+                r#"{{"bufferView":{},"byteOffset":0,"componentType":5123,"count":{},"type":"VEC4"}}"#,
+                j_bv,
+                sm.joints.len()
+            ));
+            attr_fields.push(format!(r#""JOINTS_0":{}"#, j_acc));
+
+            while bin_data.len() % 4 != 0 {
+                bin_data.push(0x00);
+            }
+            let w_bv = buffer_views_json.len();
+            let w_acc = accessors_json.len();
+            let w_offset = bin_data.len();
+            for ws in &sm.weights {
+                for &w in ws {
+                    bin_data.extend_from_slice(&w.to_le_bytes());
+                }
+            }
+            let w_length = bin_data.len() - w_offset;
+            buffer_views_json.push(format!(
+                r#"{{"buffer":0,"byteOffset":{},"byteLength":{},"target":34962}}"#,
+                w_offset, w_length
+            ));
+            accessors_json.push(format!(
+                r#"{{"bufferView":{},"byteOffset":0,"componentType":5126,"count":{},"type":"VEC4"}}"#,
+                w_bv,
+                sm.weights.len()
+            ));
+            attr_fields.push(format!(r#""WEIGHTS_0":{}"#, w_acc));
         }
 
         // Optional Biome Weights (exported as TEXCOORD_1.x so glTF validators & glb-opt preserve it)
@@ -661,13 +718,82 @@ fn export_submeshes_glb<P: AsRef<Path>>(
         }
     }
     root_node_fields.push(r#""mesh":0"#.to_string());
+    if !joints.is_empty() {
+        root_node_fields.push(r#""skin":0"#.to_string());
+    }
     if let Some(meta) = metadata {
         root_node_fields.push(format!(
             r#""extras":{}"#,
             root_extras_json(meta, submeshes, &submesh_metas_json, overall_min, overall_max)
         ));
     }
-    let node_json = format!("{{{}}}", root_node_fields.join(","));
+    let mut nodes_json = vec![format!("{{{}}}", root_node_fields.join(","))];
+    let mut scene_nodes = vec!["0".to_string()];
+    let mut skins_chunk = String::new();
+
+    if !joints.is_empty() {
+        while bin_data.len() % 4 != 0 {
+            bin_data.push(0x00);
+        }
+        let ibm_bv = buffer_views_json.len();
+        let ibm_acc = accessors_json.len();
+        let ibm_offset = bin_data.len();
+        for j in joints {
+            let [px, py, pz] = j.position;
+            let mat = [
+                1.0f32, 0.0, 0.0, 0.0,
+                0.0, 1.0, 0.0, 0.0,
+                0.0, 0.0, 1.0, 0.0,
+                -px, -py, -pz, 1.0,
+            ];
+            for v in mat {
+                bin_data.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let ibm_length = bin_data.len() - ibm_offset;
+        buffer_views_json.push(format!(
+            r#"{{"buffer":0,"byteOffset":{},"byteLength":{}}}"#,
+            ibm_offset, ibm_length
+        ));
+        accessors_json.push(format!(
+            r#"{{"bufferView":{},"byteOffset":0,"componentType":5126,"count":{},"type":"MAT4"}}"#,
+            ibm_bv,
+            joints.len()
+        ));
+
+        let mut joint_node_indices = Vec::with_capacity(joints.len());
+        for (ji, j) in joints.iter().enumerate() {
+            let node_idx = 1 + ji;
+            joint_node_indices.push(node_idx.to_string());
+            let mut j_fields = vec![format!(r#""name":"{}""#, escape_json_str(&j.name))];
+            let local_t = if j.parent >= 0 && (j.parent as usize) < joints.len() {
+                let p = joints[j.parent as usize].position;
+                [j.position[0] - p[0], j.position[1] - p[1], j.position[2] - p[2]]
+            } else {
+                scene_nodes.push(node_idx.to_string());
+                j.position
+            };
+            j_fields.push(format!(
+                r#""translation":[{},{},{}]"#,
+                local_t[0], local_t[1], local_t[2]
+            ));
+            let children: Vec<String> = joints
+                .iter()
+                .enumerate()
+                .filter_map(|(ci, cj)| (cj.parent == ji as i32).then(|| (1 + ci).to_string()))
+                .collect();
+            if !children.is_empty() {
+                j_fields.push(format!(r#""children":[{}]"#, children.join(",")));
+            }
+            nodes_json.push(format!("{{{}}}", j_fields.join(",")));
+        }
+
+        skins_chunk = format!(
+            r#","skins":[{{"inverseBindMatrices":{},"joints":[{}]}}]"#,
+            ibm_acc,
+            joint_node_indices.join(",")
+        );
+    }
 
     // Align binary buffer to 4 bytes with zero-padding (GLB requirement)
     while bin_data.len() % 4 != 0 {
@@ -686,13 +812,15 @@ fn export_submeshes_glb<P: AsRef<Path>>(
     };
 
     let json_text = format!(
-        r#"{{"asset":{{"version":"2.0","generator":"ucad-engine"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{}],"materials":[{}],"meshes":[{{"primitives":[{}]}}],"accessors":[{}],"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]{}}}"#,
-        node_json,
+        r#"{{"asset":{{"version":"2.0","generator":"ucad-engine"}},"scene":0,"scenes":[{{"nodes":[{}]}}],"nodes":[{}],"materials":[{}],"meshes":[{{"primitives":[{}]}}],"accessors":[{}],"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]{}{}}}"#,
+        scene_nodes.join(","),
+        nodes_json.join(","),
         materials_json.join(","),
         primitives_json.join(","),
         accessors_json.join(","),
         buffer_views_json.join(","),
         total_bin_len,
+        skins_chunk,
         tex_chunks,
     );
 
