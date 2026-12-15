@@ -14,7 +14,7 @@ use builtins::register_std_builtins;
 
 fn print_usage(program: &str) {
 	eprintln!(
-		"Usage: {} [--highlight] [--inspect] [--check] [--strip [-i|--in-place] [--bundle] [--entry <name>]...] <input.ulam>... [output.glb] [-o <output>] [--<param>[=<value>]]...",
+		"Usage: {} [--highlight] [--no-metadata] [--check] [--strip [-i|--in-place] [--bundle] [--entry <name>]...] <input.ulam>... [output.glb] [-o <output>] [--<param>[=<value>]]...",
 		program
 	);
 }
@@ -32,7 +32,7 @@ struct CliArgs {
 	explicit_output: Option<PathBuf>,
 	script_params: Vec<CliParam>,
 	highlight: bool,
-	inspect: bool,
+	metadata: bool,
 	check: bool,
 	strip: bool,
 	in_place: bool,
@@ -67,7 +67,7 @@ where
 	let mut explicit_output: Option<PathBuf> = None;
 	let mut script_params: Vec<CliParam> = Vec::new();
 	let mut highlight = false;
-	let mut inspect = false;
+	let mut metadata = true;
 	let mut check = false;
 	let mut strip = false;
 	let mut in_place = false;
@@ -80,8 +80,10 @@ where
 			break;
 		} else if arg == "--highlight" {
 			highlight = true;
-		} else if arg == "--inspect" {
-			inspect = true;
+		} else if arg == "--metadata" {
+			metadata = true;
+		} else if arg == "--no-metadata" {
+			metadata = false;
 		} else if arg == "--check" {
 			check = true;
 		} else if arg == "--strip" {
@@ -178,7 +180,7 @@ where
 		explicit_output,
 		script_params,
 		highlight,
-		inspect,
+		metadata,
 		check,
 		strip,
 		in_place,
@@ -221,21 +223,43 @@ fn parse_cli_value<'t>(name: &str, raw: Option<&str>, ty: &Type<'t>) -> Result<V
 	}
 }
 
+fn value_to_param_metadata(val: &Value<'_>) -> Option<glb::GlbParamValue> {
+	match val {
+		Value::Integer(n) => Some(glb::GlbParamValue::Integer(*n)),
+		Value::Float(f) => Some(glb::GlbParamValue::Float(*f)),
+		Value::Bool(b) => Some(glb::GlbParamValue::Bool(*b)),
+		Value::String(s) => Some(glb::GlbParamValue::String(s.clone())),
+		_ => None,
+	}
+}
+
+fn default_expr_to_param_metadata(expr: &ast::Expr<'_>) -> Option<glb::GlbParamValue> {
+	match expr {
+		ast::Expr::Integer(n) => Some(glb::GlbParamValue::Integer(*n)),
+		ast::Expr::Float(f) => Some(glb::GlbParamValue::Float(*f)),
+		ast::Expr::Bool(b) => Some(glb::GlbParamValue::Bool(*b)),
+		ast::Expr::String(s) => Some(glb::GlbParamValue::String(s.clone())),
+		_ => None,
+	}
+}
+
 fn build_main_args<'t>(
 	env: &Environment<'t>,
 	cli_params: &[CliParam],
 	span: Span,
-) -> Result<Vec<EvaluatedArg<'t>>, String> {
+) -> Result<(Vec<EvaluatedArg<'t>>, Vec<glb::GlbParamMetadata>), String> {
 	let Some(Spanned {
 		inner: Value::Function { parameters, .. },
 		..
 	}) = env.get("main")
 	else {
-		return Ok(Vec::new());
+		return Ok((Vec::new(), Vec::new()));
 	};
 
 	let mut seen = HashSet::new();
 	let mut eval_args = Vec::with_capacity(cli_params.len() + 1);
+	let mut cli_values: std::collections::HashMap<&str, glb::GlbParamValue> =
+		std::collections::HashMap::new();
 
 	for cli_param in cli_params {
 		if !seen.insert(cli_param.name.as_str()) {
@@ -270,6 +294,9 @@ fn build_main_args<'t>(
 			.resolve_type(&param.ty)
 			.map_err(|err| format!("Error: Failed to resolve type for '--{}': {:?}", cli_param.name, err))?;
 		let value = parse_cli_value(param.name.inner, cli_param.value.as_deref(), &resolved_ty)?;
+		if let Some(pv) = value_to_param_metadata(&value) {
+			cli_values.insert(param.name.inner, pv);
+		}
 		eval_args.push(EvaluatedArg {
 			name: Some(Spanned::new(param.name.inner, param.name.span)),
 			value: Spanned::new(value, span),
@@ -277,10 +304,12 @@ fn build_main_args<'t>(
 		});
 	}
 
+	let mut auto_seeded = false;
 	if !seen.contains("seed") {
 		if let Some(seed_param) = parameters.iter().find(|p| p.name.inner == "seed" && p.default.is_none()) {
 			if let Ok(resolved_ty) = env.type_registry.borrow().resolve_type(&seed_param.ty) {
 				if resolved_ty.kind == TypeKind::Integer {
+					auto_seeded = true;
 					eval_args.push(EvaluatedArg {
 						name: Some(Spanned::new(seed_param.name.inner, seed_param.name.span)),
 						value: Spanned::new(Value::Integer(47), span),
@@ -291,7 +320,43 @@ fn build_main_args<'t>(
 		}
 	}
 
-	Ok(eval_args)
+	let mut param_meta = Vec::with_capacity(parameters.len());
+	for param in parameters.iter() {
+		let ty_str = env
+			.type_registry
+			.borrow()
+			.resolve_type(&param.ty)
+			.map(|t| t.to_string())
+			.unwrap_or_else(|_| format!("{}", param.ty.inner));
+		if let Some(val) = cli_values.get(param.name.inner) {
+			param_meta.push(glb::GlbParamMetadata {
+				name: param.name.inner.to_string(),
+				ty: ty_str,
+				value: Some(val.clone()),
+				source: "cli",
+			});
+		} else if auto_seeded && param.name.inner == "seed" && param.default.is_none() {
+			param_meta.push(glb::GlbParamMetadata {
+				name: param.name.inner.to_string(),
+				ty: ty_str,
+				value: Some(glb::GlbParamValue::Integer(47)),
+				source: "auto",
+			});
+		} else {
+			let val = param
+				.default
+				.as_ref()
+				.and_then(|d| default_expr_to_param_metadata(&d.inner));
+			param_meta.push(glb::GlbParamMetadata {
+				name: param.name.inner.to_string(),
+				ty: ty_str,
+				value: val,
+				source: "default",
+			});
+		}
+	}
+
+	Ok((eval_args, param_meta))
 }
 
 fn main() -> ExitCode {
@@ -303,7 +368,7 @@ fn main() -> ExitCode {
 		explicit_output,
 		script_params,
 		highlight,
-		inspect,
+		metadata,
 		check,
 		strip,
 		in_place,
@@ -467,14 +532,14 @@ fn main() -> ExitCode {
 		return ExitCode::SUCCESS;
 	}
 
-	let result = {
+	let (result, param_metadata) = {
 		let ref mut env = Environment::new_root();
 		if let Err(err) = env.load_program(&program) {
 			err.emit(&source_map);
 			return ExitCode::FAILURE;
 		}
 		register_std_builtins(env);
-		let main_args = match build_main_args(env, &script_params, program.span) {
+		let (main_args, param_metadata) = match build_main_args(env, &script_params, program.span) {
 			Ok(args) => args,
 			Err(err) => {
 				eprintln!("{}", err);
@@ -482,7 +547,7 @@ fn main() -> ExitCode {
 			},
 		};
 		match env.invoke_entry("main", program.span, &main_args) {
-			Ok(val) => val,
+			Ok(val) => (val, param_metadata),
 			Err(err) => {
 				err.emit(&source_map);
 				return ExitCode::FAILURE;
@@ -494,75 +559,14 @@ fn main() -> ExitCode {
 
 	match result {
 		eval::Value::Surface(s) => {
-			if inspect {
-				let (min, max) = s.bounds();
-				println!(
-					"Surface: {} submeshes, {} vertices, {} triangles",
-					s.submeshes.len(),
-					s.vertex_count(),
-					s.triangle_count()
-				);
-				println!(
-					"  AABB min=({:.3}, {:.3}, {:.3}) max=({:.3}, {:.3}, {:.3}) size=({:.3}, {:.3}, {:.3})",
-					min[0],
-					min[1],
-					min[2],
-					max[0],
-					max[1],
-					max[2],
-					max[0] - min[0],
-					max[1] - min[1],
-					max[2] - min[2]
-				);
-				for (i, sm) in s.submeshes.iter().enumerate() {
-					let mut s_min = [f32::INFINITY; 3];
-					let mut s_max = [f32::NEG_INFINITY; 3];
-					for p in &sm.positions {
-						for k in 0..3 {
-							s_min[k] = s_min[k].min(p[k]);
-							s_max[k] = s_max[k].max(p[k]);
-						}
-					}
-					let label = sm.material.name.as_deref().unwrap_or("-");
-					let tex_info = sm
-						.texture
-						.as_ref()
-						.map(|t| format!("{}x{}", t.width, t.height))
-						.unwrap_or_else(|| "none".into());
-					let sdf_str = match sm.sdf_info {
-						Some(info) if info.min_voxel != info.max_voxel => format!(
-							" sdf_grid={}x{}x{} voxel_min=({:.4},{:.4},{:.4}) voxel_max=({:.4},{:.4},{:.4})",
-							info.res[0], info.res[1], info.res[2],
-							info.min_voxel[0], info.min_voxel[1], info.min_voxel[2],
-							info.max_voxel[0], info.max_voxel[1], info.max_voxel[2],
-						),
-						Some(info) => format!(
-							" sdf_grid={}x{}x{} voxel=({:.4},{:.4},{:.4})",
-							info.res[0], info.res[1], info.res[2],
-							info.min_voxel[0], info.min_voxel[1], info.min_voxel[2],
-						),
-						None => String::new(),
-					};
-					println!(
-						"  [{}] name={} verts={} tris={} rough={:.2} metal={:.2} tex={} min=({:.3},{:.3},{:.3}) max=({:.3},{:.3},{:.3}){}",
-						i,
-						label,
-						sm.positions.len(),
-						sm.indices.len(),
-						sm.material.roughness,
-						sm.material.metallic,
-						tex_info,
-						s_min[0],
-						s_min[1],
-						s_min[2],
-						s_max[0],
-						s_max[1],
-						s_max[2],
-						sdf_str,
-					);
-				}
-			}
-			glb::export_surface_glb(&output_path, &s).expect("Failed to write GLB");
+			let glb_metadata = metadata.then(|| glb::GlbMetadata {
+				name: output_path.file_stem().map(|n| n.to_string_lossy().into_owned()),
+				inputs: module_paths.iter().map(|p| p.display().to_string()).collect(),
+				entry: "main".to_string(),
+				parameters: param_metadata,
+			});
+			glb::export_surface_glb_with_metadata(&output_path, &s, glb_metadata.as_ref())
+				.expect("Failed to write GLB");
 			println!(
 				"Exported surface mesh to '{}' ({} vertices, {} triangles)",
 				output_path.display(),
@@ -591,6 +595,14 @@ mod tests {
 		let parsed = parse_args(to_args(&["ulam", "scene.ulam"])).unwrap();
 		assert_eq!(parsed.input_paths, vec![PathBuf::from("scene.ulam")]);
 		assert_eq!(parsed.output_path, PathBuf::from("scene.glb"));
+		assert!(parsed.metadata);
+	}
+
+	#[test]
+	fn test_parse_args_metadata_flag() {
+		let parsed = parse_args(to_args(&["ulam", "--no-metadata", "scene.ulam"])).unwrap();
+		assert!(!parsed.metadata);
+		assert_eq!(parsed.input_paths, vec![PathBuf::from("scene.ulam")]);
 	}
 
 	#[test]
@@ -702,7 +714,7 @@ mod tests {
 		register_std_builtins(&mut env);
 
 		let parsed = parse_args(to_args(cli))?;
-		let main_args = build_main_args(&env, &parsed.script_params, program.span)?;
+		let (main_args, _) = build_main_args(&env, &parsed.script_params, program.span)?;
 		let val = env
 			.invoke_entry("main", program.span, &main_args)
 			.map_err(|e| format!("{:?}", e))?;

@@ -234,11 +234,11 @@ A script's entry point is `main` returning a `Surface`. Both forms are valid:
 Pass one or more `.ulam` module files followed by an optional `.glb` output path (or specify `-o <output.glb>` / `--output <output.glb>`), plus any `--<param>[=<value>]` overrides for `main`:
 
 ```fish
-cargo run --release -- [--inspect] <input.ulam>... [output.glb] [--<param>[=<value>]]...
+cargo run --release -- [--no-metadata] <input.ulam>... [output.glb] [--<param>[=<value>]]...
 cargo run --release -- -o <output.glb> <input.ulam>... [--<param>[=<value>]]...
 ```
 
-Pass `--inspect` to print the exported surface's overall AABB and per-submesh vertex/triangle counts, materials, textures, and bounds.
+By default, `ulam` embeds `extras.ulam` metadata on the root glTF node (inputs, entry point, coordinate system, overall bounds, stats, `main` parameters, and per-submesh names, bounds, materials, textures, and SDF grid info) without altering the mesh geometry or primitive layout. Pass `--no-metadata` to omit `extras.ulam`.
 
 Multiple input modules are concatenated in order before parsing, while diagnostics still report each original file name and line/column numbers. If no output path is specified, the compiler writes to `<last-input>.glb` alongside the last input file.
 

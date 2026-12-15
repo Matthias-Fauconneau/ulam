@@ -414,19 +414,22 @@ fn lion_face_features(seed: int) -> Surface {
         sclera = material(
             ellipsoid(v3(ex, ey, ez), 0.0170, 0.0155, 0.0165, rgb(0.018, 0.010, 0.006), 16, 12),
             roughness: 0.22,
-            metallic: 0.0
+            metallic: 0.0,
+            name: "eye_sclera"
         );
         // Warm golden-amber feline iris
         iris = material(
             ellipsoid(v3(ex + side * 0.0008, ey - 0.0002, ez + 0.0048), 0.0140, 0.0128, 0.0125, rgb(0.65, 0.36, 0.022), 16, 12),
             roughness: 0.06,
-            metallic: 0.0
+            metallic: 0.0,
+            name: "eye_iris"
         );
         // Round Panthera pupil (lions have round pupils, not vertical slits)
         pupil = material(
             ellipsoid(v3(ex + side * 0.0012, ey - 0.0012, ez + 0.0132), 0.0056, 0.0056, 0.0060, rgb(0.003, 0.003, 0.003), 12, 10),
             roughness: 0.04,
-            metallic: 0.0
+            metallic: 0.0,
+            name: "eye_pupil"
         );
         combine([sclera, iris, pupil])
     };
@@ -476,13 +479,11 @@ fn lion_face_features(seed: int) -> Surface {
     };
 
     combine([
-        nose,
+        material(nose, roughness: 0.35, metallic: 0.0, name: "nose"),
         make_eye(1.0),
         make_eye(-1.0),
-        make_ear(1.0),
-        make_ear(-1.0),
-        make_whiskers(1.0),
-        make_whiskers(-1.0),
+        material(combine([make_ear(1.0), make_ear(-1.0)]), roughness: 0.74, metallic: 0.0, name: "ears"),
+        material(combine([make_whiskers(1.0), make_whiskers(-1.0)]), roughness: 0.74, metallic: 0.0, name: "whiskers"),
     ])
 }
 
@@ -516,7 +517,7 @@ fn lion_claws() -> Surface {
             })
         })
     };
-    material(combine(claws), roughness: 0.35, metallic: 0.0)
+    material(combine(claws), roughness: 0.35, metallic: 0.0, name: "claws")
 }
 
 // --- Tail Tuft ---
@@ -580,33 +581,41 @@ fn mane_hair_cards(seed: int, collar: Surface) -> Surface {
             (position: p, color: col, alpha: alpha_val)
         })
     };
-    material(combine(cards), roughness: 0.92, metallic: 0.0, alpha_mode: "mask")
+    material(combine(cards), roughness: 0.92, metallic: 0.0, name: "mane_hair_cards", alpha_mode: "mask")
 }
 
 // --- Main Assembly ---
 
 fn main(seed: int) -> Surface {
     body = material(
-        combine([
-            lion_body_sdf_mesh(seed),
-            lion_tail_tuft(),
-        ]),
+        lion_body_sdf_mesh(seed),
         roughness: 0.80,
-        metallic: 0.0
+        metallic: 0.0,
+        name: "body"
+    );
+    tail_tuft = material(
+        lion_tail_tuft(),
+        roughness: 0.80,
+        metallic: 0.0,
+        name: "tail_tuft"
     );
 
     collar = lion_mane_collar(seed);
-    mane = material(
-        combine([
-            collar,
-            mane_ruff_locks(seed),
-        ]),
+    mane_collar_mat = material(
+        collar,
         roughness: 0.92,
-        metallic: 0.0
+        metallic: 0.0,
+        name: "mane_collar"
+    );
+    mane_locks_mat = material(
+        mane_ruff_locks(seed),
+        roughness: 0.92,
+        metallic: 0.0,
+        name: "mane_ruff_locks"
     );
     cards = mane_hair_cards(seed, collar);
 
-    face = material(lion_face_features(seed), roughness: 0.74, metallic: 0.0);
+    face = lion_face_features(seed);
 
-    combine([body, mane, cards, face, lion_claws()])
+    combine([body, tail_tuft, mane_collar_mat, mane_locks_mat, cards, face, lion_claws()])
 }

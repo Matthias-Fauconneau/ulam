@@ -107,6 +107,178 @@ fn compute_smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 
     normals
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum GlbParamValue {
+    Integer(i64),
+    Float(f32),
+    Bool(bool),
+    String(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlbParamMetadata {
+    pub name: String,
+    pub ty: String,
+    pub value: Option<GlbParamValue>,
+    pub source: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlbMetadata {
+    pub name: Option<String>,
+    pub inputs: Vec<String>,
+    pub entry: String,
+    pub parameters: Vec<GlbParamMetadata>,
+}
+
+fn escape_json_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn json_f32(v: f32) -> String {
+    if v.is_finite() {
+        format!("{}", v)
+    } else {
+        "null".to_string()
+    }
+}
+
+fn bounds_json(min: [f32; 3], max: [f32; 3]) -> String {
+    let center = [
+        (min[0] + max[0]) * 0.5,
+        (min[1] + max[1]) * 0.5,
+        (min[2] + max[2]) * 0.5,
+    ];
+    let size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+    format!(
+        r#"{{"min":[{},{},{}],"max":[{},{},{}],"center":[{},{},{}],"size":[{},{},{}]}}"#,
+        json_f32(min[0]), json_f32(min[1]), json_f32(min[2]),
+        json_f32(max[0]), json_f32(max[1]), json_f32(max[2]),
+        json_f32(center[0]), json_f32(center[1]), json_f32(center[2]),
+        json_f32(size[0]), json_f32(size[1]), json_f32(size[2]),
+    )
+}
+
+fn root_extras_json(
+    meta: &GlbMetadata,
+    submeshes: &[SubMesh],
+    submesh_metas_json: &[String],
+    overall_min: [f32; 3],
+    overall_max: [f32; 3],
+) -> String {
+    let inputs_json: Vec<String> = meta
+        .inputs
+        .iter()
+        .map(|p| format!(r#""{}""#, escape_json_str(p)))
+        .collect();
+    let params_json: Vec<String> = meta
+        .parameters
+        .iter()
+        .map(|p| {
+            let val_json = match &p.value {
+                Some(GlbParamValue::Integer(n)) => n.to_string(),
+                Some(GlbParamValue::Float(f)) => json_f32(*f),
+                Some(GlbParamValue::Bool(b)) => b.to_string(),
+                Some(GlbParamValue::String(s)) => format!(r#""{}""#, escape_json_str(s)),
+                None => "null".to_string(),
+            };
+            format!(
+                r#"{{"name":"{}","type":"{}","value":{},"source":"{}"}}"#,
+                escape_json_str(&p.name),
+                escape_json_str(&p.ty),
+                val_json,
+                escape_json_str(p.source),
+            )
+        })
+        .collect();
+    let total_verts: usize = submeshes.iter().map(|sm| sm.positions.len()).sum();
+    let total_tris: usize = submeshes.iter().map(|sm| sm.indices.len()).sum();
+    format!(
+        r#"{{"ulam":{{"version":1,"inputs":[{}],"entry":"{}","coordinate_system":{{"up":[0,1,0],"forward":[0,0,1],"handedness":"right"}},"bounds":{},"stats":{{"submeshes":{},"vertices":{},"triangles":{}}},"parameters":[{}],"submeshes":[{}]}}}}"#,
+        inputs_json.join(","),
+        escape_json_str(&meta.entry),
+        bounds_json(overall_min, overall_max),
+        submeshes.len(),
+        total_verts,
+        total_tris,
+        params_json.join(","),
+        submesh_metas_json.join(","),
+    )
+}
+
+fn submesh_meta_json(
+    index: usize,
+    sm: &SubMesh,
+    min: [f32; 3],
+    max: [f32; 3],
+    has_alpha: bool,
+) -> String {
+    let mut fields = vec![format!(r#""index":{}"#, index)];
+    if let Some(ref name) = sm.material.name {
+        fields.push(format!(r#""name":"{}""#, escape_json_str(name)));
+    }
+    fields.push(format!(r#""vertices":{}"#, sm.positions.len()));
+    fields.push(format!(r#""triangles":{}"#, sm.indices.len()));
+    fields.push(format!(r#""bounds":{}"#, bounds_json(min, max)));
+
+    let alpha_mode_str = match sm.material.alpha_mode {
+        Some(AlphaMode::Opaque) => r#""OPAQUE""#,
+        Some(AlphaMode::Mask) => r#""MASK""#,
+        Some(AlphaMode::Blend) => r#""BLEND""#,
+        None if sm.material.alpha_cutoff.is_some() || has_alpha => r#""MASK""#,
+        None => "null",
+    };
+    let alpha_cutoff_str = match sm.material.alpha_cutoff {
+        Some(c) => json_f32(c),
+        None if has_alpha && sm.material.alpha_mode.is_none() => "0.5".to_string(),
+        None => "null".to_string(),
+    };
+    fields.push(format!(
+        r#""material":{{"roughness":{},"metallic":{},"alpha_mode":{},"alpha_cutoff":{}}}"#,
+        json_f32(sm.material.roughness),
+        json_f32(sm.material.metallic),
+        alpha_mode_str,
+        alpha_cutoff_str,
+    ));
+
+    if let Some(ref tex) = sm.texture {
+        fields.push(format!(
+            r#""texture":{{"width":{},"height":{},"has_alpha":{},"has_normal":{},"has_metallic_roughness":{},"has_biome_mask":{}}}"#,
+            tex.width,
+            tex.height,
+            tex.alpha.is_some(),
+            tex.normal_rgb.is_some(),
+            tex.metallic_roughness_rgb.is_some(),
+            tex.biome_mask.is_some(),
+        ));
+    }
+
+    if let Some(info) = sm.sdf_info {
+        fields.push(format!(
+            r#""sdf_grid":{{"res":[{},{},{}],"voxel_min":[{},{},{}],"voxel_max":[{},{},{}]}}"#,
+            info.res[0], info.res[1], info.res[2],
+            json_f32(info.min_voxel[0]), json_f32(info.min_voxel[1]), json_f32(info.min_voxel[2]),
+            json_f32(info.max_voxel[0]), json_f32(info.max_voxel[1]), json_f32(info.max_voxel[2]),
+        ));
+    }
+
+    format!("{{{}}}", fields.join(","))
+}
+
 #[cfg(test)]
 pub fn export_glb<P: AsRef<Path>>(path: P, mesh: &MeshData) -> io::Result<()> {
     let indices = mesh
@@ -124,10 +296,18 @@ pub fn export_glb<P: AsRef<Path>>(path: P, mesh: &MeshData) -> io::Result<()> {
         texture: None,
         sdf_info: None,
     };
-    export_submeshes_glb(path, &[submesh])
+    export_submeshes_glb(path, &[submesh], None)
 }
 
 pub fn export_surface_glb<P: AsRef<Path>>(path: P, surface: &Surface) -> io::Result<()> {
+    export_surface_glb_with_metadata(path, surface, None)
+}
+
+pub fn export_surface_glb_with_metadata<P: AsRef<Path>>(
+    path: P,
+    surface: &Surface,
+    metadata: Option<&GlbMetadata>,
+) -> io::Result<()> {
     if surface.submeshes.is_empty() {
         let empty = SubMesh {
             positions: Vec::new(),
@@ -139,19 +319,27 @@ pub fn export_surface_glb<P: AsRef<Path>>(path: P, surface: &Surface) -> io::Res
             texture: None,
             sdf_info: None,
         };
-        return export_submeshes_glb(path, &[empty]);
+        return export_submeshes_glb(path, &[empty], metadata);
     }
-    export_submeshes_glb(path, &surface.submeshes)
+    export_submeshes_glb(path, &surface.submeshes, metadata)
 }
 
-fn export_submeshes_glb<P: AsRef<Path>>(path: P, submeshes: &[SubMesh]) -> io::Result<()> {
+fn export_submeshes_glb<P: AsRef<Path>>(
+    path: P,
+    submeshes: &[SubMesh],
+    metadata: Option<&GlbMetadata>,
+) -> io::Result<()> {
     let mut bin_data = Vec::new();
     let mut materials_json = Vec::with_capacity(submeshes.len());
     let mut primitives_json = Vec::with_capacity(submeshes.len());
+    let mut submesh_metas_json = Vec::with_capacity(submeshes.len());
     let mut accessors_json = Vec::new();
     let mut buffer_views_json = Vec::new();
     let mut images_json = Vec::new();
     let mut textures_json = Vec::new();
+    let mut overall_min = [f32::INFINITY; 3];
+    let mut overall_max = [f32::NEG_INFINITY; 3];
+    let mut any_verts = false;
 
     for (mat_idx, sm) in submeshes.iter().enumerate() {
         let has_colors = if sm.colors.is_empty() {
@@ -186,6 +374,12 @@ fn export_submeshes_glb<P: AsRef<Path>>(path: P, submeshes: &[SubMesh]) -> io::R
         if sm.positions.is_empty() {
             min = [0.0, 0.0, 0.0];
             max = [0.0, 0.0, 0.0];
+        } else {
+            any_verts = true;
+            for k in 0..3 {
+                overall_min[k] = overall_min[k].min(min[k]);
+                overall_max[k] = overall_max[k].max(max[k]);
+            }
         }
 
         let flat_indices: Vec<u32> = sm.indices.iter().flat_map(|tri| tri.iter().copied()).collect();
@@ -415,7 +609,7 @@ fn export_submeshes_glb<P: AsRef<Path>>(path: P, submeshes: &[SubMesh]) -> io::R
         };
 
         let mat_name = match &sm.material.name {
-            Some(n) => n.replace('\\', "\\\\").replace('"', "\\\""),
+            Some(n) => escape_json_str(n),
             None => format!("Material_{}", mat_idx),
         };
         materials_json.push(format!(
@@ -434,7 +628,30 @@ fn export_submeshes_glb<P: AsRef<Path>>(path: P, submeshes: &[SubMesh]) -> io::R
             idx_acc,
             mat_idx
         ));
+        if metadata.is_some() {
+            submesh_metas_json.push(submesh_meta_json(mat_idx, sm, min, max, has_alpha));
+        }
     }
+
+    if !any_verts {
+        overall_min = [0.0, 0.0, 0.0];
+        overall_max = [0.0, 0.0, 0.0];
+    }
+
+    let mut root_node_fields = Vec::new();
+    if let Some(meta) = metadata {
+        if let Some(ref name) = meta.name {
+            root_node_fields.push(format!(r#""name":"{}""#, escape_json_str(name)));
+        }
+    }
+    root_node_fields.push(r#""mesh":0"#.to_string());
+    if let Some(meta) = metadata {
+        root_node_fields.push(format!(
+            r#""extras":{}"#,
+            root_extras_json(meta, submeshes, &submesh_metas_json, overall_min, overall_max)
+        ));
+    }
+    let node_json = format!("{{{}}}", root_node_fields.join(","));
 
     // Align binary buffer to 4 bytes with zero-padding (GLB requirement)
     while bin_data.len() % 4 != 0 {
@@ -453,7 +670,8 @@ fn export_submeshes_glb<P: AsRef<Path>>(path: P, submeshes: &[SubMesh]) -> io::R
     };
 
     let json_text = format!(
-        r#"{{"asset":{{"version":"2.0","generator":"ucad-engine"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],"materials":[{}],"meshes":[{{"primitives":[{}]}}],"accessors":[{}],"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]{}}}"#,
+        r#"{{"asset":{{"version":"2.0","generator":"ucad-engine"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{}],"materials":[{}],"meshes":[{{"primitives":[{}]}}],"accessors":[{}],"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]{}}}"#,
+        node_json,
         materials_json.join(","),
         primitives_json.join(","),
         accessors_json.join(","),
@@ -662,5 +880,59 @@ mod tests {
         let _ = fs::remove_file(&blend_path);
 
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_export_surface_glb_with_metadata() {
+        let dir = std::env::temp_dir();
+        let plain_path = dir.join("test_meta_plain.glb");
+        let meta_path = dir.join("test_meta_with.glb");
+
+        let s = Surface::from_mesh(
+            vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 2.0, 0.0]],
+            vec![[1.0, 0.5, 0.0]; 3],
+            vec![[0, 1, 2]],
+        )
+        .with_material(0.4, 0.1, Some("body".into()), None, None);
+
+        let meta = GlbMetadata {
+            name: Some("lion".into()),
+            inputs: vec!["examples/lion.ulam".into()],
+            entry: "main".into(),
+            parameters: vec![GlbParamMetadata {
+                name: "seed".into(),
+                ty: "int".into(),
+                value: Some(GlbParamValue::Integer(47)),
+                source: "auto",
+            }],
+        };
+
+        export_surface_glb(&plain_path, &s).expect("plain export should succeed");
+        export_surface_glb_with_metadata(&meta_path, &s, Some(&meta))
+            .expect("metadata export should succeed");
+
+        let plain_bytes = fs::read(&plain_path).unwrap();
+        let meta_bytes = fs::read(&meta_path).unwrap();
+
+        let plain_json_len = u32::from_le_bytes(plain_bytes[12..16].try_into().unwrap()) as usize;
+        let meta_json_len = u32::from_le_bytes(meta_bytes[12..16].try_into().unwrap()) as usize;
+
+        // Binary chunk must be identical regardless of metadata.
+        let plain_bin = &plain_bytes[20 + plain_json_len..];
+        let meta_bin = &meta_bytes[20 + meta_json_len..];
+        assert_eq!(plain_bin, meta_bin);
+
+        let json_str = std::str::from_utf8(&meta_bytes[20..20 + meta_json_len])
+            .unwrap()
+            .trim();
+        assert!(json_str.contains(r#""name":"lion""#));
+        assert!(json_str.contains(r#""extras":{"ulam":{"#));
+        assert!(json_str.contains(r#""inputs":["examples/lion.ulam"]"#));
+        assert!(json_str.contains(r#""entry":"main""#));
+        assert!(json_str.contains(r#""parameters":[{"name":"seed","type":"int","value":47,"source":"auto"}]"#));
+        assert!(json_str.contains(r#""submeshes":[{"index":0,"name":"body","vertices":3,"triangles":1"#));
+
+        let _ = fs::remove_file(&plain_path);
+        let _ = fs::remove_file(&meta_path);
     }
 }
