@@ -197,6 +197,138 @@ pub extern "C" fn ulam_worley(seed: u64, x: f32, y: f32, z: f32, has_z: i32, out
 #[unsafe(no_mangle)]
 pub extern "C" fn ulam_float_to_int(x: f32) -> i64 { x as i64 }
 
+fn noise_core(seed: u64, px: f32, py: f32, pz_opt: Option<f32>) -> f32 {
+	#[inline]
+	fn fade(t: f32) -> f32 {
+		t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+	}
+	#[inline]
+	fn lerp_f(a: f32, b: f32, t: f32) -> f32 {
+		a + t * (b - a)
+	}
+
+	let ix = px.floor() as i64;
+	let iy = py.floor() as i64;
+	let fx = px - ix as f32;
+	let fy = py - iy as f32;
+	let u = fade(fx);
+	let v = fade(fy);
+
+	if let Some(pz) = pz_opt {
+		const GRADS3: [[f32; 3]; 12] = [
+			[1.0, 1.0, 0.0], [-1.0, 1.0, 0.0], [1.0, -1.0, 0.0], [-1.0, -1.0, 0.0],
+			[1.0, 0.0, 1.0], [-1.0, 0.0, 1.0], [1.0, 0.0, -1.0], [-1.0, 0.0, -1.0],
+			[0.0, 1.0, 1.0], [0.0, -1.0, 1.0], [0.0, 1.0, -1.0], [0.0, -1.0, -1.0],
+		];
+		let grad3 = |gx: i64, gy: i64, gz: i64, dx: f32, dy: f32, dz: f32| -> f32 {
+			let g = GRADS3[(hash_u64(seed, gx, gy, gz) % 12) as usize];
+			g[0] * dx + g[1] * dy + g[2] * dz
+		};
+
+		let iz = pz.floor() as i64;
+		let fz = pz - iz as f32;
+		let w = fade(fz);
+
+		let n000 = grad3(ix,     iy,     iz,     fx,       fy,       fz);
+		let n100 = grad3(ix + 1, iy,     iz,     fx - 1.0, fy,       fz);
+		let n010 = grad3(ix,     iy + 1, iz,     fx,       fy - 1.0, fz);
+		let n110 = grad3(ix + 1, iy + 1, iz,     fx - 1.0, fy - 1.0, fz);
+		let n001 = grad3(ix,     iy,     iz + 1, fx,       fy,       fz - 1.0);
+		let n101 = grad3(ix + 1, iy,     iz + 1, fx - 1.0, fy,       fz - 1.0);
+		let n011 = grad3(ix,     iy + 1, iz + 1, fx,       fy - 1.0, fz - 1.0);
+		let n111 = grad3(ix + 1, iy + 1, iz + 1, fx - 1.0, fy - 1.0, fz - 1.0);
+
+		let nx00 = lerp_f(n000, n100, u);
+		let nx10 = lerp_f(n010, n110, u);
+		let nx01 = lerp_f(n001, n101, u);
+		let nx11 = lerp_f(n011, n111, u);
+		let nxy0 = lerp_f(nx00, nx10, v);
+		let nxy1 = lerp_f(nx01, nx11, v);
+		lerp_f(nxy0, nxy1, w).clamp(-1.0, 1.0)
+	} else {
+		const S: f32 = core::f32::consts::FRAC_1_SQRT_2;
+		const GRADS2: [[f32; 2]; 8] = [
+			[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0],
+			[S, S], [-S, S], [S, -S], [-S, -S],
+		];
+		let grad2 = |gx: i64, gy: i64, dx: f32, dy: f32| -> f32 {
+			let g = GRADS2[(hash_u64(seed, gx, gy, 0) & 7) as usize];
+			g[0] * dx + g[1] * dy
+		};
+
+		let n00 = grad2(ix,     iy,     fx,       fy);
+		let n10 = grad2(ix + 1, iy,     fx - 1.0, fy);
+		let n01 = grad2(ix,     iy + 1, fx,       fy - 1.0);
+		let n11 = grad2(ix + 1, iy + 1, fx - 1.0, fy - 1.0);
+
+		let nx0 = lerp_f(n00, n10, u);
+		let nx1 = lerp_f(n01, n11, u);
+		(lerp_f(nx0, nx1, v) * core::f32::consts::SQRT_2).clamp(-1.0, 1.0)
+	}
+}
+
+/// C ABI entry for JIT-compiled code: `ulam_noise(seed, x, y, z, has_z)`.
+#[unsafe(no_mangle)]
+pub extern "C" fn ulam_noise(seed: u64, x: f32, y: f32, z: f32, has_z: i32) -> f32 {
+	noise_core(seed, x, y, if has_z != 0 { Some(z) } else { None })
+}
+
+fn sdf_capsule_chain_core(p: [f32; 3], pts: &[[f32; 3]], r0: f32, r1: f32) -> f32 {
+	if pts.is_empty() {
+		return f32::INFINITY;
+	}
+	if pts.len() == 1 {
+		let dx = p[0] - pts[0][0];
+		let dy = p[1] - pts[0][1];
+		let dz = p[2] - pts[0][2];
+		return (dx * dx + dy * dy + dz * dz).sqrt() - r0;
+	}
+	let segs = pts.len() - 1;
+	let inv_segs = 1.0 / segs as f32;
+	let mut best = f32::INFINITY;
+	for i in 0..segs {
+		let a = pts[i];
+		let b = pts[i + 1];
+		let ra = r0 + (r1 - r0) * (i as f32 * inv_segs);
+		let rb = r0 + (r1 - r0) * ((i + 1) as f32 * inv_segs);
+		let pax = p[0] - a[0];
+		let pay = p[1] - a[1];
+		let paz = p[2] - a[2];
+		let bax = b[0] - a[0];
+		let bay = b[1] - a[1];
+		let baz = b[2] - a[2];
+		let denom = (bax * bax + bay * bay + baz * baz).max(1e-7);
+		let h = ((pax * bax + pay * bay + paz * baz) / denom).clamp(0.0, 1.0);
+		let rx = pax - bax * h;
+		let ry = pay - bay * h;
+		let rz = paz - baz * h;
+		let d = (rx * rx + ry * ry + rz * rz).sqrt() - (ra + (rb - ra) * h);
+		if d < best {
+			best = d;
+		}
+	}
+	best
+}
+
+/// C ABI entry for JIT-compiled `sdf_spline`: evaluates minimum distance to a
+/// pre-sampled capsule chain `pts[0..len]` with linearly tapered radius `r0..r1`.
+#[unsafe(no_mangle)]
+pub extern "C" fn ulam_sdf_capsule_chain(
+	px: f32,
+	py: f32,
+	pz: f32,
+	pts: *const [f32; 3],
+	len: usize,
+	r0: f32,
+	r1: f32,
+) -> f32 {
+	if pts.is_null() || len == 0 {
+		return f32::INFINITY;
+	}
+	let slice = unsafe { std::slice::from_raw_parts(pts, len) };
+	sdf_capsule_chain_core([px, py, pz], slice, r0, r1)
+}
+
 pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 	register_core_builtins(env);
 
@@ -319,76 +451,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let px = args.get::<f32>("x")?;
 			let py = args.get::<f32>("y")?;
 			let pz_opt = args.named::<f32>("z")?;
-
-			#[inline]
-			fn fade(t: f32) -> f32 {
-				t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
-			}
-			#[inline]
-			fn lerp_f(a: f32, b: f32, t: f32) -> f32 {
-				a + t * (b - a)
-			}
-
-			let ix = px.floor() as i64;
-			let iy = py.floor() as i64;
-			let fx = px - ix as f32;
-			let fy = py - iy as f32;
-			let u = fade(fx);
-			let v = fade(fy);
-
-			let val = if let Some(pz) = pz_opt {
-				const GRADS3: [[f32; 3]; 12] = [
-					[1.0, 1.0, 0.0], [-1.0, 1.0, 0.0], [1.0, -1.0, 0.0], [-1.0, -1.0, 0.0],
-					[1.0, 0.0, 1.0], [-1.0, 0.0, 1.0], [1.0, 0.0, -1.0], [-1.0, 0.0, -1.0],
-					[0.0, 1.0, 1.0], [0.0, -1.0, 1.0], [0.0, 1.0, -1.0], [0.0, -1.0, -1.0],
-				];
-				let grad3 = |gx: i64, gy: i64, gz: i64, dx: f32, dy: f32, dz: f32| -> f32 {
-					let g = GRADS3[(hash_u64(seed, gx, gy, gz) % 12) as usize];
-					g[0] * dx + g[1] * dy + g[2] * dz
-				};
-
-				let iz = pz.floor() as i64;
-				let fz = pz - iz as f32;
-				let w = fade(fz);
-
-				let n000 = grad3(ix,     iy,     iz,     fx,       fy,       fz);
-				let n100 = grad3(ix + 1, iy,     iz,     fx - 1.0, fy,       fz);
-				let n010 = grad3(ix,     iy + 1, iz,     fx,       fy - 1.0, fz);
-				let n110 = grad3(ix + 1, iy + 1, iz,     fx - 1.0, fy - 1.0, fz);
-				let n001 = grad3(ix,     iy,     iz + 1, fx,       fy,       fz - 1.0);
-				let n101 = grad3(ix + 1, iy,     iz + 1, fx - 1.0, fy,       fz - 1.0);
-				let n011 = grad3(ix,     iy + 1, iz + 1, fx,       fy - 1.0, fz - 1.0);
-				let n111 = grad3(ix + 1, iy + 1, iz + 1, fx - 1.0, fy - 1.0, fz - 1.0);
-
-				let nx00 = lerp_f(n000, n100, u);
-				let nx10 = lerp_f(n010, n110, u);
-				let nx01 = lerp_f(n001, n101, u);
-				let nx11 = lerp_f(n011, n111, u);
-				let nxy0 = lerp_f(nx00, nx10, v);
-				let nxy1 = lerp_f(nx01, nx11, v);
-				lerp_f(nxy0, nxy1, w).clamp(-1.0, 1.0)
-			} else {
-				const S: f32 = core::f32::consts::FRAC_1_SQRT_2;
-				const GRADS2: [[f32; 2]; 8] = [
-					[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0],
-					[S, S], [-S, S], [S, -S], [-S, -S],
-				];
-				let grad2 = |gx: i64, gy: i64, dx: f32, dy: f32| -> f32 {
-					let g = GRADS2[(hash_u64(seed, gx, gy, 0) & 7) as usize];
-					g[0] * dx + g[1] * dy
-				};
-
-				let n00 = grad2(ix,     iy,     fx,       fy);
-				let n10 = grad2(ix + 1, iy,     fx - 1.0, fy);
-				let n01 = grad2(ix,     iy + 1, fx,       fy - 1.0);
-				let n11 = grad2(ix + 1, iy + 1, fx - 1.0, fy - 1.0);
-
-				let nx0 = lerp_f(n00, n10, u);
-				let nx1 = lerp_f(n01, n11, u);
-				(lerp_f(nx0, nx1, v) * core::f32::consts::SQRT_2).clamp(-1.0, 1.0)
-			};
-
-			Ok(Value::Float(val))
+			Ok(Value::Float(noise_core(seed, px, py, pz_opt)))
 		},
 	);
 
@@ -1163,6 +1226,50 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				Vec::new(),
 				mesh.indices,
 			))))
+		},
+	);
+
+	register(
+		env,
+		"sdf_spline",
+		vec![
+			Parameter {
+				name: nospan("p"),
+				ty: nospan(vec3::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("curve"),
+				ty: nospan(Rc::<Spline>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("r0"),
+				ty: nospan(f32::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("r1"),
+				ty: nospan(f32::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("segments"),
+				ty: nospan(usize::expected_type()),
+				default: None,
+			},
+		],
+		f32::expected_type(),
+		|_, args: &mut Args| {
+			let vec3(p) = args.get::<vec3>("p")?;
+			let curve = args.get::<Rc<Spline>>("curve")?;
+			let r0 = args.get::<f32>("r0")?;
+			let r1 = args.get::<f32>("r1")?;
+			let segments = args.get_or("segments", 8usize)?.clamp(1, 128);
+			let pts: Vec<[f32; 3]> = (0..=segments)
+				.map(|i| curve.eval(i as f32 / segments as f32).0)
+				.collect();
+			Ok(Value::Float(sdf_capsule_chain_core(p, &pts, r0, r1)))
 		},
 	);
 }

@@ -376,8 +376,22 @@ fn main() -> ExitCode {
 			.filter(|l| l.file_id == target_file_id)
 			.collect();
 
+		let mut env = Environment::new_root();
+		register_std_builtins(&mut env);
+		let builtin_names = env.visible_names();
+		let unresolved = strip::find_unresolved_idents(&source_map, &program, &builtin_names);
+		for u in &unresolved {
+			eprintln!(
+				"error: unresolved identifier `{}` in `{}` ({}:{}:{})",
+				u.name, u.owner, u.file_id, u.line, u.col
+			);
+		}
+
+		if !unresolved.is_empty() {
+			return ExitCode::FAILURE;
+		}
 		if unused_items.is_empty() && unused_locals.is_empty() {
-			println!("OK: no unused items or local bindings in {}.", target_file_id);
+			println!("OK: no unresolved identifiers, unused items, or local bindings in {}.", target_file_id);
 		} else {
 			for item in &unused_items {
 				eprintln!("warning: unused {} `{}` in {}", item.kind, item.name, item.file_id);

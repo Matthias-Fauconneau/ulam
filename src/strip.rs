@@ -1,6 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Block, Expr, Item, Program, Statement, Type, TypeKind};
+use crate::span::Spanned;
 use crate::text::SourceMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -625,6 +626,160 @@ pub fn find_unused_locals<'t>(source_map: &SourceMap, program: &Program<'t>) -> 
 	out
 }
 
+/// An identifier reference whose name is not bound in local scope, top-level items, or builtins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnresolvedIdent {
+	pub file_id: String,
+	pub line: usize,
+	pub col: usize,
+	pub owner: String,
+	pub name: String,
+}
+
+/// Finds unresolved identifier references across all top-level bindings and functions
+/// (including nested blocks and closures).
+pub fn find_unresolved_idents<'t>(
+	source_map: &SourceMap,
+	program: &Program<'t>,
+	builtins: &[&str],
+) -> Vec<UnresolvedIdent> {
+	let mut top_level: HashSet<&'t str> = HashSet::new();
+	for spanned in &program.items {
+		match &spanned.inner {
+			Item::Binding { name, .. } | Item::FunctionDef { name, .. } => {
+				top_level.insert(name.inner);
+			},
+			Item::TypeAlias { .. } => {},
+		}
+	}
+	let builtin_set: HashSet<&str> = builtins.iter().copied().collect();
+
+	struct Ctx<'a, 't> {
+		source_map: &'a SourceMap,
+		top_level: &'a HashSet<&'t str>,
+		builtins: &'a HashSet<&'a str>,
+		out: Vec<UnresolvedIdent>,
+	}
+
+	fn line_col(source_map: &SourceMap, abs_offset: usize) -> (String, usize, usize) {
+		let (file_id, local) = source_map.resolve(abs_offset..abs_offset);
+		let content = source_map
+			.files()
+			.iter()
+			.find(|f| f.id == file_id)
+			.map_or("", |f| &source_map.combined()[f.start..f.end]);
+		let prefix = &content[..local.start.min(content.len())];
+		let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+		let col = prefix.rsplit('\n').next().map_or(1, |s| s.chars().count() + 1);
+		(file_id, line, col)
+	}
+
+	fn walk_block<'t>(block: &Block<'t>, stack: &mut Vec<&'t str>, owner: &str, ctx: &mut Ctx<'_, 't>) {
+		let saved = stack.len();
+		for stmt in &block.statements {
+			match stmt {
+				Statement::Binding { name, expr } => {
+					walk_expr(expr, stack, owner, ctx);
+					stack.push(name);
+				},
+				Statement::Expr(expr) => walk_expr(expr, stack, owner, ctx),
+			}
+		}
+		walk_expr(&block.tail_expression, stack, owner, ctx);
+		stack.truncate(saved);
+	}
+
+	fn walk_expr<'t>(expr: &Spanned<Expr<'t>>, stack: &mut Vec<&'t str>, owner: &str, ctx: &mut Ctx<'_, 't>) {
+		match &expr.inner {
+			Expr::Bool(_) | Expr::Integer(_) | Expr::Float(_) | Expr::String(_) => {},
+			Expr::Ident(name) => {
+				if !stack.contains(name) && !ctx.top_level.contains(name) && !ctx.builtins.contains(*name) {
+					let (file_id, line, col) = line_col(ctx.source_map, expr.span.start);
+					ctx.out.push(UnresolvedIdent {
+						file_id,
+						line,
+						col,
+						owner: owner.to_string(),
+						name: (*name).to_string(),
+					});
+				}
+			},
+			Expr::List(elems) => {
+				for e in elems {
+					walk_expr(e, stack, owner, ctx);
+				}
+			},
+			Expr::Record(fields) => {
+				for (_, v) in fields {
+					walk_expr(v, stack, owner, ctx);
+				}
+			},
+			Expr::Block(block) => walk_block(block, stack, owner, ctx),
+			Expr::Call { callee, args } => {
+				walk_expr(callee, stack, owner, ctx);
+				for arg in args {
+					walk_expr(&arg.expr, stack, owner, ctx);
+				}
+			},
+			Expr::If { cond, then_branch, else_branch } => {
+				walk_expr(cond, stack, owner, ctx);
+				walk_block(&then_branch.inner, stack, owner, ctx);
+				walk_block(&else_branch.inner, stack, owner, ctx);
+			},
+			Expr::Closure { parameters, body, .. } => {
+				let saved = stack.len();
+				for p in parameters {
+					if let Some(def) = &p.default {
+						walk_expr(def, stack, owner, ctx);
+					}
+					stack.push(p.name.inner);
+				}
+				walk_expr(body, stack, owner, ctx);
+				stack.truncate(saved);
+			},
+			Expr::Unary { operand, .. } => walk_expr(operand, stack, owner, ctx),
+			Expr::Binary { lhs, rhs, .. } => {
+				walk_expr(lhs, stack, owner, ctx);
+				walk_expr(rhs, stack, owner, ctx);
+			},
+			Expr::FieldAccess { base, .. } => walk_expr(base, stack, owner, ctx),
+			Expr::Index { base, index } => {
+				walk_expr(base, stack, owner, ctx);
+				walk_expr(index, stack, owner, ctx);
+			},
+		}
+	}
+
+	let mut ctx = Ctx {
+		source_map,
+		top_level: &top_level,
+		builtins: &builtin_set,
+		out: Vec::new(),
+	};
+
+	for spanned in &program.items {
+		match &spanned.inner {
+			Item::TypeAlias { .. } => {},
+			Item::Binding { name, expr, .. } => {
+				let mut stack = Vec::new();
+				walk_expr(expr, &mut stack, name.inner, &mut ctx);
+			},
+			Item::FunctionDef { name, parameters, body, .. } => {
+				let mut stack: Vec<&'t str> = Vec::with_capacity(parameters.len());
+				for p in parameters {
+					if let Some(def) = &p.default {
+						walk_expr(def, &mut stack, name.inner, &mut ctx);
+					}
+					stack.push(p.name.inner);
+				}
+				walk_expr(body, &mut stack, name.inner, &mut ctx);
+			},
+		}
+	}
+
+	ctx.out
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -761,5 +916,24 @@ fn main() -> int {
 		assert_eq!(locals.len(), 1);
 		assert_eq!(locals[0].owner, "main");
 		assert_eq!(locals[0].name, "unused");
+	}
+
+	#[test]
+	fn finds_unresolved_idents_including_inside_closures() {
+		let src = r#"
+			fn helper(x: float) -> float = x + 1.0;
+			fn main(seed: int) -> float {
+				c = fn(p: float) -> float { helper(p) + missing_fn(p) };
+				c(1.0) + missing_var
+			}
+		"#;
+		let mut sm = SourceMap::new();
+		sm.push("test.ulam", src.to_string());
+		let (program, errors) = parser::parser().parse(sm.combined()).into_output_errors();
+		assert!(errors.is_empty(), "parse errors: {:?}", errors);
+		let program = program.unwrap();
+		let unresolved = find_unresolved_idents(&sm, &program, &["sin", "cos"]);
+		let names: Vec<&str> = unresolved.iter().map(|u| u.name.as_str()).collect();
+		assert_eq!(names, vec!["missing_fn", "missing_var"]);
 	}
 }

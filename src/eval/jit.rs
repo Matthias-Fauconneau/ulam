@@ -317,6 +317,7 @@ struct FnInfo<'t> {
 	ret: JType<'t>,
 	body: Rc<Spanned<Expr<'t>>>,
 	globals: HashMap<&'t str, (JType<'t>, Vec<SVal>)>,
+	spline_globals: HashMap<&'t str, Rc<crate::spline::Spline>>,
 }
 
 const SCALAR_BUILTINS: [&str; 15] = [
@@ -442,6 +443,7 @@ fn make_fn_info<'t>(
 			ret,
 			body,
 			globals: HashMap::new(),
+			spline_globals: HashMap::new(),
 		},
 		walker,
 	))
@@ -457,10 +459,11 @@ fn resolve_globals<'t>(
 			continue;
 		}
 		let value = captured.get(free_name)?;
-		let (jty, flat) = JType::from_value(&value.inner)?;
-		if matches!(jty, JType::Record(_)) {
-			return None;
+		if let Value::Spline(spline) = &value.inner {
+			info.spline_globals.insert(free_name, spline.clone());
+			continue;
 		}
+		let (jty, flat) = JType::from_value(&value.inner)?;
 		info.globals.insert(free_name, (jty, flat));
 	}
 	Some(())
@@ -511,7 +514,7 @@ fn collect_fn_inner<'t>(
 	};
 	let callees: Vec<&'t str> = walker.callees.iter().copied().collect();
 	for callee_name in callees {
-		if SCALAR_BUILTINS.contains(&callee_name) || callee_name == "worley" {
+		if SCALAR_BUILTINS.contains(&callee_name) || matches!(callee_name, "worley" | "noise" | "sdf_spline") {
 			continue;
 		}
 		if collect_fn(callee_name, captured, stack, infos).is_none() {
@@ -543,6 +546,8 @@ struct CompiledFn {
 	param_tys: Vec<OwnedJType>,
 	ret_ty: OwnedJType,
 	flat_ret: Vec<JKind>,
+	#[allow(dead_code)]
+	spline_buffers: Vec<Box<[[f32; 3]]>>,
 }
 
 thread_local! {
@@ -613,6 +618,8 @@ fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key: &str) -> O
 		},
 	};
 	builder.symbol("ulam_worley", crate::builtins::ulam_worley as *const u8);
+	builder.symbol("ulam_noise", crate::builtins::ulam_noise as *const u8);
+	builder.symbol("ulam_sdf_capsule_chain", crate::builtins::ulam_sdf_capsule_chain as *const u8);
 	builder.symbol("ulam_float_to_int", crate::builtins::ulam_float_to_int as *const u8);
 	let mut module = JITModule::new(builder);
 	let sig = abi_signature(&module);
@@ -634,6 +641,7 @@ fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key: &str) -> O
 	}
 
 	let ptr_ty = module.target_config().pointer_type();
+	let mut spline_buffers: Vec<Box<[[f32; 3]]>> = Vec::new();
 	for name in order.iter() {
 		let info = &infos[name];
 		let func_id = func_ids[name];
@@ -654,6 +662,7 @@ fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key: &str) -> O
 					leak_stack: Vec::new(),
 					leak_bail: HashSet::new(),
 					sealed_blocks: HashSet::new(),
+					spline_buffers: &mut spline_buffers,
 				};
 				let r = codegen.gen_function(info, &mut module);
 				codegen.fb.finalize(module.isa().frontend_config());
@@ -691,6 +700,7 @@ fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key: &str) -> O
 		param_tys: owned_params,
 		ret_ty: OwnedJType::from_borrowed(&entry.ret),
 		flat_ret,
+		spline_buffers,
 	}))
 }
 
@@ -726,6 +736,7 @@ struct CodeGen<'f, 'i, 't> {
 	leak_stack: Vec<HashSet<&'t str>>,
 	leak_bail: HashSet<&'t str>,
 	sealed_blocks: HashSet<CBlock>,
+	spline_buffers: &'i mut Vec<Box<[[f32; 3]]>>,
 }
 
 impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
@@ -1195,6 +1206,8 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 				Some((JType::Int, { let inst = self.fb.ins().call(func_ref, &[f]); vec![self.fb.inst_results(inst)[0]] }))
 			},
 			"worley" => self.gen_worley(args, frames, info, module),
+			"noise" => self.gen_noise(args, frames, info, module),
+			"sdf_spline" => self.gen_sdf_spline(args, frames, info, module),
 			_ => {
 				if trace_jit_enabled() {
 					eprintln!("[jit-bail] unknown callee {callee_name}");
@@ -1281,13 +1294,13 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 		Some((JType::Float, { let inst = self.fb.ins().call(func_ref, &[y, x]); vec![self.fb.inst_results(inst)[0]] }))
 	}
 
-	fn gen_worley(
+	fn gen_spatial_noise_args(
 		&mut self,
 		args: &[CallArg<'t>],
 		frames: &mut Locals<'t>,
 		info: &FnInfo<'t>,
 		module: &mut JITModule,
-	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+	) -> GenResult<(CVal, CVal, CVal, CVal, CVal)> {
 		let mut by_name: HashMap<&'t str, &CallArg<'t>> = HashMap::new();
 		let mut positional: Vec<&CallArg<'t>> = Vec::new();
 		for arg in args {
@@ -1320,6 +1333,118 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 			None => (self.fb.ins().f32const(0.0), 0i64),
 		};
 		let has_z_val = self.fb.ins().iconst(ct::I32, has_z);
+		Some((seed_vals[0], x, y, z_val, has_z_val))
+	}
+
+	fn gen_noise(
+		&mut self,
+		args: &[CallArg<'t>],
+		frames: &mut Locals<'t>,
+		info: &FnInfo<'t>,
+		module: &mut JITModule,
+	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		let (seed, x, y, z_val, has_z_val) = self.gen_spatial_noise_args(args, frames, info, module)?;
+		let mut sig = Signature::new(module.target_config().default_call_conv);
+		sig.params.push(AbiParam::new(ct::I64));
+		sig.params.push(AbiParam::new(ct::F32));
+		sig.params.push(AbiParam::new(ct::F32));
+		sig.params.push(AbiParam::new(ct::F32));
+		sig.params.push(AbiParam::new(ct::I32));
+		sig.returns.push(AbiParam::new(ct::F32));
+		let func_ref = self.import("ulam_noise", &sig, module)?;
+		let call_inst = self.fb.ins().call(func_ref, &[seed, x, y, z_val, has_z_val]);
+		Some((JType::Float, vec![self.fb.inst_results(call_inst)[0]]))
+	}
+
+	fn gen_sdf_spline(
+		&mut self,
+		args: &[CallArg<'t>],
+		frames: &mut Locals<'t>,
+		info: &FnInfo<'t>,
+		module: &mut JITModule,
+	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		let mut by_name: HashMap<&'t str, &CallArg<'t>> = HashMap::new();
+		let mut positional: Vec<&CallArg<'t>> = Vec::new();
+		for arg in args {
+			match &arg.name {
+				Some(name) => {
+					by_name.insert(name.inner, arg);
+				},
+				None => positional.push(arg),
+			}
+		}
+		let pick = |idx: usize, param_name: &'t str| by_name.get(param_name).copied().or_else(|| positional.get(idx).copied());
+		let p_arg = pick(0, "p")?;
+		let curve_arg = pick(1, "curve")?;
+		let r0_arg = pick(2, "r0")?;
+		let r1_arg = pick(3, "r1")?;
+		let seg_arg = pick(4, "segments");
+
+		let Expr::Ident(curve_name) = &curve_arg.expr.inner else {
+			return None;
+		};
+		let spline = info.spline_globals.get(*curve_name)?;
+		let segments = match seg_arg {
+			Some(arg) => match arg.expr.inner {
+				Expr::Integer(n) => (n as usize).clamp(1, 128),
+				_ => return None,
+			},
+			None => 8,
+		};
+
+		let (p_ty, p_vals) = self.gen_expr(&p_arg.expr, frames, info, module)?;
+		let JType::Record(fields) = p_ty else {
+			return None;
+		};
+		let field_val = |target: &str| -> Option<CVal> {
+			let mut offset = 0usize;
+			for (fname, fty) in &fields {
+				if *fname == target && *fty == JType::Float {
+					return Some(p_vals[offset]);
+				}
+				offset += fty.flat_arity();
+			}
+			None
+		};
+		let px = field_val("x")?;
+		let py = field_val("y")?;
+		let pz = field_val("z")?;
+		let (r0_ty, r0_vals) = self.gen_expr(&r0_arg.expr, frames, info, module)?;
+		let r0 = self.to_float(&r0_ty, &r0_vals)?;
+		let (r1_ty, r1_vals) = self.gen_expr(&r1_arg.expr, frames, info, module)?;
+		let r1 = self.to_float(&r1_ty, &r1_vals)?;
+
+		let pts: Box<[[f32; 3]]> = (0..=segments)
+			.map(|i| spline.eval(i as f32 / segments as f32).0)
+			.collect();
+		let pts_ptr = pts.as_ptr() as i64;
+		let pts_len = pts.len() as i64;
+		self.spline_buffers.push(pts);
+
+		let ptr_val = self.fb.ins().iconst(self.module_ptr_ty, pts_ptr);
+		let len_val = self.fb.ins().iconst(self.module_ptr_ty, pts_len);
+		let mut sig = Signature::new(module.target_config().default_call_conv);
+		sig.params.push(AbiParam::new(ct::F32));
+		sig.params.push(AbiParam::new(ct::F32));
+		sig.params.push(AbiParam::new(ct::F32));
+		sig.params.push(AbiParam::new(self.module_ptr_ty));
+		sig.params.push(AbiParam::new(self.module_ptr_ty));
+		sig.params.push(AbiParam::new(ct::F32));
+		sig.params.push(AbiParam::new(ct::F32));
+		sig.returns.push(AbiParam::new(ct::F32));
+		let func_ref = self.import("ulam_sdf_capsule_chain", &sig, module)?;
+		let call_inst = self.fb.ins().call(func_ref, &[px, py, pz, ptr_val, len_val, r0, r1]);
+		Some((JType::Float, vec![self.fb.inst_results(call_inst)[0]]))
+	}
+
+	fn gen_worley(
+		&mut self,
+		args: &[CallArg<'t>],
+		frames: &mut Locals<'t>,
+		info: &FnInfo<'t>,
+		module: &mut JITModule,
+	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		let (seed, x, y, z_val, has_z_val) = self.gen_spatial_noise_args(args, frames, info, module)?;
 
 		let out_slot = self.fb.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
 		let out_addr = self.fb.ins().stack_addr(self.module_ptr_ty, out_slot, 0);
@@ -1332,7 +1457,7 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 		sig.params.push(AbiParam::new(self.module_ptr_ty));
 		sig.returns.push(AbiParam::new(ct::I64));
 		let func_ref = self.import("ulam_worley", &sig, module)?;
-		let call_inst = self.fb.ins().call(func_ref, &[seed_vals[0], x, y, z_val, has_z_val, out_addr]);
+		let call_inst = self.fb.ins().call(func_ref, &[seed, x, y, z_val, has_z_val, out_addr]);
 		let id = self.fb.inst_results(call_inst)[0];
 		let load_f = |codegen: &mut Self, idx: i64| {
 			let addr = codegen.fb.ins().iadd_imm_s(out_addr, idx * 4);
@@ -1762,4 +1887,102 @@ pub fn compile_closure<'t>(callee: &Value<'t>) -> Option<CompiledClosure> {
 		compiled
 	})?;
 	Some(CompiledClosure { _keepalive: compiled })
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::{builtins::register_std_builtins, eval::Environment, parser::parser};
+	use chumsky::Parser;
+
+	fn eval_closure_pair<'t>(program: &'t crate::ast::Program<'t>, fn_name: &'t str, arg: Value<'t>) -> (f32, f32) {
+		let mut env = Environment::new_root();
+		register_std_builtins(&mut env);
+		env.load_program(program).expect("load_program");
+		let closure = env.invoke_entry(fn_name, program.span, &[]).expect("entry");
+		let compiled = compile_closure(&closure).expect("closure should JIT-compile");
+		assert_eq!(compiled.input_slots(), 3);
+		assert_eq!(compiled.float_output_slots(), Some(1));
+
+		let sx = compiled.record_float_field_slot(0, "x").unwrap();
+		let sy = compiled.record_float_field_slot(0, "y").unwrap();
+		let sz = compiled.record_float_field_slot(0, "z").unwrap();
+		let Value::Record(ref fields) = arg else { panic!("expected record") };
+		let mut slots = [0u64; 3];
+		for (k, v) in fields.iter() {
+			let Value::Float(f) = v else { panic!("expected float") };
+			let idx = match *k {
+				"x" => sx,
+				"y" => sy,
+				"z" => sz,
+				_ => panic!("unexpected field"),
+			};
+			slots[idx] = f.to_bits() as u64;
+		}
+		compiled.call_raw(&mut slots);
+		let jit_out = f32::from_bits(slots[0] as u32);
+
+		let interp_val = env
+			.invoke_callable(
+				Spanned::new(closure, program.span),
+				&[EvaluatedArg { name: None, value: Spanned::new(arg, program.span), span: program.span }],
+				program.span,
+			)
+			.expect("interp");
+		let Value::Float(interp_out) = interp_val else { panic!("expected float") };
+		(jit_out, interp_out)
+	}
+
+	#[test]
+	fn test_jit_record_global_and_noise() {
+		let src = r#"
+			fn make_fn() -> fn((x: float, y: float, z: float)) -> float {
+				offset = (x: 1.5, y: -0.5, z: 2.25);
+				fn(p: (x: float, y: float, z: float)) -> float {
+					dx = p.x - offset.x;
+					dy = p.y - offset.y;
+					dz = p.z - offset.z;
+					n3 = noise(7, dx * 2.0, dy * 2.0, dz * 2.0);
+					n2 = noise(11, p.x * 3.0, p.y * 3.0);
+					sqrt(dx * dx + dy * dy + dz * dz) + n3 * 0.1 + n2 * 0.05
+				}
+			}
+		"#;
+		let p = Value::Record(Rc::new(vec![
+			("x", Value::Float(0.75)),
+			("y", Value::Float(0.25)),
+			("z", Value::Float(1.1)),
+		]));
+		let (program, errors) = parser().parse(src).into_output_errors();
+		assert!(errors.is_empty(), "parse errors: {:?}", errors);
+		let program = program.expect("program");
+		let (jit, interp) = eval_closure_pair(&program, "make_fn", p);
+		assert!((jit - interp).abs() < 1e-6, "jit={jit} interp={interp}");
+	}
+
+	#[test]
+	fn test_jit_sdf_spline() {
+		let src = r#"
+			fn make_fn() -> fn((x: float, y: float, z: float)) -> float {
+				c = spline([
+					(x: 0.0, y: 0.0, z: 0.0),
+					(x: 0.2, y: 0.5, z: -0.3),
+					(x: 0.0, y: 1.0, z: -0.6),
+				]);
+				fn(p: (x: float, y: float, z: float)) -> float {
+					sdf_spline(p, c, 0.2, 0.05, 6)
+				}
+			}
+		"#;
+		let p = Value::Record(Rc::new(vec![
+			("x", Value::Float(0.15)),
+			("y", Value::Float(0.45)),
+			("z", Value::Float(-0.2)),
+		]));
+		let (program, errors) = parser().parse(src).into_output_errors();
+		assert!(errors.is_empty(), "parse errors: {:?}", errors);
+		let program = program.expect("program");
+		let (jit, interp) = eval_closure_pair(&program, "make_fn", p);
+		assert!((jit - interp).abs() < 1e-6, "jit={jit} interp={interp}");
+	}
 }
