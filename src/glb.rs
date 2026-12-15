@@ -288,6 +288,7 @@ pub fn export_glb<P: AsRef<Path>>(path: P, mesh: &MeshData) -> io::Result<()> {
         .collect::<Vec<_>>();
     let submesh = SubMesh {
         positions: mesh.positions.clone(),
+        normals: Vec::new(),
         colors: mesh.colors.clone(),
         uvs: Vec::new(),
         biome_weights: Vec::new(),
@@ -311,6 +312,7 @@ pub fn export_surface_glb_with_metadata<P: AsRef<Path>>(
     if surface.submeshes.is_empty() {
         let empty = SubMesh {
             positions: Vec::new(),
+            normals: Vec::new(),
             colors: Vec::new(),
             uvs: Vec::new(),
             biome_weights: Vec::new(),
@@ -383,7 +385,21 @@ fn export_submeshes_glb<P: AsRef<Path>>(
         }
 
         let flat_indices: Vec<u32> = sm.indices.iter().flat_map(|tri| tri.iter().copied()).collect();
-        let normals = compute_smooth_normals(&sm.positions, &flat_indices);
+        let normals = if sm.normals.len() == sm.positions.len() {
+            sm.normals
+                .iter()
+                .map(|&n| {
+                    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                    if len > 1e-8 {
+                        [n[0] / len, n[1] / len, n[2] / len]
+                    } else {
+                        [0.0, 1.0, 0.0]
+                    }
+                })
+                .collect()
+        } else {
+            compute_smooth_normals(&sm.positions, &flat_indices)
+        };
 
         // Indices
         let idx_bv = buffer_views_json.len();

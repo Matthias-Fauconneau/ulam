@@ -59,6 +59,7 @@ pub struct SdfGridInfo {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SubMesh {
 	pub positions: Vec<[f32; 3]>,
+	pub normals: Vec<[f32; 3]>,
 	pub colors: Vec<[f32; 3]>,
 	pub uvs: Vec<[f32; 2]>,
 	pub biome_weights: Vec<f32>,
@@ -106,6 +107,7 @@ impl Surface {
 		Self {
 			submeshes: vec![SubMesh {
 				positions,
+				normals: Vec::new(),
 				colors,
 				uvs: Vec::new(),
 				biome_weights,
@@ -126,6 +128,7 @@ impl Surface {
 		Self {
 			submeshes: vec![SubMesh {
 				positions,
+				normals: Vec::new(),
 				colors: Vec::new(),
 				uvs,
 				biome_weights: Vec::new(),
@@ -154,6 +157,7 @@ impl Surface {
 				.iter()
 				.map(|sm| SubMesh {
 					positions: sm.positions.clone(),
+					normals: sm.normals.clone(),
 					colors: sm.colors.clone(),
 					uvs: sm.uvs.clone(),
 					biome_weights: sm.biome_weights.clone(),
@@ -293,6 +297,7 @@ impl Surface {
 				.iter()
 				.map(|sm| SubMesh {
 					positions: sm.positions.iter().map(|&p| mat.transform_point(p)).collect(),
+					normals: sm.normals.iter().map(|&n| mat.transform_normal(n)).collect(),
 					indices: sm.indices.clone(),
 					colors: sm.colors.clone(),
 					uvs: sm.uvs.clone(),
@@ -336,6 +341,16 @@ impl Surface {
 							target.biome_weights.resize(target.positions.len() + sm.positions.len(), 0.0);
 						} else {
 							target.biome_weights.extend_from_slice(&sm.biome_weights);
+						}
+					}
+					if !target.normals.is_empty() || !sm.normals.is_empty() {
+						if target.normals.is_empty() {
+							target.normals = Self::compute_smooth_normals(&target.positions, &target.indices);
+						}
+						if sm.normals.is_empty() {
+							target.normals.extend(Self::compute_smooth_normals(&sm.positions, &sm.indices));
+						} else {
+							target.normals.extend_from_slice(&sm.normals);
 						}
 					}
 					target.positions.extend_from_slice(&sm.positions);
@@ -543,6 +558,186 @@ impl Surface {
 						}
 					}
 				}
+				out
+			})
+			.collect();
+
+		Self { submeshes: new_submeshes }
+	}
+
+	/// Computes area-weighted smooth vertex normals for a triangle mesh.
+	pub fn compute_smooth_normals(positions: &[[f32; 3]], indices: &[[u32; 3]]) -> Vec<[f32; 3]> {
+		let mut normals = vec![[0.0f32; 3]; positions.len()];
+		for tri in indices {
+			let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+			if i0 >= positions.len() || i1 >= positions.len() || i2 >= positions.len() {
+				continue;
+			}
+			let a = positions[i0];
+			let b = positions[i1];
+			let c = positions[i2];
+			let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+			let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+			let fn_dir = [
+				ab[1] * ac[2] - ab[2] * ac[1],
+				ab[2] * ac[0] - ab[0] * ac[2],
+				ab[0] * ac[1] - ab[1] * ac[0],
+			];
+			for idx in [i0, i1, i2] {
+				normals[idx][0] += fn_dir[0];
+				normals[idx][1] += fn_dir[1];
+				normals[idx][2] += fn_dir[2];
+			}
+		}
+		for n in &mut normals {
+			let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+			if len > 1e-8 {
+				n[0] /= len;
+				n[1] /= len;
+				n[2] /= len;
+			} else {
+				*n = [0.0, 1.0, 0.0];
+			}
+		}
+		normals
+	}
+
+	/// Blends each vertex normal of `self` toward the closest interpolated smooth normal on `base`.
+	pub fn transfer_normals(&self, base: &Surface, weight: f32) -> Self {
+		let w = weight.clamp(0.0, 1.0);
+		if w <= 0.0 || base.submeshes.is_empty() {
+			return self.clone();
+		}
+
+		let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+		let add = |a: [f32; 3], b: [f32; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+		let mul = |a: [f32; 3], s: f32| [a[0] * s, a[1] * s, a[2] * s];
+		let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+		let norm = |v: [f32; 3]| {
+			let len = dot(v, v).sqrt();
+			if len > 1e-8 { mul(v, 1.0 / len) } else { [0.0, 1.0, 0.0] }
+		};
+
+		let base_normals: Vec<Vec<[f32; 3]>> = base
+			.submeshes
+			.iter()
+			.map(|bsm| {
+				if bsm.normals.len() == bsm.positions.len() {
+					bsm.normals.clone()
+				} else {
+					Self::compute_smooth_normals(&bsm.positions, &bsm.indices)
+				}
+			})
+			.collect();
+
+		let new_submeshes = self
+			.submeshes
+			.iter()
+			.map(|sm| {
+				let mut out = sm.clone();
+				let mut out_normals = if sm.normals.len() == sm.positions.len() {
+					sm.normals.clone()
+				} else {
+					Self::compute_smooth_normals(&sm.positions, &sm.indices)
+				};
+
+				for (vi, p) in sm.positions.iter().copied().enumerate() {
+					let mut best_dist_sq = f32::INFINITY;
+					let mut best_normal = out_normals[vi];
+
+					for (bsm_idx, bsm) in base.submeshes.iter().enumerate() {
+						let bnorms = &base_normals[bsm_idx];
+						for tri in &bsm.indices {
+							let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+							if i0 >= bsm.positions.len() || i1 >= bsm.positions.len() || i2 >= bsm.positions.len() {
+								continue;
+							}
+							let (a, b, c) = (bsm.positions[i0], bsm.positions[i1], bsm.positions[i2]);
+							// Quick AABB lower bound reject
+							let dx = if p[0] < a[0].min(b[0]).min(c[0]) {
+								a[0].min(b[0]).min(c[0]) - p[0]
+							} else if p[0] > a[0].max(b[0]).max(c[0]) {
+								p[0] - a[0].max(b[0]).max(c[0])
+							} else {
+								0.0
+							};
+							if dx * dx >= best_dist_sq {
+								continue;
+							}
+							let dy = if p[1] < a[1].min(b[1]).min(c[1]) {
+								a[1].min(b[1]).min(c[1]) - p[1]
+							} else if p[1] > a[1].max(b[1]).max(c[1]) {
+								p[1] - a[1].max(b[1]).max(c[1])
+							} else {
+								0.0
+							};
+							if dx * dx + dy * dy >= best_dist_sq {
+								continue;
+							}
+
+							let ab = sub(b, a);
+							let ac = sub(c, a);
+							let ap = sub(p, a);
+							let d1 = dot(ab, ap);
+							let d2 = dot(ac, ap);
+							let (q, b0, b1, b2) = if d1 <= 0.0 && d2 <= 0.0 {
+								(a, 1.0, 0.0, 0.0)
+							} else {
+								let bp = sub(p, b);
+								let d3 = dot(ab, bp);
+								let d4 = dot(ac, bp);
+								if d3 >= 0.0 && d4 <= d3 {
+									(b, 0.0, 1.0, 0.0)
+								} else {
+									let vc = d1 * d4 - d3 * d2;
+									if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+										let v = d1 / (d1 - d3);
+										(add(a, mul(ab, v)), 1.0 - v, v, 0.0)
+									} else {
+										let cp = sub(p, c);
+										let d5 = dot(ab, cp);
+										let d6 = dot(ac, cp);
+										if d6 >= 0.0 && d5 <= d6 {
+											(c, 0.0, 0.0, 1.0)
+										} else {
+											let vb = d5 * d2 - d1 * d6;
+											if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+												let u = d2 / (d2 - d6);
+												(add(a, mul(ac, u)), 1.0 - u, 0.0, u)
+											} else {
+												let va = d3 * d6 - d5 * d4;
+												if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+													let u = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+													(add(b, mul(sub(c, b), u)), 0.0, 1.0 - u, u)
+												} else {
+													let denom = 1.0 / (va + vb + vc);
+													let v = vb * denom;
+													let u = vc * denom;
+													(add(a, add(mul(ab, v), mul(ac, u))), 1.0 - v - u, v, u)
+												}
+											}
+										}
+									}
+								}
+							};
+
+							let delta = sub(q, p);
+							let dist_sq = dot(delta, delta);
+							if dist_sq < best_dist_sq {
+								best_dist_sq = dist_sq;
+								let na = bnorms[i0];
+								let nb = bnorms[i1];
+								let nc = bnorms[i2];
+								best_normal = norm(add(mul(na, b0), add(mul(nb, b1), mul(nc, b2))));
+							}
+						}
+					}
+
+					let cur = out_normals[vi];
+					out_normals[vi] = norm(add(mul(cur, 1.0 - w), mul(best_normal, w)));
+				}
+
+				out.normals = out_normals;
 				out
 			})
 			.collect();

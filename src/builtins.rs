@@ -676,6 +676,35 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 
 	register(
 		env,
+		"transfer_normals",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("base"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("weight"),
+				ty: nospan(Type::anonymous(TypeKind::Float)),
+				default: Some(nospan(crate::Expr::Float(1.0))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let base = args.get::<Rc<Surface>>("base")?;
+			let weight = args.get::<f32>("weight")?;
+			Ok(Value::Surface(Rc::new(surface.transfer_normals(&base, weight))))
+		},
+	);
+
+	register(
+		env,
 		"bounds",
 		vec![Parameter {
 			name: nospan("surface"),
@@ -767,6 +796,8 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let eval_point = args.get::<Value>("eval_point")?;
 			let tex_res = args.get_or("tex_res", 0usize)?;
 			let mut positions = Vec::new();
+			let mut normals: Vec<[f32; 3]> = Vec::new();
+			let mut has_normal = false;
 			let mut colors = Vec::new();
 			let mut uvs = Vec::new();
 			let mut biome_weights: Vec<f32> = Vec::new();
@@ -779,6 +810,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			struct EvalSample {
 				pos: vec3,
 				col: rgb3,
+				normal: Option<vec3>,
 				biome_weight: Option<f32>,
 				alpha: Option<f32>,
 				bump: Option<f32>,
@@ -793,6 +825,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				max_slots: usize,
 				pos_slots: [usize; 3],
 				col_slots: [usize; 3],
+				norm_slots: Option<[usize; 3]>,
 				bw_slot: Option<usize>,
 				alpha_slot: Option<usize>,
 				bump_slot: Option<usize>,
@@ -811,6 +844,14 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					if max_slots > 64 {
 						return None;
 					}
+					let norm_slots = match (
+						closure.ret_record_float_slot("normal", Some("x")),
+						closure.ret_record_float_slot("normal", Some("y")),
+						closure.ret_record_float_slot("normal", Some("z")),
+					) {
+						(Some(nx), Some(ny), Some(nz)) => Some([nx, ny, nz]),
+						_ => None,
+					};
 					Some(Self {
 						u_slot: closure.param_float_slot("u")?,
 						v_slot: closure.param_float_slot("v")?,
@@ -825,6 +866,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 							closure.ret_record_float_slot("color", Some("g"))?,
 							closure.ret_record_float_slot("color", Some("b"))?,
 						],
+						norm_slots,
 						bw_slot: closure.ret_record_float_slot("biome_weight", None),
 						alpha_slot: closure.ret_record_float_slot("alpha", None),
 						bump_slot: closure.ret_record_float_slot("bump", None),
@@ -845,6 +887,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					EvalSample {
 						pos: vec3([f(self.pos_slots[0]), f(self.pos_slots[1]), f(self.pos_slots[2])]),
 						col: rgb3([f(self.col_slots[0]), f(self.col_slots[1]), f(self.col_slots[2])]),
+						normal: self.norm_slots.map(|s| vec3([f(s[0]), f(s[1]), f(s[2])])),
 						biome_weight: self.bw_slot.map(f),
 						alpha: self.alpha_slot.map(f),
 						bump: self.bump_slot.map(f),
@@ -894,9 +937,16 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						.map(|(_, v)| f32::from_value(v, span))
 						.transpose()
 				};
+				let opt_vec3 = |field: &str| -> Result<'t, Option<vec3>> {
+					p.iter()
+						.find(|(k, _)| *k == field)
+						.map(|(_, v)| vec3::from_value(v, span))
+						.transpose()
+				};
 				Ok(EvalSample {
 					pos: extract::<vec3>(p, "position", span)?,
 					col: extract::<rgb3>(p, "color", span)?,
+					normal: opt_vec3("normal")?,
 					biome_weight: opt_f32("biome_weight")?,
 					alpha: opt_f32("alpha")?,
 					bump: opt_f32("bump")?,
@@ -949,6 +999,20 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						None => {
 							let new_id = positions.len() as u32;
 							positions.push(position);
+							if let Some(vec3(n)) = sample.normal {
+								if !has_normal {
+									has_normal = true;
+									normals.resize(positions.len() - 1, [0.0, 1.0, 0.0]);
+								}
+								let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+								normals.push(if len > 1e-8 {
+									[n[0] / len, n[1] / len, n[2] / len]
+								} else {
+									[0.0, 1.0, 0.0]
+								});
+							} else if has_normal {
+								normals.push([0.0, 1.0, 0.0]);
+							}
 							if tex_res == 0 {
 								colors.push(color);
 								if let Some(w) = bw {
@@ -1170,14 +1234,22 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					metallic_roughness_rgb: if has_mr { Some(mr_buf) } else { None },
 					biome_mask: if has_mask { Some(mask) } else { None },
 				});
-				Ok(Value::Surface(Rc::new(Surface::from_textured_mesh(positions, uvs, indices, tex))))
+				let mut surf = Surface::from_textured_mesh(positions, uvs, indices, tex);
+				if has_normal {
+					surf.submeshes[0].normals = normals;
+				}
+				Ok(Value::Surface(Rc::new(surf)))
 			} else {
-				Ok(Value::Surface(Rc::new(Surface::from_mesh_with_biome(
+				let mut surf = Surface::from_mesh_with_biome(
 					positions,
 					colors,
 					biome_weights,
 					indices,
-				))))
+				);
+				if has_normal {
+					surf.submeshes[0].normals = normals;
+				}
+				Ok(Value::Surface(Rc::new(surf)))
 			}
 		},
 	);
@@ -1423,6 +1495,8 @@ impl<'t> FromValue<'t> for SdfResArg {
 			}
 
 			let mut positions = mesh.positions;
+			let mut normals: Vec<[f32; 3]> = Vec::new();
+			let mut has_custom_normals = false;
 			let mut colors = Vec::with_capacity(positions.len());
 			let mut roughnesses: Vec<f32> = Vec::with_capacity(positions.len());
 			let mut metallics: Vec<f32> = Vec::with_capacity(positions.len());
@@ -1462,6 +1536,21 @@ impl<'t> FromValue<'t> for SdfResArg {
 						if let Some((_, pos_override)) = fields.iter().find(|(k, _)| *k == "position") {
 							let vec3(new_p) = vec3::from_value(pos_override, span)?;
 							positions[i] = new_p;
+						}
+						if let Some((_, norm_override)) = fields.iter().find(|(k, _)| *k == "normal") {
+							let vec3(new_n) = vec3::from_value(norm_override, span)?;
+							if !has_custom_normals {
+								has_custom_normals = true;
+								normals.extend_from_slice(&mesh.normals[..i]);
+							}
+							let len = (new_n[0] * new_n[0] + new_n[1] * new_n[1] + new_n[2] * new_n[2]).sqrt();
+							normals.push(if len > 1e-8 {
+								[new_n[0] / len, new_n[1] / len, new_n[2] / len]
+							} else {
+								norm
+							});
+						} else if has_custom_normals {
+							normals.push(norm);
 						}
 						if let Some((_, r_val)) = fields.iter().find(|(k, _)| *k == "roughness") {
 							v_rough = f32::from_value(r_val, span)?.clamp(0.0, 1.0);
@@ -1526,6 +1615,7 @@ impl<'t> FromValue<'t> for SdfResArg {
 			Ok(Value::Surface(Rc::new(Surface {
 				submeshes: vec![crate::surface::SubMesh {
 					positions,
+					normals,
 					colors,
 					uvs,
 					biome_weights: Vec::new(),
@@ -1673,5 +1763,54 @@ mod tests {
 		assert!(sm.texture.as_ref().and_then(|t| t.metallic_roughness_rgb.as_ref()).is_some());
 		let info = sm.sdf_info.expect("sdf_info");
 		assert!(info.min_voxel[2] < info.max_voxel[2]);
+	}
+
+	#[test]
+	fn test_vertex_normal_and_transfer_normals() {
+		let src = r#"
+			fn main() -> Surface {
+				base = gridmesh(res_u: 4, res_v: 4, eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float), normal: (x: float, y: float, z: float)) {
+					(
+						position: (x: u, y: 0.0, z: v),
+						color: (r: 1.0, g: 1.0, b: 1.0),
+						normal: (x: 0.0, y: 1.0, z: 0.0),
+					)
+				});
+				card = gridmesh(res_u: 2, res_v: 2, eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+					(
+						position: (x: u, y: v, z: 0.5),
+						color: (r: 1.0, g: 0.0, b: 0.0),
+					)
+				});
+				transferred = transfer_normals(card, base, 1.0);
+				sdf_custom = sdf_mesh(
+					min: (x: -1.0, y: -1.0, z: -1.0),
+					max: (x: 1.0, y: 1.0, z: 1.0),
+					res: 8,
+					eval_sdf: fn(p: (x: float, y: float, z: float)) -> float {
+						sqrt(p.x * p.x + p.y * p.y + p.z * p.z) - 0.6
+					},
+					shade: fn(p: (x: float, y: float, z: float), n: (x: float, y: float, z: float)) -> (color: (r: float, g: float, b: float), normal: (x: float, y: float, z: float)) {
+						(color: (r: 0.5, g: 0.5, b: 0.5), normal: (x: 0.0, y: 0.0, z: 1.0))
+					},
+				);
+				combine([transferred, sdf_custom])
+			}
+		"#;
+		let program = parser().parse(src).into_result().expect("parse");
+		let program = Box::leak(Box::new(program));
+		let mut env = Environment::new_root();
+		register_std_builtins(&mut env);
+		env.load_program(program).expect("load");
+		let val = env.invoke_entry("main", program.span, &[]).expect("eval");
+		let surf = Rc::<Surface>::from_value(&val, program.span).expect("surface");
+		assert_eq!(surf.submeshes.len(), 1);
+		let sm = &surf.submeshes[0];
+		assert_eq!(sm.normals.len(), sm.positions.len());
+		// First submesh vertices came from `transferred`, which should point +Y (0, 1, 0)
+		assert!((sm.normals[0][1] - 1.0).abs() < 1e-4);
+		// Last submesh vertices came from `sdf_custom`, which should point +Z (0, 0, 1)
+		let last = sm.normals.last().expect("last normal");
+		assert!((last[2] - 1.0).abs() < 1e-4);
 	}
 }
