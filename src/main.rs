@@ -386,12 +386,19 @@ fn main() -> ExitCode {
 				u.name, u.owner, u.file_id, u.line, u.col
 			);
 		}
+		let call_errors = analysis::find_call_errors(&source_map, &program, &env);
+		for err in &call_errors {
+			eprintln!(
+				"error: {} in `{}` ({}:{}:{})",
+				err.message, err.owner, err.file_id, err.line, err.col
+			);
+		}
 
-		if !unresolved.is_empty() {
+		if !unresolved.is_empty() || !call_errors.is_empty() {
 			return ExitCode::FAILURE;
 		}
 		if unused_items.is_empty() && unused_locals.is_empty() {
-			println!("OK: no unresolved identifiers, unused items, or local bindings in {}.", target_file_id);
+			println!("OK: no unresolved identifiers, call errors, unused items, or local bindings in {}.", target_file_id);
 		} else {
 			for item in &unused_items {
 				eprintln!("warning: unused {} `{}` in {}", item.kind, item.name, item.file_id);

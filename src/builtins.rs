@@ -398,7 +398,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			Parameter {
 				name: nospan("z"),
 				ty: nospan(f32::expected_type()),
-				default: None,
+				default: Some(nospan(crate::ast::Expr::Float(0.0))),
 			},
 		],
 		worley_ret_type,
@@ -442,7 +442,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			Parameter {
 				name: nospan("z"),
 				ty: nospan(f32::expected_type()),
-				default: None,
+				default: Some(nospan(crate::ast::Expr::Float(0.0))),
 			},
 		],
 		f32::expected_type(),
@@ -529,12 +529,12 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			Parameter {
 				name: nospan("roughness"),
 				ty: nospan(f32::expected_type()),
-				default: None,
+				default: Some(nospan(crate::ast::Expr::Float(0.6))),
 			},
 			Parameter {
 				name: nospan("metallic"),
 				ty: nospan(f32::expected_type()),
-				default: None,
+				default: Some(nospan(crate::ast::Expr::Float(0.0))),
 			},
 			Parameter {
 				name: nospan("name"),
@@ -544,7 +544,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			Parameter {
 				name: nospan("alpha_cutoff"),
 				ty: nospan(f32::expected_type()),
-				default: None,
+				default: Some(nospan(crate::ast::Expr::Float(-1.0))),
 			},
 			Parameter {
 				name: nospan("alpha_mode"),
@@ -736,12 +736,12 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			Parameter {
 				name: nospan("res_u"),
 				ty: nospan(usize::expected_type()),
-				default: None,
+				default: Some(nospan(crate::ast::Expr::Integer(4))),
 			},
 			Parameter {
 				name: nospan("res_v"),
 				ty: nospan(usize::expected_type()),
-				default: None,
+				default: Some(nospan(crate::ast::Expr::Integer(4))),
 			},
 			Parameter {
 				name: nospan("eval_point"),
@@ -757,7 +757,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			Parameter {
 				name: nospan("tex_res"),
 				ty: nospan(usize::expected_type()),
-				default: None,
+				default: Some(nospan(crate::ast::Expr::Integer(0))),
 			},
 		],
 		Rc::<Surface>::expected_type(),
@@ -1096,7 +1096,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			Parameter {
 				name: nospan("res"),
 				ty: nospan(usize::expected_type()),
-				default: None,
+				default: Some(nospan(crate::ast::Expr::Integer(64))),
 			},
 			Parameter {
 				name: nospan("eval_sdf"),
@@ -1256,7 +1256,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			Parameter {
 				name: nospan("segments"),
 				ty: nospan(usize::expected_type()),
-				default: None,
+				default: Some(nospan(crate::ast::Expr::Integer(8))),
 			},
 		],
 		f32::expected_type(),
