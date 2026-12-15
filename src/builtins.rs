@@ -1369,8 +1369,16 @@ impl<'t> FromValue<'t> for SdfResArg {
 				res_counts[2] = rz;
 			}
 
-			let compiled_sdf = crate::eval::jit::compile_closure(&eval_sdf);
-			let jit_sdf = compiled_sdf.as_ref().and_then(crate::sdf::SdfJit::new);
+			let region_grid = crate::eval::interval::compile_sdf_regions(&eval_sdf, min, max, res_counts);
+			let compiled_sdf = if region_grid.is_none() {
+				crate::eval::jit::compile_closure(&eval_sdf)
+			} else {
+				None
+			};
+			let jit_sdf = match region_grid.as_ref() {
+				Some(reg) => crate::sdf::SdfJit::with_regions(reg),
+				None => compiled_sdf.as_ref().and_then(crate::sdf::SdfJit::new),
+			};
 			let mut eval_error: Option<TypeError<'t>> = None;
 
 			let mesh = crate::sdf::extract_dual_contouring_refined(

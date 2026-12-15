@@ -1,6 +1,7 @@
 pub mod error;
 pub mod trace;
 pub mod jit;
+pub mod interval;
 pub mod call;
 pub mod args;
 pub mod value;

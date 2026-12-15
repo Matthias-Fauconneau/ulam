@@ -4,8 +4,9 @@ use crate::eval::jit::CompiledClosure;
 
 /// Thin typed adapter around a generic [`CompiledClosure`] for `fn(Vec3) -> float`.
 pub struct SdfJit<'a> {
-	closure: &'a CompiledClosure,
+	closure: Option<&'a CompiledClosure>,
 	slots: [usize; 3],
+	regions: Option<&'a crate::eval::interval::SdfRegionGrid>,
 }
 
 impl<'a> SdfJit<'a> {
@@ -17,18 +18,31 @@ impl<'a> SdfJit<'a> {
 		let sy = closure.record_float_field_slot(0, "y")?;
 		let sz = closure.record_float_field_slot(0, "z")?;
 		Some(Self {
-			closure,
+			closure: Some(closure),
 			slots: [sx, sy, sz],
+			regions: None,
+		})
+	}
+
+	pub fn with_regions(regions: &'a crate::eval::interval::SdfRegionGrid) -> Option<Self> {
+		Some(Self {
+			closure: None,
+			slots: [0, 1, 2],
+			regions: Some(regions),
 		})
 	}
 
 	#[inline]
 	fn eval(&self, p: [f32; 3]) -> f32 {
+		if let Some(reg) = self.regions {
+			return reg.eval_at(p);
+		}
+		let closure = self.closure.expect("SdfJit missing closure");
 		let mut buf = [0u64; 4];
 		buf[self.slots[0]] = p[0].to_bits() as u64;
 		buf[self.slots[1]] = p[1].to_bits() as u64;
 		buf[self.slots[2]] = p[2].to_bits() as u64;
-		self.closure.call_raw(&mut buf);
+		closure.call_raw(&mut buf);
 		f32::from_bits(buf[0] as u32)
 	}
 }
@@ -364,6 +378,13 @@ where
 			for bz in 0..bnz {
 				let z0 = bz * BLOCK;
 				let z1 = ((bz + 1) * BLOCK).min(nz);
+				if let Some(j) = jit {
+					if let Some(reg) = j.regions {
+						if !reg.box_has_active_region([xs[x0], ys[y0], zs[z0]], [xs[x1], ys[y1], zs[z1]]) {
+							continue;
+						}
+					}
+				}
 				let mut any_neg = false;
 				let mut any_pos = false;
 				let mut min_abs = f32::INFINITY;

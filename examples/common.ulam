@@ -313,11 +313,8 @@ fn smax(a: float, b: float, k: float) -> float = -smin(-a, -b, k);
 fn sdf_sphere(p: Vec3, center: Vec3, r: float) -> float = len3(sub3(p, center)) - r;
 
 /// Approximate SDF for an ellipsoid in local coordinates `q` with radii `rad`.
-fn sdf_ellipsoid_local(q: Vec3, rad: Vec3) -> float {
-    k0 = len3(v3(q.x / rad.x, q.y / rad.y, q.z / rad.z));
-    k1 = len3(v3(q.x / (rad.x * rad.x), q.y / (rad.y * rad.y), q.z / (rad.z * rad.z)));
-    if k1 > 0.000001 { k0 * (k0 - 1.0) / k1 } else { -min_f(rad.x, min_f(rad.y, rad.z)) }
-}
+fn sdf_ellipsoid_local(q: Vec3, rad: Vec3) -> float =
+    (len3(v3(q.x / rad.x, q.y / rad.y, q.z / rad.z)) - 1.0) * min_f(rad.x, min_f(rad.y, rad.z));
 
 /// Approximate SDF for an axis-aligned ellipsoid at `center` with radii `rad`.
 fn sdf_ellipsoid(p: Vec3, center: Vec3, rad: Vec3) -> float =

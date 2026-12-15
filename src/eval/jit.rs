@@ -61,7 +61,7 @@ pub fn disabled() -> bool {
 // Scalar value packing (Rust side <-> JIT arrays)
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum SVal {
+pub(crate) enum SVal {
 	F(f32),
 	I(i64),
 	B(bool),
@@ -107,7 +107,7 @@ impl JKind {
 // (leaked to `&'static str` when rebuilding interpreter `Value`s).
 
 #[derive(Clone, Debug, PartialEq)]
-enum JType<'t> {
+pub(crate) enum JType<'t> {
 	Float,
 	Int,
 	Bool,
@@ -324,12 +324,13 @@ fn jtype_of_type<'t>(
 // ---------------------------------------------------------------------------
 // Function info / dependency collection
 
-struct FnInfo<'t> {
-	params: Vec<(&'t str, JType<'t>)>,
-	ret: JType<'t>,
-	body: Rc<Spanned<Expr<'t>>>,
-	globals: HashMap<&'t str, (JType<'t>, Vec<SVal>)>,
-	spline_globals: HashMap<&'t str, Rc<crate::spline::Spline>>,
+#[derive(Clone)]
+pub(crate) struct FnInfo<'t> {
+	pub(crate) params: Vec<(&'t str, JType<'t>)>,
+	pub(crate) ret: JType<'t>,
+	pub(crate) body: Rc<Spanned<Expr<'t>>>,
+	pub(crate) globals: HashMap<&'t str, (JType<'t>, Vec<SVal>)>,
+	pub(crate) spline_globals: HashMap<&'t str, Rc<crate::spline::Spline>>,
 }
 
 const SCALAR_BUILTINS: [&str; 15] = [
@@ -506,7 +507,7 @@ fn collect_fn<'t>(
 	result
 }
 
-fn collect_fn_inner<'t>(
+pub(crate) fn collect_fn_inner<'t>(
 	name: &str,
 	parameters: &[Parameter<'t>],
 	return_type: &Spanned<super::ast::Type<'t>>,
@@ -549,7 +550,7 @@ fn collect_fn_inner<'t>(
 // ---------------------------------------------------------------------------
 // Compilation
 
-struct CompiledFn {
+pub(crate) struct CompiledFn {
 	// Kept alive for the process lifetime: dropping it would unmap the JIT code.
 	#[allow(dead_code)]
 	module: JITModule,
@@ -602,7 +603,105 @@ fn sanitize_symbol(name: &str) -> String {
 	name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect()
 }
 
-fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key: &str) -> Option<Rc<CompiledFn>> {
+pub(crate) struct MultiCompiledFn {
+	_module: JITModule,
+	pub(crate) addrs: Vec<usize>,
+	_spline_buffers: Vec<Box<[[f32; 3]]>>,
+}
+
+unsafe impl Send for MultiCompiledFn {}
+unsafe impl Sync for MultiCompiledFn {}
+
+pub(crate) fn compile_multi_module<'t>(
+	base_infos: &HashMap<String, FnInfo<'t>>,
+	entries: Vec<(String, FnInfo<'t>)>,
+) -> Option<Rc<MultiCompiledFn>> {
+	let mut infos = base_infos.clone();
+	let mut entry_names = Vec::with_capacity(entries.len());
+	for (name, info) in entries {
+		entry_names.push(name.clone());
+		infos.insert(name, info);
+	}
+
+	let mut max_in = 0usize;
+	let mut max_out = 0usize;
+	for info in infos.values() {
+		let mut kinds = Vec::new();
+		for (_, ty) in &info.params {
+			ty.flat_kinds(&mut kinds);
+		}
+		max_in = max_in.max(kinds.len());
+		let mut ret_kinds = Vec::new();
+		info.ret.flat_kinds(&mut ret_kinds);
+		max_out = max_out.max(ret_kinds.len());
+	}
+	let slot_bytes = (max_in.max(max_out).max(4) * 8) as u32;
+
+	let mut builder = jit_builder_baseline()?;
+	builder.symbol("ulam_worley", crate::builtins::ulam_worley as *const u8);
+	builder.symbol("ulam_noise", crate::builtins::ulam_noise as *const u8);
+	builder.symbol("ulam_sdf_capsule_chain", crate::builtins::ulam_sdf_capsule_chain as *const u8);
+	builder.symbol("ulam_float_to_int", crate::builtins::ulam_float_to_int as *const u8);
+	let mut module = JITModule::new(builder);
+	let sig = abi_signature(&module);
+
+	let mut order: Vec<String> = infos.keys().cloned().collect();
+	order.sort();
+	let mut func_ids: HashMap<String, cranelift_module::FuncId> = HashMap::new();
+	for (idx, name) in order.iter().enumerate() {
+		let id = module
+			.declare_function(&format!("ulam_jit_r_{idx}_{}", sanitize_symbol(name)), Linkage::Export, &sig)
+			.ok()?;
+		func_ids.insert(name.clone(), id);
+	}
+
+	let ptr_ty = module.target_config().pointer_type();
+	let mut spline_buffers: Vec<Box<[[f32; 3]]>> = Vec::new();
+	for name in order.iter() {
+		let info = &infos[name];
+		let func_id = func_ids[name];
+		let mut ctx = Context::new();
+		ctx.func.signature = sig.clone();
+		ctx.func.name = cranelift_codegen::ir::UserFuncName::user(0, func_id.as_u32()).into();
+		{
+			let mut fbc = FunctionBuilderContext::new();
+			let fb = FunctionBuilder::new(&mut ctx.func, &mut fbc);
+			let result = {
+				let mut codegen = CodeGen {
+					fb,
+					infos: &infos,
+					func_ids: &func_ids,
+					module_ptr_ty: ptr_ty,
+					slot_bytes,
+					imports: HashMap::new(),
+					leak_stack: Vec::new(),
+					leak_bail: HashSet::new(),
+					sealed_blocks: HashSet::new(),
+					spline_buffers: &mut spline_buffers,
+					inline_stack: Vec::new(),
+				};
+				let r = codegen.gen_function(info, false, &mut module);
+				codegen.fb.finalize(module.isa().frontend_config());
+				r
+			};
+			result?;
+		}
+		module.define_function(func_id, &mut ctx).ok()?;
+	}
+
+	module.finalize_definitions().ok()?;
+	let addrs = entry_names
+		.iter()
+		.map(|name| module.get_finalized_function(func_ids[name]) as usize)
+		.collect();
+	Some(Rc::new(MultiCompiledFn {
+		_module: module,
+		addrs,
+		_spline_buffers: spline_buffers,
+	}))
+}
+
+pub(crate) fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key: &str) -> Option<Rc<CompiledFn>> {
 	let mut max_in = 0usize;
 	let mut max_out = 0usize;
 	for info in infos.values() {
@@ -1675,7 +1774,7 @@ fn try_map_args(param_names: &[String], args: &[EvaluatedArg], out: &mut [usize]
 }
 
 /// Counts AST expression nodes, stopping early at `cap`.
-fn count_exprs_capped(expr: &Spanned<Expr>, cap: usize) -> usize {
+pub(crate) fn count_exprs_capped(expr: &Spanned<Expr>, cap: usize) -> usize {
 	use std::cell::Cell;
 	let count = Cell::new(0usize);
 	fn walk(expr: &Spanned<Expr>, count: &Cell<usize>, cap: usize) {
