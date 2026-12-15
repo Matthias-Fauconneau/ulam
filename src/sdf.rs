@@ -178,28 +178,16 @@ fn bisect_edge<F: FnMut([f32; 3]) -> f32>(
 	]
 }
 
-fn solve_cell_qef<F: FnMut([f32; 3]) -> f32>(
-	f: &mut F,
+fn solve_cell_qef_from_crossings(
 	cell_min: [f32; 3],
 	cell_max: [f32; 3],
-	corner_pos: &[[f32; 3]; 8],
-	corner_val: &[f32; 8],
-	grad_h: f32,
+	crossings: &[([f32; 3], [f32; 3])],
 ) -> ([f32; 3], [f32; 3]) {
-	let mut crossings = Vec::with_capacity(6);
 	let mut mass = [0.0f32; 3];
 	let mut normal_sum = [0.0f32; 3];
-
-	for &[e0, e1] in &CUBE_EDGES {
-		let d0 = corner_val[e0];
-		let d1 = corner_val[e1];
-		if (d0 < 0.0) != (d1 < 0.0) {
-			let p = bisect_edge(f, corner_pos[e0], d0, corner_pos[e1]);
-			let n = eval_gradient(f, p, grad_h);
-			mass = add3(mass, p);
-			normal_sum = add3(normal_sum, n);
-			crossings.push((p, n));
-		}
+	for &(p, n) in crossings {
+		mass = add3(mass, p);
+		normal_sum = add3(normal_sum, n);
 	}
 
 	let count = crossings.len() as f32;
@@ -210,7 +198,7 @@ fn solve_cell_qef<F: FnMut([f32; 3]) -> f32>(
 	let lambda = 0.05f32;
 	let mut ata = [[lambda, 0.0, 0.0], [0.0, lambda, 0.0], [0.0, 0.0, lambda]];
 	let mut atr = [0.0f32; 3];
-	for &(p, n) in &crossings {
+	for &(p, n) in crossings {
 		let diff = sub3(p, mass);
 		let proj = dot3(n, diff);
 		for i in 0..3 {
@@ -457,38 +445,96 @@ where
 		}
 	}
 
-	let cell_vertices_raw: Vec<([f32; 3], [f32; 3])> = if let Some(j) = jit {
-		surface_cells
+	// Deduplicate sign-changing grid edges across adjacent cells so each
+	// crossing bisection and finite-difference gradient is evaluated once
+	// instead of up to 4 times.
+	struct EdgeTask {
+		p0: [f32; 3],
+		d0: f32,
+		p1: [f32; 3],
+		grad_h: f32,
+	}
+	let mut edge_map: std::collections::HashMap<u64, usize> =
+		std::collections::HashMap::with_capacity(surface_cells.len() * 3);
+	let mut edge_tasks: Vec<EdgeTask> = Vec::with_capacity(surface_cells.len() * 3);
+	let mut cell_edge_indices: Vec<[u32; 12]> = Vec::with_capacity(surface_cells.len());
+
+	for &(ix, iy, iz) in &surface_cells {
+		let cell_min = (xs[ix + 1] - xs[ix]).min(ys[iy + 1] - ys[iy]).min(zs[iz + 1] - zs[iz]);
+		let grad_h = (cell_min * 0.01).max(1e-5);
+		let mut edge_ids = [u32::MAX; 12];
+		for (e_idx, &[e0, e1]) in CUBE_EDGES.iter().enumerate() {
+			let c0 = CUBE_CORNERS[e0];
+			let c1 = CUBE_CORNERS[e1];
+			let n0 = node_idx(ix + c0[0], iy + c0[1], iz + c0[2]);
+			let n1 = node_idx(ix + c1[0], iy + c1[1], iz + c1[2]);
+			let d0 = values[n0];
+			let d1 = values[n1];
+			if (d0 < 0.0) != (d1 < 0.0) {
+				let axis = (e_idx / 4) as u64;
+				let key = ((n0 as u64) << 2) | axis;
+				let eid = match edge_map.get(&key) {
+					Some(&existing) => {
+						if grad_h < edge_tasks[existing].grad_h {
+							edge_tasks[existing].grad_h = grad_h;
+						}
+						existing
+					}
+					None => {
+						let id = edge_tasks.len();
+						edge_map.insert(key, id);
+						edge_tasks.push(EdgeTask {
+							p0: node_pos(ix + c0[0], iy + c0[1], iz + c0[2]),
+							d0,
+							p1: node_pos(ix + c1[0], iy + c1[1], iz + c1[2]),
+							grad_h,
+						});
+						id
+					}
+				};
+				edge_ids[e_idx] = eid as u32;
+			}
+		}
+		cell_edge_indices.push(edge_ids);
+	}
+	drop(edge_map);
+
+	let edge_crossings: Vec<([f32; 3], [f32; 3])> = if let Some(j) = jit {
+		edge_tasks
 			.par_iter()
-			.map(|&(ix, iy, iz)| {
-				let mut cpos = [[0.0f32; 3]; 8];
-				let mut cval = [0.0f32; 8];
-				for (k, &[cx, cy, cz]) in CUBE_CORNERS.iter().enumerate() {
-					cpos[k] = node_pos(ix + cx, iy + cy, iz + cz);
-					cval[k] = values[node_idx(ix + cx, iy + cy, iz + cz)];
-				}
-				let cell_min = (xs[ix + 1] - xs[ix]).min(ys[iy + 1] - ys[iy]).min(zs[iz + 1] - zs[iz]);
-				let grad_h = (cell_min * 0.01).max(1e-5);
+			.map(|task| {
 				let mut eval = |p| j.eval(p);
-				solve_cell_qef(&mut eval, cpos[0], cpos[7], &cpos, &cval, grad_h)
+				let p = bisect_edge(&mut eval, task.p0, task.d0, task.p1);
+				let n = eval_gradient(&mut eval, p, task.grad_h);
+				(p, n)
 			})
 			.collect()
 	} else {
-		surface_cells
+		edge_tasks
 			.iter()
-			.map(|&(ix, iy, iz)| {
-				let mut cpos = [[0.0f32; 3]; 8];
-				let mut cval = [0.0f32; 8];
-				for (k, &[cx, cy, cz]) in CUBE_CORNERS.iter().enumerate() {
-					cpos[k] = node_pos(ix + cx, iy + cy, iz + cz);
-					cval[k] = values[node_idx(ix + cx, iy + cy, iz + cz)];
-				}
-				let cell_min = (xs[ix + 1] - xs[ix]).min(ys[iy + 1] - ys[iy]).min(zs[iz + 1] - zs[iz]);
-				let grad_h = (cell_min * 0.01).max(1e-5);
-				solve_cell_qef(&mut fallback_eval, cpos[0], cpos[7], &cpos, &cval, grad_h)
+			.map(|task| {
+				let p = bisect_edge(&mut fallback_eval, task.p0, task.d0, task.p1);
+				let n = eval_gradient(&mut fallback_eval, p, task.grad_h);
+				(p, n)
 			})
 			.collect()
 	};
+
+	let cell_vertices_raw: Vec<([f32; 3], [f32; 3])> = surface_cells
+		.par_iter()
+		.zip(cell_edge_indices.par_iter())
+		.map(|(&(ix, iy, iz), edge_ids)| {
+			let mut crossings = Vec::with_capacity(6);
+			for &eid in edge_ids {
+				if eid != u32::MAX {
+					crossings.push(edge_crossings[eid as usize]);
+				}
+			}
+			let cmin = [xs[ix], ys[iy], zs[iz]];
+			let cmax = [xs[ix + 1], ys[iy + 1], zs[iz + 1]];
+			solve_cell_qef_from_crossings(cmin, cmax, &crossings)
+		})
+		.collect();
 
 	let mut cell_vtx = vec![u32::MAX; nx * ny * nz];
 	let cell_idx = |ix: usize, iy: usize, iz: usize| -> usize {

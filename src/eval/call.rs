@@ -445,18 +445,20 @@ impl<'t> Environment<'t> {
 		evaluated_args: &[EvaluatedArg<'t>],
 		call_span: Span,
 	) -> Result<'t, Value<'t>> {
-		let trace_name = if super::trace::enabled() {
-			match &callee_value.inner {
+		let (trace_name, trace_start) = if super::trace::enabled() {
+			let name = match &callee_value.inner {
 				Value::Function { name, .. } => Some(name.unwrap_or("<closure>").to_string()),
 				Value::Builtin(builtin) => Some(builtin.name.to_string()),
 				_ => Some("<other>".to_string()),
-			}
+			};
+			(name, Some(std::time::Instant::now()))
 		} else {
-			None
+			(None, None)
 		};
-		let trace_start = std::time::Instant::now();
 		let result = self.invoke_callable_inner(callee_value, evaluated_args, call_span);
-		super::trace::InvokeGuard::start(trace_name).finish(trace_start.elapsed());
+		if let Some(start) = trace_start {
+			super::trace::InvokeGuard::start(trace_name).finish(start.elapsed());
+		}
 		result
 	}
 

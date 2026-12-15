@@ -786,6 +786,76 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				metallic: Option<f32>,
 			}
 
+			struct GridmeshJit {
+				closure: crate::eval::jit::CompiledClosure,
+				u_slot: usize,
+				v_slot: usize,
+				max_slots: usize,
+				pos_slots: [usize; 3],
+				col_slots: [usize; 3],
+				bw_slot: Option<usize>,
+				alpha_slot: Option<usize>,
+				bump_slot: Option<usize>,
+				roughness_slot: Option<usize>,
+				metallic_slot: Option<usize>,
+			}
+
+			impl GridmeshJit {
+				fn new(callee: &Value<'_>) -> Option<Self> {
+					let closure = crate::eval::jit::compile_closure(callee)?;
+					if closure.input_slots() != 2 {
+						return None;
+					}
+					let out_slots = closure.float_output_slots()?;
+					let max_slots = out_slots.max(4);
+					if max_slots > 64 {
+						return None;
+					}
+					Some(Self {
+						u_slot: closure.param_float_slot("u")?,
+						v_slot: closure.param_float_slot("v")?,
+						max_slots,
+						pos_slots: [
+							closure.ret_record_float_slot("position", Some("x"))?,
+							closure.ret_record_float_slot("position", Some("y"))?,
+							closure.ret_record_float_slot("position", Some("z"))?,
+						],
+						col_slots: [
+							closure.ret_record_float_slot("color", Some("r"))?,
+							closure.ret_record_float_slot("color", Some("g"))?,
+							closure.ret_record_float_slot("color", Some("b"))?,
+						],
+						bw_slot: closure.ret_record_float_slot("biome_weight", None),
+						alpha_slot: closure.ret_record_float_slot("alpha", None),
+						bump_slot: closure.ret_record_float_slot("bump", None),
+						roughness_slot: closure.ret_record_float_slot("roughness", None),
+						metallic_slot: closure.ret_record_float_slot("metallic", None),
+						closure,
+					})
+				}
+
+				#[inline]
+				fn eval(&self, u: f32, v: f32) -> EvalSample {
+					let mut buf = [0u64; 64];
+					let slots = &mut buf[..self.max_slots];
+					slots[self.u_slot] = u.to_bits() as u64;
+					slots[self.v_slot] = v.to_bits() as u64;
+					self.closure.call_raw(slots);
+					let f = |slot: usize| f32::from_bits(slots[slot] as u32);
+					EvalSample {
+						pos: vec3([f(self.pos_slots[0]), f(self.pos_slots[1]), f(self.pos_slots[2])]),
+						col: rgb3([f(self.col_slots[0]), f(self.col_slots[1]), f(self.col_slots[2])]),
+						biome_weight: self.bw_slot.map(f),
+						alpha: self.alpha_slot.map(f),
+						bump: self.bump_slot.map(f),
+						roughness: self.roughness_slot.map(f),
+						metallic: self.metallic_slot.map(f),
+					}
+				}
+			}
+
+			let jit_eval = GridmeshJit::new(&eval_point);
+
 			let eval_uv = |env: &mut Environment<'t>, u: f32, v: f32| -> Result<'t, EvalSample> {
 				let p = env.invoke_callable(
 					Spanned::new(eval_point.clone(), span),
@@ -835,13 +905,30 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				})
 			};
 
+			let grid_samples: Option<Vec<EvalSample>> = jit_eval.as_ref().map(|jit| {
+				use rayon::prelude::*;
+				let stride = res_v + 1;
+				let total = (res_u + 1) * stride;
+				(0..total)
+					.into_par_iter()
+					.map(|idx| {
+						let i = idx / stride;
+						let j = idx % stride;
+						jit.eval(i as f32 / res_u as f32, j as f32 / res_v as f32)
+					})
+					.collect()
+			});
+
 			for i in 0..=res_u {
 				let u = i as f32 / res_u as f32;
 				let mut row_anchor: Option<(u32, [f32; 3])> = None;
 
 				for j in 0..=res_v {
 					let v = j as f32 / res_v as f32;
-					let sample = eval_uv(env, u, v)?;
+					let sample = match &grid_samples {
+						Some(samples) => &samples[i * (res_v + 1) + j],
+						None => &eval_uv(env, u, v)?,
+					};
 					let vec3(position) = sample.pos;
 					let rgb3(color) = sample.col;
 					let bw = sample.biome_weight;
@@ -970,18 +1057,34 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				};
 				let norm_u8 = |x: f32| -> u8 { (x.clamp(0.0, 1.0) * 255.0 + 0.5).clamp(0.0, 255.0) as u8 };
 
+				let tex_samples: Option<Vec<EvalSample>> = jit_eval.as_ref().map(|jit| {
+					use rayon::prelude::*;
+					(0..texel_count)
+						.into_par_iter()
+						.map(|idx| {
+							let py = idx / tex_res;
+							let px = idx % tex_res;
+							let u = (px as f32 + 0.5) / tex_res as f32;
+							let v = (py as f32 + 0.5) / tex_res as f32;
+							jit.eval(u, v)
+						})
+						.collect()
+				});
+
 				// Row 0 = top of image (v = 0 in glTF UV space)
 				for py in 0..tex_res {
 					let v = (py as f32 + 0.5) / tex_res as f32;
 					for px in 0..tex_res {
 						let u = (px as f32 + 0.5) / tex_res as f32;
-						let sample = eval_uv(env, u, v)?;
+						let idx = py * tex_res + px;
+						let sample = match &tex_samples {
+							Some(samples) => &samples[idx],
+							None => &eval_uv(env, u, v)?,
+						};
 						let rgb3(color) = sample.col;
 						rgb.push(linear_to_srgb_u8(color[0]));
 						rgb.push(linear_to_srgb_u8(color[1]));
 						rgb.push(linear_to_srgb_u8(color[2]));
-
-						let idx = py * tex_res + px;
 						if let Some(a) = sample.alpha {
 							if !has_alpha {
 								has_alpha = true;

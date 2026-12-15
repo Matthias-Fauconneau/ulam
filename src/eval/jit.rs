@@ -242,6 +242,18 @@ impl OwnedJType {
 }
 
 /// Structural equality of JIT types modulo record field order.
+fn is_record_superset(from: &JType, to: &JType) -> bool {
+	match (from, to) {
+		(JType::Record(fa), JType::Record(fb)) => {
+			fa.len() >= fb.len()
+				&& fb.iter().all(|(name_b, ty_b)| {
+					fa.iter().find(|(name_a, _)| name_a == name_b).is_some_and(|(_, ty_a)| is_record_superset(ty_a, ty_b))
+				})
+		},
+		_ => from == to,
+	}
+}
+
 fn types_equal_modulo_order(a: &JType, b: &JType) -> bool {
 	match (a, b) {
 		(JType::Record(fa), JType::Record(fb)) => {
@@ -642,8 +654,10 @@ fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key: &str) -> O
 
 	let ptr_ty = module.target_config().pointer_type();
 	let mut spline_buffers: Vec<Box<[[f32; 3]]>> = Vec::new();
+	let mut entry_actual_ret: Option<JType<'t>> = None;
 	for name in order.iter() {
 		let info = &infos[name];
+		let is_entry = name == entry_key;
 		let func_id = func_ids[name];
 		let mut ctx = Context::new();
 		ctx.func.signature = sig.clone();
@@ -663,15 +677,19 @@ fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key: &str) -> O
 					leak_bail: HashSet::new(),
 					sealed_blocks: HashSet::new(),
 					spline_buffers: &mut spline_buffers,
+					inline_stack: Vec::new(),
 				};
-				let r = codegen.gen_function(info, &mut module);
+				let r = codegen.gen_function(info, is_entry, &mut module);
 				codegen.fb.finalize(module.isa().frontend_config());
 				r
 			};
 			if result.is_none() && trace_jit_enabled() {
 				eprintln!("[jit-bail] codegen failed for fn {name}");
 			}
-			result?;
+			let actual_ret = result?;
+			if is_entry {
+				entry_actual_ret = Some(actual_ret);
+			}
 		}
 		if let Err(e) = module.define_function(func_id, &mut ctx) {
 			if trace_jit_enabled() {
@@ -689,16 +707,17 @@ fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key: &str) -> O
 	}
 	let addr = module.get_finalized_function(func_ids[entry_key]) as usize;
 	let entry = &infos[entry_key];
+	let actual_ret = entry_actual_ret.unwrap_or_else(|| entry.ret.clone());
 	let param_names: Vec<String> = entry.params.iter().map(|(name, _)| name.to_string()).collect();
 	let owned_params: Vec<OwnedJType> = entry.params.iter().map(|(_, ty)| OwnedJType::from_borrowed(ty)).collect();
 	let mut flat_ret = Vec::new();
-	entry.ret.flat_kinds(&mut flat_ret);
+	actual_ret.flat_kinds(&mut flat_ret);
 	Some(Rc::new(CompiledFn {
 		module,
 		addr,
 		param_names,
 		param_tys: owned_params,
-		ret_ty: OwnedJType::from_borrowed(&entry.ret),
+		ret_ty: OwnedJType::from_borrowed(&actual_ret),
 		flat_ret,
 		spline_buffers,
 	}))
@@ -737,6 +756,7 @@ struct CodeGen<'f, 'i, 't> {
 	leak_bail: HashSet<&'t str>,
 	sealed_blocks: HashSet<CBlock>,
 	spline_buffers: &'i mut Vec<Box<[[f32; 3]]>>,
+	inline_stack: Vec<String>,
 }
 
 impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
@@ -756,7 +776,7 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 		Some(func_ref)
 	}
 
-	fn gen_function(&mut self, info: &FnInfo<'t>, module: &mut JITModule) -> GenResult<()> {
+	fn gen_function(&mut self, info: &FnInfo<'t>, is_entry: bool, module: &mut JITModule) -> GenResult<JType<'t>> {
 		let entry = self.fb.create_block();
 		self.fb.append_block_param(entry, self.module_ptr_ty);
 		self.fb.append_block_param(entry, self.module_ptr_ty);
@@ -786,37 +806,39 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 		}
 
 		let (ret_ty, ret_vals) = self.gen_expr(&info.body, &mut frames, info, module)?;
-		let ret_vals = if ret_ty != info.ret {
-			// Strict-superset returns (e.g. Vertex + biome_weight) must stay
-			// interpreted: subset-permuting here would silently drop fields
-			// the gridmesh consumer reads from the returned record.
-			if !types_equal_modulo_order(&ret_ty, &info.ret) {
+		let (actual_ret, ret_vals) = if ret_ty != info.ret {
+			if types_equal_modulo_order(&ret_ty, &info.ret) {
+				match permute_to_match(&ret_ty, ret_vals, &info.ret) {
+					Some(permuted) => (info.ret.clone(), permuted),
+					None => {
+						if trace_jit_enabled() {
+							eprintln!("[jit-bail] return type mismatch: got {ret_ty:?} want {:?}", info.ret);
+						}
+						return None;
+					},
+				}
+			} else if is_entry && is_record_superset(&ret_ty, &info.ret) {
+				// Preserve superset fields (e.g. Vertex + alpha/bump/roughness)
+				// for the entry boundary so consumers like gridmesh receive them.
+				(ret_ty, ret_vals)
+			} else {
 				if trace_jit_enabled() {
 					eprintln!("[jit-bail] return type is strict superset/subset of declared: got {ret_ty:?} want {:?}", info.ret);
 				}
 				return None;
 			}
-			match permute_to_match(&ret_ty, ret_vals, &info.ret) {
-				Some(permuted) => permuted,
-				None => {
-					if trace_jit_enabled() {
-						eprintln!("[jit-bail] return type mismatch: got {ret_ty:?} want {:?}", info.ret);
-					}
-					return None;
-				},
-			}
 		} else {
-			ret_vals
+			(info.ret.clone(), ret_vals)
 		};
 		let mut ret_kinds = Vec::new();
-		info.ret.flat_kinds(&mut ret_kinds);
+		actual_ret.flat_kinds(&mut ret_kinds);
 		for (idx, (val, _kind)) in ret_vals.iter().zip(ret_kinds.iter()).enumerate() {
 			let addr = self.fb.ins().iadd_imm_s(rets_ptr, (idx * 8) as i64);
 			self.fb.ins().store(MemFlagsData::new(), *val, addr, 0);
 		}
 		let zero = self.fb.ins().iconst(ct::I64, 0);
 		self.fb.ins().return_(&[zero]);
-		Some(())
+		Some(actual_ret)
 	}
 
 	fn lookup_local(&self, frames: &Locals<'t>, name: &str) -> GenResult<(JType<'t>, Vec<CVal>)> {
@@ -1519,6 +1541,54 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 			return None;
 		}
 
+		// General SSA-level inlining for small pure functions: eliminates call
+		// marshaling overhead and lets Cranelift fold constants and dead fields
+		// across call boundaries.
+		const MAX_INLINE_EXPRS: usize = 120;
+		const MAX_INLINE_DEPTH: usize = 6;
+		if let Some(dep_info) = self.infos.get(dep_name) {
+			if self.inline_stack.len() < MAX_INLINE_DEPTH
+				&& !self.inline_stack.iter().any(|s| s == dep_name)
+				&& count_exprs_capped(&dep_info.body, MAX_INLINE_EXPRS + 1) <= MAX_INLINE_EXPRS
+			{
+				let mut callee_frames: Locals<'t> = vec![HashMap::new()];
+				for (param_idx, (param_name, param_ty)) in dep_params.iter().enumerate() {
+					let expr = param_exprs[param_idx].unwrap();
+					let (arg_ty, arg_vals) = self.gen_expr(expr, frames, info, module)?;
+					let arg_vals = if arg_ty != *param_ty {
+						match permute_to_match(&arg_ty, arg_vals, param_ty) {
+							Some(permuted) => permuted,
+							None => {
+								if trace_jit_enabled() {
+									eprintln!("[jit-bail] call arg type mismatch for {}", dep_name);
+								}
+								return None;
+							},
+						}
+					} else {
+						arg_vals
+					};
+					callee_frames[0].insert(param_name, (param_ty.clone(), arg_vals));
+				}
+
+				let saved_leak_stack = std::mem::take(&mut self.leak_stack);
+				let saved_leak_bail = std::mem::take(&mut self.leak_bail);
+				self.inline_stack.push(dep_name.to_string());
+				let body_res = self.gen_expr(&dep_info.body, &mut callee_frames, dep_info, module);
+				self.inline_stack.pop();
+				self.leak_stack = saved_leak_stack;
+				self.leak_bail = saved_leak_bail;
+
+				let (ret_ty, ret_vals) = body_res?;
+				let ret_vals = if ret_ty != *dep_ret {
+					permute_to_match(&ret_ty, ret_vals, dep_ret)?
+				} else {
+					ret_vals
+				};
+				return Some((dep_ret.clone(), ret_vals));
+			}
+		}
+
 		let args_slot = self.fb.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, self.slot_bytes, 3));
 		let rets_slot = self.fb.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, self.slot_bytes, 3));
 		let args_addr = self.fb.ins().stack_addr(self.module_ptr_ty, args_slot, 0);
@@ -1824,6 +1894,49 @@ impl CompiledClosure {
 		for (fname, fty) in fields {
 			if *fname == field && *fty == OwnedJType::Float {
 				return Some(base + offset);
+			}
+			offset += fty.flat_arity();
+		}
+		None
+	}
+
+	/// Returns the flat slot index for a scalar `float` parameter named `name`.
+	pub fn param_float_slot(&self, name: &str) -> Option<usize> {
+		let mut offset = 0usize;
+		for (pname, pty) in self._keepalive.param_names.iter().zip(&self._keepalive.param_tys) {
+			if pname == name && *pty == OwnedJType::Float {
+				return Some(offset);
+			}
+			offset += pty.flat_arity();
+		}
+		None
+	}
+
+	/// Returns the flat output slot index for a top-level `float` field (`subfield == None`)
+	/// or a nested `float` field (`subfield == Some(sub)`) in a returned record.
+	pub fn ret_record_float_slot(&self, field: &str, subfield: Option<&str>) -> Option<usize> {
+		let OwnedJType::Record(fields) = &self._keepalive.ret_ty else {
+			return None;
+		};
+		let mut offset = 0usize;
+		for (fname, fty) in fields {
+			if *fname == field {
+				match subfield {
+					None if *fty == OwnedJType::Float => return Some(offset),
+					Some(sub) => {
+						if let OwnedJType::Record(subfields) = fty {
+							let mut sub_off = 0usize;
+							for (sname, sfty) in subfields {
+								if *sname == sub && *sfty == OwnedJType::Float {
+									return Some(offset + sub_off);
+								}
+								sub_off += sfty.flat_arity();
+							}
+						}
+						return None;
+					},
+					_ => return None,
+				}
 			}
 			offset += fty.flat_arity();
 		}
