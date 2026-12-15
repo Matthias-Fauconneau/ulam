@@ -529,8 +529,22 @@ fn main() -> ExitCode {
 						.as_ref()
 						.map(|t| format!("{}x{}", t.width, t.height))
 						.unwrap_or_else(|| "none".into());
+					let sdf_str = match sm.sdf_info {
+						Some(info) if info.min_voxel != info.max_voxel => format!(
+							" sdf_grid={}x{}x{} voxel_min=({:.4},{:.4},{:.4}) voxel_max=({:.4},{:.4},{:.4})",
+							info.res[0], info.res[1], info.res[2],
+							info.min_voxel[0], info.min_voxel[1], info.min_voxel[2],
+							info.max_voxel[0], info.max_voxel[1], info.max_voxel[2],
+						),
+						Some(info) => format!(
+							" sdf_grid={}x{}x{} voxel=({:.4},{:.4},{:.4})",
+							info.res[0], info.res[1], info.res[2],
+							info.min_voxel[0], info.min_voxel[1], info.min_voxel[2],
+						),
+						None => String::new(),
+					};
 					println!(
-						"  [{}] name={} verts={} tris={} rough={:.2} metal={:.2} tex={} min=({:.3},{:.3},{:.3}) max=({:.3},{:.3},{:.3})",
+						"  [{}] name={} verts={} tris={} rough={:.2} metal={:.2} tex={} min=({:.3},{:.3},{:.3}) max=({:.3},{:.3},{:.3}){}",
 						i,
 						label,
 						sm.positions.len(),
@@ -544,6 +558,7 @@ fn main() -> ExitCode {
 						s_max[0],
 						s_max[1],
 						s_max[2],
+						sdf_str,
 					);
 				}
 			}

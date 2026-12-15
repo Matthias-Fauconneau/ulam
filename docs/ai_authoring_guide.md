@@ -43,7 +43,7 @@ Follow the exact language specification:
   - Math: `sin(x)`, `cos(x)`, `tan(x)`, `asin(x)`, `acos(x)`, `atan2(y, x)`, `sqrt(x)`, `abs(x)`, `exp(x)`, `ln(x)`, `floor(x)`, `ceil(x)`, `round(x)`, `fract(x)`, `int(x)`
   - PRNG & Noise: `rand(seed, x, y, z)` -> `float` in `[0.0, 1.0)`; `noise(seed, x, y, z?)` -> `float` in `[-1.0, 1.0]`; `worley(seed, x, y, z?)` -> `(d1, d2, edge, hash, id)`
   - Collections: `range(start, stop)` -> `[int]`, `len(list)` -> `int`
-  - Geometry: `gridmesh(res_u, res_v, eval_point, tex_res?)`, `sdf_mesh(min, max, res?, eval_sdf, shade, res_x?, res_y?, res_z?)`, `combine(surfaces)`, `material(surface, roughness?, metallic?)`, `spline(points)`, `eval_frame(spline, t)`, `place(model, on)`
+  - Geometry: `gridmesh(res_u, res_v, eval_point, tex_res?)`, `sdf_mesh(min, max, res?, eval_sdf, shade, res_x?, res_y?, res_z?, refine?)`, `combine(surfaces)`, `material(surface, roughness?, metallic?)`, `spline(points)`, `eval_frame(spline, t)`, `place(model, on)`
   - Note: `gridmesh` invokes `eval_point` with named arguments `u` and `v`, so its parameters MUST be named `u` and `v`.
 
 - Entry point:
@@ -206,7 +206,7 @@ These functions support both positional and named arguments:
 | `bounds` | `bounds(surface: Surface) -> (min: Vec3, max: Vec3, center: Vec3, size: Vec3)` | Computes the axis-aligned bounding box of `surface`. |
 | `snap_to` | `snap_to(surface: Surface, point: Vec3) -> Frame` | Finds the closest point on `surface` to `point` and returns a `Frame` there with `tangent` aligned to the surface's outward normal. |
 | `blend_seam` | `blend_seam(surface: Surface, base: Surface, radius: float = 0.08, flare: float = 0.025) -> Surface` | Smoothly flares vertices of `surface` within `radius` of `base` along `base`'s tangent plane (by `flare`) and blends their vertex colors toward `base` to soften intersection seams. |
-| `sdf_mesh` | `sdf_mesh(min: Vec3, max: Vec3, res: int \| (x, y, z) = 64, eval_sdf: fn(Vec3) -> float, shade: fn(Vec3, Vec3) -> Color, res_x?: int, res_y?: int, res_z?: int) -> Surface` | Extracts a watertight triangle mesh from an implicit SDF inside `[min, max]` via Dual Contouring and shades vertices with `shade(pos, normal)`. `res` accepts either a scalar `int` (isotropic voxel size along the longest axis) or an `(x, y, z)` record of `int`/`float` per-axis cell counts; optional `res_x`, `res_y`, `res_z` override individual axis counts. |
+| `sdf_mesh` | `sdf_mesh(min: Vec3, max: Vec3, res: int \| (x, y, z) = 64, eval_sdf: fn(Vec3) -> float, shade: fn(Vec3, Vec3) -> Color \| Vertex, res_x?: int, res_y?: int, res_z?: int, refine?: [(min: Vec3, max: Vec3, scale: int)]) -> Surface` | Extracts a watertight triangle mesh from an implicit SDF inside `[min, max]` via Dual Contouring and shades vertices with `shade(pos, normal)`. `shade` may return a `Color` or a record with `color` and optional `position`, `roughness`, `metallic` (baked into a `metallicRoughnessTexture`). `res` accepts a scalar `int` or `(x, y, z)` cell counts; `refine` subdivides grid intervals overlapping each box by `scale` (up to `16`). |
 
 > [!IMPORTANT]
 > **`gridmesh` callback parameter names:** `gridmesh` invokes `eval_point` using named arguments `u` and `v`. Your callback parameters **must** be named `u` and `v` (e.g. `fn(u: float, v: float) -> Vertex { ... }`).

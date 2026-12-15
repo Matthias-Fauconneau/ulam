@@ -49,6 +49,13 @@ pub struct TextureData {
 	pub biome_mask: Option<Vec<u8>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SdfGridInfo {
+	pub res: [usize; 3],
+	pub min_voxel: [f32; 3],
+	pub max_voxel: [f32; 3],
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SubMesh {
 	pub positions: Vec<[f32; 3]>,
@@ -58,6 +65,7 @@ pub struct SubMesh {
 	pub indices: Vec<[u32; 3]>,
 	pub material: PbrMaterial,
 	pub texture: Option<Rc<TextureData>>,
+	pub sdf_info: Option<SdfGridInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -104,6 +112,7 @@ impl Surface {
 				indices,
 				material: PbrMaterial::default(),
 				texture: None,
+				sdf_info: None,
 			}],
 		}
 	}
@@ -123,6 +132,7 @@ impl Surface {
 				indices,
 				material: PbrMaterial::default(),
 				texture: Some(texture),
+				sdf_info: None,
 			}],
 		}
 	}
@@ -156,6 +166,7 @@ impl Surface {
 						alpha_mode,
 					},
 					texture: sm.texture.clone(),
+					sdf_info: sm.sdf_info,
 				})
 				.collect(),
 		}
@@ -288,6 +299,7 @@ impl Surface {
 					biome_weights: sm.biome_weights.clone(),
 					material: sm.material.clone(),
 					texture: sm.texture.clone(),
+					sdf_info: sm.sdf_info,
 				})
 				.collect(),
 		}

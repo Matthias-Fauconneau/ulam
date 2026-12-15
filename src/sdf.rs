@@ -33,11 +33,22 @@ impl<'a> SdfJit<'a> {
 	}
 }
 
+/// Local axis-aligned refinement box for `extract_dual_contouring_refined`.
+#[derive(Debug, Clone, Copy)]
+pub struct SdfRefineBox {
+	pub min: [f32; 3],
+	pub max: [f32; 3],
+	pub scale: usize,
+}
+
 /// Output of Dual Contouring before per-vertex material shading.
 pub struct SdfMeshData {
 	pub positions: Vec<[f32; 3]>,
 	pub normals: Vec<[f32; 3]>,
 	pub indices: Vec<[u32; 3]>,
+	pub grid_res: [usize; 3],
+	pub min_voxel: [f32; 3],
+	pub max_voxel: [f32; 3],
 }
 
 const CUBE_CORNERS: [[usize; 3]; 8] = [
@@ -243,6 +254,39 @@ pub fn isotropic_grid_resolution(min: [f32; 3], max: [f32; 3], res: usize) -> [u
 	]
 }
 
+fn build_axis_coords(
+	min: f32,
+	max: f32,
+	base_n: usize,
+	axis: usize,
+	refine: &[SdfRefineBox],
+) -> (Vec<f32>, f32, f32) {
+	let base_n = base_n.max(2);
+	let extent = (max - min).max(1e-4);
+	let step = extent / base_n as f32;
+	let mut coords = Vec::with_capacity(base_n + 1);
+	let mut min_v = f32::INFINITY;
+	let mut max_v = 0.0f32;
+	for i in 0..base_n {
+		let c0 = min + i as f32 * step;
+		let c1 = min + (i + 1) as f32 * step;
+		let subdiv = refine
+			.iter()
+			.filter(|r| r.max[axis] > c0 && r.min[axis] < c1)
+			.map(|r| r.scale.clamp(1, 16))
+			.max()
+			.unwrap_or(1);
+		let sub_step = (c1 - c0) / subdiv as f32;
+		min_v = min_v.min(sub_step);
+		max_v = max_v.max(sub_step);
+		for k in 0..subdiv {
+			coords.push(c0 + k as f32 * sub_step);
+		}
+	}
+	coords.push(max);
+	(coords, min_v, max_v)
+}
+
 /// Extracts a watertight triangle mesh from an implicit SDF using block-culled
 /// Dual Contouring with QEF vertex placement.
 pub fn extract_dual_contouring<F>(
@@ -250,22 +294,32 @@ pub fn extract_dual_contouring<F>(
 	max: [f32; 3],
 	res: [usize; 3],
 	jit: Option<&SdfJit<'_>>,
+	fallback_eval: F,
+) -> SdfMeshData
+where
+	F: FnMut([f32; 3]) -> f32,
+{
+	extract_dual_contouring_refined(min, max, res, &[], jit, fallback_eval)
+}
+
+/// Extracts a watertight triangle mesh with optional axis-aligned local refinement boxes.
+pub fn extract_dual_contouring_refined<F>(
+	min: [f32; 3],
+	max: [f32; 3],
+	res: [usize; 3],
+	refine: &[SdfRefineBox],
+	jit: Option<&SdfJit<'_>>,
 	mut fallback_eval: F,
 ) -> SdfMeshData
 where
 	F: FnMut([f32; 3]) -> f32,
 {
-	let extent = [
-		(max[0] - min[0]).max(1e-4),
-		(max[1] - min[1]).max(1e-4),
-		(max[2] - min[2]).max(1e-4),
-	];
-	let nx = res[0].max(2);
-	let ny = res[1].max(2);
-	let nz = res[2].max(2);
-	let dx = extent[0] / nx as f32;
-	let dy = extent[1] / ny as f32;
-	let dz = extent[2] / nz as f32;
+	let (xs, min_dx, max_dx) = build_axis_coords(min[0], max[0], res[0], 0, refine);
+	let (ys, min_dy, max_dy) = build_axis_coords(min[1], max[1], res[1], 1, refine);
+	let (zs, min_dz, max_dz) = build_axis_coords(min[2], max[2], res[2], 2, refine);
+	let nx = xs.len() - 1;
+	let ny = ys.len() - 1;
+	let nz = zs.len() - 1;
 
 	let stride_x = (ny + 1) * (nz + 1);
 	let stride_y = nz + 1;
@@ -273,11 +327,7 @@ where
 		ix * stride_x + iy * stride_y + iz
 	};
 	let node_pos = |ix: usize, iy: usize, iz: usize| -> [f32; 3] {
-		[
-			min[0] + ix as f32 * dx,
-			min[1] + iy as f32 * dy,
-			min[2] + iz as f32 * dz,
-		]
+		[xs[ix], ys[iy], zs[iz]]
 	};
 
 	// Coarse 8x8x8 block culling to skip empty space
@@ -285,10 +335,6 @@ where
 	let bnx = nx.div_ceil(BLOCK);
 	let bny = ny.div_ceil(BLOCK);
 	let bnz = nz.div_ceil(BLOCK);
-	let block_diag = ((BLOCK as f32 * dx).powi(2)
-		+ (BLOCK as f32 * dy).powi(2)
-		+ (BLOCK as f32 * dz).powi(2))
-	.sqrt();
 
 	let total_nodes = (nx + 1) * (ny + 1) * (nz + 1);
 	let mut values = vec![f32::NAN; total_nodes];
@@ -346,6 +392,10 @@ where
 						}
 					}
 				}
+				let block_diag = ((xs[x1] - xs[x0]).powi(2)
+					+ (ys[y1] - ys[y0]).powi(2)
+					+ (zs[z1] - zs[z0]).powi(2))
+				.sqrt();
 				if (any_neg && any_pos) || min_abs <= block_diag * 1.75 {
 					for ix in x0..=x1 {
 						for iy in y0..=y1 {
@@ -407,8 +457,6 @@ where
 		}
 	}
 
-	let min_cell = dx.min(dy).min(dz);
-	let grad_h = (min_cell * 0.01).max(1e-5);
 	let cell_vertices_raw: Vec<([f32; 3], [f32; 3])> = if let Some(j) = jit {
 		surface_cells
 			.par_iter()
@@ -419,6 +467,8 @@ where
 					cpos[k] = node_pos(ix + cx, iy + cy, iz + cz);
 					cval[k] = values[node_idx(ix + cx, iy + cy, iz + cz)];
 				}
+				let cell_min = (xs[ix + 1] - xs[ix]).min(ys[iy + 1] - ys[iy]).min(zs[iz + 1] - zs[iz]);
+				let grad_h = (cell_min * 0.01).max(1e-5);
 				let mut eval = |p| j.eval(p);
 				solve_cell_qef(&mut eval, cpos[0], cpos[7], &cpos, &cval, grad_h)
 			})
@@ -433,6 +483,8 @@ where
 					cpos[k] = node_pos(ix + cx, iy + cy, iz + cz);
 					cval[k] = values[node_idx(ix + cx, iy + cy, iz + cz)];
 				}
+				let cell_min = (xs[ix + 1] - xs[ix]).min(ys[iy + 1] - ys[iy]).min(zs[iz + 1] - zs[iz]);
+				let grad_h = (cell_min * 0.01).max(1e-5);
 				solve_cell_qef(&mut fallback_eval, cpos[0], cpos[7], &cpos, &cval, grad_h)
 			})
 			.collect()
@@ -529,6 +581,9 @@ where
 		positions,
 		normals,
 		indices,
+		grid_res: [nx, ny, nz],
+		min_voxel: [min_dx, min_dy, min_dz],
+		max_voxel: [max_dx, max_dy, max_dz],
 	}
 }
 
@@ -570,6 +625,28 @@ mod tests {
 		}
 		let vcount = aniso.positions.len() as u32;
 		for tri in &aniso.indices {
+			assert!(tri[0] < vcount && tri[1] < vcount && tri[2] < vcount);
+		}
+	}
+
+	#[test]
+	fn test_refined_dual_contouring_sphere() {
+		let min = [-1.0, -1.0, -1.0];
+		let max = [1.0, 1.0, 1.0];
+		let sphere = |p: [f32; 3]| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() - 0.65;
+		let refine = [SdfRefineBox {
+			min: [-0.2, -0.2, 0.4],
+			max: [0.2, 0.2, 0.8],
+			scale: 3,
+		}];
+		let base = extract_dual_contouring(min, max, [12, 12, 12], None, sphere);
+		let fine = extract_dual_contouring_refined(min, max, [12, 12, 12], &refine, None, sphere);
+
+		assert!(fine.positions.len() > base.positions.len());
+		assert!(fine.min_voxel[2] < fine.max_voxel[2]);
+		assert!(fine.grid_res[2] > 12);
+		let vcount = fine.positions.len() as u32;
+		for tri in &fine.indices {
 			assert!(tri[0] < vcount && tri[1] < vcount && tri[2] < vcount);
 		}
 	}

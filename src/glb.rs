@@ -122,6 +122,7 @@ pub fn export_glb<P: AsRef<Path>>(path: P, mesh: &MeshData) -> io::Result<()> {
         indices,
         material: PbrMaterial::default(),
         texture: None,
+        sdf_info: None,
     };
     export_submeshes_glb(path, &[submesh])
 }
@@ -136,6 +137,7 @@ pub fn export_surface_glb<P: AsRef<Path>>(path: P, surface: &Surface) -> io::Res
             indices: Vec::new(),
             material: PbrMaterial::default(),
             texture: None,
+            sdf_info: None,
         };
         return export_submeshes_glb(path, &[empty]);
     }
@@ -328,20 +330,22 @@ fn export_submeshes_glb<P: AsRef<Path>>(path: P, submeshes: &[SubMesh]) -> io::R
         let mut has_mr_tex = false;
 
         if let Some(ref tex) = sm.texture {
-            let base_png = if let Some(ref alpha) = tex.alpha {
-                has_alpha = true;
-                encode_png_rgba_bytes(&tex.rgb, alpha, tex.width, tex.height)?
-            } else {
-                encode_png_rgb_bytes(&tex.rgb, tex.width, tex.height)?
-            };
-            let base_idx = embed_png_texture(
-                &base_png,
-                &mut bin_data,
-                &mut buffer_views_json,
-                &mut images_json,
-                &mut textures_json,
-            );
-            pbr_tex_json.push_str(&format!(r#","baseColorTexture":{{"index":{}}}"#, base_idx));
+            if !tex.rgb.is_empty() {
+                let base_png = if let Some(ref alpha) = tex.alpha {
+                    has_alpha = true;
+                    encode_png_rgba_bytes(&tex.rgb, alpha, tex.width, tex.height)?
+                } else {
+                    encode_png_rgb_bytes(&tex.rgb, tex.width, tex.height)?
+                };
+                let base_idx = embed_png_texture(
+                    &base_png,
+                    &mut bin_data,
+                    &mut buffer_views_json,
+                    &mut images_json,
+                    &mut textures_json,
+                );
+                pbr_tex_json.push_str(&format!(r#","baseColorTexture":{{"index":{}}}"#, base_idx));
+            }
 
             if let Some(ref mr_rgb) = tex.metallic_roughness_rgb {
                 has_mr_tex = true;

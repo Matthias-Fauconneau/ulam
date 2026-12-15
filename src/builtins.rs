@@ -1177,6 +1177,17 @@ impl<'t> FromValue<'t> for SdfResArg {
 				ty: nospan(usize::expected_type()),
 				default: Some(nospan(crate::ast::Expr::Integer(0))),
 			},
+			Parameter {
+				name: nospan("refine"),
+				ty: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(
+					Type::anonymous(TypeKind::Record(vec![
+						("min", nospan(vec3::expected_type())),
+						("max", nospan(vec3::expected_type())),
+						("scale", nospan(usize::expected_type())),
+					])),
+				))))),
+				default: Some(nospan(crate::ast::Expr::List(vec![]))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|env, args: &mut Args| {
@@ -1188,7 +1199,58 @@ impl<'t> FromValue<'t> for SdfResArg {
 			let res_x = args.named::<usize>("res_x")?;
 			let res_y = args.named::<usize>("res_y")?;
 			let res_z = args.named::<usize>("res_z")?;
+			let refine_vals = args.get_or("refine", Vec::<Value>::new())?;
 			let span = args.call_span;
+
+			let mut refine_boxes = Vec::with_capacity(refine_vals.len());
+			let refine_record_ty = Type::anonymous(TypeKind::Record(vec![
+				("min", nospan(vec3::expected_type())),
+				("max", nospan(vec3::expected_type())),
+				("scale", nospan(usize::expected_type())),
+			]));
+			for rv in &refine_vals {
+				match rv {
+					Value::Record(fields) => {
+						let available: Vec<&'t str> = fields.iter().map(|(k, _)| *k).collect();
+						let min_v = fields.iter().find(|(k, _)| *k == "min").map(|(_, v)| v).ok_or_else(|| {
+							TypeError::MissingField {
+								field_name: "min",
+								available: available.clone(),
+								similar: None,
+								base_span: span,
+								field_span: span,
+							}
+						})?;
+						let max_v = fields.iter().find(|(k, _)| *k == "max").map(|(_, v)| v).ok_or_else(|| {
+							TypeError::MissingField {
+								field_name: "max",
+								available: available.clone(),
+								similar: None,
+								base_span: span,
+								field_span: span,
+							}
+						})?;
+						let scale_v = fields.iter().find(|(k, _)| *k == "scale").map(|(_, v)| v);
+						let vec3(r_min) = vec3::from_value(min_v, span)?;
+						let vec3(r_max) = vec3::from_value(max_v, span)?;
+						let scale = match scale_v {
+							Some(sv) => usize::from_value(sv, span)?,
+							None => 2,
+						};
+						refine_boxes.push(crate::sdf::SdfRefineBox {
+							min: r_min,
+							max: r_max,
+							scale,
+						});
+					}
+					other => {
+						return Err(TypeError::Mismatch {
+							expected: nospan(refine_record_ty.clone()),
+							actual: Spanned::new(other.type_of(), span),
+						});
+					}
+				}
+			}
 
 			let mut res_counts = match res_arg {
 				SdfResArg::Isotropic(r) => crate::sdf::isotropic_grid_resolution(min, max, r),
@@ -1208,7 +1270,13 @@ impl<'t> FromValue<'t> for SdfResArg {
 			let jit_sdf = compiled_sdf.as_ref().and_then(crate::sdf::SdfJit::new);
 			let mut eval_error: Option<TypeError<'t>> = None;
 
-			let mesh = crate::sdf::extract_dual_contouring(min, max, res_counts, jit_sdf.as_ref(), |p| {
+			let mesh = crate::sdf::extract_dual_contouring_refined(
+				min,
+				max,
+				res_counts,
+				&refine_boxes,
+				jit_sdf.as_ref(),
+				|p| {
 				if eval_error.is_some() {
 					return 1.0;
 				}
@@ -1245,6 +1313,10 @@ impl<'t> FromValue<'t> for SdfResArg {
 
 			let mut positions = mesh.positions;
 			let mut colors = Vec::with_capacity(positions.len());
+			let mut roughnesses: Vec<f32> = Vec::with_capacity(positions.len());
+			let mut metallics: Vec<f32> = Vec::with_capacity(positions.len());
+			let mut has_pbr_attrs = false;
+
 			for (i, (&pos, &norm)) in positions.clone().iter().zip(mesh.normals.iter()).enumerate() {
 				let pos_val = Value::Record(Rc::new(vec![
 					("x", Value::Float(pos[0])),
@@ -1272,11 +1344,21 @@ impl<'t> FromValue<'t> for SdfResArg {
 					],
 					span,
 				)?;
+				let mut v_rough = 0.6f32;
+				let mut v_metal = 0.0f32;
 				let col = match shaded {
 					Value::Record(ref fields) => {
 						if let Some((_, pos_override)) = fields.iter().find(|(k, _)| *k == "position") {
 							let vec3(new_p) = vec3::from_value(pos_override, span)?;
 							positions[i] = new_p;
+						}
+						if let Some((_, r_val)) = fields.iter().find(|(k, _)| *k == "roughness") {
+							v_rough = f32::from_value(r_val, span)?.clamp(0.0, 1.0);
+							has_pbr_attrs = true;
+						}
+						if let Some((_, m_val)) = fields.iter().find(|(k, _)| *k == "metallic") {
+							v_metal = f32::from_value(m_val, span)?.clamp(0.0, 1.0);
+							has_pbr_attrs = true;
 						}
 						if let Some((_, col_val)) = fields.iter().find(|(k, _)| *k == "color") {
 							let rgb3(c) = rgb3::from_value(col_val, span)?;
@@ -1292,14 +1374,60 @@ impl<'t> FromValue<'t> for SdfResArg {
 					}),
 				};
 				colors.push(col);
+				roughnesses.push(v_rough);
+				metallics.push(v_metal);
 			}
 
-			Ok(Value::Surface(Rc::new(Surface::from_mesh_with_biome(
-				positions,
-				colors,
-				Vec::new(),
-				mesh.indices,
-			))))
+			let (uvs, texture) = if has_pbr_attrs {
+				const LUT_SIZE: usize = 32;
+				let mut mr_rgb = Vec::with_capacity(LUT_SIZE * LUT_SIZE * 3);
+				for iy in 0..LUT_SIZE {
+					let m_byte = ((iy as f32 / (LUT_SIZE - 1) as f32) * 255.0).round() as u8;
+					for ix in 0..LUT_SIZE {
+						let r_byte = ((ix as f32 / (LUT_SIZE - 1) as f32) * 255.0).round() as u8;
+						mr_rgb.push(0);
+						mr_rgb.push(r_byte);
+						mr_rgb.push(m_byte);
+					}
+				}
+				let uvs = roughnesses
+					.iter()
+					.zip(metallics.iter())
+					.map(|(&r, &m)| [
+						(0.5 + r * (LUT_SIZE - 1) as f32) / LUT_SIZE as f32,
+						(0.5 + m * (LUT_SIZE - 1) as f32) / LUT_SIZE as f32,
+					])
+					.collect();
+				let tex = Rc::new(crate::surface::TextureData {
+					width: LUT_SIZE as u32,
+					height: LUT_SIZE as u32,
+					rgb: Vec::new(),
+					alpha: None,
+					normal_rgb: None,
+					metallic_roughness_rgb: Some(mr_rgb),
+					biome_mask: None,
+				});
+				(uvs, Some(tex))
+			} else {
+				(Vec::new(), None)
+			};
+
+			Ok(Value::Surface(Rc::new(Surface {
+				submeshes: vec![crate::surface::SubMesh {
+					positions,
+					colors,
+					uvs,
+					biome_weights: Vec::new(),
+					indices: mesh.indices,
+					material: crate::surface::PbrMaterial::default(),
+					texture,
+					sdf_info: Some(crate::surface::SdfGridInfo {
+						res: mesh.grid_res,
+						min_voxel: mesh.min_voxel,
+						max_voxel: mesh.max_voxel,
+					}),
+				}],
+			})))
 		},
 	);
 
@@ -1402,5 +1530,37 @@ mod tests {
 		assert!(eval_surface_vertex_count(&base("res: -4")).is_err());
 		assert!(eval_surface_vertex_count(&base("res: \"bad\"")).is_err());
 		assert!(eval_surface_vertex_count(&base("res: (x: 8, y: -1, z: 12)")).is_err());
+	}
+
+	#[test]
+	fn test_sdf_mesh_pbr_and_refine() {
+		let src = r#"
+			fn main() -> Surface {
+				sdf_mesh(
+					min: (x: -1.0, y: -1.0, z: -1.0),
+					max: (x: 1.0, y: 1.0, z: 1.0),
+					res: 10,
+					refine: [(min: (x: -0.3, y: -0.3, z: 0.4), max: (x: 0.3, y: 0.3, z: 0.8), scale: 3)],
+					eval_sdf: fn(p: (x: float, y: float, z: float)) -> float {
+						sqrt(p.x * p.x + p.y * p.y + p.z * p.z) - 0.65
+					},
+					shade: fn(p: (x: float, y: float, z: float), n: (x: float, y: float, z: float)) -> (color: (r: float, g: float, b: float), roughness: float, metallic: float) {
+						(color: (r: 0.8, g: 0.4, b: 0.2), roughness: if p.z > 0.0 { 0.1 } else { 0.9 }, metallic: 0.0)
+					},
+				)
+			}
+		"#;
+		let program = parser().parse(src).into_result().expect("parse");
+		let program = Box::leak(Box::new(program));
+		let mut env = Environment::new_root();
+		register_std_builtins(&mut env);
+		env.load_program(program).expect("load");
+		let val = env.invoke_entry("main", program.span, &[]).expect("eval");
+		let surf = Rc::<Surface>::from_value(&val, program.span).expect("surface");
+		let sm = &surf.submeshes[0];
+		assert!(!sm.uvs.is_empty());
+		assert!(sm.texture.as_ref().and_then(|t| t.metallic_roughness_rgb.as_ref()).is_some());
+		let info = sm.sdf_info.expect("sdf_info");
+		assert!(info.min_voxel[2] < info.max_voxel[2]);
 	}
 }
