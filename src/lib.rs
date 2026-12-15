@@ -10,7 +10,7 @@ pub mod mat4;
 pub mod frame;
 pub mod glb;
 pub mod highlight;
-pub mod strip;
+pub mod analysis;
 
 pub use ast::*;
 pub use parser::parser;

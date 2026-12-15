@@ -1,4 +1,4 @@
-use ulam::{ast, builtins, eval, glb, highlight, parser, strip};
+use ulam::{analysis, ast, builtins, eval, glb, highlight, parser};
 use ulam::{load_modules, resolve_input_paths};
 
 use std::{
@@ -359,7 +359,7 @@ fn main() -> ExitCode {
 	if check {
 		let target_file_id = source_map.files().last().map(|f| f.id.as_str()).unwrap_or("");
 		let entry_refs: Vec<&str> = entries.iter().map(String::as_str).collect();
-		let strip_res = match strip::strip_program(&source_map, &program, &entry_refs) {
+		let strip_res = match analysis::strip_program(&source_map, &program, &entry_refs) {
 			Ok(res) => res,
 			Err(err) => {
 				eprintln!("Error: {}", err);
@@ -371,7 +371,7 @@ fn main() -> ExitCode {
 			.into_iter()
 			.filter(|r| r.file_id == target_file_id)
 			.collect();
-		let unused_locals: Vec<_> = strip::find_unused_locals(&source_map, &program)
+		let unused_locals: Vec<_> = analysis::find_unused_locals(&source_map, &program)
 			.into_iter()
 			.filter(|l| l.file_id == target_file_id)
 			.collect();
@@ -379,7 +379,7 @@ fn main() -> ExitCode {
 		let mut env = Environment::new_root();
 		register_std_builtins(&mut env);
 		let builtin_names = env.visible_names();
-		let unresolved = strip::find_unresolved_idents(&source_map, &program, &builtin_names);
+		let unresolved = analysis::find_unresolved_idents(&source_map, &program, &builtin_names);
 		for u in &unresolved {
 			eprintln!(
 				"error: unresolved identifier `{}` in `{}` ({}:{}:{})",
@@ -408,7 +408,7 @@ fn main() -> ExitCode {
 
 	if strip {
 		let entry_refs: Vec<&str> = entries.iter().map(String::as_str).collect();
-		let strip_res = match strip::strip_program(&source_map, &program, &entry_refs) {
+		let strip_res = match analysis::strip_program(&source_map, &program, &entry_refs) {
 			Ok(res) => res,
 			Err(err) => {
 				eprintln!("Error: {}", err);
@@ -416,7 +416,7 @@ fn main() -> ExitCode {
 			},
 		};
 
-		let (out_text, target_label, removed_list): (String, String, Vec<&strip::RemovedItem>) = if bundle {
+		let (out_text, target_label, removed_list): (String, String, Vec<&analysis::RemovedItem>) = if bundle {
 			(
 				strip_res.bundled(),
 				"bundled output".to_string(),
