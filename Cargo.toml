@@ -18,6 +18,7 @@ cranelift-jit = "*"
 cranelift-codegen = "*"
 cranelift-frontend = "*"
 cranelift-module = "*"
+rayon = "*"
 
 [profile.profile]
 inherits = "release"

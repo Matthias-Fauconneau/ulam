@@ -1,3 +1,3 @@
-- **Target:** `examples/<model_name>.ulam` (`examples/<model_name>.png`)
-- **Last Render Critique:** [What still looks off in the latest sheet]
-- **Next Change:** [tweaks to apply next]
+- **Target:** `examples/lion.ulam` (`examples/lion.glb`)
+- **Last Render Critique:** Rebuilt the volumetric body (`lion_body_sdf_mesh`) with `sdf_mesh` Dual Contouring: hip/thigh, shoulder, neck, and rump seams are completely gone, and the face/muzzle/nose/hooded eyes read cleanly in `glbviewer --target 0,1.18,1.15 --zoom 4`. Remaining polish opportunities: smooth out the 4-segment tail curve (`lion_tail_sdf` shows slight elbow bends at control points) and soften the front collar rim of `lion_mane_collar` over the forehead/cheeks.
+- **Next Change:** Sample `lion_tail_sdf` with a smoother 8-point spline/capsule chain and refine `lion_mane_collar` forehead transition.

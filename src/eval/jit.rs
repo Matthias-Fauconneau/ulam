@@ -1657,3 +1657,109 @@ pub fn try_invoke<'t>(callee: &Value<'t>, args: &[EvaluatedArg<'t>]) -> Option<V
 	// &'static field names — no references into the caller's AST lifetime.
 	Some(unsafe { std::mem::transmute::<Value<'static>, Value<'t>>(built_static) })
 }
+
+/// Thread-safe handle to a JIT-compiled closure for lock-free, multi-threaded
+/// execution on worker threads (e.g. via `rayon`).
+pub struct CompiledClosure {
+	_keepalive: Rc<CompiledFn>,
+}
+
+// SAFETY: `CompiledFn` holds an immutable `JITModule` whose compiled machine
+// code is read-only and thread-safe when invoked with caller-owned stack slots.
+unsafe impl Send for CompiledClosure {}
+unsafe impl Sync for CompiledClosure {}
+
+impl CompiledClosure {
+	/// Returns the number of flat 64-bit input slots expected by this closure.
+	pub fn input_slots(&self) -> usize {
+		self._keepalive.param_tys.iter().map(OwnedJType::flat_arity).sum()
+	}
+
+	/// Returns the number of flat 64-bit output slots produced by this closure,
+	/// or `None` if any output slot is not a `float`.
+	pub fn float_output_slots(&self) -> Option<usize> {
+		if self._keepalive.flat_ret.iter().all(|k| *k == JKind::Float) {
+			Some(self._keepalive.flat_ret.len())
+		} else {
+			None
+		}
+	}
+
+	/// Returns the flat slot index for `field` within a flat-float record parameter
+	/// at `param_idx`, or `None` if the parameter is not a matching record.
+	pub fn record_float_field_slot(&self, param_idx: usize, field: &str) -> Option<usize> {
+		let base: usize = self._keepalive.param_tys[..param_idx]
+			.iter()
+			.map(OwnedJType::flat_arity)
+			.sum();
+		let OwnedJType::Record(fields) = self._keepalive.param_tys.get(param_idx)? else {
+			return None;
+		};
+		let mut offset = 0usize;
+		for (fname, fty) in fields {
+			if *fname == field && *fty == OwnedJType::Float {
+				return Some(base + offset);
+			}
+			offset += fty.flat_arity();
+		}
+		None
+	}
+
+	/// Invokes the compiled closure with caller-supplied 64-bit slot storage.
+	#[inline]
+	pub fn call_raw(&self, slots: &mut [u64]) {
+		let call_fn: CallFn = unsafe { std::mem::transmute(self._keepalive.addr) };
+		unsafe {
+			call_fn(slots.as_ptr() as i64, slots.as_mut_ptr() as i64);
+		}
+	}
+}
+
+impl OwnedJType {
+	fn flat_arity(&self) -> usize {
+		match self {
+			OwnedJType::Float | OwnedJType::Int | OwnedJType::Bool => 1,
+			OwnedJType::Record(fields) => fields.iter().map(|(_, t)| t.flat_arity()).sum(),
+		}
+	}
+}
+
+/// Compiles any JIT-eligible closure for direct multi-threaded execution,
+/// bypassing the small-closure AST size threshold used by `try_invoke`.
+pub fn compile_closure<'t>(callee: &Value<'t>) -> Option<CompiledClosure> {
+	if disabled() {
+		return None;
+	}
+	let (parameters, return_type, body, captured) = match callee {
+		Value::Function { name, parameters, return_type, body, captured_env } => {
+			if let Some(n) = name {
+				if excluded(n) {
+					return None;
+				}
+			}
+			(parameters.clone(), (**return_type).clone(), body.clone(), captured_env.clone())
+		},
+		_ => return None,
+	};
+	let body_key = Rc::as_ptr(&body) as usize;
+	let compiled = JIT_CACHE.with(|cache| {
+		let mut cache = cache.borrow_mut();
+		if let Some(entry) = cache.get(&body_key) {
+			match entry {
+				Some((cached_body, cached)) if Rc::as_ptr(cached_body) as usize == body_key => {
+					return Some(cached.clone());
+				},
+				None => return None,
+				Some(_) => {},
+			}
+		}
+		let compiled = compile_entry("<jit-closure>", &parameters, &return_type, body.clone(), &captured, body_key);
+		if cache.len() >= 4096 {
+			cache.clear();
+		}
+		let owned_body: Rc<Spanned<Expr<'static>>> = unsafe { std::mem::transmute(body.clone()) };
+		cache.insert(body_key, compiled.clone().map(|c| (owned_body, c)));
+		compiled
+	})?;
+	Some(CompiledClosure { _keepalive: compiled })
+}

@@ -7,6 +7,7 @@
 - **Linear RGB albedo vertex colors**: `Vertex.color` (`rgb(r, g, b)` / glTF `COLOR_0`) is **linear-RGB PBR albedo**, not sRGB (sRGB values render washed-out).
 
 ## Building & Rendering Workflow
-- **Compile via shebang**: Each `.ulam` script declares its dependencies on line 1 (`#!/usr/bin/env ulam ...`). Make new scripts executable (`chmod +x`) and run `./<name>.ulam` directly from `examples/` (ensure `target/release` is built/in `PATH`) rather than repeating the module list on the CLI.
+- **Compile via shebang with `target/release` on `PATH`**: Each `.ulam` script declares its dependencies on line 1 (`#!/usr/bin/env ulam ...`). Make new scripts executable (`chmod +x`) and run `./<name>.ulam` directly from `examples/` with `PATH="$PWD/../target/release:$PATH"` (or `PATH="$PWD/target/release:$PATH"` from repo root) so the freshly built compiler is used rather than an older `~/.cargo/bin/ulam`.
+- **Fetch reference images when needed**: When sculpting animals, architecture, or complex props, use `search_web` to find reference photo URLs, download them to the scratch directory with `curl` (unsandboxed), and inspect them with `read_file` before/during modeling.
 - **Render with `--sheet` in `examples/`**: Save compiled `.glb` models and multi-angle contact sheets (`glbviewer --sheet --output examples/<name>.png examples/<name>.glb`; also supports `--view`, `--wireframe`, and `-f`) directly in `examples/`.
 - **Iteration scratchpad (`examples/TODO.md`)**: Maintain a brief `examples/TODO.md` tracking the active target, latest `glbviewer` critique, and next change so work can resume cleanly in a fresh thread.

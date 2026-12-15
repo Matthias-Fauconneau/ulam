@@ -1015,4 +1015,154 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			}
 		},
 	);
+
+	register(
+		env,
+		"sdf_mesh",
+		vec![
+			Parameter {
+				name: nospan("min"),
+				ty: nospan(vec3::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("max"),
+				ty: nospan(vec3::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("res"),
+				ty: nospan(usize::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("eval_sdf"),
+				ty: nospan(Type {
+					kind: TypeKind::Function {
+						parameter_types: vec![nospan(vec3::expected_type())],
+						return_type: Box::new(nospan(f32::expected_type())),
+					},
+					alias: None,
+				}),
+				default: None,
+			},
+			Parameter {
+				name: nospan("shade"),
+				ty: nospan(Type {
+					kind: TypeKind::Function {
+						parameter_types: vec![nospan(vec3::expected_type()), nospan(vec3::expected_type())],
+						return_type: Box::new(nospan(rgb3::expected_type())),
+					},
+					alias: None,
+				}),
+				default: None,
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|env, args: &mut Args| {
+			let vec3(min) = args.get::<vec3>("min")?;
+			let vec3(max) = args.get::<vec3>("max")?;
+			let res = args.get_or("res", 64usize)?;
+			let eval_sdf = args.get::<Value>("eval_sdf")?;
+			let shade = args.get::<Value>("shade")?;
+			let span = args.call_span;
+
+			let compiled_sdf = crate::eval::jit::compile_closure(&eval_sdf);
+			let jit_sdf = compiled_sdf.as_ref().and_then(crate::sdf::SdfJit::new);
+			let mut eval_error: Option<TypeError<'t>> = None;
+
+			let mesh = crate::sdf::extract_dual_contouring(min, max, res, jit_sdf.as_ref(), |p| {
+				if eval_error.is_some() {
+					return 1.0;
+				}
+				let pos_val = Value::Record(Rc::new(vec![
+					("x", Value::Float(p[0])),
+					("y", Value::Float(p[1])),
+					("z", Value::Float(p[2])),
+				]));
+				match env.invoke_callable(
+					Spanned::new(eval_sdf.clone(), span),
+					&[EvaluatedArg {
+						name: None,
+						value: Spanned::new(pos_val, span),
+						span,
+					}],
+					span,
+				) {
+					Ok(val) => match f32::from_value(&val, span) {
+						Ok(d) => d,
+						Err(err) => {
+							eval_error = Some(err);
+							1.0
+						}
+					},
+					Err(err) => {
+						eval_error = Some(err);
+						1.0
+					}
+				}
+			});
+			if let Some(err) = eval_error {
+				return Err(err);
+			}
+
+			let mut positions = mesh.positions;
+			let mut colors = Vec::with_capacity(positions.len());
+			for (i, (&pos, &norm)) in positions.clone().iter().zip(mesh.normals.iter()).enumerate() {
+				let pos_val = Value::Record(Rc::new(vec![
+					("x", Value::Float(pos[0])),
+					("y", Value::Float(pos[1])),
+					("z", Value::Float(pos[2])),
+				]));
+				let norm_val = Value::Record(Rc::new(vec![
+					("x", Value::Float(norm[0])),
+					("y", Value::Float(norm[1])),
+					("z", Value::Float(norm[2])),
+				]));
+				let shaded = env.invoke_callable(
+					Spanned::new(shade.clone(), span),
+					&[
+						EvaluatedArg {
+							name: None,
+							value: Spanned::new(pos_val, span),
+							span,
+						},
+						EvaluatedArg {
+							name: None,
+							value: Spanned::new(norm_val, span),
+							span,
+						},
+					],
+					span,
+				)?;
+				let col = match shaded {
+					Value::Record(ref fields) => {
+						if let Some((_, pos_override)) = fields.iter().find(|(k, _)| *k == "position") {
+							let vec3(new_p) = vec3::from_value(pos_override, span)?;
+							positions[i] = new_p;
+						}
+						if let Some((_, col_val)) = fields.iter().find(|(k, _)| *k == "color") {
+							let rgb3(c) = rgb3::from_value(col_val, span)?;
+							c
+						} else {
+							let rgb3(c) = rgb3::from_value(&shaded, span)?;
+							c
+						}
+					}
+					_ => return Err(TypeError::Mismatch {
+						expected: nospan(rgb3::expected_type()),
+						actual: Spanned::new(shaded.type_of(), span),
+					}),
+				};
+				colors.push(col);
+			}
+
+			Ok(Value::Surface(Rc::new(Surface::from_mesh_with_biome(
+				positions,
+				colors,
+				Vec::new(),
+				mesh.indices,
+			))))
+		},
+	);
 }

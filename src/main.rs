@@ -1,4 +1,4 @@
-use ulam::{ast, builtins, eval, glb, highlight, parser, spline, strip, surface, text};
+use ulam::{ast, builtins, eval, glb, highlight, parser, strip};
 use ulam::{load_modules, resolve_input_paths};
 
 use std::{

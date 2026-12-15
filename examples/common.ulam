@@ -264,3 +264,58 @@ fn cyl_y(cx: float, y0: float, y1: float, cz: float, r0: float, r1: float, res_u
 fn cyl_z(cx: float, cy: float, z0: float, z1: float, r0: float, r1: float, res_u: int, color: Color) -> Surface {
     cyl(v3(cx, cy, z0), v3(cx, cy, z1), v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), r0, r1, res_u, color)
 }
+
+// --- Signed Distance Field (SDF) Primitives & Smooth CSG ---
+
+/// Polynomial smooth minimum (C1-continuous union with blend radius `k`).
+fn smin(a: float, b: float, k: float) -> float {
+    if k <= 0.0 {
+        min_f(a, b)
+    } else {
+        h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+        lerp(b, a, h) - k * h * (1.0 - h)
+    }
+}
+
+/// Smooth maximum (use `smax(a, -b, k)` for smooth subtraction of `b` from `a`).
+fn smax(a: float, b: float, k: float) -> float = -smin(-a, -b, k);
+
+/// Exact SDF for a sphere at `center` with radius `r`.
+fn sdf_sphere(p: Vec3, center: Vec3, r: float) -> float = len3(sub3(p, center)) - r;
+
+/// Approximate SDF for an axis-aligned ellipsoid at `center` with radii `rad`.
+fn sdf_ellipsoid(p: Vec3, center: Vec3, rad: Vec3) -> float {
+    q = sub3(p, center);
+    k0 = len3(v3(q.x / rad.x, q.y / rad.y, q.z / rad.z));
+    k1 = len3(v3(q.x / (rad.x * rad.x), q.y / (rad.y * rad.y), q.z / (rad.z * rad.z)));
+    if k1 > 0.000001 { k0 * (k0 - 1.0) / k1 } else { -min_f(rad.x, min_f(rad.y, rad.z)) }
+}
+
+/// Exact SDF for an axis-aligned box at `center` with half-extents `half_ext`.
+fn sdf_box(p: Vec3, center: Vec3, half_ext: Vec3) -> float {
+    q = sub3(p, center);
+    dx = abs(q.x) - half_ext.x;
+    dy = abs(q.y) - half_ext.y;
+    dz = abs(q.z) - half_ext.z;
+    out_len = len3(v3(max_f(dx, 0.0), max_f(dy, 0.0), max_f(dz, 0.0)));
+    in_dist = min_f(max_f(dx, max_f(dy, dz)), 0.0);
+    out_len + in_dist
+}
+
+/// Exact SDF for a capsule from `a` to `b` with constant radius `r`.
+fn sdf_capsule(p: Vec3, a: Vec3, b: Vec3, r: float) -> float {
+    pa = sub3(p, a);
+    ba = sub3(b, a);
+    denom = max_f(dot3(ba, ba), 0.0000001);
+    h = clamp(dot3(pa, ba) / denom, 0.0, 1.0);
+    len3(sub3(pa, scale3(ba, h))) - r
+}
+
+/// Smoothly tapered capsule SDF from `a` (radius `r0`) to `b` (radius `r1`).
+fn sdf_tapered_capsule(p: Vec3, a: Vec3, b: Vec3, r0: float, r1: float) -> float {
+    pa = sub3(p, a);
+    ba = sub3(b, a);
+    denom = max_f(dot3(ba, ba), 0.0000001);
+    h = clamp(dot3(pa, ba) / denom, 0.0, 1.0);
+    len3(sub3(pa, scale3(ba, h))) - lerp(r0, r1, h)
+}

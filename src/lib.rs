@@ -5,6 +5,7 @@ pub mod eval;
 pub mod builtins;
 pub mod spline;
 pub mod surface;
+pub mod sdf;
 pub mod mat4;
 pub mod frame;
 pub mod glb;
