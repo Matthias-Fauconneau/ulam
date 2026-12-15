@@ -8,6 +8,7 @@ gh-assets
 glbviewer
 .trash
 .zed
+TODO.md
 
 # Zed Extension build artifacts
 editors/zed-ulam/grammars/

@@ -1,3 +1,0 @@
-- **Target:** `examples/lion.ulam` (`examples/lion.glb`)
-- **Last Render Critique:** Refined lion face against Wikimedia Commons male lion reference (`lion_profile.jpg`): tucked neck behind jawline and pulled mane ruff forward under the chin, brought broad triangular nose leather proud of the muzzle, switched to round *Panthera* pupils in golden-amber irises with upward-tilted almond eyelids, and added white chin, pale under-eye/supraorbital markings, whisker-spot rows, and broader lip line.
-- **Next Change:** Optional roaring/open-mouth pose or further cheek/mane-transition feathering.
