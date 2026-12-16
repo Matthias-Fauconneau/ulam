@@ -145,14 +145,14 @@ impl Spline {
 		(pos, tan)
 	}
 
-	pub fn eval_frame(&self, t: f32) -> Frame {
+	pub fn eval_tangent_frame(&self, t: f32) -> Frame {
 		let (position, tangent) = self.eval(t);
 		Frame::from_tangent(position, tangent, [1., 1., 1.])
 	}
 
 	/// Evaluates a twist-free Bishop / Rotation-Minimizing Frame (RMF) at `t` in `[0.0, 1.0]`
 	/// using Wang et al.'s double-reflection method.
-	pub fn eval_rmf(&self, t: f32) -> Frame {
+	pub fn eval_frame(&self, t: f32) -> Frame {
 		let t_target = t.clamp(0.0, 1.0);
 		let steps = ((self.0.len().saturating_sub(1)) * 16).clamp(32, 128);
 		let (mut p0, mut t0) = self.eval(0.0);

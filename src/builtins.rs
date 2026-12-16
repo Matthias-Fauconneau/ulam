@@ -497,7 +497,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 
 	register(
 		env,
-		"eval_frame",
+		"eval_tangent_frame",
 		vec![
 			Parameter {
 				name: nospan("spline"),
@@ -512,7 +512,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		],
 		Frame::expected_type(),
 		|_, args: &mut Args| {
-			let f = args.get::<Rc<Spline>>("spline")?.eval_frame(args.get("t")?);
+			let f = args.get::<Rc<Spline>>("spline")?.eval_tangent_frame(args.get("t")?);
 			Ok(f.to_value())
 		},
 	);
@@ -595,7 +595,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 
 	register(
 		env,
-		"eval_rmf",
+		"eval_frame",
 		vec![
 			Parameter {
 				name: nospan("spline"),
@@ -612,7 +612,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		|_, args: &mut Args| {
 			let spline = args.get::<Rc<Spline>>("spline")?;
 			let t = args.get::<f32>("t")?;
-			Ok(spline.eval_rmf(t).to_value())
+			Ok(spline.eval_frame(t).to_value())
 		},
 	);
 

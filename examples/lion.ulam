@@ -36,7 +36,7 @@ fn swept_tube(
     res_v: int = 28
 ) -> Surface {
     gridmesh(res_u: res_u, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
-        f = eval_rmf(curve, v);
+        f = eval_frame(curve, v);
         lf = (pos: f.position, side: f.normal, fwd: f.binormal);
         a = u * 2.0 * pi;
         rad = rad_fn(v);
