@@ -188,11 +188,23 @@ def main() -> None:
         default=Path("docs/common_helpers.md"),
         help="Output Markdown reference path (default: docs/common_helpers.md)",
     )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Exit non-zero if the output file is missing or out of date",
+    )
     args = parser.parse_args()
 
     source_text = args.input.read_text(encoding="utf-8")
     items = parse_ulam_docs(source_text)
     markdown = render_markdown(items, args.input.as_posix())
+    if args.check:
+        existing = args.output.read_text(encoding="utf-8") if args.output.exists() else ""
+        if existing != markdown:
+            raise SystemExit(
+                f"{args.output} is out of date; run: python3 scripts/gen_common_docs.py"
+            )
+        return
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(markdown, encoding="utf-8")
     print(f"Wrote {len(items)} documented items to {args.output}")

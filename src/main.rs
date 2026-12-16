@@ -14,7 +14,7 @@ use builtins::register_std_builtins;
 
 fn print_usage(program: &str) {
 	eprintln!(
-		"Usage: {} [--highlight] [--no-metadata] [--check] [--strip [-i|--in-place] [--bundle] [--entry <name>]...] <input.ulam>... [output.glb] [-o <output>] [--<param>[=<value>]]...",
+		"Usage: {} [--builtins] [--highlight] [--no-metadata] [--check] [--strip [-i|--in-place] [--bundle] [--entry <name>]...] <input.ulam>... [output.glb] [-o <output>] [--<param>[=<value>]]...",
 		program
 	);
 }
@@ -31,6 +31,7 @@ struct CliArgs {
 	output_path: PathBuf,
 	explicit_output: Option<PathBuf>,
 	script_params: Vec<CliParam>,
+	builtins: bool,
 	highlight: bool,
 	metadata: bool,
 	check: bool,
@@ -66,6 +67,7 @@ where
 	let mut positional: Vec<PathBuf> = Vec::new();
 	let mut explicit_output: Option<PathBuf> = None;
 	let mut script_params: Vec<CliParam> = Vec::new();
+	let mut builtins = false;
 	let mut highlight = false;
 	let mut metadata = true;
 	let mut check = false;
@@ -78,6 +80,8 @@ where
 		if arg == "--" {
 			positional.extend(iter.map(PathBuf::from));
 			break;
+		} else if arg == "--builtins" {
+			builtins = true;
 		} else if arg == "--highlight" {
 			highlight = true;
 		} else if arg == "--metadata" {
@@ -155,6 +159,23 @@ where
 		return Err("Error: '--in-place' cannot be used with '--bundle'.".to_string());
 	}
 
+	if builtins {
+		return Ok(CliArgs {
+			input_paths: positional,
+			output_path: PathBuf::new(),
+			explicit_output,
+			script_params,
+			builtins: true,
+			highlight,
+			metadata,
+			check,
+			strip,
+			in_place,
+			bundle,
+			entries,
+		});
+	}
+
 	let output_path = if let Some(out) = &explicit_output {
 		out.clone()
 	} else if positional.len() >= 2
@@ -179,6 +200,7 @@ where
 		output_path,
 		explicit_output,
 		script_params,
+		builtins: false,
 		highlight,
 		metadata,
 		check,
@@ -367,6 +389,7 @@ fn main() -> ExitCode {
 		output_path,
 		explicit_output,
 		script_params,
+		builtins,
 		highlight,
 		metadata,
 		check,
@@ -382,6 +405,11 @@ fn main() -> ExitCode {
 			return ExitCode::FAILURE;
 		},
 	};
+
+	if builtins {
+		print!("{}", builtins::format_builtins_markdown());
+		return ExitCode::SUCCESS;
+	}
 
 	let expanded_paths;
 	let module_paths: &[PathBuf] = if !highlight {

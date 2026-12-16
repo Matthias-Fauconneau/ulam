@@ -6,7 +6,7 @@
 - **Linear RGB albedo vertex colors**: `Vertex.color` (`rgb(r, g, b)` / glTF `COLOR_0`) is **linear-RGB PBR albedo**, not sRGB (sRGB values render washed-out).
 
 ## Language & Builtin Gotchas
-- **Source-of-truth files**: `src/parser.rs` (grammar), `src/builtins.rs` & `src/eval/builtins.rs` (builtins), `src/glb.rs` (glTF export), and `examples/common.ulam` (shared types & helpers).
+- **Source-of-truth files**: `docs/builtins.md` (or `ulam --builtins`) for builtin signatures, `src/parser.rs` (grammar), `src/glb.rs` (glTF export), and `examples/common.ulam` (shared types & helpers).
 - **Syntax**: `let` is top-level only (inside `{ ... }`, omit `let`: `x = expr;`, immutable shadowing allowed, and blocks end with a tail expression). Records use `(...)`, closures require `-> Type`, `if` requires `else`, `/` always returns `float`, `x |> f(b)` passes `x` as first arg, and `xs |>> f` maps `f`.
 - **`gridmesh` callback**: `eval_point` is invoked with **named** arguments `u` and `v`, so its parameters must be named `u` and `v`.
 - **`place` axis convention**: `place(model, on: frame)` maps `normal` → `+X`, `tangent` → `+Y`, `binormal` → `+Z`. (`eval_frame` is twist-free RMF; `eval_tangent_frame` is stateless.)

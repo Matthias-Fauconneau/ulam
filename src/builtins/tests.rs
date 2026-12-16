@@ -1,0 +1,209 @@
+use super::*;
+use crate::parser::parser;
+use chumsky::Parser;
+
+	fn eval_surface_vertex_count(src: &str) -> Result<'_, usize> {
+		let program = parser().parse(src).into_result().expect("parse");
+		let program = Box::leak(Box::new(program));
+		let mut env = Environment::new_root();
+		register_std_builtins(&mut env);
+		env.load_program(program)?;
+		let val = env.invoke_entry("main", program.span, &[])?;
+		let surf = Rc::<Surface>::from_value(&val, program.span)?;
+		Ok(surf.vertex_count())
+	}
+
+	#[test]
+	fn test_sdf_mesh_resolution_variants() {
+		let base = |res_expr: &str| {
+			format!(
+				r#"
+				fn main() -> Surface {{
+					sdf_mesh(
+						min: (x: -1.0, y: -1.0, z: -1.0),
+						max: (x: 1.0, y: 1.0, z: 1.0),
+						{res_expr},
+						eval_sdf: fn(p: (x: float, y: float, z: float)) -> float {{
+							sqrt(p.x * p.x + p.y * p.y + p.z * p.z) - 0.65
+						}},
+						shade: fn(p: (x: float, y: float, z: float), n: (x: float, y: float, z: float)) -> (r: float, g: float, b: float) {{
+							(r: 1.0, g: 0.5, b: 0.25)
+						}},
+					)
+				}}
+				"#
+			)
+		};
+
+		let v_iso = eval_surface_vertex_count(&base("res: 8")).expect("isotropic");
+		let v_rec_int = eval_surface_vertex_count(&base("res: (x: 8, y: 12, z: 16)")).expect("record int");
+		let v_rec_float = eval_surface_vertex_count(&base("res: (x: 8.0, y: 12.0, z: 16.0)")).expect("record float");
+		let v_axes = eval_surface_vertex_count(&base("res_x: 8, res_y: 12, res_z: 16")).expect("res_x/y/z");
+		let v_mixed = eval_surface_vertex_count(&base("res: 8, res_z: 20")).expect("mixed override");
+
+		assert!(v_iso > 0);
+		assert_eq!(v_rec_int, v_rec_float);
+		assert_eq!(v_rec_int, v_axes);
+		assert!(v_rec_int > v_iso);
+		assert!(v_mixed > v_iso);
+
+		assert!(eval_surface_vertex_count(&base("res: -4")).is_err());
+		assert!(eval_surface_vertex_count(&base("res: \"bad\"")).is_err());
+		assert!(eval_surface_vertex_count(&base("res: (x: 8, y: -1, z: 12)")).is_err());
+	}
+
+	#[test]
+	fn test_sdf_mesh_pbr_and_refine() {
+		let src = r#"
+			fn main() -> Surface {
+				sdf_mesh(
+					min: (x: -1.0, y: -1.0, z: -1.0),
+					max: (x: 1.0, y: 1.0, z: 1.0),
+					res: 10,
+					refine: [(min: (x: -0.3, y: -0.3, z: 0.4), max: (x: 0.3, y: 0.3, z: 0.8), scale: 3)],
+					eval_sdf: fn(p: (x: float, y: float, z: float)) -> float {
+						sqrt(p.x * p.x + p.y * p.y + p.z * p.z) - 0.65
+					},
+					shade: fn(p: (x: float, y: float, z: float), n: (x: float, y: float, z: float)) -> (color: (r: float, g: float, b: float), roughness: float, metallic: float) {
+						(color: (r: 0.8, g: 0.4, b: 0.2), roughness: if p.z > 0.0 { 0.1 } else { 0.9 }, metallic: 0.0)
+					},
+				)
+			}
+		"#;
+		let program = parser().parse(src).into_result().expect("parse");
+		let program = Box::leak(Box::new(program));
+		let mut env = Environment::new_root();
+		register_std_builtins(&mut env);
+		env.load_program(program).expect("load");
+		let val = env.invoke_entry("main", program.span, &[]).expect("eval");
+		let surf = Rc::<Surface>::from_value(&val, program.span).expect("surface");
+		let sm = &surf.submeshes[0];
+		assert!(!sm.uvs.is_empty());
+		assert!(sm.texture.as_ref().and_then(|t| t.metallic_roughness_rgb.as_ref()).is_some());
+		let info = sm.sdf_info.expect("sdf_info");
+		assert!(info.min_voxel[2] < info.max_voxel[2]);
+	}
+
+	#[test]
+	fn test_vertex_normal_and_transfer_normals() {
+		let src = r#"
+			fn main() -> Surface {
+				base = gridmesh(res_u: 4, res_v: 4, eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float), normal: (x: float, y: float, z: float)) {
+					(
+						position: (x: u, y: 0.0, z: v),
+						color: (r: 1.0, g: 1.0, b: 1.0),
+						normal: (x: 0.0, y: 1.0, z: 0.0),
+					)
+				});
+				card = gridmesh(res_u: 2, res_v: 2, eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+					(
+						position: (x: u, y: v, z: 0.5),
+						color: (r: 1.0, g: 0.0, b: 0.0),
+					)
+				});
+				transferred = transfer_normals(card, base, 1.0);
+				sdf_custom = sdf_mesh(
+					min: (x: -1.0, y: -1.0, z: -1.0),
+					max: (x: 1.0, y: 1.0, z: 1.0),
+					res: 8,
+					eval_sdf: fn(p: (x: float, y: float, z: float)) -> float {
+						sqrt(p.x * p.x + p.y * p.y + p.z * p.z) - 0.6
+					},
+					shade: fn(p: (x: float, y: float, z: float), n: (x: float, y: float, z: float)) -> (color: (r: float, g: float, b: float), normal: (x: float, y: float, z: float)) {
+						(color: (r: 0.5, g: 0.5, b: 0.5), normal: (x: 0.0, y: 0.0, z: 1.0))
+					},
+				);
+				combine([transferred, sdf_custom])
+			}
+		"#;
+		let program = parser().parse(src).into_result().expect("parse");
+		let program = Box::leak(Box::new(program));
+		let mut env = Environment::new_root();
+		register_std_builtins(&mut env);
+		env.load_program(program).expect("load");
+		let val = env.invoke_entry("main", program.span, &[]).expect("eval");
+		let surf = Rc::<Surface>::from_value(&val, program.span).expect("surface");
+		assert_eq!(surf.submeshes.len(), 1);
+		let sm = &surf.submeshes[0];
+		assert_eq!(sm.normals.len(), sm.positions.len());
+		// First submesh vertices came from `transferred`, which should point +Y (0, 1, 0)
+		assert!((sm.normals[0][1] - 1.0).abs() < 1e-4);
+		// Last submesh vertices came from `sdf_custom`, which should point +Z (0, 0, 1)
+		let last = sm.normals.last().expect("last normal");
+		assert!((last[2] - 1.0).abs() < 1e-4);
+	}
+
+	#[test]
+	fn test_skin_and_explicit_vertex_weights() {
+		let src = r#"
+			fn main() -> Surface {
+				joints = [
+					(name: "root", parent: -1, position: (x: 0.0, y: 0.0, z: 0.0), radius: 0.5),
+					(name: "head", parent: 0, position: (x: 0.0, y: 1.0, z: 0.0), radius: 0.5),
+				];
+				rigid = gridmesh(res_u: 2, res_v: 2, eval_point: fn(u: float, v: float) -> (
+					position: (x: float, y: float, z: float),
+					color: (r: float, g: float, b: float),
+					joint: int,
+				) {
+					(position: (x: u, y: 1.0, z: v), color: (r: 1.0, g: 1.0, b: 1.0), joint: 1)
+				});
+				blended = sdf_mesh(
+					min: (x: -0.6, y: -0.6, z: -0.6),
+					max: (x: 0.6, y: 1.6, z: 0.6),
+					res: 6,
+					eval_sdf: fn(p: (x: float, y: float, z: float)) -> float {
+						sqrt(p.x * p.x + (p.y - 0.5) * (p.y - 0.5) + p.z * p.z) - 0.45
+					},
+					shade: fn(p: (x: float, y: float, z: float), n: (x: float, y: float, z: float)) -> (
+						color: (r: float, g: float, b: float),
+						joints: (j0: int, j1: int, j2: int, j3: int),
+						weights: (w0: float, w1: float, w2: float, w3: float),
+					) {
+						t = if p.y > 0.5 { 0.8 } else { 0.2 };
+						(
+							color: (r: 0.5, g: 0.5, b: 0.5),
+							joints: (j0: 0, j1: 1, j2: 0, j3: 0),
+							weights: (w0: 1.0 - t, w1: t, w2: 0.0, w3: 0.0),
+						)
+					},
+				);
+				skin(combine([rigid, blended]), joints)
+			}
+		"#;
+		let program = parser().parse(src).into_result().expect("parse");
+		let program = Box::leak(Box::new(program));
+		let mut env = Environment::new_root();
+		register_std_builtins(&mut env);
+		env.load_program(program).expect("load");
+		let val = env.invoke_entry("main", program.span, &[]).expect("eval");
+		let surf = Rc::<Surface>::from_value(&val, program.span).expect("surface");
+		assert_eq!(surf.joints.len(), 2);
+		let sm = &surf.submeshes[0];
+		assert_eq!(sm.joints.len(), sm.positions.len());
+		assert_eq!(sm.weights.len(), sm.positions.len());
+		assert_eq!(sm.joints[0], [1, 0, 0, 0]);
+		assert!((sm.weights[0][0] - 1.0).abs() < 1e-5);
+	}
+
+	#[test]
+	fn test_docs_builtins_up_to_date() {
+		let actual = std::fs::read_to_string("docs/builtins.md").expect("read docs/builtins.md");
+		let expected = format_builtins_markdown();
+		assert_eq!(
+			actual, expected,
+			"docs/builtins.md is out of date; regenerate with: cargo run -- --builtins > docs/builtins.md"
+		);
+	}
+
+	#[test]
+	fn test_docs_common_helpers_up_to_date() {
+		let status = std::process::Command::new("python3")
+			.args(["scripts/gen_common_docs.py", "--check"])
+			.status()
+			.expect("run scripts/gen_common_docs.py --check");
+		assert!(
+			status.success(),
+			"docs/common_helpers.md is out of date; regenerate with: python3 scripts/gen_common_docs.py"
+		);
+	}

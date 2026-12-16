@@ -1,0 +1,542 @@
+use std::rc::Rc;
+use crate::{
+	eval::{
+		Value, extract, Environment, EvaluatedArg, FromValue, Result,
+		args::get,
+		Span, TypeError,
+		builtins::{register_with_named_args as register, Args},
+	},
+	ast::{
+		Type, TypeKind,
+		span::{Spanned, nospan},
+		Parameter,
+	},
+};
+use super::{vec3, rgb3};
+use crate::{spline::Spline, surface::Surface};
+
+fn sdf_capsule_chain_core(p: [f32; 3], pts: &[[f32; 3]], r0: f32, r1: f32) -> f32 {
+	if pts.is_empty() {
+		return f32::INFINITY;
+	}
+	if pts.len() == 1 {
+		let dx = p[0] - pts[0][0];
+		let dy = p[1] - pts[0][1];
+		let dz = p[2] - pts[0][2];
+		return (dx * dx + dy * dy + dz * dz).sqrt() - r0;
+	}
+	let segs = pts.len() - 1;
+	let inv_segs = 1.0 / segs as f32;
+	let mut best = f32::INFINITY;
+	for i in 0..segs {
+		let a = pts[i];
+		let b = pts[i + 1];
+		let ra = r0 + (r1 - r0) * (i as f32 * inv_segs);
+		let rb = r0 + (r1 - r0) * ((i + 1) as f32 * inv_segs);
+		let pax = p[0] - a[0];
+		let pay = p[1] - a[1];
+		let paz = p[2] - a[2];
+		let bax = b[0] - a[0];
+		let bay = b[1] - a[1];
+		let baz = b[2] - a[2];
+		let denom = (bax * bax + bay * bay + baz * baz).max(1e-7);
+		let h = ((pax * bax + pay * bay + paz * baz) / denom).clamp(0.0, 1.0);
+		let rx = pax - bax * h;
+		let ry = pay - bay * h;
+		let rz = paz - baz * h;
+		let d = (rx * rx + ry * ry + rz * rz).sqrt() - (ra + (rb - ra) * h);
+		if d < best {
+			best = d;
+		}
+	}
+	best
+}
+
+/// C ABI entry for JIT-compiled `sdf_spline`: evaluates minimum distance to a
+/// pre-sampled capsule chain `pts[0..len]` with linearly tapered radius `r0..r1`.
+#[unsafe(no_mangle)]
+pub extern "C" fn ulam_sdf_capsule_chain(
+	px: f32,
+	py: f32,
+	pz: f32,
+	pts: *const [f32; 3],
+	len: usize,
+	r0: f32,
+	r1: f32,
+) -> f32 {
+	if pts.is_null() || len == 0 {
+		return f32::INFINITY;
+	}
+	let slice = unsafe { std::slice::from_raw_parts(pts, len) };
+	sdf_capsule_chain_core([px, py, pz], slice, r0, r1)
+}
+
+#[derive(Clone, Copy)]
+enum SdfResArg {
+	Isotropic(usize),
+	Anisotropic([usize; 3]),
+}
+
+fn parse_res_axis<'t>(val: &Value<'t>, span: Span) -> Result<'t, usize> {
+	match val {
+		Value::Integer(i) if *i >= 0 => Ok(*i as usize),
+		Value::Float(f) if f.is_finite() && *f >= 0.0 => Ok(f.round() as usize),
+		other => Err(TypeError::Mismatch {
+			expected: nospan(usize::expected_type()),
+			actual: Spanned::new(other.type_of(), span),
+		}),
+	}
+}
+
+impl<'t> FromValue<'t> for SdfResArg {
+	fn expected_type() -> Type<'t> {
+		Type {
+			kind: TypeKind::Integer,
+			alias: Some("int | (x, y, z)"),
+		}
+	}
+
+	fn from_value(value: &Value<'t>, span: Span) -> Result<'t, Self> {
+		match value {
+			Value::Integer(i) if *i >= 0 => Ok(Self::Isotropic(*i as usize)),
+			Value::Record(fields) if ["x", "y", "z"].iter().all(|k| get(fields, k).is_some()) => {
+				let rx = parse_res_axis(get(fields, "x").unwrap(), span)?;
+				let ry = parse_res_axis(get(fields, "y").unwrap(), span)?;
+				let rz = parse_res_axis(get(fields, "z").unwrap(), span)?;
+				Ok(Self::Anisotropic([rx, ry, rz]))
+			}
+			other => Err(TypeError::Mismatch {
+				expected: nospan(Self::expected_type()),
+				actual: Spanned::new(other.type_of(), span),
+			}),
+		}
+	}
+}
+
+pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
+	register(
+		env,
+		"sdf_mesh",
+		vec![
+			Parameter {
+				name: nospan("min"),
+				ty: nospan(vec3::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("max"),
+				ty: nospan(vec3::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("res"),
+				ty: nospan(SdfResArg::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(64))),
+			},
+			Parameter {
+				name: nospan("eval_sdf"),
+				ty: nospan(Type {
+					kind: TypeKind::Function {
+						parameter_types: vec![nospan(vec3::expected_type())],
+						return_type: Box::new(nospan(f32::expected_type())),
+					},
+					alias: None,
+				}),
+				default: None,
+			},
+			Parameter {
+				name: nospan("shade"),
+				ty: nospan(Type {
+					kind: TypeKind::Function {
+						parameter_types: vec![nospan(vec3::expected_type()), nospan(vec3::expected_type())],
+						return_type: Box::new(nospan(rgb3::expected_type())),
+					},
+					alias: None,
+				}),
+				default: None,
+			},
+			Parameter {
+				name: nospan("res_x"),
+				ty: nospan(usize::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(0))),
+			},
+			Parameter {
+				name: nospan("res_y"),
+				ty: nospan(usize::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(0))),
+			},
+			Parameter {
+				name: nospan("res_z"),
+				ty: nospan(usize::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(0))),
+			},
+			Parameter {
+				name: nospan("refine"),
+				ty: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(
+					Type::anonymous(TypeKind::Record(vec![
+						("min", nospan(vec3::expected_type())),
+						("max", nospan(vec3::expected_type())),
+						("scale", nospan(usize::expected_type())),
+					])),
+				))))),
+				default: Some(nospan(crate::ast::Expr::List(vec![]))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|env, args: &mut Args| {
+			let vec3(min) = args.get::<vec3>("min")?;
+			let vec3(max) = args.get::<vec3>("max")?;
+			let res_arg = args.get_or("res", SdfResArg::Isotropic(64))?;
+			let eval_sdf = args.get::<Value>("eval_sdf")?;
+			let shade = args.get::<Value>("shade")?;
+			let res_x = args.named::<usize>("res_x")?;
+			let res_y = args.named::<usize>("res_y")?;
+			let res_z = args.named::<usize>("res_z")?;
+			let refine_vals = args.get_or("refine", Vec::<Value>::new())?;
+			let span = args.call_span;
+
+			let mut refine_boxes = Vec::with_capacity(refine_vals.len());
+			let refine_record_ty = Type::anonymous(TypeKind::Record(vec![
+				("min", nospan(vec3::expected_type())),
+				("max", nospan(vec3::expected_type())),
+				("scale", nospan(usize::expected_type())),
+			]));
+			for rv in &refine_vals {
+				match rv {
+					Value::Record(fields) => {
+						let available: Vec<&'t str> = fields.iter().map(|(k, _)| *k).collect();
+						let min_v = fields.iter().find(|(k, _)| *k == "min").map(|(_, v)| v).ok_or_else(|| {
+							TypeError::MissingField {
+								field_name: "min",
+								available: available.clone(),
+								similar: None,
+								base_span: span,
+								field_span: span,
+							}
+						})?;
+						let max_v = fields.iter().find(|(k, _)| *k == "max").map(|(_, v)| v).ok_or_else(|| {
+							TypeError::MissingField {
+								field_name: "max",
+								available: available.clone(),
+								similar: None,
+								base_span: span,
+								field_span: span,
+							}
+						})?;
+						let scale_v = fields.iter().find(|(k, _)| *k == "scale").map(|(_, v)| v);
+						let vec3(r_min) = vec3::from_value(min_v, span)?;
+						let vec3(r_max) = vec3::from_value(max_v, span)?;
+						let scale = match scale_v {
+							Some(sv) => usize::from_value(sv, span)?,
+							None => 2,
+						};
+						refine_boxes.push(crate::sdf::SdfRefineBox {
+							min: r_min,
+							max: r_max,
+							scale,
+						});
+					}
+					other => {
+						return Err(TypeError::Mismatch {
+							expected: nospan(refine_record_ty.clone()),
+							actual: Spanned::new(other.type_of(), span),
+						});
+					}
+				}
+			}
+
+			let mut res_counts = match res_arg {
+				SdfResArg::Isotropic(r) => crate::sdf::isotropic_grid_resolution(min, max, r),
+				SdfResArg::Anisotropic(counts) => counts,
+			};
+			if let Some(rx) = res_x {
+				res_counts[0] = rx;
+			}
+			if let Some(ry) = res_y {
+				res_counts[1] = ry;
+			}
+			if let Some(rz) = res_z {
+				res_counts[2] = rz;
+			}
+
+			let region_grid = crate::eval::interval::compile_sdf_regions(&eval_sdf, min, max, res_counts);
+			let compiled_sdf = if region_grid.is_none() {
+				crate::eval::jit::compile_closure(&eval_sdf)
+			} else {
+				None
+			};
+			let jit_sdf = match region_grid.as_ref() {
+				Some(reg) => crate::sdf::SdfJit::with_regions(reg),
+				None => compiled_sdf.as_ref().and_then(crate::sdf::SdfJit::new),
+			};
+			let mut eval_error: Option<TypeError<'t>> = None;
+
+			let mesh = crate::sdf::extract_dual_contouring_refined(
+				min,
+				max,
+				res_counts,
+				&refine_boxes,
+				jit_sdf.as_ref(),
+				|p| {
+				if eval_error.is_some() {
+					return 1.0;
+				}
+				let pos_val = Value::Record(Rc::new(vec![
+					("x", Value::Float(p[0])),
+					("y", Value::Float(p[1])),
+					("z", Value::Float(p[2])),
+				]));
+				match env.invoke_callable(
+					Spanned::new(eval_sdf.clone(), span),
+					&[EvaluatedArg {
+						name: None,
+						value: Spanned::new(pos_val, span),
+						span,
+					}],
+					span,
+				) {
+					Ok(val) => match f32::from_value(&val, span) {
+						Ok(d) => d,
+						Err(err) => {
+							eval_error = Some(err);
+							1.0
+						}
+					},
+					Err(err) => {
+						eval_error = Some(err);
+						1.0
+					}
+				}
+			});
+			if let Some(err) = eval_error {
+				return Err(err);
+			}
+
+			let mut positions = mesh.positions;
+			let mut normals: Vec<[f32; 3]> = Vec::new();
+			let mut has_custom_normals = false;
+			let mut vert_joints: Vec<[u16; 4]> = Vec::new();
+			let mut vert_weights: Vec<[f32; 4]> = Vec::new();
+			let mut has_skin = false;
+			let mut colors = Vec::with_capacity(positions.len());
+			let mut roughnesses: Vec<f32> = Vec::with_capacity(positions.len());
+			let mut metallics: Vec<f32> = Vec::with_capacity(positions.len());
+			let mut has_pbr_attrs = false;
+
+			for (i, (&pos, &norm)) in positions.clone().iter().zip(mesh.normals.iter()).enumerate() {
+				let pos_val = Value::Record(Rc::new(vec![
+					("x", Value::Float(pos[0])),
+					("y", Value::Float(pos[1])),
+					("z", Value::Float(pos[2])),
+				]));
+				let norm_val = Value::Record(Rc::new(vec![
+					("x", Value::Float(norm[0])),
+					("y", Value::Float(norm[1])),
+					("z", Value::Float(norm[2])),
+				]));
+				let shaded = env.invoke_callable(
+					Spanned::new(shade.clone(), span),
+					&[
+						EvaluatedArg {
+							name: None,
+							value: Spanned::new(pos_val, span),
+							span,
+						},
+						EvaluatedArg {
+							name: None,
+							value: Spanned::new(norm_val, span),
+							span,
+						},
+					],
+					span,
+				)?;
+				let mut v_rough = 0.6f32;
+				let mut v_metal = 0.0f32;
+				let col = match shaded {
+					Value::Record(ref fields) => {
+						if let Some((_, pos_override)) = fields.iter().find(|(k, _)| *k == "position") {
+							let vec3(new_p) = vec3::from_value(pos_override, span)?;
+							positions[i] = new_p;
+						}
+						if let Some((_, norm_override)) = fields.iter().find(|(k, _)| *k == "normal") {
+							let vec3(new_n) = vec3::from_value(norm_override, span)?;
+							if !has_custom_normals {
+								has_custom_normals = true;
+								normals.extend_from_slice(&mesh.normals[..i]);
+							}
+							let len = (new_n[0] * new_n[0] + new_n[1] * new_n[1] + new_n[2] * new_n[2]).sqrt();
+							normals.push(if len > 1e-8 {
+								[new_n[0] / len, new_n[1] / len, new_n[2] / len]
+							} else {
+								norm
+							});
+						} else if has_custom_normals {
+							normals.push(norm);
+						}
+						if let (Some((_, jv)), Some((_, wv))) = (
+							fields.iter().find(|(k, _)| *k == "joints"),
+							fields.iter().find(|(k, _)| *k == "weights"),
+						) {
+							let (Value::Record(jf), Value::Record(wf)) = (jv, wv) else {
+								return Err(TypeError::Mismatch {
+									expected: nospan(Type::anonymous(TypeKind::Integer)),
+									actual: Spanned::new(jv.type_of(), span),
+								});
+							};
+							if !has_skin {
+								has_skin = true;
+								vert_joints.resize(i, [0, 0, 0, 0]);
+								vert_weights.resize(i, [1.0, 0.0, 0.0, 0.0]);
+							}
+							vert_joints.push([
+								extract::<i64>(jf, "j0", span)?.max(0) as u16,
+								extract::<i64>(jf, "j1", span)?.max(0) as u16,
+								extract::<i64>(jf, "j2", span)?.max(0) as u16,
+								extract::<i64>(jf, "j3", span)?.max(0) as u16,
+							]);
+							vert_weights.push([
+								extract::<f32>(wf, "w0", span)?,
+								extract::<f32>(wf, "w1", span)?,
+								extract::<f32>(wf, "w2", span)?,
+								extract::<f32>(wf, "w3", span)?,
+							]);
+						} else if let Some((_, jv)) = fields.iter().find(|(k, _)| *k == "joint") {
+							let j = i64::from_value(jv, span)?.max(0) as u16;
+							if !has_skin {
+								has_skin = true;
+								vert_joints.resize(i, [0, 0, 0, 0]);
+								vert_weights.resize(i, [1.0, 0.0, 0.0, 0.0]);
+							}
+							vert_joints.push([j, 0, 0, 0]);
+							vert_weights.push([1.0, 0.0, 0.0, 0.0]);
+						} else if has_skin {
+							vert_joints.push([0, 0, 0, 0]);
+							vert_weights.push([1.0, 0.0, 0.0, 0.0]);
+						}
+						if let Some((_, r_val)) = fields.iter().find(|(k, _)| *k == "roughness") {
+							v_rough = f32::from_value(r_val, span)?.clamp(0.0, 1.0);
+							has_pbr_attrs = true;
+						}
+						if let Some((_, m_val)) = fields.iter().find(|(k, _)| *k == "metallic") {
+							v_metal = f32::from_value(m_val, span)?.clamp(0.0, 1.0);
+							has_pbr_attrs = true;
+						}
+						if let Some((_, col_val)) = fields.iter().find(|(k, _)| *k == "color") {
+							let rgb3(c) = rgb3::from_value(col_val, span)?;
+							c
+						} else {
+							let rgb3(c) = rgb3::from_value(&shaded, span)?;
+							c
+						}
+					}
+					_ => return Err(TypeError::Mismatch {
+						expected: nospan(rgb3::expected_type()),
+						actual: Spanned::new(shaded.type_of(), span),
+					}),
+				};
+				colors.push(col);
+				roughnesses.push(v_rough);
+				metallics.push(v_metal);
+			}
+
+			let (uvs, texture) = if has_pbr_attrs {
+				const LUT_SIZE: usize = 32;
+				let mut mr_rgb = Vec::with_capacity(LUT_SIZE * LUT_SIZE * 3);
+				for iy in 0..LUT_SIZE {
+					let m_byte = ((iy as f32 / (LUT_SIZE - 1) as f32) * 255.0).round() as u8;
+					for ix in 0..LUT_SIZE {
+						let r_byte = ((ix as f32 / (LUT_SIZE - 1) as f32) * 255.0).round() as u8;
+						mr_rgb.push(0);
+						mr_rgb.push(r_byte);
+						mr_rgb.push(m_byte);
+					}
+				}
+				let uvs = roughnesses
+					.iter()
+					.zip(metallics.iter())
+					.map(|(&r, &m)| [
+						(0.5 + r * (LUT_SIZE - 1) as f32) / LUT_SIZE as f32,
+						(0.5 + m * (LUT_SIZE - 1) as f32) / LUT_SIZE as f32,
+					])
+					.collect();
+				let tex = Rc::new(crate::surface::TextureData {
+					width: LUT_SIZE as u32,
+					height: LUT_SIZE as u32,
+					rgb: Vec::new(),
+					alpha: None,
+					normal_rgb: None,
+					metallic_roughness_rgb: Some(mr_rgb),
+					biome_mask: None,
+				});
+				(uvs, Some(tex))
+			} else {
+				(Vec::new(), None)
+			};
+
+			Ok(Value::Surface(Rc::new(Surface {
+				submeshes: vec![crate::surface::SubMesh {
+					positions,
+					normals,
+					colors,
+					uvs,
+					biome_weights: Vec::new(),
+					joints: vert_joints,
+					weights: vert_weights,
+					indices: mesh.indices,
+					material: crate::surface::PbrMaterial::default(),
+					texture,
+					sdf_info: Some(crate::surface::SdfGridInfo {
+						res: mesh.grid_res,
+						min_voxel: mesh.min_voxel,
+						max_voxel: mesh.max_voxel,
+					}),
+				}],
+				joints: Vec::new(),
+			})))
+		},
+	);
+
+	register(
+		env,
+		"sdf_spline",
+		vec![
+			Parameter {
+				name: nospan("p"),
+				ty: nospan(vec3::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("curve"),
+				ty: nospan(Rc::<Spline>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("r0"),
+				ty: nospan(f32::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("r1"),
+				ty: nospan(f32::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("segments"),
+				ty: nospan(usize::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(8))),
+			},
+		],
+		f32::expected_type(),
+		|_, args: &mut Args| {
+			let vec3(p) = args.get::<vec3>("p")?;
+			let curve = args.get::<Rc<Spline>>("curve")?;
+			let r0 = args.get::<f32>("r0")?;
+			let r1 = args.get::<f32>("r1")?;
+			let segments = args.get_or("segments", 8usize)?.clamp(1, 128);
+			let pts: Vec<[f32; 3]> = (0..=segments)
+				.map(|i| curve.eval(i as f32 / segments as f32).0)
+				.collect();
+			Ok(Value::Float(sdf_capsule_chain_core(p, &pts, r0, r1)))
+		},
+	);
+}
