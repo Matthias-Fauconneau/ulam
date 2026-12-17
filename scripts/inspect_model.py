@@ -55,6 +55,23 @@ def sobel_edges(img: Image.Image, blur_radius: float = 0.0) -> Image.Image:
     return Image.fromarray(out, mode="L").convert("RGB")
 
 
+def normalize_depth_png(path: Path, crop_box: str | None) -> Image.Image:
+    """Load a 16-bit grayscale depth PNG, crop, and stretch foreground [25%, 99%] to match vision-map."""
+    raw = Image.open(path)
+    if crop_box:
+        raw = raw.crop(parse_box(crop_box, raw.width, raw.height))
+    arr = np.asarray(raw, dtype=np.float32)
+    fg = arr[arr > 0]
+    if fg.size > 0:
+        lo = float(np.quantile(fg, 0.25))
+        hi = float(np.quantile(fg, 0.99))
+        norm = np.clip((arr - lo) / max(hi - lo, 1e-6), 0.0, 1.0)
+        norm[arr <= 0] = 0.0
+    else:
+        norm = np.zeros_like(arr)
+    return Image.fromarray((norm * 255.0).astype(np.uint8), mode="L").convert("RGB")
+
+
 def composite_on_neutral(img: Image.Image, bg: tuple[int, int, int] = (235, 235, 235)) -> Image.Image:
     """Composite RGBA render onto a neutral background so silhouettes stay clear."""
     if img.mode != "RGBA":
@@ -144,6 +161,7 @@ def build_reference_comparison(
         lit_path = tmp_dir / "lit.png"
         clay_path = tmp_dir / "clay.png"
         norm_path = tmp_dir / "normals.png"
+        depth_path = tmp_dir / "depth.png"
 
         common = ["--view", view, "--size", size, "-f"]
         if zoom:
@@ -160,6 +178,7 @@ def build_reference_comparison(
         run_glbviewer([*common, "--mode", "lit", "--output", str(lit_path), str(model)])
         run_glbviewer([*common, "--mode", "clay", "--output", str(clay_path), str(model)])
         run_glbviewer([*common, "--mode", "normals", "--output", str(norm_path), str(model)])
+        run_glbviewer([*common, "--mode", "depth", "--output", str(depth_path), str(model)])
 
         ref_img = ImageOps.exif_transpose(Image.open(ref_path)).convert("RGB")
         if ref_crop:
@@ -181,40 +200,52 @@ def build_reference_comparison(
         lit_img = load_render(lit_path)
         clay_img = load_render(clay_path)
         norm_img = load_render(norm_path)
+        depth_img = normalize_depth_png(depth_path, render_crop)
         edge_ref = sobel_edges(ref_img, blur_radius=ref_edge_blur)
         edge_clay = sobel_edges(clay_img, blur_radius=0.0)
 
-        panel_specs: list[tuple[str, Image.Image]] = [("reference", ref_img)]
-        for label, map_path in [("ref depth", ref_depth), ("ref normals", ref_normals)]:
-            if map_path:
-                map_img = load_image_any(map_path)
-                if ref_crop and not vision_map:
-                    map_img = map_img.crop(parse_box(ref_crop, map_img.width, map_img.height))
-                panel_specs.append((label, map_img))
-        panel_specs.extend(
-            [
-                ("lit", lit_img),
-                ("clay", clay_img),
-                ("normals", norm_img),
-                ("ref edges", edge_ref),
-                ("clay edges", edge_clay),
-            ]
-        )
+        rows: list[list[tuple[str, Image.Image]]] = [
+            [("reference", ref_img), ("lit", lit_img), ("clay", clay_img)],
+        ]
+        if ref_depth:
+            rd_img = load_image_any(ref_depth)
+            if ref_crop and not vision_map:
+                rd_img = rd_img.crop(parse_box(ref_crop, rd_img.width, rd_img.height))
+            rows.append([("ref depth", rd_img), ("depth", depth_img)])
+        else:
+            rows.append([("depth", depth_img)])
+
+        if ref_normals:
+            rn_img = load_image_any(ref_normals)
+            if ref_crop and not vision_map:
+                rn_img = rn_img.crop(parse_box(ref_crop, rn_img.width, rn_img.height))
+            rows.append([("ref normals", rn_img), ("normals", norm_img)])
+        else:
+            rows.append([("normals", norm_img)])
+
+        rows.append([("ref edges", edge_ref), ("clay edges", edge_clay)])
 
         target_h = max(360, lit_img.height)
-        panels = []
-        for label, im in panel_specs:
-            scaled_w = max(1, round(im.width * (target_h / im.height)))
-            resized = im.resize((scaled_w, target_h), Image.Resampling.LANCZOS)
-            panels.append(add_label(resized, label))
-
         pad = 8
-        total_w = sum(p.width for p in panels) + pad * (len(panels) + 1)
-        canvas = Image.new("RGB", (total_w, target_h + 2 * pad), (210, 210, 210))
-        x = pad
-        for panel in panels:
-            canvas.paste(panel, (x, pad))
-            x += panel.width + pad
+        rendered_rows: list[list[Image.Image]] = []
+        for row in rows:
+            rendered_row: list[Image.Image] = []
+            for label, im in row:
+                scaled_w = max(1, round(im.width * (target_h / im.height)))
+                resized = im.resize((scaled_w, target_h), Image.Resampling.LANCZOS)
+                rendered_row.append(add_label(resized, label))
+            rendered_rows.append(rendered_row)
+
+        total_w = max(sum(p.width for p in r) + pad * (len(r) + 1) for r in rendered_rows)
+        total_h = len(rendered_rows) * target_h + pad * (len(rendered_rows) + 1)
+        canvas = Image.new("RGB", (total_w, total_h), (210, 210, 210))
+        y = pad
+        for r in rendered_rows:
+            x = pad
+            for panel in r:
+                canvas.paste(panel, (x, y))
+                x += panel.width + pad
+            y += target_h + pad
         canvas.save(out_path)
 
 
