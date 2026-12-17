@@ -25,15 +25,16 @@ python3 scripts/inspect_model.py examples/<name>.glb \
   --views "front;25,10;right"
 ```
 
-- **`--mode normals`**: Maps surface orientation (`n.x, n.z, n.y` -> RGB) without albedo or lighting bias; use it to judge plane boundaries, bevels, ridges, and unintended puffiness.
+- **`--mode normals` / `--mode view-normals`**: `--mode normals` maps world-space orientation (`n.x, n.z, n.y` -> RGB); `--mode view-normals` maps camera-space normals (`R=+X right, G=+Y down, B=+Z toward camera`), matching `vision-map.py` `ref normals` for direct 1:1 comparison.
 - **`--mode clay`**: Neutral matte gray with directional lighting and shadows; use it to read volume, overhangs, and subtle curvature.
+- **`--mode depth`**: View-space proximity (`1.0` near, `0.0` far; 16-bit grayscale).
 - **`--mode lit`**: Checks final albedo, roughness, and shadow readability.
 - **`--ortho`**: Removes perspective foreshortening when checking proportions and profiles.
 
 ## 3. Part Isolation & Reference Comparison
-- Inspect submesh names with `glbviewer --list-parts examples/<name>.glb`.
+- Inspect submesh names with `glbviewer --list-parts examples/<name>.glb` and skeleton joints with `glbviewer --list-joints examples/<name>.glb`.
 - Use `--hide-part <PART,...>` to strip occluding outer layers (shells, foliage, fur, clothing, canopies) and inspect the underlying structure directly.
-- Use `--part <PART,...>`, `--zoom`, and `--target X,Y,Z` to frame sub-assemblies, and pair `--ref` with `--ref-view`, `--ref-crop`, and `--render-crop` for 1:1 scale comparison:
+- Use `--frame-part <PART,...>` to frame sub-assemblies without selection highlighting (or `--part <PART,...>` to frame + highlight), `--pose <JOINT=YAW,PITCH[,ROLL]>` to match a rigged model's head/limb pose to the reference, `--zoom` / `--target X,Y,Z` to zoom in, and `--ref` + `--ref-view` + `--ref-crop` + `--render-crop` for 1:1 scale comparison:
 
 ```bash
 python3 scripts/inspect_model.py examples/<name>.glb \

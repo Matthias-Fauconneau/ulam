@@ -322,6 +322,8 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 			let mut roughnesses: Vec<f32> = Vec::with_capacity(positions.len());
 			let mut metallics: Vec<f32> = Vec::with_capacity(positions.len());
 			let mut has_pbr_attrs = false;
+			let mut part_names: Vec<String> = Vec::new();
+			let mut has_parts = false;
 
 			for (i, (&pos, &norm)) in positions.clone().iter().zip(mesh.normals.iter()).enumerate() {
 				let pos_val = Value::Record(Rc::new(vec![
@@ -352,6 +354,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 				)?;
 				let mut v_rough = 0.6f32;
 				let mut v_metal = 0.0f32;
+				let mut v_part: Option<String> = None;
 				let col = match shaded {
 					Value::Record(ref fields) => {
 						if let Some((_, pos_override)) = fields.iter().find(|(k, _)| *k == "position") {
@@ -421,6 +424,16 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 							v_metal = f32::from_value(m_val, span)?.clamp(0.0, 1.0);
 							has_pbr_attrs = true;
 						}
+						if let Some((_, part_val)) = fields.iter().find(|(k, _)| *k == "part") {
+							let p_name = String::from_value(part_val, span)?;
+							if !p_name.is_empty() {
+								if !has_parts {
+									has_parts = true;
+									part_names.resize(i, String::new());
+								}
+								v_part = Some(p_name);
+							}
+						}
 						if let Some((_, col_val)) = fields.iter().find(|(k, _)| *k == "color") {
 							let rgb3(c) = rgb3::from_value(col_val, span)?;
 							c
@@ -437,6 +450,9 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 				colors.push(col);
 				roughnesses.push(v_rough);
 				metallics.push(v_metal);
+				if has_parts {
+					part_names.push(v_part.unwrap_or_default());
+				}
 			}
 
 			let (uvs, texture) = if has_pbr_attrs {
@@ -473,8 +489,92 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 				(Vec::new(), None)
 			};
 
-			Ok(Value::Surface(Rc::new(Surface {
-				submeshes: vec![crate::surface::SubMesh {
+			let sdf_info = Some(crate::surface::SdfGridInfo {
+				res: mesh.grid_res,
+				min_voxel: mesh.min_voxel,
+				max_voxel: mesh.max_voxel,
+			});
+
+			let submeshes = if has_parts {
+				use std::collections::HashMap;
+				let mut group_order: Vec<String> = Vec::new();
+				let mut group_map: HashMap<String, usize> = HashMap::new();
+				let mut group_tris: Vec<Vec<[u32; 3]>> = Vec::new();
+
+				for tri in &mesh.indices {
+					let p_name = &part_names[tri[0] as usize];
+					let g_idx = if let Some(&idx) = group_map.get(p_name) {
+						idx
+					} else {
+						let idx = group_order.len();
+						group_order.push(p_name.clone());
+						group_map.insert(p_name.clone(), idx);
+						group_tris.push(Vec::new());
+						idx
+					};
+					group_tris[g_idx].push(*tri);
+				}
+
+				let mut out = Vec::with_capacity(group_order.len());
+				for (g_idx, name) in group_order.into_iter().enumerate() {
+					let mut vert_remap: HashMap<u32, u32> = HashMap::new();
+					let mut sub_pos = Vec::new();
+					let mut sub_norm = Vec::new();
+					let mut sub_col = Vec::new();
+					let mut sub_uv = Vec::new();
+					let mut sub_joints = Vec::new();
+					let mut sub_weights = Vec::new();
+					let mut sub_indices = Vec::with_capacity(group_tris[g_idx].len());
+
+					for tri in &group_tris[g_idx] {
+						let mut remapped = [0u32; 3];
+						for k in 0..3 {
+							let old_v = tri[k];
+							remapped[k] = if let Some(&nv) = vert_remap.get(&old_v) {
+								nv
+							} else {
+								let nv = sub_pos.len() as u32;
+								vert_remap.insert(old_v, nv);
+								let oi = old_v as usize;
+								sub_pos.push(positions[oi]);
+								if !normals.is_empty() {
+									sub_norm.push(normals[oi]);
+								}
+								sub_col.push(colors[oi]);
+								if !uvs.is_empty() {
+									sub_uv.push(uvs[oi]);
+								}
+								if !vert_joints.is_empty() {
+									sub_joints.push(vert_joints[oi]);
+									sub_weights.push(vert_weights[oi]);
+								}
+								nv
+							};
+						}
+						sub_indices.push(remapped);
+					}
+
+					let mut mat = crate::surface::PbrMaterial::default();
+					if !name.is_empty() {
+						mat.name = Some(name);
+					}
+					out.push(crate::surface::SubMesh {
+						positions: sub_pos,
+						normals: sub_norm,
+						colors: sub_col,
+						uvs: sub_uv,
+						biome_weights: Vec::new(),
+						joints: sub_joints,
+						weights: sub_weights,
+						indices: sub_indices,
+						material: mat,
+						texture: texture.clone(),
+						sdf_info,
+					});
+				}
+				out
+			} else {
+				vec![crate::surface::SubMesh {
 					positions,
 					normals,
 					colors,
@@ -485,12 +585,12 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 					indices: mesh.indices,
 					material: crate::surface::PbrMaterial::default(),
 					texture,
-					sdf_info: Some(crate::surface::SdfGridInfo {
-						res: mesh.grid_res,
-						min_voxel: mesh.min_voxel,
-						max_voxel: mesh.max_voxel,
-					}),
-				}],
+					sdf_info,
+				}]
+			};
+
+			Ok(Value::Surface(Rc::new(Surface {
+				submeshes,
 				joints: Vec::new(),
 			})))
 		},

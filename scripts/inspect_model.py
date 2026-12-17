@@ -154,6 +154,129 @@ def run_glbviewer(args_list: list[str]) -> None:
         raise RuntimeError(f"glbviewer failed ({res.returncode}): {' '.join(cmd)}\n{res.stderr}")
 
 
+def foreground_bbox_mask(arr: np.ndarray, threshold: float, size: int = 96) -> tuple[np.ndarray, np.ndarray]:
+    """Extract tight foreground mask and normalized values resized to (size, size)."""
+    fg = arr > threshold
+    ys, xs = np.where(fg)
+    if ys.size == 0:
+        empty = np.zeros((size, size), dtype=np.float32)
+        return empty > 0.5, empty
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
+    crop_m = Image.fromarray((fg[y0:y1, x0:x1].astype(np.uint8)) * 255, mode="L").resize(
+        (size, size), Image.Resampling.NEAREST
+    )
+    crop_v = Image.fromarray(
+        (np.clip(arr[y0:y1, x0:x1], 0.0, 1.0) * 255.0).astype(np.uint8), mode="L"
+    ).resize((size, size), Image.Resampling.BILINEAR)
+    return np.asarray(crop_m) > 127, np.asarray(crop_v, dtype=np.float32) / 255.0
+
+
+def score_depth_alignment(ref_mask: np.ndarray, ref_vals: np.ndarray, ren_arr: np.ndarray) -> float:
+    """Score foreground IoU + depth correlation between reference and rendered depth."""
+    ren_mask, ren_vals = foreground_bbox_mask(ren_arr, threshold=0.0)
+    inter = float(np.logical_and(ref_mask, ren_mask).sum())
+    union = float(np.logical_or(ref_mask, ren_mask).sum())
+    iou = inter / max(union, 1.0)
+    both = np.logical_and(ref_mask, ren_mask)
+    if int(both.sum()) < 16:
+        return iou
+    rv = ref_vals[both]
+    mv = ren_vals[both]
+    if rv.std() < 1e-4 or mv.std() < 1e-4:
+        return iou
+    corr = float(np.corrcoef(rv, mv)[0, 1])
+    if np.isnan(corr):
+        corr = 0.0
+    return iou * 0.65 + max(0.0, corr) * 0.35
+
+
+def auto_align_view_or_pose(
+    model: Path,
+    ref_depth_path: Path | None,
+    ref_img: Image.Image,
+    init_view: str,
+    zoom: str | None,
+    target: str | None,
+    part: str | None,
+    frame_part: str | None,
+    hide_part: str | None,
+    poses: list[str],
+    pose_joint: str | None,
+    ortho: bool,
+    tmp_dir: Path,
+) -> tuple[str, list[str]]:
+    """Coarse-to-fine search over (yaw, pitch) using fast depth renders vs. reference mask."""
+    if ref_depth_path is not None:
+        ref_arr = np.asarray(load_image_any(ref_depth_path).convert("L"), dtype=np.float32) / 255.0
+        ref_mask, ref_vals = foreground_bbox_mask(ref_arr, threshold=0.06)
+    else:
+        gray = np.asarray(ref_img.convert("L"), dtype=np.float32) / 255.0
+        ref_mask, ref_vals = foreground_bbox_mask(1.0 - np.abs(gray - gray.mean()), threshold=0.05)
+
+    def parse_yp(spec: str) -> tuple[float, float]:
+        if spec == "front":
+            return 0.0, 0.0
+        if spec == "right":
+            return 90.0, 0.0
+        if spec == "left":
+            return -90.0, 0.0
+        if spec == "back":
+            return 180.0, 0.0
+        parts = [float(x.strip()) for x in spec.split(",")]
+        return parts[0], (parts[1] if len(parts) > 1 else 0.0)
+
+    base_yaw, base_pitch = parse_yp(init_view) if pose_joint is None else (0.0, 0.0)
+    probe_path = tmp_dir / "align_probe.png"
+
+    def eval_yp(yaw: float, pitch: float) -> float:
+        cur_view = init_view if pose_joint else f"{yaw:.1f},{pitch:.1f}"
+        cur_poses = [*poses, f"{pose_joint}={yaw:.1f},{pitch:.1f}"] if pose_joint else poses
+        cmd = ["--view", cur_view, "--size", "160x160", "--mode", "depth", "-f", "--output", str(probe_path)]
+        if zoom:
+            cmd.extend(["--zoom", zoom])
+        if target:
+            cmd.extend(["--target", target])
+        if part:
+            cmd.extend(["--part", part])
+        if frame_part:
+            cmd.extend(["--frame-part", frame_part])
+        if hide_part:
+            cmd.extend(["--hide-part", hide_part])
+        for p in cur_poses:
+            cmd.extend(["--pose", p])
+        if ortho:
+            cmd.append("--ortho")
+        cmd.append(str(model))
+        run_glbviewer(cmd)
+        ren_arr = np.asarray(Image.open(probe_path), dtype=np.float32)
+        return score_depth_alignment(ref_mask, ref_vals, ren_arr)
+
+    best_yaw, best_pitch = base_yaw, base_pitch
+    best_score = -1.0
+    for dy in (-32.0, -16.0, 0.0, 16.0, 32.0):
+        for dp in (-12.0, 0.0, 12.0):
+            s = eval_yp(base_yaw + dy, base_pitch + dp)
+            if s > best_score:
+                best_score, best_yaw, best_pitch = s, base_yaw + dy, base_pitch + dp
+    for step in (8.0, 4.0):
+        cy, cp = best_yaw, best_pitch
+        for dy in (-step, 0.0, step):
+            for dp in (-step, 0.0, step):
+                if dy == 0.0 and dp == 0.0:
+                    continue
+                s = eval_yp(cy + dy, cp + dp)
+                if s > best_score:
+                    best_score, best_yaw, best_pitch = s, cy + dy, cp + dp
+
+    if pose_joint:
+        aligned_poses = [*poses, f"{pose_joint}={best_yaw:.1f},{best_pitch:.1f}"]
+        print(f"Auto-aligned pose {pose_joint}={best_yaw:.1f},{best_pitch:.1f} (score={best_score:.3f})")
+        return init_view, aligned_poses
+    print(f"Auto-aligned view {best_yaw:.1f},{best_pitch:.1f} (score={best_score:.3f})")
+    return f"{best_yaw:.1f},{best_pitch:.1f}", poses
+
+
 def build_reference_comparison(
     model: Path,
     ref_path: Path,
@@ -162,7 +285,9 @@ def build_reference_comparison(
     zoom: str | None,
     target: str | None,
     part: str | None,
+    frame_part: str | None,
     hide_part: str | None,
+    poses: list[str],
     ref_crop: str | None,
     render_crop: str | None,
     ref_edge_blur: float,
@@ -170,6 +295,8 @@ def build_reference_comparison(
     ref_depth: Path | None,
     vision_map: bool,
     vision_detect: str | None,
+    auto_align: bool,
+    auto_pose_joint: str | None,
     size: str,
     ortho: bool,
 ) -> None:
@@ -181,22 +308,25 @@ def build_reference_comparison(
         norm_path = tmp_dir / "normals.png"
         depth_path = tmp_dir / "depth.png"
 
-        cmp_size = scaled_render_size(size, render_crop)
-        common = ["--view", view, "--size", cmp_size, "-f"]
+        common = ["--view", view, "--size", scaled_render_size(size, render_crop), "-f"]
         if zoom:
             common.extend(["--zoom", zoom])
         if target:
             common.extend(["--target", target])
         if part:
             common.extend(["--part", part])
+        if frame_part:
+            common.extend(["--frame-part", frame_part])
         if hide_part:
             common.extend(["--hide-part", hide_part])
+        for p in poses:
+            common.extend(["--pose", p])
         if ortho:
             common.append("--ortho")
 
         run_glbviewer([*common, "--mode", "lit", "--output", str(lit_path), str(model)])
         run_glbviewer([*common, "--mode", "clay", "--output", str(clay_path), str(model)])
-        run_glbviewer([*common, "--mode", "normals", "--output", str(norm_path), str(model)])
+        run_glbviewer([*common, "--mode", "view-normals", "--output", str(norm_path), str(model)])
         run_glbviewer([*common, "--mode", "depth", "--output", str(depth_path), str(model)])
 
         ref_img = ImageOps.exif_transpose(Image.open(ref_path)).convert("RGB")
@@ -209,6 +339,25 @@ def build_reference_comparison(
             gen_depth, gen_normals = run_vision_map(cropped_ref_path, tmp_dir, vision_detect)
             ref_depth = ref_depth or gen_depth
             ref_normals = ref_normals or gen_normals
+
+        if auto_align:
+            view, poses = auto_align_view_or_pose(
+                model=model,
+                ref_depth_path=ref_depth,
+                ref_img=ref_img,
+                init_view=view,
+                zoom=zoom,
+                target=target,
+                part=part,
+                frame_part=frame_part,
+                hide_part=hide_part,
+                poses=poses,
+                pose_joint=auto_pose_joint,
+                ortho=ortho,
+                tmp_dir=tmp_dir,
+            )
+
+        common = ["--view", view, "--size", scaled_render_size(size, render_crop), "-f"]
 
         def load_render(path: Path) -> Image.Image:
             im = composite_on_neutral(Image.open(path))
@@ -286,7 +435,9 @@ def main() -> int:
     parser.add_argument("--zoom", help="Optional zoom factor passed to glbviewer")
     parser.add_argument("--target", help="Optional X,Y,Z focus point passed to glbviewer")
     parser.add_argument("--part", help="Optional part name(s) passed to glbviewer --part")
+    parser.add_argument("--frame-part", help="Optional part name(s) to frame without highlighting via --frame-part")
     parser.add_argument("--hide-part", help="Optional part name(s) to hide via glbviewer --hide-part")
+    parser.add_argument("--pose", action="append", default=[], help="Rigging pose JOINT=YAW,PITCH[,ROLL] (repeatable)")
     parser.add_argument("--ortho", action="store_true", help="Use orthographic projection")
     parser.add_argument("--wireframe", action="store_true", help="Enable wireframe overlay")
     parser.add_argument("--ref", type=Path, help="Reference image for side-by-side comparison")
@@ -324,6 +475,15 @@ def main() -> int:
         "--vision-detect",
         help="Optional zero-shot detection prompt passed to vision-map.py --detect",
     )
+    parser.add_argument(
+        "--auto-align",
+        action="store_true",
+        help="Coarse-to-fine search over view (or --auto-pose-joint) to match reference silhouette/depth",
+    )
+    parser.add_argument(
+        "--auto-pose-joint",
+        help="Joint name to optimize during --auto-align (e.g. 'head') instead of camera view",
+    )
     args = parser.parse_args()
 
     views = [v.strip() for v in args.views.split(";") if v.strip()]
@@ -340,8 +500,12 @@ def main() -> int:
         cmd.extend(["--target", args.target])
     if args.part:
         cmd.extend(["--part", args.part])
+    if args.frame_part:
+        cmd.extend(["--frame-part", args.frame_part])
     if args.hide_part:
         cmd.extend(["--hide-part", args.hide_part])
+    for p in args.pose:
+        cmd.extend(["--pose", p])
     if args.ortho:
         cmd.append("--ortho")
     if args.wireframe:
@@ -361,7 +525,9 @@ def main() -> int:
             zoom=args.zoom,
             target=args.target,
             part=args.part,
+            frame_part=args.frame_part,
             hide_part=args.hide_part,
+            poses=args.pose,
             ref_crop=args.ref_crop,
             render_crop=args.render_crop,
             ref_edge_blur=args.ref_edge_blur,
@@ -369,6 +535,8 @@ def main() -> int:
             ref_depth=args.ref_depth,
             vision_map=args.vision_map,
             vision_detect=args.vision_detect,
+            auto_align=args.auto_align,
+            auto_pose_joint=args.auto_pose_joint,
             size=args.size,
             ortho=args.ortho,
         )

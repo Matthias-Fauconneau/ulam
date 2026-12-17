@@ -187,6 +187,43 @@ use chumsky::Parser;
 	}
 
 	#[test]
+	fn test_sdf_mesh_part_splitting() {
+		let src = r#"
+			fn main() -> Surface {
+				sdf_mesh(
+					min: (x: -1.0, y: -1.0, z: -1.0),
+					max: (x: 1.0, y: 1.0, z: 1.0),
+					res: 10,
+					eval_sdf: fn(p: (x: float, y: float, z: float)) -> float {
+						sqrt(p.x * p.x + p.y * p.y + p.z * p.z) - 0.6
+					},
+					shade: fn(p: (x: float, y: float, z: float), n: (x: float, y: float, z: float)) -> (color: (r: float, g: float, b: float), part: string) {
+						(
+							color: (r: 0.5, g: 0.5, b: 0.5),
+							part: if p.x > 0.0 { "right_half" } else { "left_half" },
+						)
+					},
+				)
+			}
+		"#;
+		let program = parser().parse(src).into_result().expect("parse");
+		let program = Box::leak(Box::new(program));
+		let mut env = Environment::new_root();
+		register_std_builtins(&mut env);
+		env.load_program(program).expect("load");
+		let val = env.invoke_entry("main", program.span, &[]).expect("eval");
+		let surf = Rc::<Surface>::from_value(&val, program.span).expect("surface");
+		assert_eq!(surf.submeshes.len(), 2);
+		let names: Vec<_> = surf
+			.submeshes
+			.iter()
+			.filter_map(|sm| sm.material.name.as_deref())
+			.collect();
+		assert!(names.contains(&"right_half"));
+		assert!(names.contains(&"left_half"));
+	}
+
+	#[test]
 	fn test_docs_builtins_up_to_date() {
 		let actual = std::fs::read_to_string("docs/builtins.md").expect("read docs/builtins.md");
 		let expected = format_builtins_markdown();
