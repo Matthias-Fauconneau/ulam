@@ -55,6 +55,24 @@ def sobel_edges(img: Image.Image, blur_radius: float = 0.0) -> Image.Image:
     return Image.fromarray(out, mode="L").convert("RGB")
 
 
+def scaled_render_size(size: str, render_crop: str | None) -> str:
+    """Scale glbviewer --size up when --render-crop is normalized so cropped renders stay native-res."""
+    if not render_crop:
+        return size
+    parts = [float(p.strip()) for p in render_crop.split(",")]
+    if len(parts) != 4 or not all(0.0 <= p <= 1.0 for p in parts):
+        return size
+    frac = max(min(parts[2] - parts[0], parts[3] - parts[1]), 0.1)
+    scale = min(1.0 / frac, 4.0)
+    if "x" in size.lower():
+        w_str, h_str = size.lower().split("x", 1)
+        if w_str.isdigit() and h_str.isdigit():
+            return f"{min(2048, round(int(w_str) * scale))}x{min(2048, round(int(h_str) * scale))}"
+    elif size.isdigit():
+        return str(min(2048, round(int(size) * scale)))
+    return size
+
+
 def normalize_depth_png(path: Path, crop_box: str | None) -> Image.Image:
     """Load a 16-bit grayscale depth PNG, crop, and stretch foreground [25%, 99%] to match vision-map."""
     raw = Image.open(path)
@@ -163,7 +181,8 @@ def build_reference_comparison(
         norm_path = tmp_dir / "normals.png"
         depth_path = tmp_dir / "depth.png"
 
-        common = ["--view", view, "--size", size, "-f"]
+        cmp_size = scaled_render_size(size, render_crop)
+        common = ["--view", view, "--size", cmp_size, "-f"]
         if zoom:
             common.extend(["--zoom", zoom])
         if target:
@@ -225,7 +244,7 @@ def build_reference_comparison(
 
         rows.append([("ref edges", edge_ref), ("clay edges", edge_clay)])
 
-        target_h = max(360, lit_img.height)
+        target_h = lit_img.height
         pad = 8
         rendered_rows: list[list[Image.Image]] = []
         for row in rows:
