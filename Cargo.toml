@@ -1,6 +1,6 @@
 [workspace]
 members = ["."]
-exclude = ["glbviewer"]
+exclude = ["glbviewer","align-glb"]
 
 [package]
 name = "ulam"

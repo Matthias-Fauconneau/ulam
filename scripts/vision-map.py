@@ -27,8 +27,18 @@ def write_exr_rgb(path: Path, rgb_f32: np.ndarray) -> None:
     with OpenEXR.File(header, {"RGB": arr}) as out:
         out.write(str(path))
 
+def load_rgb_composited(image_path: Path, bg: tuple[int, int, int] = (255, 255, 255)) -> Image.Image:
+    """Load an image and alpha-blend any transparency onto a solid background."""
+    img = Image.open(image_path)
+    if img.mode in ("RGBA", "LA", "PA") or "transparency" in img.info:
+        rgba = img.convert("RGBA")
+        base = Image.new("RGBA", rgba.size, (*bg, 255))
+        return Image.alpha_composite(base, rgba).convert("RGB")
+    return img.convert("RGB")
+
+
 def detect_and_crop(image_path: Path, prompt: str, padding: float, max_area: float, min_size: int, out_dir: Path, prefix: str) -> Path:
-    orig_img = Image.open(image_path).convert("RGB")
+    orig_img = load_rgb_composited(image_path)
     w, h = orig_img.size
 
     det_id = "openmmlab-community/mm_grounding_dino_large_all"
@@ -105,7 +115,7 @@ def detect_and_crop(image_path: Path, prompt: str, padding: float, max_area: flo
     return crop_path
 
 def estimate_depth_and_normals(crop_path: Path, out_dir: Path, prefix: str) -> tuple[Path, Path]:
-    img = Image.open(crop_path).convert("RGB")
+    img = load_rgb_composited(crop_path)
     w, h = img.size
 
     model_id = "apple/DepthPro-hf"

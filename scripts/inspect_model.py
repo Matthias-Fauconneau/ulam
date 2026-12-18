@@ -90,13 +90,13 @@ def normalize_depth_png(path: Path, crop_box: str | None) -> Image.Image:
     return Image.fromarray((norm * 255.0).astype(np.uint8), mode="L").convert("RGB")
 
 
-def composite_on_neutral(img: Image.Image, bg: tuple[int, int, int] = (235, 235, 235)) -> Image.Image:
-    """Composite RGBA render onto a neutral background so silhouettes stay clear."""
-    if img.mode != "RGBA":
-        return img.convert("RGB")
-    base = Image.new("RGB", img.size, bg)
-    base.paste(img, mask=img.split()[3])
-    return base
+def composite_on_neutral(img: Image.Image, bg: tuple[int, int, int] = (255, 255, 255)) -> Image.Image:
+    """Alpha-blend images with transparency onto a solid contrasting background."""
+    if img.mode in ("RGBA", "LA", "PA") or "transparency" in img.info:
+        rgba = img.convert("RGBA")
+        base = Image.new("RGBA", rgba.size, (*bg, 255))
+        return Image.alpha_composite(base, rgba).convert("RGB")
+    return img.convert("RGB")
 
 
 def add_label(img: Image.Image, text: str) -> Image.Image:
@@ -111,7 +111,7 @@ def add_label(img: Image.Image, text: str) -> Image.Image:
 def load_image_any(path: Path) -> Image.Image:
     """Load standard images via Pillow, or .exr via /opt/ml-venv/bin/python + OpenEXR."""
     if path.suffix.lower() != ".exr":
-        return ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+        return composite_on_neutral(ImageOps.exif_transpose(Image.open(path)))
     ml_py = "/opt/ml-venv/bin/python"
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
         tmp_png = Path(tmp.name)
@@ -329,7 +329,7 @@ def build_reference_comparison(
         run_glbviewer([*common, "--mode", "view-normals", "--output", str(norm_path), str(model)])
         run_glbviewer([*common, "--mode", "depth", "--output", str(depth_path), str(model)])
 
-        ref_img = ImageOps.exif_transpose(Image.open(ref_path)).convert("RGB")
+        ref_img = composite_on_neutral(ImageOps.exif_transpose(Image.open(ref_path)))
         if ref_crop:
             ref_img = ref_img.crop(parse_box(ref_crop, ref_img.width, ref_img.height))
 

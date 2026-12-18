@@ -6,6 +6,7 @@ Cargo.lock
 *.webp
 gh-assets
 glbviewer
+align-glb
 .trash
 .zed
 TODO.md
