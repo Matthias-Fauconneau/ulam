@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -277,11 +278,35 @@ def auto_align_view_or_pose(
     return f"{best_yaw:.1f},{best_pitch:.1f}", poses
 
 
+def load_pose_file(path: Path) -> tuple[str | None, str | None, list[str]]:
+    """Parse --view, --fov, and --pose flags from a cached .pose file."""
+    tokens = shlex.split(path.read_text())
+    view: str | None = None
+    fov: str | None = None
+    poses: list[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--view" and i + 1 < len(tokens):
+            view = tokens[i + 1]
+            i += 2
+        elif tok == "--fov" and i + 1 < len(tokens):
+            fov = tokens[i + 1]
+            i += 2
+        elif tok == "--pose" and i + 1 < len(tokens):
+            poses.append(tokens[i + 1])
+            i += 2
+        else:
+            i += 1
+    return view, fov, poses
+
+
 def build_reference_comparison(
     model: Path,
     ref_path: Path,
     out_path: Path,
     view: str,
+    fov: str | None,
     zoom: str | None,
     target: str | None,
     part: str | None,
@@ -309,6 +334,8 @@ def build_reference_comparison(
         depth_path = tmp_dir / "depth.png"
 
         common = ["--view", view, "--size", scaled_render_size(size, render_crop), "-f"]
+        if fov:
+            common.extend(["--fov", fov])
         if zoom:
             common.extend(["--zoom", zoom])
         if target:
@@ -432,16 +459,18 @@ def main() -> int:
         help="Comma-separated glbviewer modes for contact sheet (default: lit,normals,clay)",
     )
     parser.add_argument("--size", default="512x384", help="Per-tile size passed to glbviewer")
+    parser.add_argument("--fov", help="Optional vertical FOV in degrees passed to glbviewer")
     parser.add_argument("--zoom", help="Optional zoom factor passed to glbviewer")
     parser.add_argument("--target", help="Optional X,Y,Z focus point passed to glbviewer")
     parser.add_argument("--part", help="Optional part name(s) passed to glbviewer --part")
     parser.add_argument("--frame-part", help="Optional part name(s) to frame without highlighting via --frame-part")
     parser.add_argument("--hide-part", help="Optional part name(s) to hide via glbviewer --hide-part")
     parser.add_argument("--pose", action="append", default=[], help="Rigging pose JOINT=YAW,PITCH[,ROLL] (repeatable)")
+    parser.add_argument("--pose-file", type=Path, help="Optional .pose file from align-glb (--view, --fov, --pose)")
     parser.add_argument("--ortho", action="store_true", help="Use orthographic projection")
     parser.add_argument("--wireframe", action="store_true", help="Enable wireframe overlay")
     parser.add_argument("--ref", type=Path, help="Reference image for side-by-side comparison")
-    parser.add_argument("--ref-view", default="25,10", help="Camera view matching --ref (default: 25,10)")
+    parser.add_argument("--ref-view", help="Camera view matching --ref (default: from --pose-file or 25,10)")
     parser.add_argument(
         "--ref-crop",
         help="Optional crop box 'x0,y0,x1,y1' (0..1 normalized or pixels) for --ref",
@@ -486,6 +515,11 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    pf_view, pf_fov, pf_poses = load_pose_file(args.pose_file) if args.pose_file else (None, None, [])
+    fov = args.fov or pf_fov
+    ref_view = args.ref_view or pf_view or "25,10"
+    poses = [*pf_poses, *args.pose]
+
     views = [v.strip() for v in args.views.split(";") if v.strip()]
     modes = [m.strip() for m in args.modes.split(",") if m.strip()]
 
@@ -494,6 +528,8 @@ def main() -> int:
         cmd.extend(["--mode", m])
     for v in views:
         cmd.extend(["--view", v])
+    if fov:
+        cmd.extend(["--fov", fov])
     if args.zoom:
         cmd.extend(["--zoom", args.zoom])
     if args.target:
@@ -504,7 +540,7 @@ def main() -> int:
         cmd.extend(["--frame-part", args.frame_part])
     if args.hide_part:
         cmd.extend(["--hide-part", args.hide_part])
-    for p in args.pose:
+    for p in poses:
         cmd.extend(["--pose", p])
     if args.ortho:
         cmd.append("--ortho")
@@ -521,13 +557,14 @@ def main() -> int:
             model=args.model,
             ref_path=args.ref,
             out_path=cmp_out,
-            view=args.ref_view,
+            view=ref_view,
+            fov=fov,
             zoom=args.zoom,
             target=args.target,
             part=args.part,
             frame_part=args.frame_part,
             hide_part=args.hide_part,
-            poses=args.pose,
+            poses=poses,
             ref_crop=args.ref_crop,
             render_crop=args.render_crop,
             ref_edge_blur=args.ref_edge_blur,

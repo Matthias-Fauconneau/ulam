@@ -35,21 +35,20 @@ python3 scripts/inspect_model.py examples/<name>.glb \
 - Inspect submesh names with `glbviewer --list-parts examples/<name>.glb` and skeleton joints with `glbviewer --list-joints examples/<name>.glb`.
 - Use `--hide-part <PART,...>` to strip occluding outer layers (shells, foliage, fur, clothing, canopies) and inspect the underlying structure directly.
 - Use `--frame-part <PART,...>` to frame sub-assemblies without selection highlighting (or `--part <PART,...>` to frame + highlight), `--pose <JOINT=YAW,PITCH[,ROLL]>` to match a rigged model's head/limb pose to the reference, `--zoom` / `--target X,Y,Z` to zoom in, and `--ref` + `--ref-view` + `--ref-crop` + `--render-crop` for 1:1 scale comparison.
-- **Automated pose & camera alignment (`align-glb`)**: When matching a reference image, run `align-glb` to solve camera view, FOV, and joint poses rather than guessing them by hand (use `BypassSandbox: true` if CUDA needs `libdevice.10.bc`):
+- **Automated pose & camera alignment (`align-glb`)**: When matching a reference image, run `align-glb` to solve camera view, FOV, and joint poses rather than guessing them by hand (use `BypassSandbox: true` if CUDA needs `libdevice.10.bc`). Roll defaults to `0` (pass `--search-roll` if the subject is tilted), joint sweeps default to `±50°` yaw / `±20°` pitch (`--pose-yaw-range` / `--pose-pitch-range`), and `align-glb` automatically caches the solved `--view ... --fov ... --pose ...` flags to `<model>.pose` (override with `--pose-out`):
 
 ```bash
 align-glb examples/<name>.glb <ref_image> [--pose-joints <j1,j2>] -o /tmp/<name>_aligned.png
 ```
 
-  Cache the `Best:` flags (`--view ... --fov ... --pose ...`) in `examples/<name>.pose` so subsequent `glbviewer` and `scripts/inspect_model.py` runs reuse the cached alignment without re-running `align-glb` unless the reference or major proportions change:
+  Replay the cached `.pose` directly in `scripts/inspect_model.py` via `--pose-file` (which sets `--ref-view`, `--fov`, and `--pose`) without re-running `align-glb` unless the reference or major proportions change:
 
 ```bash
 python3 scripts/inspect_model.py examples/<name>.glb \
   -o /tmp/<name>_detail.png \
   --views "front;25,10;right" \
-  --zoom <ZOOM> --target <X,Y,Z> \
-  --ref <ref_image> --ref-view <YAW,PITCH[,ROLL]> \
-  [--pose <JOINT=YAW,PITCH[,ROLL]>] \
+  --pose-file examples/<name>.pose \
+  --ref <ref_image> \
   --ref-crop <x0,y0,x1,y1> --render-crop <x0,y0,x1,y1>
 ```
 
