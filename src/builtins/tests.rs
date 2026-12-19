@@ -378,7 +378,7 @@ fn main() -> Surface {
 	}
 
 	#[test]
-	fn test_unified_bake_ao_vertex_and_texture() {
+	fn test_unified_bake_vertex_and_texture() {
 		let src = r#"
 fn main() -> Surface {
     plane = gridmesh(
@@ -396,7 +396,7 @@ fn main() -> Surface {
             (position: (x: u, y: 0.1, z: v), color: (r: 1.0, g: 1.0, b: 1.0))
         }
     );
-    bake_ao(
+    bake(
         plane,
         against: [blocker],
         self_occlude: false,
@@ -410,6 +410,67 @@ fn main() -> Surface {
 "#;
 		let surf = eval_surface(src);
 		let tex = surf.submeshes[0].texture.as_ref().expect("texture present");
+		let occ = tex.occlusion.as_ref().expect("occlusion baked");
+		assert_eq!(occ.len(), 16 * 16);
+		assert!(occ.iter().any(|&v| v < 255));
+	}
+
+	#[test]
+	fn test_bake_shade_texture_and_resolution() {
+		let src = r#"
+fn main() -> Surface {
+    plane = gridmesh(
+        res_u: 4,
+        res_v: 4,
+        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+            (position: (x: v, y: 0.0, z: u), color: (r: 1.0, g: 1.0, b: 1.0))
+        }
+    );
+    blocker = gridmesh(
+        res_u: 2,
+        res_v: 2,
+        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+            (position: (x: u, y: 0.1, z: v), color: (r: 1.0, g: 1.0, b: 1.0))
+        }
+    );
+    bake(
+        plane,
+        against: [blocker],
+        self_occlude: false,
+        rays: 4,
+        radius: 0.5,
+        target: "texture",
+        resolution: 16,
+        shade: fn(p: (x: float, y: float, z: float), n: (x: float, y: float, z: float)) -> (
+            color: (r: float, g: float, b: float),
+            roughness: float,
+            metallic: float,
+            normal: (x: float, y: float, z: float),
+            tangent: (x: float, y: float, z: float),
+        ) {
+            (
+                color: (r: 0.8, g: 0.4, b: 0.2),
+                roughness: 0.75,
+                metallic: 0.25,
+                normal: n,
+                tangent: (x: 1.0, y: 0.0, z: 0.0),
+            )
+        },
+    )
+}
+"#;
+		let surf = eval_surface(src);
+		let tex = surf.submeshes[0].texture.as_ref().expect("texture present");
+		assert_eq!(tex.width, 16);
+		assert_eq!(tex.height, 16);
+		let rgb = tex.rgb.as_ref().expect("rgb baked");
+		assert_eq!(rgb.len(), 16 * 16 * 3);
+		let mr = tex.metallic_roughness_rgb.as_ref().expect("metallic_roughness_rgb baked");
+		assert_eq!(mr.len(), 16 * 16 * 3);
+		assert_eq!(mr[1], 191);
+		assert_eq!(mr[2], 64);
+		let nrm = tex.normal_rgb.as_ref().expect("normal_rgb baked");
+		assert_eq!(nrm.len(), 16 * 16 * 3);
 		let occ = tex.occlusion.as_ref().expect("occlusion baked");
 		assert_eq!(occ.len(), 16 * 16);
 		assert!(occ.iter().any(|&v| v < 255));
@@ -557,7 +618,7 @@ fn main() -> Surface {
             (position: (x: u, y: 0.0, z: v), color: (r: 0.8, g: 0.6, b: 0.4))
         }
     );
-    occluded = bake_ao(base, rays: 4, radius: 0.5, target: "texture");
+    occluded = bake(base, rays: 4, radius: 0.5, target: "texture");
     pbr_tex = texture(
         width: 4,
         height: 4,

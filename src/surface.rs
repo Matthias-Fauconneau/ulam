@@ -111,6 +111,14 @@ pub enum AoTarget {
 	Texture,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ShadeSample {
+	pub color: Option<[f32; 3]>,
+	pub roughness: Option<f32>,
+	pub metallic: Option<f32>,
+	pub normal: Option<[f32; 3]>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SurfaceSample {
 	pub frame: crate::frame::Frame,
@@ -142,9 +150,9 @@ impl SurfaceSample {
 		};
 		Value::Record(Rc::new(vec![
 			("position", to_vec3(self.frame.position)),
-			("tangent", to_vec3(self.frame.tangent)),
-			("normal", to_vec3(self.frame.normal)),
-			("binormal", to_vec3(self.frame.binormal)),
+			("right", to_vec3(self.frame.right)),
+			("up", to_vec3(self.frame.up)),
+			("forward", to_vec3(self.frame.forward)),
 			("scale", to_vec3(self.frame.scale)),
 			("uv", to_uv(self.uv)),
 			("color", to_color(self.color)),
@@ -262,7 +270,7 @@ impl Surface {
 
 	/// Attaches `texture` to every submesh. When a submesh already has a texture with the same
 	/// dimensions, any `Some(...)` optional channels from `texture` override the existing ones
-	/// while channels left as `None` (such as `occlusion` baked by `bake_ao`) are preserved.
+	/// while channels left as `None` (such as `occlusion` baked by `bake`) are preserved.
 	/// When there is no existing texture or the dimensions differ, the texture is replaced.
 	pub fn with_texture(&self, texture: Rc<TextureData>) -> Self {
 		Self {
@@ -502,8 +510,8 @@ impl Surface {
 					];
 					let binormal_raw = cross(tri.normal, flow_normal);
 					let binormal_len = dot(binormal_raw, binormal_raw).sqrt().max(1e-8);
-					frame.normal = flow_normal;
-					frame.binormal = [
+					frame.right = flow_normal;
+					frame.forward = [
 						binormal_raw[0] / binormal_len,
 						binormal_raw[1] / binormal_len,
 						binormal_raw[2] / binormal_len,
@@ -693,10 +701,11 @@ impl Surface {
 		})
 	}
 
-	/// Unified ambient occlusion baker combining `against` occluders (and optionally `self`)
-	/// into a single BVH and ray-casting pass, targeting either vertex colors or `TextureData.occlusion`.
+	/// Unified baker combining ambient occlusion (from `against` occluders and optionally `self`
+	/// in a single BVH and ray-casting pass) and optional `shade(world_pos, world_norm)` evaluation,
+	/// targeting either vertex attributes or `TextureData` channels.
 	#[allow(clippy::too_many_arguments)]
-	pub fn bake_ao(
+	pub fn bake(
 		&self,
 		against: &[&Surface],
 		self_occlude: bool,
@@ -705,9 +714,12 @@ impl Surface {
 		strength: f32,
 		bias: f32,
 		target: AoTarget,
+		resolution: usize,
+		mut shade: Option<&mut dyn FnMut([f32; 3], [f32; 3]) -> std::result::Result<ShadeSample, String>>,
 	) -> std::result::Result<Self, String> {
 		use rayon::prelude::*;
-		if rays == 0 || radius <= 0.0 || strength <= 0.0 {
+		let do_ao = rays > 0 && radius > 0.0 && strength > 0.0;
+		if !do_ao && shade.is_none() {
 			return Ok(self.clone());
 		}
 
@@ -737,49 +749,72 @@ impl Surface {
 				a[0] * b[1] - a[1] * b[0],
 			]
 		};
-
-		let mut tris = Vec::new();
-		let push_surface_tris = |surface: &Surface, out_tris: &mut Vec<Tri>| {
-			for sm in &surface.submeshes {
-				for tri in &sm.indices {
-					let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-					if i0 >= sm.positions.len() || i1 >= sm.positions.len() || i2 >= sm.positions.len() {
-						continue;
-					}
-					let (a, b, c) = (sm.positions[i0], sm.positions[i1], sm.positions[i2]);
-					let bmin = [
-						a[0].min(b[0]).min(c[0]),
-						a[1].min(b[1]).min(c[1]),
-						a[2].min(b[2]).min(c[2]),
-					];
-					let bmax = [
-						a[0].max(b[0]).max(c[0]),
-						a[1].max(b[1]).max(c[1]),
-						a[2].max(b[2]).max(c[2]),
-					];
-					let center = [
-						(bmin[0] + bmax[0]) * 0.5,
-						(bmin[1] + bmax[1]) * 0.5,
-						(bmin[2] + bmax[2]) * 0.5,
-					];
-					out_tris.push(Tri {
-						a,
-						e1: sub(b, a),
-						e2: sub(c, a),
-						bmin,
-						bmax,
-						center,
-					});
-				}
+		let normalize3 = |v: [f32; 3], fallback: [f32; 3]| -> [f32; 3] {
+			let len = dot(v, v).sqrt();
+			if len > 1e-8 {
+				[v[0] / len, v[1] / len, v[2] / len]
+			} else {
+				fallback
 			}
 		};
-		if self_occlude {
-			push_surface_tris(self, &mut tris);
+		let linear_to_srgb_u8 = |c: f32| -> u8 {
+			let c = c.clamp(0.0, 1.0);
+			let s = if c <= 0.003_130_8 {
+				c * 12.92
+			} else {
+				1.055 * c.powf(1.0 / 2.4) - 0.055
+			};
+			(s * 255.0).round().clamp(0.0, 255.0) as u8
+		};
+
+		let mut tris = Vec::new();
+		if do_ao {
+			let push_surface_tris = |surface: &Surface, out_tris: &mut Vec<Tri>| {
+				for sm in &surface.submeshes {
+					for tri in &sm.indices {
+						let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+						if i0 >= sm.positions.len()
+							|| i1 >= sm.positions.len()
+							|| i2 >= sm.positions.len()
+						{
+							continue;
+						}
+						let (a, b, c) = (sm.positions[i0], sm.positions[i1], sm.positions[i2]);
+						let bmin = [
+							a[0].min(b[0]).min(c[0]),
+							a[1].min(b[1]).min(c[1]),
+							a[2].min(b[2]).min(c[2]),
+						];
+						let bmax = [
+							a[0].max(b[0]).max(c[0]),
+							a[1].max(b[1]).max(c[1]),
+							a[2].max(b[2]).max(c[2]),
+						];
+						let center = [
+							(bmin[0] + bmax[0]) * 0.5,
+							(bmin[1] + bmax[1]) * 0.5,
+							(bmin[2] + bmax[2]) * 0.5,
+						];
+						out_tris.push(Tri {
+							a,
+							e1: sub(b, a),
+							e2: sub(c, a),
+							bmin,
+							bmax,
+							center,
+						});
+					}
+				}
+			};
+			if self_occlude {
+				push_surface_tris(self, &mut tris);
+			}
+			for occluder in against {
+				push_surface_tris(occluder, &mut tris);
+			}
 		}
-		for occluder in against {
-			push_surface_tris(occluder, &mut tris);
-		}
-		if tris.is_empty() {
+		let has_ao_bvh = do_ao && !tris.is_empty();
+		if !has_ao_bvh && shade.is_none() {
 			return Ok(self.clone());
 		}
 
@@ -830,9 +865,12 @@ impl Surface {
 			node_idx
 		}
 
-		let mut nodes = Vec::with_capacity(tris.len());
-		let total_tris = tris.len();
-		build_bvh(&mut tris, 0, total_tris, &mut nodes);
+		let mut nodes = Vec::new();
+		if has_ao_bvh {
+			nodes.reserve(tris.len());
+			let total_tris = tris.len();
+			build_bvh(&mut tris, 0, total_tris, &mut nodes);
+		}
 
 		let ray_hits_aabb = |orig: [f32; 3], inv_dir: [f32; 3], bmin: [f32; 3], bmax: [f32; 3], t_max: f32| -> bool {
 			let mut t0 = 0.0f32;
@@ -851,6 +889,9 @@ impl Surface {
 		};
 
 		let ray_hits_any = |orig: [f32; 3], dir: [f32; 3], t_min: f32, t_max: f32| -> bool {
+			if nodes.is_empty() {
+				return false;
+			}
 			let inv_dir = [
 				if dir[0].abs() > 1e-12 { 1.0 / dir[0] } else { 1e12 },
 				if dir[1].abs() > 1e-12 { 1.0 / dir[1] } else { 1e12 },
@@ -903,16 +944,9 @@ impl Surface {
 		};
 		let golden_angle = 2.399_963_2_f32;
 		let cast_ao_at = |position: [f32; 3], normal: [f32; 3], phase_seed: usize| -> f32 {
-			let n_len = dot(normal, normal).sqrt();
-			let nn = if n_len > 1e-8 {
-				[normal[0] / n_len, normal[1] / n_len, normal[2] / n_len]
-			} else {
-				[0.0, 1.0, 0.0]
-			};
+			let nn = normalize3(normal, [0.0, 1.0, 0.0]);
 			let up = if nn[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
-			let t1_raw = cross(up, nn);
-			let t1_len = dot(t1_raw, t1_raw).sqrt().max(1e-8);
-			let t1 = [t1_raw[0] / t1_len, t1_raw[1] / t1_len, t1_raw[2] / t1_len];
+			let t1 = normalize3(cross(up, nn), [1.0, 0.0, 0.0]);
 			let t2 = cross(nn, t1);
 			let orig = [
 				position[0] + nn[0] * effective_bias,
@@ -957,17 +991,57 @@ impl Surface {
 					} else {
 						vec![[1.0f32, 1.0, 1.0]; sm.positions.len()]
 					};
-					let positions = sm.positions.as_slice();
-					let normals_slice = normals.as_slice();
-					colors.par_iter_mut().enumerate().for_each(|(vi, col)| {
-						let ao = cast_ao_at(positions[vi], normals_slice[vi], vi);
-						col[0] *= ao;
-						col[1] *= ao;
-						col[2] *= ao;
-					});
+					let mut out_normals = sm.normals.clone();
+					let mut out_material = sm.material.clone();
+					if let Some(ref mut shade_fn) = shade {
+						let mut rough_sum = 0.0f32;
+						let mut rough_count = 0usize;
+						let mut metal_sum = 0.0f32;
+						let mut metal_count = 0usize;
+						let mut has_custom_normals = false;
+						for (vi, (&pos, &norm)) in sm.positions.iter().zip(normals.iter()).enumerate() {
+							let s = shade_fn(pos, norm)?;
+							if let Some(c) = s.color {
+								colors[vi] = c;
+							}
+							if let Some(n) = s.normal {
+								if !has_custom_normals {
+									has_custom_normals = true;
+									if out_normals.len() != sm.positions.len() {
+										out_normals = normals.clone();
+									}
+								}
+								out_normals[vi] = normalize3(n, norm);
+							}
+							if let Some(r) = s.roughness {
+								rough_sum += r.clamp(0.0, 1.0);
+								rough_count += 1;
+							}
+							if let Some(m) = s.metallic {
+								metal_sum += m.clamp(0.0, 1.0);
+								metal_count += 1;
+							}
+						}
+						if rough_count > 0 {
+							out_material.roughness = rough_sum / rough_count as f32;
+						}
+						if metal_count > 0 {
+							out_material.metallic = metal_sum / metal_count as f32;
+						}
+					}
+					if has_ao_bvh {
+						let positions = sm.positions.as_slice();
+						let normals_slice = normals.as_slice();
+						colors.par_iter_mut().enumerate().for_each(|(vi, col)| {
+							let ao = cast_ao_at(positions[vi], normals_slice[vi], vi);
+							col[0] *= ao;
+							col[1] *= ao;
+							col[2] *= ao;
+						});
+					}
 					out_submeshes.push(SubMesh {
 						positions: sm.positions.clone(),
-						normals: sm.normals.clone(),
+						normals: out_normals,
 						tangents: sm.tangents.clone(),
 						colors,
 						uvs: sm.uvs.clone(),
@@ -975,28 +1049,33 @@ impl Surface {
 						joints: sm.joints.clone(),
 						weights: sm.weights.clone(),
 						indices: sm.indices.clone(),
-						material: sm.material.clone(),
+						material: out_material,
 						texture: sm.texture.clone(),
 						sdf_info: sm.sdf_info,
 						instance_transforms: sm.instance_transforms.clone(),
-					instance_colors: sm.instance_colors.clone(),
-					instance_normals: sm.instance_normals.clone(),
-					instance_joints: sm.instance_joints.clone(),
-					instance_weights: sm.instance_weights.clone(),
+						instance_colors: sm.instance_colors.clone(),
+						instance_normals: sm.instance_normals.clone(),
+						instance_joints: sm.instance_joints.clone(),
+						instance_weights: sm.instance_weights.clone(),
 					});
 				},
 				AoTarget::Texture => {
 					if sm.uvs.len() != sm.positions.len() || sm.indices.is_empty() {
 						return Err(
-							"bake_ao with target \"texture\" requires a UV-mapped mesh".to_string(),
+							"bake with target \"texture\" requires a UV-mapped mesh".to_string(),
 						);
 					}
-					let (width, height) = match &sm.texture {
-						Some(tex) => (tex.width.max(1) as usize, tex.height.max(1) as usize),
-						None => (256, 256),
+					let (width, height) = if resolution > 0 {
+						(resolution, resolution)
+					} else {
+						match &sm.texture {
+							Some(tex) => (tex.width.max(1) as usize, tex.height.max(1) as usize),
+							None => (256, 256),
+						}
 					};
 					let texel_count = width * height;
-					let mut samples: Vec<Option<([f32; 3], [f32; 3])>> = vec![None; texel_count];
+					let has_tangents = sm.tangents.len() == sm.positions.len();
+					let mut samples: Vec<Option<([f32; 3], [f32; 3], [f32; 4])>> = vec![None; texel_count];
 
 					for tri in &sm.indices {
 						let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
@@ -1018,6 +1097,43 @@ impl Surface {
 						let inv_denom = 1.0 / denom;
 						let (p0, p1, p2) = (sm.positions[i0], sm.positions[i1], sm.positions[i2]);
 						let (n0, n1, n2) = (normals[i0], normals[i1], normals[i2]);
+						let tri_tan = if !has_tangents {
+							let e1 = sub(p1, p0);
+							let e2 = sub(p2, p0);
+							let du1 = sm.uvs[i1][0] - sm.uvs[i0][0];
+							let dv1 = sm.uvs[i1][1] - sm.uvs[i0][1];
+							let du2 = sm.uvs[i2][0] - sm.uvs[i0][0];
+							let dv2 = sm.uvs[i2][1] - sm.uvs[i0][1];
+							let r_det = du1 * dv2 - du2 * dv1;
+							if r_det.abs() > 1e-8 {
+								let inv_r = 1.0 / r_det;
+								let raw_t = [
+									(e1[0] * dv2 - e2[0] * dv1) * inv_r,
+									(e1[1] * dv2 - e2[1] * dv1) * inv_r,
+									(e1[2] * dv2 - e2[2] * dv1) * inv_r,
+								];
+								let raw_b = [
+									(e2[0] * du1 - e1[0] * du2) * inv_r,
+									(e2[1] * du1 - e1[1] * du2) * inv_r,
+									(e2[2] * du1 - e1[2] * du2) * inv_r,
+								];
+								let avg_n = normalize3(
+									[n0[0] + n1[0] + n2[0], n0[1] + n1[1] + n2[1], n0[2] + n1[2] + n2[2]],
+									[0.0, 1.0, 0.0],
+								);
+								let handed = if dot(cross(avg_n, raw_t), raw_b) < 0.0 {
+									-1.0
+								} else {
+									1.0
+								};
+								let unit_t = normalize3(raw_t, [1.0, 0.0, 0.0]);
+								[unit_t[0], unit_t[1], unit_t[2], handed]
+							} else {
+								[1.0, 0.0, 0.0, 1.0]
+							}
+						} else {
+							[1.0, 0.0, 0.0, 1.0]
+						};
 						for py in min_y..=max_y {
 							let cy = py as f32 + 0.5;
 							for px in min_x..=max_x {
@@ -1040,66 +1156,223 @@ impl Surface {
 										n0[1] * w0 + n1[1] * w1 + n2[1] * w2,
 										n0[2] * w0 + n1[2] * w1 + n2[2] * w2,
 									];
-									samples[py * width + px] = Some((pos, norm));
+									let tan = if has_tangents {
+										let (t0, t1, t2) = (sm.tangents[i0], sm.tangents[i1], sm.tangents[i2]);
+										[
+											t0[0] * w0 + t1[0] * w1 + t2[0] * w2,
+											t0[1] * w0 + t1[1] * w1 + t2[1] * w2,
+											t0[2] * w0 + t1[2] * w1 + t2[2] * w2,
+											if t0[3] < 0.0 { -1.0 } else { 1.0 },
+										]
+									} else {
+										tri_tan
+									};
+									samples[py * width + px] = Some((pos, norm, tan));
 								}
 							}
 						}
 					}
 
-					let mut occlusion: Vec<u8> = samples
-						.par_iter()
-						.enumerate()
-						.map(|(texel_index, sample)| match sample {
-							Some((pos, norm)) => {
-								let ao = cast_ao_at(*pos, *norm, texel_index);
-								(ao * 255.0 + 0.5).clamp(0.0, 255.0) as u8
-							},
-							None => 255,
-						})
-						.collect();
+					let same_size_existing = sm.texture.as_deref().filter(|t| {
+						t.width as usize == width && t.height as usize == height
+					});
 
-					// 1-pass gutter dilation for unhit UV border texels.
-					let snapshot = occlusion.clone();
-					for py in 0..height {
-						for px in 0..width {
-							let idx = py * width + px;
-							if samples[idx].is_some() {
-								continue;
+					let mut baked_occlusion: Option<Vec<u8>> = if has_ao_bvh {
+						let mut occlusion: Vec<u8> = samples
+							.par_iter()
+							.enumerate()
+							.map(|(texel_index, sample)| match sample {
+								Some((pos, norm, _)) => {
+									let ao = cast_ao_at(*pos, *norm, texel_index);
+									(ao * 255.0 + 0.5).clamp(0.0, 255.0) as u8
+								},
+								None => 255,
+							})
+							.collect();
+
+						// 1-pass gutter dilation for unhit UV border texels.
+						let snapshot = occlusion.clone();
+						for py in 0..height {
+							for px in 0..width {
+								let idx = py * width + px;
+								if samples[idx].is_some() {
+									continue;
+								}
+								let mut sum = 0u32;
+								let mut count = 0u32;
+								for (dx, dy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
+									let nx = px as isize + dx;
+									let ny = py as isize + dy;
+									if nx >= 0 && nx < width as isize && ny >= 0 && ny < height as isize {
+										let n_idx = ny as usize * width + nx as usize;
+										if samples[n_idx].is_some() {
+											sum += snapshot[n_idx] as u32;
+											count += 1;
+										}
+									}
+								}
+								if count > 0 {
+									occlusion[idx] = (sum / count) as u8;
+								}
 							}
-							let mut sum = 0u32;
-							let mut count = 0u32;
-							for (dx, dy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
-								let nx = px as isize + dx;
-								let ny = py as isize + dy;
-								if nx >= 0 && nx < width as isize && ny >= 0 && ny < height as isize {
-									let n_idx = ny as usize * width + nx as usize;
-									if samples[n_idx].is_some() {
-										sum += snapshot[n_idx] as u32;
-										count += 1;
+						}
+						Some(occlusion)
+					} else {
+						None
+					};
+
+					let mut baked_rgb: Option<Vec<u8>> = None;
+					let mut baked_mr: Option<Vec<u8>> = None;
+					let mut baked_normal: Option<Vec<u8>> = None;
+
+					if let Some(ref mut shade_fn) = shade {
+						let mut rgb_buf = same_size_existing
+							.and_then(|t| t.rgb.clone())
+							.unwrap_or_else(|| vec![255u8; texel_count * 3]);
+						let default_r = (sm.material.roughness.clamp(0.0, 1.0) * 255.0).round() as u8;
+						let default_m = (sm.material.metallic.clamp(0.0, 1.0) * 255.0).round() as u8;
+						let mut mr_buf = same_size_existing
+							.and_then(|t| t.metallic_roughness_rgb.clone())
+							.unwrap_or_else(|| {
+								let mut buf = vec![0u8; texel_count * 3];
+								for i in 0..texel_count {
+									buf[i * 3 + 1] = default_r;
+									buf[i * 3 + 2] = default_m;
+								}
+								buf
+							});
+						let mut normal_buf = same_size_existing
+							.and_then(|t| t.normal_rgb.clone())
+							.unwrap_or_else(|| {
+								let mut buf = vec![128u8; texel_count * 3];
+								for i in 0..texel_count {
+									buf[i * 3 + 2] = 255;
+								}
+								buf
+							});
+						let mut has_color = false;
+						let mut has_mr = false;
+						let mut has_normal = false;
+
+						for (idx, sample) in samples.iter().enumerate() {
+							let Some((pos, norm, tan)) = sample else {
+								continue;
+							};
+							let unit_n = normalize3(*norm, [0.0, 1.0, 0.0]);
+							let s = shade_fn(*pos, unit_n)?;
+							if let Some(c) = s.color {
+								rgb_buf[idx * 3] = linear_to_srgb_u8(c[0]);
+								rgb_buf[idx * 3 + 1] = linear_to_srgb_u8(c[1]);
+								rgb_buf[idx * 3 + 2] = linear_to_srgb_u8(c[2]);
+								has_color = true;
+							}
+							if s.roughness.is_some() || s.metallic.is_some() {
+								if let Some(r) = s.roughness {
+									mr_buf[idx * 3 + 1] = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
+								}
+								if let Some(m) = s.metallic {
+									mr_buf[idx * 3 + 2] = (m.clamp(0.0, 1.0) * 255.0).round() as u8;
+								}
+								has_mr = true;
+							}
+							if let Some(sn) = s.normal {
+								let world_sn = normalize3(sn, unit_n);
+								let raw_t = [
+									tan[0] - unit_n[0] * dot([tan[0], tan[1], tan[2]], unit_n),
+									tan[1] - unit_n[1] * dot([tan[0], tan[1], tan[2]], unit_n),
+									tan[2] - unit_n[2] * dot([tan[0], tan[1], tan[2]], unit_n),
+								];
+								let up = if unit_n[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+								let fallback_t = normalize3(cross(up, unit_n), [1.0, 0.0, 0.0]);
+								let t_vec = normalize3(raw_t, fallback_t);
+								let handed = if tan[3] < 0.0 { -1.0 } else { 1.0 };
+								let b_vec = [
+									(unit_n[1] * t_vec[2] - unit_n[2] * t_vec[1]) * handed,
+									(unit_n[2] * t_vec[0] - unit_n[0] * t_vec[2]) * handed,
+									(unit_n[0] * t_vec[1] - unit_n[1] * t_vec[0]) * handed,
+								];
+								let tx = dot(world_sn, t_vec);
+								let ty = dot(world_sn, b_vec);
+								let tz = dot(world_sn, unit_n);
+								normal_buf[idx * 3] = ((tx * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+								normal_buf[idx * 3 + 1] = ((ty * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+								normal_buf[idx * 3 + 2] = ((tz * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+								has_normal = true;
+							}
+						}
+
+						let dilate_rgb = |buf: &mut Vec<u8>| {
+							let snapshot = buf.clone();
+							for py in 0..height {
+								for px in 0..width {
+									let idx = py * width + px;
+									if samples[idx].is_some() {
+										continue;
+									}
+									let mut sum = [0u32; 3];
+									let mut count = 0u32;
+									for (dx, dy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
+										let nx = px as isize + dx;
+										let ny = py as isize + dy;
+										if nx >= 0 && nx < width as isize && ny >= 0 && ny < height as isize {
+											let n_idx = ny as usize * width + nx as usize;
+											if samples[n_idx].is_some() {
+												sum[0] += snapshot[n_idx * 3] as u32;
+												sum[1] += snapshot[n_idx * 3 + 1] as u32;
+												sum[2] += snapshot[n_idx * 3 + 2] as u32;
+												count += 1;
+											}
+										}
+									}
+									if count > 0 {
+										buf[idx * 3] = (sum[0] / count) as u8;
+										buf[idx * 3 + 1] = (sum[1] / count) as u8;
+										buf[idx * 3 + 2] = (sum[2] / count) as u8;
 									}
 								}
 							}
-							if count > 0 {
-								occlusion[idx] = (sum / count) as u8;
-							}
+						};
+
+						if has_color {
+							dilate_rgb(&mut rgb_buf);
+							baked_rgb = Some(rgb_buf);
+						}
+						if has_mr {
+							dilate_rgb(&mut mr_buf);
+							baked_mr = Some(mr_buf);
+						}
+						if has_normal {
+							dilate_rgb(&mut normal_buf);
+							baked_normal = Some(normal_buf);
 						}
 					}
 
-					let new_tex = match &sm.texture {
+					let new_tex = match same_size_existing {
 						Some(existing) => {
-							let mut cloned = (**existing).clone();
-							cloned.occlusion = Some(occlusion);
+							let mut cloned = existing.clone();
+							if let Some(occ) = baked_occlusion.take() {
+								cloned.occlusion = Some(occ);
+							}
+							if let Some(rgb) = baked_rgb {
+								cloned.rgb = Some(rgb);
+							}
+							if let Some(mr) = baked_mr {
+								cloned.metallic_roughness_rgb = Some(mr);
+							}
+							if let Some(nrm) = baked_normal {
+								cloned.normal_rgb = Some(nrm);
+							}
 							Rc::new(cloned)
 						},
 						None => Rc::new(TextureData {
 							width: width as u32,
 							height: height as u32,
-							rgb: None,
+							rgb: baked_rgb,
 							alpha: None,
-							normal_rgb: None,
-							metallic_roughness_rgb: None,
+							normal_rgb: baked_normal,
+							metallic_roughness_rgb: baked_mr,
 							biome_mask: None,
-							occlusion: Some(occlusion),
+							occlusion: baked_occlusion,
 						}),
 					};
 
@@ -1117,10 +1390,10 @@ impl Surface {
 						texture: Some(new_tex),
 						sdf_info: sm.sdf_info,
 						instance_transforms: sm.instance_transforms.clone(),
-					instance_colors: sm.instance_colors.clone(),
-					instance_normals: sm.instance_normals.clone(),
-					instance_joints: sm.instance_joints.clone(),
-					instance_weights: sm.instance_weights.clone(),
+						instance_colors: sm.instance_colors.clone(),
+						instance_normals: sm.instance_normals.clone(),
+						instance_joints: sm.instance_joints.clone(),
+						instance_weights: sm.instance_weights.clone(),
 					});
 				},
 			}

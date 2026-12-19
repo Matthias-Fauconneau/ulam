@@ -109,11 +109,13 @@ pub use docs::format_builtins_markdown;
 pub use noise::{ulam_float_to_int, ulam_noise, ulam_worley, worley_core};
 pub use sdf::ulam_sdf_capsule_chain;
 
+#[allow(unused_doc_comments)] // `///` lines above `register(...)` are extracted by `docs.rs` for `ulam --builtins`.
 pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 	register_core_builtins(env);
 	noise::register_noise(env);
 
 	// --- Surface operations ---
+	/// Places `model` using `on` frame axes: `right` -> `+X`, `up` -> `+Y`, `forward` -> `+Z`.
 	register(
 		env,
 		"place",
@@ -158,7 +160,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		"eval_tangent_frame",
 		vec![
 			Parameter {
-				name: nospan("spline"),
+				name: nospan("curve"),
 				ty: nospan(Rc::<Spline>::expected_type()),
 				default: None,
 			},
@@ -170,7 +172,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		],
 		Frame::expected_type(),
 		|_, args: &mut Args| {
-			let f = args.get::<Rc<Spline>>("spline")?.eval_tangent_frame(args.get("t")?);
+			let f = args.get::<Rc<Spline>>("curve")?.eval_tangent_frame(args.get("t")?);
 			Ok(f.to_value())
 		},
 	);
@@ -302,7 +304,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		"eval_frame",
 		vec![
 			Parameter {
-				name: nospan("spline"),
+				name: nospan("curve"),
 				ty: nospan(Rc::<Spline>::expected_type()),
 				default: None,
 			},
@@ -314,7 +316,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		],
 		Frame::expected_type(),
 		|_, args: &mut Args| {
-			let spline = args.get::<Rc<Spline>>("spline")?;
+			let spline = args.get::<Rc<Spline>>("curve")?;
 			let t = args.get::<f32>("t")?;
 			Ok(spline.eval_frame(t).to_value())
 		},
@@ -675,6 +677,8 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
+	/// Area-weighted Poisson surface sampling returning enriched `surface_sample` frames.
+	/// `up` (`+Y`) = outward surface normal, `right` (`+X`) = projected `flow` direction, `forward` (`+Z`) = `up x right`.
 	register(
 		env,
 		"sample_surface",
@@ -725,9 +729,9 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		Type::anonymous(TypeKind::List(Box::new(nospan(Type {
 			kind: TypeKind::Record(vec![
 				("position", nospan(vec3::expected_type())),
-				("tangent", nospan(vec3::expected_type())),
-				("normal", nospan(vec3::expected_type())),
-				("binormal", nospan(vec3::expected_type())),
+				("right", nospan(vec3::expected_type())),
+				("up", nospan(vec3::expected_type())),
+				("forward", nospan(vec3::expected_type())),
 				("scale", nospan(vec3::expected_type())),
 				(
 					"uv",
@@ -821,7 +825,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 
 	register(
 		env,
-		"bake_ao",
+		"bake",
 		vec![
 			Parameter {
 				name: nospan("surface"),
@@ -865,9 +869,25 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				ty: nospan(String::expected_type()),
 				default: Some(nospan(crate::ast::Expr::String("vertex".to_string()))),
 			},
+			Parameter {
+				name: nospan("shade"),
+				ty: nospan(Type {
+					kind: TypeKind::Function {
+						parameter_types: vec![nospan(vec3::expected_type()), nospan(vec3::expected_type())],
+						return_type: Box::new(nospan(Type::anonymous(TypeKind::Any))),
+					},
+					alias: None,
+				}),
+				default: Some(nospan(crate::ast::Expr::Bool(false))),
+			},
+			Parameter {
+				name: nospan("resolution"),
+				ty: nospan(usize::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(0))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
-		|_, args: &mut Args| {
+		|evaluator, args: &mut Args| {
 			let surface = args.get::<Rc<Surface>>("surface")?;
 			let against_surfaces = args.get_or::<Vec<Rc<Surface>>>("against", Vec::new())?;
 			let self_occlude = args.get_or::<bool>("self_occlude", true)?;
@@ -876,6 +896,12 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let strength = args.get_or::<f32>("strength", 1.0)?;
 			let bias = args.get_or::<f32>("bias", 0.002)?;
 			let target_str = args.get_or::<String>("target", "vertex".to_string())?;
+			let shade_value = args
+				.named::<Value>("shade")?
+				.filter(|val| !matches!(val, Value::Bool(false)));
+			let resolution = args.get_or::<usize>("resolution", 0)?;
+			let span = args.call_span;
+
 			let target = match target_str.as_str() {
 				"vertex" => crate::surface::AoTarget::Vertex,
 				"texture" => crate::surface::AoTarget::Texture,
@@ -884,26 +910,148 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						expected: Spanned::new(
 							Type {
 								kind: TypeKind::String,
-								alias: Some("bake_ao target (\"vertex\" | \"texture\")"),
+								alias: Some("bake target (\"vertex\" | \"texture\")"),
 							},
-							args.call_span,
+							span,
 						),
-						actual: Spanned::new(Type::anonymous(TypeKind::String), args.call_span),
+						actual: Spanned::new(Type::anonymous(TypeKind::String), span),
 					});
 				},
 			};
-			let against_refs: Vec<&Surface> = against_surfaces.iter().map(|s| s.as_ref()).collect();
-			let baked = surface
-				.bake_ao(&against_refs, self_occlude, rays, radius, strength, bias, target)
-				.map_err(|_| TypeError::Mismatch {
-					expected: Spanned::new(
-						Type {
-							kind: TypeKind::Surface,
-							alias: Some("UV-mapped Surface (required for target=\"texture\")"),
+
+			let make_vec3 = |v: [f32; 3]| {
+				Value::Record(Rc::new(vec![
+					("x", Value::Float(v[0])),
+					("y", Value::Float(v[1])),
+					("z", Value::Float(v[2])),
+				]))
+			};
+
+			let mut shade_error: Option<TypeError<'t>> = None;
+			let mut invoke_shade = |pos: [f32; 3], norm: [f32; 3]| -> std::result::Result<crate::surface::ShadeSample, String> {
+				let shade_fn = shade_value.as_ref().expect("shade checked");
+				let result = match evaluator.invoke_callable(
+					Spanned::new(shade_fn.clone(), span),
+					&[
+						EvaluatedArg {
+							name: None,
+							value: Spanned::new(make_vec3(pos), span),
+							span,
 						},
-						args.call_span,
-					),
-					actual: Spanned::new(Rc::<Surface>::expected_type(), args.call_span),
+						EvaluatedArg {
+							name: None,
+							value: Spanned::new(make_vec3(norm), span),
+							span,
+						},
+					],
+					span,
+				) {
+					Ok(val) => val,
+					Err(err) => {
+						shade_error = Some(err);
+						return Err("shade evaluation failed".to_string());
+					},
+				};
+				let mut sample = crate::surface::ShadeSample::default();
+				match &result {
+					Value::Record(fields) => {
+						if let Some((_, col_val)) = fields.iter().find(|(k, _)| *k == "color") {
+							match rgb3::from_value(col_val, span) {
+								Ok(rgb3(c)) => sample.color = Some(c),
+								Err(err) => {
+									shade_error = Some(err);
+									return Err("invalid shade color".to_string());
+								},
+							}
+						} else if fields.iter().any(|(k, _)| *k == "r")
+							&& fields.iter().any(|(k, _)| *k == "g")
+							&& fields.iter().any(|(k, _)| *k == "b")
+						{
+							match rgb3::from_value(&result, span) {
+								Ok(rgb3(c)) => sample.color = Some(c),
+								Err(err) => {
+									shade_error = Some(err);
+									return Err("invalid shade color".to_string());
+								},
+							}
+						}
+						if let Some((_, r_val)) = fields.iter().find(|(k, _)| *k == "roughness") {
+							match f32::from_value(r_val, span) {
+								Ok(r) => sample.roughness = Some(r.clamp(0.0, 1.0)),
+								Err(err) => {
+									shade_error = Some(err);
+									return Err("invalid shade roughness".to_string());
+								},
+							}
+						}
+						if let Some((_, m_val)) = fields.iter().find(|(k, _)| *k == "metallic") {
+							match f32::from_value(m_val, span) {
+								Ok(m) => sample.metallic = Some(m.clamp(0.0, 1.0)),
+								Err(err) => {
+									shade_error = Some(err);
+									return Err("invalid shade metallic".to_string());
+								},
+							}
+						}
+						if let Some((_, n_val)) = fields.iter().find(|(k, _)| *k == "normal") {
+							match vec3::from_value(n_val, span) {
+								Ok(vec3(n)) => sample.normal = Some(n),
+								Err(err) => {
+									shade_error = Some(err);
+									return Err("invalid shade normal".to_string());
+								},
+							}
+						}
+						// Extra fields (e.g. tangent, joints, weights, joint, part, position) are ignored.
+					},
+					other => {
+						shade_error = Some(TypeError::Mismatch {
+							expected: Spanned::new(
+								Type::anonymous(TypeKind::Record(vec![])),
+								span,
+							),
+							actual: Spanned::new(other.type_of(), span),
+						});
+						return Err("shade must return a record".to_string());
+					},
+				}
+				Ok(sample)
+			};
+
+			let against_refs: Vec<&Surface> = against_surfaces.iter().map(|s| s.as_ref()).collect();
+			let shade_arg: Option<&mut dyn FnMut([f32; 3], [f32; 3]) -> std::result::Result<crate::surface::ShadeSample, String>> =
+				if shade_value.is_some() {
+					Some(&mut invoke_shade)
+				} else {
+					None
+				};
+			let baked = surface
+				.bake(
+					&against_refs,
+					self_occlude,
+					rays,
+					radius,
+					strength,
+					bias,
+					target,
+					resolution,
+					shade_arg,
+				)
+				.map_err(|_| {
+					if let Some(err) = shade_error.take() {
+						err
+					} else {
+						TypeError::Mismatch {
+							expected: Spanned::new(
+								Type {
+									kind: TypeKind::Surface,
+									alias: Some("UV-mapped Surface (required for target=\"texture\")"),
+								},
+								span,
+							),
+							actual: Spanned::new(Rc::<Surface>::expected_type(), span),
+						}
+					}
 				})?;
 			Ok(Value::Surface(Rc::new(baked)))
 		},

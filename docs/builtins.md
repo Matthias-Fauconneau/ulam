@@ -6,21 +6,21 @@
 // Structural record aliases used below:
 // type vec3       = (x: float, y: float, z: float)
 // type rgb3       = (r: float, g: float, b: float)
-// type frame      = (position: vec3, tangent: vec3, normal: vec3, binormal: vec3, scale: vec3)
+// type frame      = (position: vec3, right: vec3, up: vec3, forward: vec3, scale: vec3)
 // type WorleyCell = (d1: float, d2: float, edge: float, hash: float, id: int)
 
 fn abs(x: float) -> float
 fn acos(x: float) -> float
 fn asin(x: float) -> float
 fn atan2(y: float, x: float) -> float
-fn bake_ao(surface: Surface, against: [Surface] = [], self_occlude: bool = true, rays: int = 16, radius: float = 0.25, strength: float = 1.0, bias: float = 0.002, target: string = "vertex") -> Surface
+fn bake(surface: Surface, against: [Surface] = [], self_occlude: bool = true, rays: int = 16, radius: float = 0.25, strength: float = 1.0, bias: float = 0.002, target: string = "vertex", shade: fn(vec3, vec3) -> any = false, resolution: int = 0) -> Surface
 fn blend_seam(surface: Surface, base: Surface, radius: float = 0.08, flare: float = 0.025) -> Surface
 fn bounds(surface: Surface) -> (min: vec3, max: vec3, center: vec3, size: vec3)
 fn ceil(x: float) -> float
 fn combine(surfaces: [Surface]) -> Surface
 fn cos(x: float) -> float
-fn eval_frame(spline: Spline, t: float) -> frame
-fn eval_tangent_frame(spline: Spline, t: float) -> frame
+fn eval_frame(curve: Spline, t: float) -> frame
+fn eval_tangent_frame(curve: Spline, t: float) -> frame
 fn exp(x: float) -> float
 fn floor(x: float) -> float
 fn fract(x: float) -> float
@@ -31,10 +31,13 @@ fn len(list: [any]) -> int
 fn ln(x: float) -> float
 fn material(surface: Surface, roughness: float = 0.6, metallic: float = 0.0, name: string = "", alpha_cutoff: float = -1.0, alpha_mode: string = "", sheen_color: rgb3 = (r: -1.0, g: -1.0, b: -1.0), sheen_roughness: float = -1.0, anisotropy_strength: float = -1.0, anisotropy_rotation: float = 0.0, clearcoat: float = -1.0, clearcoat_roughness: float = -1.0) -> Surface
 fn noise(seed: int, x: float, y: float, z: float = 0.0) -> float
+/// Places `model` using `on` frame axes: `right` -> `+X`, `up` -> `+Y`, `forward` -> `+Z`.
 fn place(model: Surface, on: frame) -> Surface
 fn rand(seed: int, x: int, y: int, z: int) -> float
 fn range(start: int, stop: int) -> [int]
 fn round(x: float) -> float
+/// Area-weighted Poisson surface sampling returning enriched `surface_sample` frames.
+/// `up` (`+Y`) = outward surface normal, `right` (`+X`) = projected `flow` direction, `forward` (`+Z`) = `up x right`.
 fn sample_surface(surface: Surface, count: int = 64, seed: int = 0, min_spacing: float = 0.0, density: fn(vec3, vec3) -> float = false, flow: fn(vec3, vec3) -> vec3 = false) -> [surface_sample]
 fn sdf_mesh(min: vec3, max: vec3, res: int | (x, y, z) = 64, eval_sdf: fn(vec3) -> float, shade: fn(vec3, vec3) -> rgb3, res_x: int = 0, res_y: int = 0, res_z: int = 0, refine: [(min: vec3, max: vec3, scale: int)] = [], ao_steps: int = 0, ao_radius: float = 0.08, ao_strength: float = 1.0, unwrap: string = "") -> Surface
 fn sdf_spline(p: vec3, curve: Spline, r0: float, r1: float, segments: int = 8) -> float
