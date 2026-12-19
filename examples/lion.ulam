@@ -135,7 +135,7 @@ fn mane_depth_field(p: Vec3) -> (depth: float, crown_tip: float, cheek_warmth: f
     py_local = p.y - HEAD_SHIFT.y;
     ax = abs(p.x);
     cape_z = smoothstep(1.06, 0.62, pz_local);
-    is_crown = smoothstep(1.19, 1.34, py_local) * smoothstep(1.28, 0.94, pz_local);
+    is_crown = smoothstep(1.18, 1.32, py_local) * smoothstep(1.26, 0.90, pz_local);
     // Cohesive dark brisket/chest bib wrapping solidly over the entire lower chest
     is_chest = smoothstep(0.96, 0.64, py_local) * smoothstep(1.14, 0.56, pz_local);
     // Natural buff-gold cheek ruff framing both sides of the face
@@ -144,7 +144,7 @@ fn mane_depth_field(p: Vec3) -> (depth: float, crown_tip: float, cheek_warmth: f
         * (1.0 - smoothstep(1.24, 1.38, py_local))
         * smoothstep(0.05, 0.20, ax);
     depth = clamp(max_f(cape_z * 0.98, is_chest * 0.96), 0.0, 1.0);
-    crown_tip = clamp(max_f(is_crown * 0.96, is_chest * 0.94), 0.0, 1.0);
+    crown_tip = clamp(max_f(is_crown * 1.0, is_chest * 0.94), 0.0, 1.0);
     (depth: depth, crown_tip: crown_tip, cheek_warmth: cheek_warmth)
 }
 
@@ -376,12 +376,12 @@ fn lion_body_sdf_mesh(seed: int) -> Surface {
             d_cranium = sdf_ellipsoid(ph, v3(0.0, 1.194, 1.055), v3(0.118, 0.132, 0.168));
             d_cheeks  = sdf_ellipsoid(ph_sym, v3(0.066, 1.132, 1.098), v3(0.046, 0.052, 0.078));
             d_zygo    = sdf_capsule(ph_sym, v3(0.044, 1.164, 1.224), v3(0.086, 1.158, 1.142), 0.020);
-            // Smooth broad brow ridge hooding the eyes without bulbous bumps
-            d_brow    = sdf_capsule(ph_sym, v3(0.012, 1.214, 1.226), v3(0.078, 1.220, 1.186), 0.021);
+            // Smooth broad brow ridge hooding the eyes without pinching the temple
+            d_brow    = sdf_capsule(ph_sym, v3(0.012, 1.214, 1.226), v3(0.072, 1.218, 1.188), 0.022);
 
             d_head = smin(d_cranium, d_cheeks, 0.044);
             d_head = smin(d_head, d_zygo, 0.030);
-            d_head = smin(d_head, d_brow, 0.046);
+            d_head = smin(d_head, d_brow, 0.052);
 
             // Reusable upper-muzzle / whisker-pad / lower-jaw composition with firm closed feline lip seam
             d_head = muzzle_jaw_sdf(
@@ -600,215 +600,6 @@ fn mane_mask_shells(seed: int, collar: Surface) -> Surface {
         )
     };
     combine(layers)
-}
-
-/// High-detail multi-strand feathered alpha texture for flow-aligned mane hair cards.
-fn make_mane_hair_card_texture(seed: int) -> Texture {
-    texture(width: 256, height: 256, eval: fn(u: float, v: float) -> (alpha: float, normal: Vec3, roughness: float) {
-        edge_dist = abs(u - 0.5) * 2.0;
-        // Full, lush tapered lock silhouette that blends softly instead of thin needles
-        taper = (1.0 - pow(v, 1.35) * 0.78) * (0.90 + 0.10 * sin(v * pi));
-        // Multiple flowing sub-strands break each card into fine wispy hair fibers
-        strand_wave = 0.5 + 0.5 * sin((u * 30.0 + noise(seed + 703, u * 10.0, v * 4.0) * 1.6) * pi);
-        wisp = 0.56 + 0.44 * noise(seed + 709, u * 16.0, v * 4.5);
-        fiber = 0.62 + 0.38 * noise(seed + 719, u * 44.0, v * 9.0);
-        body_mask = smoothstep(taper, taper * 0.18, edge_dist);
-        tip_split = smoothstep(1.0, 0.52, v) * (0.64 + 0.36 * strand_wave);
-        root_soft = smoothstep(0.0, 0.22, v);
-        alpha = clamp(body_mask * (0.60 + 0.40 * wisp) * (0.68 + 0.32 * fiber) * (0.28 + 0.72 * tip_split) * root_soft, 0.0, 1.0);
-        dx = (strand_wave - 0.5) * 0.30 + noise(seed + 733, u * 30.0, v * 7.0) * 0.18;
-        n_ts = norm3(v3(dx, 0.06, 1.0));
-        rough = clamp(0.88 - fiber * 0.16 - strand_wave * 0.06, 0.62, 0.95);
-        (alpha: alpha, normal: n_ts, roughness: rough)
-    })
-}
-
-/// Evaluates a spline-guided curved, cupped, tapered hair card with smooth head/neck/chest skinning.
-fn build_mane_hair_card(
-    seed: int,
-    curve: Spline,
-    root_width: float,
-    tip_width: float,
-    arch_height: float,
-    side_hint: Vec3,
-    base_v: float,
-    dark_tip_boost: float,
-    cheek_warmth_boost: float
-) -> Surface {
-    w_head = 1.0 - smoothstep(0.18, 0.54, base_v);
-    w_chest = smoothstep(0.48, 0.85, base_v);
-    w_neck = max_f(0.0, 1.0 - w_head - w_chest);
-    gridmesh(res_u: 5, res_v: 10, eval_point: fn(u: float, v: float) -> Vertex {
-        frame = eval_frame(curve, v);
-        tangent_dir = frame.up;
-        side_dir = project_tangent(side_hint, tangent_dir);
-        normal_dir = norm3(cross3(tangent_dir, side_dir));
-
-        width = lerp(root_width, tip_width, pow(v, 0.85)) * (0.85 + 0.15 * sin(v * pi));
-        across_t = (u - 0.5) * 2.0; // -1 .. +1
-        across = across_t * width * 0.5;
-        // Subtle convex cross-sectional cup so cards catch rim/key light volumetrically
-        cup = (1.0 - across_t * across_t) * arch_height * (1.0 - 0.55 * v);
-        position = add3(frame.position, add3(scale3(side_dir, across), scale3(normal_dir, cup)));
-
-        mf = mane_depth_field(position);
-        depth_t = clamp(max_f(mf.depth, base_v * 0.88) + v * dark_tip_boost * 0.78, 0.0, 1.0);
-        crown_tip = clamp(max_f(mf.crown_tip, smoothstep(0.12, 0.78, v) * dark_tip_boost), 0.0, 1.0);
-        cheek_warmth = clamp(max_f(mf.cheek_warmth, cheek_warmth_boost * (1.0 - smoothstep(0.28, 0.85, v))), 0.0, 1.0);
-        // Subtle root AO (-0.08 at root) prevents pale triangular roots popping over darker shells
-        col = mane_color(seed, position, depth_t, -0.08 * (1.0 - v) - 0.06 * abs(across_t), crown_tip, cheek_warmth);
-        (
-            position: position,
-            color: col,
-            joints: (j0: 1, j1: 2, j2: 3, j3: 0),
-            weights: (w0: w_chest, w1: w_neck, w2: w_head, w3: 0.0)
-        )
-    })
-}
-
-/// Flow-aligned spline-guided mane hair cards flowing backward and downward from the hairline:
-/// - Tall dark spiky crown crest rising cleanly above the forehead and ears,
-/// - Soft forehead/temple transition locks covering the skull-to-mane seam,
-/// - Layered cheek/ruff cards masking the radial wedge pleats where the face meets the mane,
-/// - Throat/brisket drape cards beneath the projecting white chin beard.
-fn mane_hair_cards(seed: int, collar: Surface) -> Surface {
-    card_tex = make_mane_hair_card_texture(seed);
-
-    // 1. Lush dark crown crest rising cleanly above forehead and ears (overlapping swept-back locks)
-    make_crest_cards = fn(tier: int, count: int, base_v: float, base_len: float, root_w: float, lift: float, seed_off: int) -> Surface {
-        combine(range(0, count) |>> fn(i: int) -> Surface {
-            t = i / (count - 1.0);
-            // Span top arch above forehead while leaving clear breathing room around the ear cups
-            angle = lerp(pi * 0.28, pi * 0.72, t);
-            u = angle / (2.0 * pi);
-            jitter_u = (rand(seed, i, seed_off, 1) - 0.5) * 0.008;
-            jitter_v = (rand(seed, i, seed_off, 2) - 0.5) * 0.04;
-            anchor = mane_collar_point(seed, u + jitter_u, base_v + jitter_v, 0.20 + tier * 0.16).pos;
-            radial = norm3(v3(cos(angle), sin(angle), 0.0));
-            // Sweep upward gently and strongly backward so the crest forms a cohesive dark mane mass
-            len = base_len * (0.86 + 0.28 * rand(seed, i, seed_off, 3)) * (0.82 + 0.24 * sin(t * pi));
-            mid_pt = add3(anchor, v3(radial.x * len * 0.16, radial.y * len * (0.42 + lift), -len * 0.50));
-            end_pt = add3(anchor, v3(radial.x * len * 0.20, radial.y * len * (0.50 + lift * 0.70), -len * 0.96));
-            curve = spline([add3(anchor, v3(0.0, -0.016, 0.016)), mid_pt, end_pt]);
-            side_hint = v3(-sin(angle), cos(angle), 0.0);
-            build_mane_hair_card(
-                seed: seed,
-                curve: curve,
-                root_width: root_w * (0.90 + 0.22 * rand(seed, i, seed_off, 4)),
-                tip_width: root_w * 0.30,
-                arch_height: 0.014,
-                side_hint: side_hint,
-                base_v: base_v,
-                dark_tip_boost: 0.96,
-                cheek_warmth_boost: 0.08
-            )
-        })
-    };
-
-    // 2. Forehead widow's-peak transition locks softening the brow/skull hairline into the crest
-    forehead_cards = combine(range(0, 16) |>> fn(i: int) -> Surface {
-        t = i / 15.0;
-        angle = lerp(pi * 0.33, pi * 0.67, t);
-        u = angle / (2.0 * pi);
-        jitter_v = (rand(seed, i, 210, 0) - 0.5) * 0.03;
-        anchor = mane_collar_point(seed, u, 0.10 + jitter_v, 0.14).pos;
-        center_peak = exp(-10.0 * (t - 0.5) * (t - 0.5));
-        len = (0.085 + 0.032 * rand(seed, i, 211, 0)) * (0.92 + 0.22 * center_peak);
-        mid_pt = add3(anchor, v3(cos(angle) * len * 0.12, sin(angle) * len * 0.34 + 0.012, -len * 0.48));
-        end_pt = add3(anchor, v3(cos(angle) * len * 0.18, sin(angle) * len * 0.46, -len * 0.90));
-        curve = spline([add3(anchor, v3(0.0, -0.014, 0.020)), mid_pt, end_pt]);
-        side_hint = v3(-sin(angle), cos(angle), 0.0);
-        build_mane_hair_card(
-            seed: seed,
-            curve: curve,
-            root_width: 0.095,
-            tip_width: 0.028,
-            arch_height: 0.012,
-            side_hint: side_hint,
-            base_v: 0.10,
-            dark_tip_boost: 0.68,
-            cheek_warmth_boost: 0.28
-        )
-    });
-
-    // 3. Layered cheek & temple cards hugging the ruff and flowing backward/downward over radial wedge pleats
-    make_cheek_cards = fn(side: float, seed_off: int) -> Surface {
-        combine(range(0, 30) |>> fn(i: int) -> Surface {
-            layer = i / 15; // 0 = inner hairline row, 1 = outer overlapping row
-            row_i = i % 15;
-            t = row_i / 14.0; // 0 = lower jaw/cheek -> 1 = upper temple below ear
-            angle_base = lerp(-pi * 0.26, pi * 0.20, t);
-            angle = if side > 0.0 { angle_base } else { pi - angle_base };
-            u = if angle < 0.0 { angle / (2.0 * pi) + 1.0 } else { angle / (2.0 * pi) };
-            base_v = lerp(0.09, 0.26, layer * 0.72 + rand(seed, i, seed_off, 1) * 0.28);
-            anchor = mane_collar_point(seed, u, base_v, 0.08 + layer * 0.24).pos;
-            len = (0.145 + 0.045 * rand(seed, i, seed_off, 2)) * (0.90 + 0.20 * (1.0 - t));
-            // Hug the collar contour smoothly (low outward flare) while sweeping backward & downward
-            out_x = side * (0.04 + 0.04 * layer + 0.03 * (1.0 - abs(t - 0.45)));
-            mid_pt = add3(anchor, v3(out_x * len, -len * (0.24 + 0.14 * (1.0 - t)), -len * 0.48));
-            end_pt = add3(anchor, v3(out_x * len * 1.15, -len * (0.56 + 0.20 * (1.0 - t)), -len * 0.92));
-            curve = spline([add3(anchor, v3(-side * 0.008, 0.006, 0.008)), mid_pt, end_pt]);
-            side_hint = v3(0.0, 1.0, 0.0);
-            build_mane_hair_card(
-                seed: seed,
-                curve: curve,
-                root_width: 0.115 + 0.020 * layer,
-                tip_width: 0.032,
-                arch_height: 0.012,
-                side_hint: side_hint,
-                base_v: base_v,
-                dark_tip_boost: 0.30 + layer * 0.36,
-                cheek_warmth_boost: 0.65 - layer * 0.30
-            )
-        })
-    };
-
-    // 4. Throat & upper brisket drape cards flowing backward and downward beneath the white chin beard
-    throat_cards = combine(range(0, 18) |>> fn(i: int) -> Surface {
-        t = i / 17.0;
-        angle = lerp(pi * 1.24, pi * 1.76, t);
-        u = angle / (2.0 * pi);
-        base_v = 0.16 + 0.24 * rand(seed, i, 240, 0);
-        anchor = mane_collar_point(seed, u, base_v, 0.24 + 0.30 * rand(seed, i, 241, 0)).pos;
-        len = 0.155 + 0.048 * rand(seed, i, 242, 0);
-        mid_pt = add3(anchor, v3(cos(angle) * len * 0.10, -len * 0.52, -len * 0.28));
-        end_pt = add3(anchor, v3(cos(angle) * len * 0.14, -len * 0.94, -len * 0.52));
-        curve = spline([add3(anchor, v3(0.0, 0.010, 0.016)), mid_pt, end_pt]);
-        side_hint = v3(1.0, 0.0, 0.0);
-        build_mane_hair_card(
-            seed: seed,
-            curve: curve,
-            root_width: 0.115,
-            tip_width: 0.034,
-            arch_height: 0.012,
-            side_hint: side_hint,
-            base_v: base_v,
-            dark_tip_boost: 0.65,
-            cheek_warmth_boost: 0.64 * (1.0 - smoothstep(0.18, 0.46, base_v))
-        )
-    });
-
-    all_cards = combine([
-        make_crest_cards(0, 24, 0.14, 0.135, 0.105, 0.08, 200),
-        make_crest_cards(1, 22, 0.28, 0.160, 0.118, 0.06, 205),
-        forehead_cards,
-        make_cheek_cards(1.0, 220),
-        make_cheek_cards(-1.0, 230),
-        throat_cards,
-    ]);
-    smoothed = transfer_normals(all_cards, collar, 0.78);
-    textured = with_texture(smoothed, card_tex);
-    material(
-        textured,
-        roughness: 0.88,
-        metallic: 0.0,
-        name: "mane_hair_cards",
-        alpha_cutoff: 0.30,
-        alpha_mode: "mask",
-        sheen_color: rgb(0.32, 0.17, 0.06),
-        sheen_roughness: 0.60,
-        anisotropy_strength: 0.60
-    )
 }
 
 /// Alpha-masked tapered feather-lock texture for sparse silhouette tuft cards.
