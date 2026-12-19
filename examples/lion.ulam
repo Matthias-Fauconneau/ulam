@@ -614,8 +614,8 @@ fn make_mane_hair_card_texture(seed: int) -> Texture {
         fiber = 0.62 + 0.38 * noise(seed + 719, u * 44.0, v * 9.0);
         body_mask = smoothstep(taper, taper * 0.18, edge_dist);
         tip_split = smoothstep(1.0, 0.52, v) * (0.64 + 0.36 * strand_wave);
-        root_soft = smoothstep(0.0, 0.08, v);
-        alpha = clamp(body_mask * (0.60 + 0.40 * wisp) * (0.68 + 0.32 * fiber) * (0.34 + 0.66 * tip_split) * (0.72 + 0.28 * root_soft), 0.0, 1.0);
+        root_soft = smoothstep(0.0, 0.22, v);
+        alpha = clamp(body_mask * (0.60 + 0.40 * wisp) * (0.68 + 0.32 * fiber) * (0.28 + 0.72 * tip_split) * root_soft, 0.0, 1.0);
         dx = (strand_wave - 0.5) * 0.30 + noise(seed + 733, u * 30.0, v * 7.0) * 0.18;
         n_ts = norm3(v3(dx, 0.06, 1.0));
         rough = clamp(0.88 - fiber * 0.16 - strand_wave * 0.06, 0.62, 0.95);
@@ -652,10 +652,11 @@ fn build_mane_hair_card(
         position = add3(frame.position, add3(scale3(side_dir, across), scale3(normal_dir, cup)));
 
         mf = mane_depth_field(position);
-        depth_t = clamp(max_f(mf.depth, base_v * 0.82) + v * dark_tip_boost * 0.65, 0.0, 1.0);
-        crown_tip = clamp(max_f(mf.crown_tip, smoothstep(0.20, 0.88, v) * dark_tip_boost), 0.0, 1.0);
-        cheek_warmth = clamp(max_f(mf.cheek_warmth, cheek_warmth_boost * (1.0 - smoothstep(0.35, 0.92, v))), 0.0, 1.0);
-        col = mane_color(seed, position, depth_t, 0.10 * (1.0 - v) - 0.06 * abs(across_t), crown_tip, cheek_warmth);
+        depth_t = clamp(max_f(mf.depth, base_v * 0.88) + v * dark_tip_boost * 0.78, 0.0, 1.0);
+        crown_tip = clamp(max_f(mf.crown_tip, smoothstep(0.12, 0.78, v) * dark_tip_boost), 0.0, 1.0);
+        cheek_warmth = clamp(max_f(mf.cheek_warmth, cheek_warmth_boost * (1.0 - smoothstep(0.28, 0.85, v))), 0.0, 1.0);
+        // Subtle root AO (-0.08 at root) prevents pale triangular roots popping over darker shells
+        col = mane_color(seed, position, depth_t, -0.08 * (1.0 - v) - 0.06 * abs(across_t), crown_tip, cheek_warmth);
         (
             position: position,
             color: col,
@@ -682,7 +683,7 @@ fn mane_hair_cards(seed: int, collar: Surface) -> Surface {
             u = angle / (2.0 * pi);
             jitter_u = (rand(seed, i, seed_off, 1) - 0.5) * 0.008;
             jitter_v = (rand(seed, i, seed_off, 2) - 0.5) * 0.04;
-            anchor = mane_collar_point(seed, u + jitter_u, base_v + jitter_v, 0.30 + tier * 0.22).pos;
+            anchor = mane_collar_point(seed, u + jitter_u, base_v + jitter_v, 0.20 + tier * 0.16).pos;
             radial = norm3(v3(cos(angle), sin(angle), 0.0));
             // Sweep upward gently and strongly backward so the crest forms a cohesive dark mane mass
             len = base_len * (0.86 + 0.28 * rand(seed, i, seed_off, 3)) * (0.82 + 0.24 * sin(t * pi));
@@ -740,13 +741,13 @@ fn mane_hair_cards(seed: int, collar: Surface) -> Surface {
             angle = if side > 0.0 { angle_base } else { pi - angle_base };
             u = if angle < 0.0 { angle / (2.0 * pi) + 1.0 } else { angle / (2.0 * pi) };
             base_v = lerp(0.09, 0.26, layer * 0.72 + rand(seed, i, seed_off, 1) * 0.28);
-            anchor = mane_collar_point(seed, u, base_v, 0.12 + layer * 0.34).pos;
+            anchor = mane_collar_point(seed, u, base_v, 0.08 + layer * 0.24).pos;
             len = (0.145 + 0.045 * rand(seed, i, seed_off, 2)) * (0.90 + 0.20 * (1.0 - t));
             // Hug the collar contour smoothly (low outward flare) while sweeping backward & downward
-            out_x = side * (0.06 + 0.05 * layer + 0.04 * (1.0 - abs(t - 0.45)));
+            out_x = side * (0.04 + 0.04 * layer + 0.03 * (1.0 - abs(t - 0.45)));
             mid_pt = add3(anchor, v3(out_x * len, -len * (0.24 + 0.14 * (1.0 - t)), -len * 0.48));
             end_pt = add3(anchor, v3(out_x * len * 1.15, -len * (0.56 + 0.20 * (1.0 - t)), -len * 0.92));
-            curve = spline([add3(anchor, v3(-side * 0.006, 0.008, 0.016)), mid_pt, end_pt]);
+            curve = spline([add3(anchor, v3(-side * 0.008, 0.006, 0.008)), mid_pt, end_pt]);
             side_hint = v3(0.0, 1.0, 0.0);
             build_mane_hair_card(
                 seed: seed,
@@ -756,8 +757,8 @@ fn mane_hair_cards(seed: int, collar: Surface) -> Surface {
                 arch_height: 0.012,
                 side_hint: side_hint,
                 base_v: base_v,
-                dark_tip_boost: 0.22 + layer * 0.30,
-                cheek_warmth_boost: 0.90 - layer * 0.24
+                dark_tip_boost: 0.30 + layer * 0.36,
+                cheek_warmth_boost: 0.65 - layer * 0.30
             )
         })
     };
