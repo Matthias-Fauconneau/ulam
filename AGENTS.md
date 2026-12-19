@@ -1,2 +1,3 @@
 - **Use unambiguous identifiers**: Prefer clear, descriptive names over ambiguous abbreviations (e.g., use `color` instead of `col` so it is not confused with column, etc.).
+- **Review parallelization before multi-feature work**: Before starting multiple features, review whether to split disjoint tracks into parallel subagents (noting advantages, drawbacks, and any shared contract to land first).
 - **Role-specific rules**: Follow `src/AGENTS.md` when working on the Rust compiler, and `examples/AGENTS.md` when authoring or editing `.ulam` models.
