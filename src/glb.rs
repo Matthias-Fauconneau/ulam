@@ -334,6 +334,15 @@ pub fn export_surface_glb_with_metadata<P: AsRef<Path>>(
     export_submeshes_glb(path, &surface.submeshes, &surface.joints, metadata)
 }
 
+fn mat4_to_gltf_column_major(matrix: &[f32; 16]) -> [f32; 16] {
+    [
+        matrix[0], matrix[4], matrix[8], matrix[12],
+        matrix[1], matrix[5], matrix[9], matrix[13],
+        matrix[2], matrix[6], matrix[10], matrix[14],
+        matrix[3], matrix[7], matrix[11], matrix[15],
+    ]
+}
+
 fn export_submeshes_glb<P: AsRef<Path>>(
     path: P,
     submeshes: &[SubMesh],
@@ -342,8 +351,12 @@ fn export_submeshes_glb<P: AsRef<Path>>(
 ) -> io::Result<()> {
     let mut bin_data = Vec::new();
     let mut materials_json = Vec::with_capacity(submeshes.len());
-    let mut primitives_json = Vec::with_capacity(submeshes.len());
+    let mut uninstanced_primitives_json = Vec::with_capacity(submeshes.len());
+    let mut instanced_submeshes: Vec<(String, &[crate::mat4::Mat4])> = Vec::new();
     let mut submesh_metas_json = Vec::with_capacity(submeshes.len());
+    let mut uses_sheen_ext = false;
+    let mut uses_anisotropy_ext = false;
+    let mut uses_clearcoat_ext = false;
     let mut accessors_json = Vec::new();
     let mut buffer_views_json = Vec::new();
     let mut images_json = Vec::new();
@@ -379,6 +392,7 @@ fn export_submeshes_glb<P: AsRef<Path>>(
         };
 
         let has_uvs = !sm.uvs.is_empty() && sm.uvs.len() == sm.positions.len();
+        let has_tangents = !sm.tangents.is_empty() && sm.tangents.len() == sm.positions.len();
         let has_biome_weights =
             !sm.biome_weights.is_empty() && sm.biome_weights.len() == sm.positions.len();
         let has_skin_attrs = !joints.is_empty()
@@ -487,6 +501,29 @@ fn export_submeshes_glb<P: AsRef<Path>>(
             format!(r#""POSITION":{}"#, pos_acc),
             format!(r#""NORMAL":{}"#, norm_acc),
         ];
+
+        // Optional Tangents (VEC4: xyz + w handedness)
+        if has_tangents {
+            let tangent_bv = buffer_views_json.len();
+            let tangent_acc = accessors_json.len();
+            let tangents_offset = bin_data.len();
+            for tangent in &sm.tangents {
+                for &component in tangent {
+                    bin_data.extend_from_slice(&component.to_le_bytes());
+                }
+            }
+            let tangents_length = bin_data.len() - tangents_offset;
+            buffer_views_json.push(format!(
+                r#"{{"buffer":0,"byteOffset":{},"byteLength":{},"target":34962}}"#,
+                tangents_offset, tangents_length
+            ));
+            accessors_json.push(format!(
+                r#"{{"bufferView":{},"byteOffset":0,"componentType":5126,"count":{},"type":"VEC4"}}"#,
+                tangent_bv,
+                sm.tangents.len()
+            ));
+            attr_fields.push(format!(r#""TANGENT":{}"#, tangent_acc));
+        }
 
         // Optional UVs
         if has_uvs {
@@ -657,7 +694,16 @@ fn export_submeshes_glb<P: AsRef<Path>>(
                         &mut textures_json,
                     ));
                 }
-                if let Some(ref mask) = tex.biome_mask {
+                if let Some(ref occlusion) = tex.occlusion {
+                    let occlusion_png = encode_png_l8(occlusion, tex.width, tex.height)?;
+                    entry.occ = Some(embed_png_texture(
+                        &occlusion_png,
+                        &mut bin_data,
+                        &mut buffer_views_json,
+                        &mut images_json,
+                        &mut textures_json,
+                    ));
+                } else if let Some(ref mask) = tex.biome_mask {
                     let mask_png = encode_png_l8(mask, tex.width, tex.height)?;
                     entry.occ = Some(embed_png_texture(
                         &mask_png,
@@ -705,6 +751,64 @@ fn export_submeshes_glb<P: AsRef<Path>>(
             },
         }
 
+        let mut mat_extensions_json = Vec::new();
+        if sm.material.sheen_color.is_some() || sm.material.sheen_roughness.is_some() {
+            uses_sheen_ext = true;
+            let mut sheen_fields = Vec::new();
+            if let Some(sc) = sm.material.sheen_color {
+                sheen_fields.push(format!(
+                    r#""sheenColorFactor":[{},{},{}]"#,
+                    json_f32(sc[0]),
+                    json_f32(sc[1]),
+                    json_f32(sc[2])
+                ));
+            }
+            if let Some(sr) = sm.material.sheen_roughness {
+                sheen_fields.push(format!(r#""sheenRoughnessFactor":{}"#, json_f32(sr)));
+            }
+            mat_extensions_json.push(format!(
+                r#""KHR_materials_sheen":{{{}}}"#,
+                sheen_fields.join(",")
+            ));
+        }
+        if sm.material.anisotropy_strength.is_some() || sm.material.anisotropy_rotation.is_some() {
+            uses_anisotropy_ext = true;
+            let mut anisotropy_fields = Vec::new();
+            if let Some(strength) = sm.material.anisotropy_strength {
+                anisotropy_fields.push(format!(r#""anisotropyStrength":{}"#, json_f32(strength)));
+            }
+            if let Some(rotation) = sm.material.anisotropy_rotation {
+                anisotropy_fields.push(format!(r#""anisotropyRotation":{}"#, json_f32(rotation)));
+            }
+            mat_extensions_json.push(format!(
+                r#""KHR_materials_anisotropy":{{{}}}"#,
+                anisotropy_fields.join(",")
+            ));
+        }
+        if sm.material.clearcoat.is_some() || sm.material.clearcoat_roughness.is_some() {
+            uses_clearcoat_ext = true;
+            let mut clearcoat_fields = Vec::new();
+            if let Some(factor) = sm.material.clearcoat {
+                clearcoat_fields.push(format!(r#""clearcoatFactor":{}"#, json_f32(factor)));
+            }
+            if let Some(roughness) = sm.material.clearcoat_roughness {
+                clearcoat_fields.push(format!(
+                    r#""clearcoatRoughnessFactor":{}"#,
+                    json_f32(roughness)
+                ));
+            }
+            mat_extensions_json.push(format!(
+                r#""KHR_materials_clearcoat":{{{}}}"#,
+                clearcoat_fields.join(",")
+            ));
+        }
+        if !mat_extensions_json.is_empty() {
+            mat_extra_json.push_str(&format!(
+                r#","extensions":{{{}}}"#,
+                mat_extensions_json.join(",")
+            ));
+        }
+
         let base_color_factor = if has_colors || sm.texture.is_some() {
             "[1.0,1.0,1.0,1.0]"
         } else {
@@ -730,12 +834,17 @@ fn export_submeshes_glb<P: AsRef<Path>>(
             mat_extra_json
         ));
 
-        primitives_json.push(format!(
+        let primitive_json = format!(
             r#"{{"attributes":{{{}}},"indices":{},"material":{},"mode":4}}"#,
             attr_fields.join(","),
             idx_acc,
             mat_idx
-        ));
+        );
+        if sm.instance_transforms.is_empty() {
+            uninstanced_primitives_json.push(primitive_json);
+        } else {
+            instanced_submeshes.push((primitive_json, sm.instance_transforms.as_slice()));
+        }
         if metadata.is_some() {
             submesh_metas_json.push(submesh_meta_json(mat_idx, sm, min, max, has_alpha));
         }
@@ -746,15 +855,22 @@ fn export_submeshes_glb<P: AsRef<Path>>(
         overall_max = [0.0, 0.0, 0.0];
     }
 
+    let mut meshes_json = Vec::new();
     let mut root_node_fields = Vec::new();
     if let Some(meta) = metadata {
         if let Some(ref name) = meta.name {
             root_node_fields.push(format!(r#""name":"{}""#, escape_json_str(name)));
         }
     }
-    root_node_fields.push(r#""mesh":0"#.to_string());
-    if !joints.is_empty() {
-        root_node_fields.push(r#""skin":0"#.to_string());
+    if !uninstanced_primitives_json.is_empty() {
+        meshes_json.push(format!(
+            r#"{{"primitives":[{}]}}"#,
+            uninstanced_primitives_json.join(",")
+        ));
+        root_node_fields.push(r#""mesh":0"#.to_string());
+        if !joints.is_empty() {
+            root_node_fields.push(r#""skin":0"#.to_string());
+        }
     }
     if let Some(meta) = metadata {
         root_node_fields.push(format!(
@@ -830,6 +946,23 @@ fn export_submeshes_glb<P: AsRef<Path>>(
         );
     }
 
+    // Emit instanced submeshes once each, with one node per transform matrix referencing that mesh.
+    for (primitive_json, transforms) in instanced_submeshes {
+        let inst_mesh_idx = meshes_json.len();
+        meshes_json.push(format!(r#"{{"primitives":[{}]}}"#, primitive_json));
+        for transform in transforms {
+            let col_major = mat4_to_gltf_column_major(&transform.0);
+            let matrix_json: Vec<String> = col_major.iter().map(|&v| json_f32(v)).collect();
+            let node_idx = nodes_json.len();
+            nodes_json.push(format!(
+                r#"{{"mesh":{},"matrix":[{}]}}"#,
+                inst_mesh_idx,
+                matrix_json.join(",")
+            ));
+            scene_nodes.push(node_idx.to_string());
+        }
+    }
+
     // Align binary buffer to 4 bytes with zero-padding (GLB requirement)
     while bin_data.len() % 4 != 0 {
         bin_data.push(0x00);
@@ -846,17 +979,34 @@ fn export_submeshes_glb<P: AsRef<Path>>(
         )
     };
 
+    let mut extensions_used = Vec::new();
+    if uses_sheen_ext {
+        extensions_used.push(r#""KHR_materials_sheen""#);
+    }
+    if uses_anisotropy_ext {
+        extensions_used.push(r#""KHR_materials_anisotropy""#);
+    }
+    if uses_clearcoat_ext {
+        extensions_used.push(r#""KHR_materials_clearcoat""#);
+    }
+    let extensions_used_chunk = if extensions_used.is_empty() {
+        String::new()
+    } else {
+        format!(r#","extensionsUsed":[{}]"#, extensions_used.join(","))
+    };
+
     let json_text = format!(
-        r#"{{"asset":{{"version":"2.0","generator":"ucad-engine"}},"scene":0,"scenes":[{{"nodes":[{}]}}],"nodes":[{}],"materials":[{}],"meshes":[{{"primitives":[{}]}}],"accessors":[{}],"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]{}{}}}"#,
+        r#"{{"asset":{{"version":"2.0","generator":"ucad-engine"}},"scene":0,"scenes":[{{"nodes":[{}]}}],"nodes":[{}],"materials":[{}],"meshes":[{}],"accessors":[{}],"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]{}{}{}}}"#,
         scene_nodes.join(","),
         nodes_json.join(","),
         materials_json.join(","),
-        primitives_json.join(","),
+        meshes_json.join(","),
         accessors_json.join(","),
         buffer_views_json.join(","),
         total_bin_len,
         skins_chunk,
         tex_chunks,
+        extensions_used_chunk,
     );
 
     let mut json_bytes = json_text.into_bytes();
@@ -1115,5 +1265,146 @@ mod tests {
 
         let _ = fs::remove_file(&plain_path);
         let _ = fs::remove_file(&meta_path);
+    }
+
+    #[test]
+    fn test_export_surface_glb_tangents_and_occlusion() {
+        let path = std::env::temp_dir().join("test_tangents_occlusion.glb");
+        let tex = Rc::new(TextureData {
+            width: 2,
+            height: 2,
+            rgb: vec![200, 150, 100, 200, 150, 100, 200, 150, 100, 200, 150, 100],
+            alpha: None,
+            normal_rgb: None,
+            metallic_roughness_rgb: None,
+            biome_mask: None,
+            occlusion: Some(vec![255, 180, 120, 60]),
+        });
+        let surface = Surface {
+            submeshes: vec![SubMesh {
+                positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                normals: vec![[0.0, 0.0, 1.0]; 3],
+                tangents: vec![[1.0, 0.0, 0.0, 1.0]; 3],
+                colors: Vec::new(),
+                uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+                biome_weights: Vec::new(),
+                joints: Vec::new(),
+                weights: Vec::new(),
+                indices: vec![[0, 1, 2]],
+                material: PbrMaterial::default(),
+                texture: Some(tex),
+                sdf_info: None,
+                instance_transforms: Vec::new(),
+            }],
+            joints: Vec::new(),
+        };
+        export_surface_glb(&path, &surface).expect("tangent+occlusion export should succeed");
+
+        let bytes = fs::read(&path).unwrap();
+        let json_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let json_str = std::str::from_utf8(&bytes[20..20 + json_len]).unwrap().trim();
+        assert!(json_str.contains(r#""TANGENT":3"#));
+        assert!(json_str.contains(r#""componentType":5126,"count":3,"type":"VEC4""#));
+        assert!(json_str.contains(r#""occlusionTexture":{"index":1}"#));
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_export_surface_glb_pbr_extensions() {
+        let path = std::env::temp_dir().join("test_pbr_extensions.glb");
+        let surface = Surface::from_mesh(
+            vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            vec![[0.8, 0.6, 0.4]; 3],
+            vec![[0, 1, 2]],
+        )
+        .with_material_ext(
+            0.5,
+            0.2,
+            Some("ExtendedMat".into()),
+            None,
+            None,
+            Some([0.9, 0.8, 0.7]),
+            Some(0.4),
+            Some(0.6),
+            Some(0.25),
+            Some(0.8),
+            Some(0.1),
+        );
+        export_surface_glb(&path, &surface).expect("pbr extensions export should succeed");
+
+        let bytes = fs::read(&path).unwrap();
+        let json_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let json_str = std::str::from_utf8(&bytes[20..20 + json_len]).unwrap().trim();
+        assert!(json_str.contains(r#""KHR_materials_sheen":{"sheenColorFactor":[0.9,0.8,0.7],"sheenRoughnessFactor":0.4}"#));
+        assert!(json_str.contains(r#""KHR_materials_anisotropy":{"anisotropyStrength":0.6,"anisotropyRotation":0.25}"#));
+        assert!(json_str.contains(r#""KHR_materials_clearcoat":{"clearcoatFactor":0.8,"clearcoatRoughnessFactor":0.1}"#));
+        assert!(json_str.contains(r#""extensionsUsed":["KHR_materials_sheen","KHR_materials_anisotropy","KHR_materials_clearcoat"]"#));
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_export_surface_glb_instanced_nodes_reuse_mesh() {
+        use crate::mat4::Mat4;
+        let path_single = std::env::temp_dir().join("test_instanced_single.glb");
+        let path_instanced = std::env::temp_dir().join("test_instanced_multi.glb");
+
+        let base_submesh = SubMesh {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            tangents: Vec::new(),
+            colors: vec![[1.0, 1.0, 1.0]; 3],
+            uvs: Vec::new(),
+            biome_weights: Vec::new(),
+            joints: Vec::new(),
+            weights: Vec::new(),
+            indices: vec![[0, 1, 2]],
+            material: PbrMaterial::default(),
+            texture: None,
+            sdf_info: None,
+            instance_transforms: Vec::new(),
+        };
+
+        let single_surface = Surface {
+            submeshes: vec![base_submesh.clone()],
+            joints: Vec::new(),
+        };
+        export_surface_glb(&path_single, &single_surface).expect("single export should succeed");
+
+        let mut instanced_submesh = base_submesh;
+        instanced_submesh.instance_transforms = vec![
+            Mat4::from_frame([1.0, 2.0, 3.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            Mat4::from_frame([4.0, 5.0, 6.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            Mat4::from_frame([7.0, 8.0, 9.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+        ];
+        let instanced_surface = Surface {
+            submeshes: vec![instanced_submesh],
+            joints: Vec::new(),
+        };
+        export_surface_glb(&path_instanced, &instanced_surface)
+            .expect("instanced export should succeed");
+
+        let bytes_single = fs::read(&path_single).unwrap();
+        let bytes_instanced = fs::read(&path_instanced).unwrap();
+        let jlen_single = u32::from_le_bytes(bytes_single[12..16].try_into().unwrap()) as usize;
+        let jlen_instanced = u32::from_le_bytes(bytes_instanced[12..16].try_into().unwrap()) as usize;
+
+        // Zero vertex buffer duplication: binary chunk is identical to a single copy!
+        assert_eq!(
+            &bytes_single[20 + jlen_single..],
+            &bytes_instanced[20 + jlen_instanced..]
+        );
+
+        let json_str = std::str::from_utf8(&bytes_instanced[20..20 + jlen_instanced])
+            .unwrap()
+            .trim();
+        assert!(json_str.contains(r#""matrix":[1,0,0,0,0,1,0,0,0,0,1,0,1,2,3,1]"#));
+        assert!(json_str.contains(r#""matrix":[1,0,0,0,0,1,0,0,0,0,1,0,4,5,6,1]"#));
+        assert!(json_str.contains(r#""matrix":[1,0,0,0,0,1,0,0,0,0,1,0,7,8,9,1]"#));
+        assert_eq!(json_str.matches(r#""mesh":0"#).count(), 3);
+
+        let _ = fs::remove_file(&path_single);
+        let _ = fs::remove_file(&path_instanced);
     }
 }
