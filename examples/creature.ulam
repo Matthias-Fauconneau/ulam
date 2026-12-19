@@ -80,3 +80,35 @@ fn muzzle_jaw_sdf(
     mouth_parting_distance = min_f(mouth_inner_distance, mouth_outer_distance);
     smax(combined, -mouth_parting_distance, mouth_seam_smooth)
 }
+
+/// Writes diagnostic SDF cross-section PNGs for a creature head: a `"yz"` midline profile
+/// (`x = 0.0`) and an `"xz"` eye-level horizontal slice (`y = eye_height`).
+fn dump_head_slices(
+    eval_sdf: fn(Vec3) -> float,
+    bounds_min: Vec3,
+    bounds_max: Vec3,
+    eye_height: float,
+    resolution: int = 256,
+    midline_path: string = "head_slice_yz_midline.png",
+    eye_level_path: string = "head_slice_xz_eye_level.png"
+) -> [string] {
+    written_midline = sdf_slice(
+        eval_sdf: eval_sdf,
+        plane: "yz",
+        offset: 0.0,
+        min: bounds_min,
+        max: bounds_max,
+        res: resolution,
+        path: midline_path
+    );
+    written_eye_level = sdf_slice(
+        eval_sdf: eval_sdf,
+        plane: "xz",
+        offset: eye_height,
+        min: bounds_min,
+        max: bounds_max,
+        res: resolution,
+        path: eye_level_path
+    );
+    [written_midline, written_eye_level]
+}
