@@ -247,6 +247,7 @@ impl<'t> Environment<'t> {
 					| TypeKind::String
 					| TypeKind::Spline
 					| TypeKind::Surface
+					| TypeKind::Texture
 					| TypeKind::Any
 			)
 		{
@@ -265,7 +266,8 @@ impl<'t> Environment<'t> {
 			| (TypeKind::Float, TypeKind::Float)
 			| (TypeKind::String, TypeKind::String)
 			| (TypeKind::Spline, TypeKind::Spline)
-			| (TypeKind::Surface, TypeKind::Surface) => true,
+			| (TypeKind::Surface, TypeKind::Surface)
+			| (TypeKind::Texture, TypeKind::Texture) => true,
 			(TypeKind::List(e_elem), TypeKind::List(a_elem)) => {
 				Self::types_structurally_equal(&e_elem.inner, &a_elem.inner)
 			},
@@ -308,6 +310,7 @@ impl<'t> Environment<'t> {
 			(TypeKind::String, Value::String(_)) => Ok(true),
 			(TypeKind::Spline, Value::Spline(_)) => Ok(true),
 			(TypeKind::Surface, Value::Surface(_)) => Ok(true),
+			(TypeKind::Texture, Value::Texture(_)) => Ok(true),
 			(TypeKind::Any, _) => Ok(true),
 
 			// List checking (homogeneous validation of elements)

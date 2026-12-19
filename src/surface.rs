@@ -103,6 +103,24 @@ impl<'t> FromValue<'t> for Rc<Surface> {
 	}
 }
 
+impl<'t> FromValue<'t> for Rc<TextureData> {
+	fn expected_type() -> Type<'t> {
+		Type {
+			kind: TypeKind::Texture,
+			alias: None,
+		}
+	}
+	fn from_value(val: &Value<'t>, span: Span) -> Result<'t, Self> {
+		match val {
+			Value::Texture(tex) => Ok(Rc::clone(tex)),
+			other => Err(TypeError::Mismatch {
+				expected: nospan(Self::expected_type()),
+				actual: Spanned::new(other.type_of(), span),
+			}),
+		}
+	}
+}
+
 impl Surface {
 	#[cfg(test)]
 	pub fn from_mesh(positions: Vec<[f32; 3]>, colors: Vec<[f32; 3]>, indices: Vec<[u32; 3]>) -> Self {
@@ -154,6 +172,424 @@ impl Surface {
 				sdf_info: None,
 			}],
 			joints: Vec::new(),
+		}
+	}
+
+	pub fn with_texture(&self, texture: Rc<TextureData>) -> Self {
+		Self {
+			submeshes: self
+				.submeshes
+				.iter()
+				.map(|sm| SubMesh {
+					positions: sm.positions.clone(),
+					normals: sm.normals.clone(),
+					colors: sm.colors.clone(),
+					uvs: sm.uvs.clone(),
+					biome_weights: sm.biome_weights.clone(),
+					joints: sm.joints.clone(),
+					weights: sm.weights.clone(),
+					indices: sm.indices.clone(),
+					material: sm.material.clone(),
+					texture: Some(Rc::clone(&texture)),
+					sdf_info: sm.sdf_info,
+				})
+				.collect(),
+			joints: self.joints.clone(),
+		}
+	}
+
+	/// Area-weighted triangle sampling returning orthonormal surface `Frame`s
+	/// (`tangent` = outward surface normal, matching `snap_to` and `place`).
+	pub fn sample_surface(&self, count: usize, seed: i64, min_spacing: f32) -> Vec<crate::frame::Frame> {
+		use std::collections::HashMap;
+		if count == 0 {
+			return Vec::new();
+		}
+		let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+		let cross = |a: [f32; 3], b: [f32; 3]| {
+			[
+				a[1] * b[2] - a[2] * b[1],
+				a[2] * b[0] - a[0] * b[2],
+				a[0] * b[1] - a[1] * b[0],
+			]
+		};
+		let mut tris: Vec<([f32; 3], [f32; 3], [f32; 3], [f32; 3])> = Vec::new();
+		let mut cdf: Vec<f32> = Vec::new();
+		let mut total_area = 0.0f32;
+		for sm in &self.submeshes {
+			for tri in &sm.indices {
+				let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+				if i0 >= sm.positions.len() || i1 >= sm.positions.len() || i2 >= sm.positions.len() {
+					continue;
+				}
+				let (a, b, c) = (sm.positions[i0], sm.positions[i1], sm.positions[i2]);
+				let n = cross(sub(b, a), sub(c, a));
+				let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+				if len <= 1e-10 {
+					continue;
+				}
+				let area = 0.5 * len;
+				total_area += area;
+				tris.push((a, b, c, [n[0] / len, n[1] / len, n[2] / len]));
+				cdf.push(total_area);
+			}
+		}
+		if tris.is_empty() || total_area <= 0.0 {
+			return Vec::new();
+		}
+
+		// Simple deterministic SplitMix64 PRNG.
+		let mut rng_state = (seed as u64).wrapping_add(0x9E37_79B9_7F4A_7C15);
+		let mut next_u64 = || -> u64 {
+			rng_state = rng_state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+			let mut z = rng_state;
+			z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+			z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+			z ^ (z >> 31)
+		};
+		let mut next_f32 = || -> f32 { ((next_u64() >> 40) as f32) * (1.0 / ((1u32 << 24) as f32)) };
+
+		let use_spacing = min_spacing > 1e-5;
+		let inv_cell = if use_spacing { 1.0 / min_spacing } else { 0.0 };
+		let min_dist_sq = min_spacing * min_spacing;
+		let mut grid: HashMap<(i32, i32, i32), Vec<[f32; 3]>> = HashMap::new();
+		let mut out = Vec::with_capacity(count);
+		let max_attempts = count.saturating_mul(if use_spacing { 24 } else { 1 }).max(count);
+
+		for _ in 0..max_attempts {
+			if out.len() >= count {
+				break;
+			}
+			let target = next_f32() * total_area;
+			let idx = match cdf.binary_search_by(|a| a.total_cmp(&target)) {
+				Ok(i) => i.min(tris.len() - 1),
+				Err(i) => i.min(tris.len() - 1),
+			};
+			let (a, b, c, n) = tris[idx];
+			let r1 = next_f32().sqrt();
+			let r2 = next_f32();
+			let w0 = 1.0 - r1;
+			let w1 = r1 * (1.0 - r2);
+			let w2 = r1 * r2;
+			let pos = [
+				a[0] * w0 + b[0] * w1 + c[0] * w2,
+				a[1] * w0 + b[1] * w1 + c[1] * w2,
+				a[2] * w0 + b[2] * w1 + c[2] * w2,
+			];
+			if use_spacing {
+				let cell = (
+					(pos[0] * inv_cell).floor() as i32,
+					(pos[1] * inv_cell).floor() as i32,
+					(pos[2] * inv_cell).floor() as i32,
+				);
+				let mut too_close = false;
+				'neighbors: for dz in -1..=1 {
+					for dy in -1..=1 {
+						for dx in -1..=1 {
+							if let Some(pts) = grid.get(&(cell.0 + dx, cell.1 + dy, cell.2 + dz)) {
+								for q in pts {
+									let ddx = pos[0] - q[0];
+									let ddy = pos[1] - q[1];
+									let ddz = pos[2] - q[2];
+									if ddx * ddx + ddy * ddy + ddz * ddz < min_dist_sq {
+										too_close = true;
+										break 'neighbors;
+									}
+								}
+							}
+						}
+					}
+				}
+				if too_close {
+					continue;
+				}
+				grid.entry(cell).or_default().push(pos);
+			}
+			out.push(crate::frame::Frame::from_tangent(pos, n, [1.0, 1.0, 1.0]));
+		}
+		out
+	}
+
+	/// Bakes cosine-weighted hemisphere ambient occlusion against `occluders` into vertex colors
+	/// using a flat AABB BVH (parallelized with `rayon`).
+	pub fn bake_ao(&self, occluders: &Surface, rays: usize, radius: f32, strength: f32) -> Self {
+		use rayon::prelude::*;
+		if rays == 0 || radius <= 0.0 || strength <= 0.0 {
+			return self.clone();
+		}
+
+		#[derive(Clone, Copy)]
+		struct Tri {
+			a: [f32; 3],
+			e1: [f32; 3],
+			e2: [f32; 3],
+			bmin: [f32; 3],
+			bmax: [f32; 3],
+			center: [f32; 3],
+		}
+		struct BvhNode {
+			bmin: [f32; 3],
+			bmax: [f32; 3],
+			left_or_start: usize,
+			count: usize, // 0 => internal node (children: left_or_start, left_or_start + 1)
+		}
+
+		let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+		let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+		let cross = |a: [f32; 3], b: [f32; 3]| {
+			[
+				a[1] * b[2] - a[2] * b[1],
+				a[2] * b[0] - a[0] * b[2],
+				a[0] * b[1] - a[1] * b[0],
+			]
+		};
+
+		let mut tris = Vec::new();
+		for sm in &occluders.submeshes {
+			for tri in &sm.indices {
+				let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+				if i0 >= sm.positions.len() || i1 >= sm.positions.len() || i2 >= sm.positions.len() {
+					continue;
+				}
+				let (a, b, c) = (sm.positions[i0], sm.positions[i1], sm.positions[i2]);
+				let bmin = [
+					a[0].min(b[0]).min(c[0]),
+					a[1].min(b[1]).min(c[1]),
+					a[2].min(b[2]).min(c[2]),
+				];
+				let bmax = [
+					a[0].max(b[0]).max(c[0]),
+					a[1].max(b[1]).max(c[1]),
+					a[2].max(b[2]).max(c[2]),
+				];
+				let center = [
+					(bmin[0] + bmax[0]) * 0.5,
+					(bmin[1] + bmax[1]) * 0.5,
+					(bmin[2] + bmax[2]) * 0.5,
+				];
+				tris.push(Tri {
+					a,
+					e1: sub(b, a),
+					e2: sub(c, a),
+					bmin,
+					bmax,
+					center,
+				});
+			}
+		}
+		if tris.is_empty() {
+			return self.clone();
+		}
+
+		fn build_bvh(tris: &mut [Tri], start: usize, end: usize, nodes: &mut Vec<BvhNode>) -> usize {
+			let mut bmin = [f32::INFINITY; 3];
+			let mut bmax = [f32::NEG_INFINITY; 3];
+			for t in &tris[start..end] {
+				for k in 0..3 {
+					bmin[k] = bmin[k].min(t.bmin[k]);
+					bmax[k] = bmax[k].max(t.bmax[k]);
+				}
+			}
+			let node_idx = nodes.len();
+			let count = end - start;
+			if count <= 8 {
+				nodes.push(BvhNode {
+					bmin,
+					bmax,
+					left_or_start: start,
+					count,
+				});
+				return node_idx;
+			}
+			let ext = [bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2]];
+			let axis = if ext[1] > ext[0] && ext[1] >= ext[2] {
+				1
+			} else if ext[2] > ext[0] && ext[2] > ext[1] {
+				2
+			} else {
+				0
+			};
+			let mid = start + count / 2;
+			tris[start..end].select_nth_unstable_by(mid - start, |x, y| {
+				x.center[axis].total_cmp(&y.center[axis])
+			});
+			nodes.push(BvhNode {
+				bmin,
+				bmax,
+				left_or_start: 0,
+				count: 0,
+			});
+			let left = build_bvh(tris, start, mid, nodes);
+			let right = build_bvh(tris, mid, end, nodes);
+			debug_assert_eq!(right, left + 1);
+			nodes[node_idx].left_or_start = left;
+			node_idx
+		}
+
+		let mut nodes = Vec::with_capacity(tris.len());
+		let total_tris = tris.len();
+		build_bvh(&mut tris, 0, total_tris, &mut nodes);
+
+		let ray_hits_aabb = |orig: [f32; 3], inv_dir: [f32; 3], bmin: [f32; 3], bmax: [f32; 3], t_max: f32| -> bool {
+			let mut t0 = 0.0f32;
+			let mut t1 = t_max;
+			for k in 0..3 {
+				let near = (bmin[k] - orig[k]) * inv_dir[k];
+				let far = (bmax[k] - orig[k]) * inv_dir[k];
+				let (mn, mx) = if near <= far { (near, far) } else { (far, near) };
+				t0 = t0.max(mn);
+				t1 = t1.min(mx);
+				if t1 < t0 {
+					return false;
+				}
+			}
+			true
+		};
+
+		let ray_hits_any = |orig: [f32; 3], dir: [f32; 3], t_min: f32, t_max: f32| -> bool {
+			let inv_dir = [
+				if dir[0].abs() > 1e-12 { 1.0 / dir[0] } else { 1e12 },
+				if dir[1].abs() > 1e-12 { 1.0 / dir[1] } else { 1e12 },
+				if dir[2].abs() > 1e-12 { 1.0 / dir[2] } else { 1e12 },
+			];
+			let mut stack = [0usize; 64];
+			let mut sp = 1usize;
+			while sp > 0 {
+				sp -= 1;
+				let node = &nodes[stack[sp]];
+				if !ray_hits_aabb(orig, inv_dir, node.bmin, node.bmax, t_max) {
+					continue;
+				}
+				if node.count > 0 {
+					for t in &tris[node.left_or_start..node.left_or_start + node.count] {
+						let pvec = cross(dir, t.e2);
+						let det = dot(t.e1, pvec);
+						if det.abs() < 1e-9 {
+							continue;
+						}
+						let inv_det = 1.0 / det;
+						let tvec = sub(orig, t.a);
+						let u = dot(tvec, pvec) * inv_det;
+						if !(0.0..=1.0).contains(&u) {
+							continue;
+						}
+						let qvec = cross(tvec, t.e1);
+						let v = dot(dir, qvec) * inv_det;
+						if v < 0.0 || u + v > 1.0 {
+							continue;
+						}
+						let dist = dot(t.e2, qvec) * inv_det;
+						if dist > t_min && dist < t_max {
+							return true;
+						}
+					}
+				} else if sp + 2 <= stack.len() {
+					stack[sp] = node.left_or_start;
+					stack[sp + 1] = node.left_or_start + 1;
+					sp += 2;
+				}
+			}
+			false
+		};
+
+		let bias = (radius * 0.008).max(1e-4);
+		let golden_angle = 2.399_963_2_f32;
+		let submeshes = self
+			.submeshes
+			.iter()
+			.map(|sm| {
+				let mut normals = sm.normals.clone();
+				if normals.len() != sm.positions.len() {
+					normals = vec![[0.0f32, 0.0, 0.0]; sm.positions.len()];
+					for tri in &sm.indices {
+						let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+						if i0 < sm.positions.len() && i1 < sm.positions.len() && i2 < sm.positions.len() {
+							let fn_v = cross(sub(sm.positions[i1], sm.positions[i0]), sub(sm.positions[i2], sm.positions[i0]));
+							for idx in [i0, i1, i2] {
+								normals[idx][0] += fn_v[0];
+								normals[idx][1] += fn_v[1];
+								normals[idx][2] += fn_v[2];
+							}
+						}
+					}
+					for n in &mut normals {
+						let len = dot(*n, *n).sqrt();
+						if len > 1e-8 {
+							*n = [n[0] / len, n[1] / len, n[2] / len];
+						} else {
+							*n = [0.0, 1.0, 0.0];
+						}
+					}
+				}
+				let mut colors = if sm.colors.len() == sm.positions.len() {
+					sm.colors.clone()
+				} else {
+					vec![[1.0f32, 1.0, 1.0]; sm.positions.len()]
+				};
+
+				let positions = sm.positions.as_slice();
+				let normals_slice = normals.as_slice();
+				colors.par_iter_mut().enumerate().for_each(|(vi, col)| {
+					let p = positions[vi];
+					let n = normals_slice[vi];
+					let n_len = dot(n, n).sqrt();
+					let nn = if n_len > 1e-8 {
+						[n[0] / n_len, n[1] / n_len, n[2] / n_len]
+					} else {
+						[0.0, 1.0, 0.0]
+					};
+					let up = if nn[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+					let t1_raw = cross(up, nn);
+					let t1_len = dot(t1_raw, t1_raw).sqrt().max(1e-8);
+					let t1 = [t1_raw[0] / t1_len, t1_raw[1] / t1_len, t1_raw[2] / t1_len];
+					let t2 = cross(nn, t1);
+					let orig = [p[0] + nn[0] * bias, p[1] + nn[1] * bias, p[2] + nn[2] * bias];
+
+					// Rotate hemisphere pattern deterministically per vertex to reduce banding.
+					let phase = (vi as f32) * 1.618_034;
+					let mut hits = 0u32;
+					for r in 0..rays {
+						let f = (r as f32 + 0.5) / rays as f32;
+						let sin_theta = f.sqrt();
+						let cos_theta = (1.0 - f).max(0.0).sqrt();
+						let phi = (r as f32) * golden_angle + phase;
+						let lx = sin_theta * phi.cos();
+						let ly = sin_theta * phi.sin();
+						let lz = cos_theta;
+						let dir = [
+							t1[0] * lx + t2[0] * ly + nn[0] * lz,
+							t1[1] * lx + t2[1] * ly + nn[1] * lz,
+							t1[2] * lx + t2[2] * ly + nn[2] * lz,
+						];
+						if ray_hits_any(orig, dir, bias * 0.5, radius) {
+							hits += 1;
+						}
+					}
+					let occ = (hits as f32) / (rays as f32);
+					let ao = (1.0 - occ * strength).clamp(0.0, 1.0);
+					col[0] *= ao;
+					col[1] *= ao;
+					col[2] *= ao;
+				});
+
+				SubMesh {
+					positions: sm.positions.clone(),
+					normals: sm.normals.clone(),
+					colors,
+					uvs: sm.uvs.clone(),
+					biome_weights: sm.biome_weights.clone(),
+					joints: sm.joints.clone(),
+					weights: sm.weights.clone(),
+					indices: sm.indices.clone(),
+					material: sm.material.clone(),
+					texture: sm.texture.clone(),
+					sdf_info: sm.sdf_info,
+				}
+			})
+			.collect();
+		Self {
+			submeshes,
+			joints: self.joints.clone(),
 		}
 	}
 

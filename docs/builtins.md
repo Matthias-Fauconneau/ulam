@@ -13,6 +13,8 @@ fn abs(x: float) -> float
 fn acos(x: float) -> float
 fn asin(x: float) -> float
 fn atan2(y: float, x: float) -> float
+fn bake_ao(surface: Surface, rays: int = 16, radius: float = 0.25, strength: float = 1.0) -> Surface
+fn bake_ao_against(surface: Surface, occluders: Surface, rays: int = 16, radius: float = 0.25, strength: float = 1.0) -> Surface
 fn blend_seam(surface: Surface, base: Surface, radius: float = 0.08, flare: float = 0.025) -> Surface
 fn bounds(surface: Surface) -> (min: vec3, max: vec3, center: vec3, size: vec3)
 fn ceil(x: float) -> float
@@ -33,6 +35,7 @@ fn place(model: Surface, on: frame) -> Surface
 fn rand(seed: int, x: int, y: int, z: int) -> float
 fn range(start: int, stop: int) -> [int]
 fn round(x: float) -> float
+fn sample_surface(surface: Surface, count: int = 64, seed: int = 0, min_spacing: float = 0.0) -> [frame]
 fn sdf_mesh(min: vec3, max: vec3, res: int | (x, y, z) = 64, eval_sdf: fn(vec3) -> float, shade: fn(vec3, vec3) -> rgb3, res_x: int = 0, res_y: int = 0, res_z: int = 0, refine: [(min: vec3, max: vec3, scale: int)] = []) -> Surface
 fn sdf_spline(p: vec3, curve: Spline, r0: float, r1: float, segments: int = 8) -> float
 fn sin(x: float) -> float
@@ -41,6 +44,8 @@ fn snap_to(surface: Surface, point: vec3) -> frame
 fn spline(points: [vec3]) -> Spline
 fn sqrt(x: float) -> float
 fn tan(x: float) -> float
+fn texture(width: int = 128, height: int = 128, eval: fn(float, float) -> any) -> Texture
 fn transfer_normals(surface: Surface, base: Surface, weight: float = 1.0) -> Surface
+fn with_texture(surface: Surface, texture: Texture) -> Surface
 fn worley(seed: int, x: float, y: float, z: float = 0.0) -> WorleyCell
 ```

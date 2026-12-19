@@ -69,6 +69,7 @@ pub enum Value<'t> {
 	// --- Geometric Kernel Handles ---
 	Spline(Rc</*CatmullRom*/ Spline>),
 	Surface(Rc<Surface /*Mesh*/>),
+	Texture(Rc<crate::surface::TextureData>),
 	//Volume(Rc<Volume/*Mesh*/>),
 }
 
@@ -85,6 +86,7 @@ impl<'t> Value<'t> {
 			Self::Builtin { .. } => "builtin",
 			Self::Spline(_) => "spline",
 			Self::Surface(_) => "Surface",
+			Self::Texture(_) => "Texture",
 		}
 	}
 
@@ -105,6 +107,7 @@ impl<'t> Value<'t> {
 			// CAD Kernel primitives
 			(Value::Spline(_), TypeKind::Spline) => true,
 			(Value::Surface(_), TypeKind::Surface) => true,
+			(Value::Texture(_), TypeKind::Texture) => true,
 
 			// Homogeneous collections
 			(Value::List(items), TypeKind::List(elem_ty)) => items.iter().all(|item| item.matches_type(&elem_ty.inner)),
@@ -334,6 +337,10 @@ impl<'t> Value<'t> {
 			Value::Surface(_) => Type {
 				alias: Some("Surface"),
 				kind: TypeKind::Surface,
+			},
+			Value::Texture(_) => Type {
+				alias: Some("Texture"),
+				kind: TypeKind::Texture,
 			},
 		}
 	}

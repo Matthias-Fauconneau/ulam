@@ -100,6 +100,7 @@ pub fn parser<'t>() -> impl Parser<'t, &'t str, Program<'t>, Err<Rich<'t, char>>
 				text::keyword("string").to(TypeKind::String),
 				text::keyword("Spline").to(TypeKind::Spline),
 				text::keyword("Surface").to(TypeKind::Surface),
+				text::keyword("Texture").to(TypeKind::Texture),
 				//text::keyword("volume").to(Type::Volume),
 			)).map(Type::anonymous);
 

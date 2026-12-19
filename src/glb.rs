@@ -344,6 +344,16 @@ fn export_submeshes_glb<P: AsRef<Path>>(
     let mut buffer_views_json = Vec::new();
     let mut images_json = Vec::new();
     let mut textures_json = Vec::new();
+    #[derive(Clone, Copy)]
+    struct EmbeddedTexIndices {
+        base: Option<usize>,
+        has_alpha: bool,
+        mr: Option<usize>,
+        normal: Option<usize>,
+        occ: Option<usize>,
+    }
+    let mut tex_cache: std::collections::HashMap<*const crate::surface::TextureData, EmbeddedTexIndices> =
+        std::collections::HashMap::new();
     let mut overall_min = [f32::INFINITY; 3];
     let mut overall_max = [f32::NEG_INFINITY; 3];
     let mut any_verts = false;
@@ -597,57 +607,78 @@ fn export_submeshes_glb<P: AsRef<Path>>(
         let mut has_mr_tex = false;
 
         if let Some(ref tex) = sm.texture {
-            if !tex.rgb.is_empty() {
-                let base_png = if let Some(ref alpha) = tex.alpha {
-                    has_alpha = true;
-                    encode_png_rgba_bytes(&tex.rgb, alpha, tex.width, tex.height)?
-                } else {
-                    encode_png_rgb_bytes(&tex.rgb, tex.width, tex.height)?
+            let tex_key = std::rc::Rc::as_ptr(tex);
+            let cached = if let Some(&entry) = tex_cache.get(&tex_key) {
+                entry
+            } else {
+                let mut entry = EmbeddedTexIndices {
+                    base: None,
+                    has_alpha: false,
+                    mr: None,
+                    normal: None,
+                    occ: None,
                 };
-                let base_idx = embed_png_texture(
-                    &base_png,
-                    &mut bin_data,
-                    &mut buffer_views_json,
-                    &mut images_json,
-                    &mut textures_json,
-                );
+                if !tex.rgb.is_empty() {
+                    let base_png = if let Some(ref alpha) = tex.alpha {
+                        entry.has_alpha = true;
+                        encode_png_rgba_bytes(&tex.rgb, alpha, tex.width, tex.height)?
+                    } else {
+                        encode_png_rgb_bytes(&tex.rgb, tex.width, tex.height)?
+                    };
+                    entry.base = Some(embed_png_texture(
+                        &base_png,
+                        &mut bin_data,
+                        &mut buffer_views_json,
+                        &mut images_json,
+                        &mut textures_json,
+                    ));
+                }
+                if let Some(ref mr_rgb) = tex.metallic_roughness_rgb {
+                    let mr_png = encode_png_rgb_bytes(mr_rgb, tex.width, tex.height)?;
+                    entry.mr = Some(embed_png_texture(
+                        &mr_png,
+                        &mut bin_data,
+                        &mut buffer_views_json,
+                        &mut images_json,
+                        &mut textures_json,
+                    ));
+                }
+                if let Some(ref normal_rgb) = tex.normal_rgb {
+                    let n_png = encode_png_rgb_bytes(normal_rgb, tex.width, tex.height)?;
+                    entry.normal = Some(embed_png_texture(
+                        &n_png,
+                        &mut bin_data,
+                        &mut buffer_views_json,
+                        &mut images_json,
+                        &mut textures_json,
+                    ));
+                }
+                if let Some(ref mask) = tex.biome_mask {
+                    let mask_png = encode_png_l8(mask, tex.width, tex.height)?;
+                    entry.occ = Some(embed_png_texture(
+                        &mask_png,
+                        &mut bin_data,
+                        &mut buffer_views_json,
+                        &mut images_json,
+                        &mut textures_json,
+                    ));
+                }
+                tex_cache.insert(tex_key, entry);
+                entry
+            };
+
+            if let Some(base_idx) = cached.base {
+                has_alpha = cached.has_alpha;
                 pbr_tex_json.push_str(&format!(r#","baseColorTexture":{{"index":{}}}"#, base_idx));
             }
-
-            if let Some(ref mr_rgb) = tex.metallic_roughness_rgb {
+            if let Some(mr_idx) = cached.mr {
                 has_mr_tex = true;
-                let mr_png = encode_png_rgb_bytes(mr_rgb, tex.width, tex.height)?;
-                let mr_idx = embed_png_texture(
-                    &mr_png,
-                    &mut bin_data,
-                    &mut buffer_views_json,
-                    &mut images_json,
-                    &mut textures_json,
-                );
                 pbr_tex_json.push_str(&format!(r#","metallicRoughnessTexture":{{"index":{}}}"#, mr_idx));
             }
-
-            if let Some(ref normal_rgb) = tex.normal_rgb {
-                let n_png = encode_png_rgb_bytes(normal_rgb, tex.width, tex.height)?;
-                let n_idx = embed_png_texture(
-                    &n_png,
-                    &mut bin_data,
-                    &mut buffer_views_json,
-                    &mut images_json,
-                    &mut textures_json,
-                );
+            if let Some(n_idx) = cached.normal {
                 mat_extra_json.push_str(&format!(r#","normalTexture":{{"index":{}}}"#, n_idx));
             }
-
-            if let Some(ref mask) = tex.biome_mask {
-                let mask_png = encode_png_l8(mask, tex.width, tex.height)?;
-                let m_idx = embed_png_texture(
-                    &mask_png,
-                    &mut bin_data,
-                    &mut buffer_views_json,
-                    &mut images_json,
-                    &mut textures_json,
-                );
+            if let Some(m_idx) = cached.occ {
                 mat_extra_json.push_str(&format!(r#","occlusionTexture":{{"index":{}}}"#, m_idx));
             }
         }

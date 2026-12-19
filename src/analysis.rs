@@ -186,6 +186,7 @@ fn collect_type_refs<'t>(ty: &Type<'t>, type_refs: &mut Vec<&'t str>) {
 		| TypeKind::String
 		| TypeKind::Spline
 		| TypeKind::Surface
+		| TypeKind::Texture
 		| TypeKind::Any => {},
 	}
 }

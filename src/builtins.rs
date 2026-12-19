@@ -471,6 +471,276 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
+	register(
+		env,
+		"texture",
+		vec![
+			Parameter {
+				name: nospan("width"),
+				ty: nospan(usize::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(128))),
+			},
+			Parameter {
+				name: nospan("height"),
+				ty: nospan(usize::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(128))),
+			},
+			Parameter {
+				name: nospan("eval"),
+				ty: nospan(Type {
+					kind: TypeKind::Function {
+						parameter_types: vec![nospan(f32::expected_type()), nospan(f32::expected_type())],
+						return_type: Box::new(nospan(Type::anonymous(TypeKind::Any))),
+					},
+					alias: None,
+				}),
+				default: None,
+			},
+		],
+		Rc::<crate::surface::TextureData>::expected_type(),
+		|evaluator, args: &mut Args| {
+			let width = args.get_or::<usize>("width", 128)?.max(1) as u32;
+			let height = args.get_or::<usize>("height", 128)?.max(1) as u32;
+			let eval_fn = args.get::<Value>("eval")?;
+			let total = (width as usize) * (height as usize);
+			let mut rgb = vec![0u8; total * 3];
+			let mut alpha_buf = vec![255u8; total];
+			let mut normal_buf = vec![128u8; total * 3];
+			let mut mr_buf = vec![0u8; total * 3];
+			let mut has_alpha = false;
+			let mut has_normal = false;
+			let mut has_mr = false;
+
+			let to_srgb_u8 = |c: f32| -> u8 {
+				let c = c.clamp(0.0, 1.0);
+				let s = if c <= 0.003_130_8 {
+					c * 12.92
+				} else {
+					1.055 * c.powf(1.0 / 2.4) - 0.055
+				};
+				(s * 255.0).round().clamp(0.0, 255.0) as u8
+			};
+
+			for y in 0..height {
+				let v = (y as f32 + 0.5) / height as f32;
+				for x in 0..width {
+					let u = (x as f32 + 0.5) / width as f32;
+					let res = evaluator.invoke_callable(
+						Spanned::new(eval_fn.clone(), args.call_span),
+						&[
+							crate::eval::EvaluatedArg {
+								name: Some(Spanned::new("u", args.call_span)),
+								value: Spanned::new(Value::Float(u), args.call_span),
+								span: args.call_span,
+							},
+							crate::eval::EvaluatedArg {
+								name: Some(Spanned::new("v", args.call_span)),
+								value: Spanned::new(Value::Float(v), args.call_span),
+								span: args.call_span,
+							},
+						],
+						args.call_span,
+					)?;
+					let idx = (y as usize) * (width as usize) + (x as usize);
+					let fields = match &res {
+						Value::Record(f) => f.as_slice(),
+						other => {
+							return Err(TypeError::Mismatch {
+								expected: Spanned::new(
+									Type::anonymous(TypeKind::Record(vec![])),
+									args.call_span,
+								),
+								actual: Spanned::new(other.type_of(), args.call_span),
+							});
+						},
+					};
+					if let Some(col_val) = crate::eval::args::get(fields, "color") {
+						let rgb3(c) = rgb3::from_value(col_val, args.call_span)?;
+						rgb[idx * 3] = to_srgb_u8(c[0]);
+						rgb[idx * 3 + 1] = to_srgb_u8(c[1]);
+						rgb[idx * 3 + 2] = to_srgb_u8(c[2]);
+					} else {
+						rgb[idx * 3] = 255;
+						rgb[idx * 3 + 1] = 255;
+						rgb[idx * 3 + 2] = 255;
+					}
+					if let Some(a_val) = crate::eval::args::get(fields, "alpha") {
+						let a = f32::from_value(a_val, args.call_span)?.clamp(0.0, 1.0);
+						alpha_buf[idx] = (a * 255.0).round().clamp(0.0, 255.0) as u8;
+						has_alpha = true;
+					}
+					if let Some(n_val) = crate::eval::args::get(fields, "normal") {
+						let vec3(n) = vec3::from_value(n_val, args.call_span)?;
+						let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-8);
+						normal_buf[idx * 3] = ((n[0] / len * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+						normal_buf[idx * 3 + 1] = ((n[1] / len * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+						normal_buf[idx * 3 + 2] = ((n[2] / len * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+						has_normal = true;
+					}
+					if let Some(r_val) = crate::eval::args::get(fields, "roughness") {
+						let r = f32::from_value(r_val, args.call_span)?.clamp(0.0, 1.0);
+						mr_buf[idx * 3 + 1] = (r * 255.0).round() as u8;
+						has_mr = true;
+					}
+					if let Some(m_val) = crate::eval::args::get(fields, "metallic") {
+						let m = f32::from_value(m_val, args.call_span)?.clamp(0.0, 1.0);
+						mr_buf[idx * 3 + 2] = (m * 255.0).round() as u8;
+						has_mr = true;
+					}
+				}
+			}
+
+			Ok(Value::Texture(Rc::new(crate::surface::TextureData {
+				width,
+				height,
+				rgb,
+				alpha: has_alpha.then_some(alpha_buf),
+				normal_rgb: has_normal.then_some(normal_buf),
+				metallic_roughness_rgb: has_mr.then_some(mr_buf),
+				biome_mask: None,
+			})))
+		},
+	);
+
+	register(
+		env,
+		"with_texture",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("texture"),
+				ty: nospan(Rc::<crate::surface::TextureData>::expected_type()),
+				default: None,
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let texture = args.get::<Rc<crate::surface::TextureData>>("texture")?;
+			Ok(Value::Surface(Rc::new(surface.with_texture(texture))))
+		},
+	);
+
+	register(
+		env,
+		"sample_surface",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("count"),
+				ty: nospan(usize::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(64))),
+			},
+			Parameter {
+				name: nospan("seed"),
+				ty: nospan(i64::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(0))),
+			},
+			Parameter {
+				name: nospan("min_spacing"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.0))),
+			},
+		],
+		Type::anonymous(TypeKind::List(Box::new(nospan(Frame::expected_type())))),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let count = args.get_or::<usize>("count", 64)?;
+			let seed = args.get_or::<i64>("seed", 0)?;
+			let min_spacing = args.get_or::<f32>("min_spacing", 0.0)?;
+			let frames = surface
+				.sample_surface(count, seed, min_spacing)
+				.into_iter()
+				.map(|f| f.to_value())
+				.collect();
+			Ok(Value::List(Rc::new(frames)))
+		},
+	);
+
+	register(
+		env,
+		"bake_ao",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("rays"),
+				ty: nospan(usize::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(16))),
+			},
+			Parameter {
+				name: nospan("radius"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.25))),
+			},
+			Parameter {
+				name: nospan("strength"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(1.0))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let rays = args.get_or::<usize>("rays", 16)?;
+			let radius = args.get_or::<f32>("radius", 0.25)?;
+			let strength = args.get_or::<f32>("strength", 1.0)?;
+			Ok(Value::Surface(Rc::new(surface.bake_ao(&surface, rays, radius, strength))))
+		},
+	);
+
+	register(
+		env,
+		"bake_ao_against",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("occluders"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("rays"),
+				ty: nospan(usize::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(16))),
+			},
+			Parameter {
+				name: nospan("radius"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.25))),
+			},
+			Parameter {
+				name: nospan("strength"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(1.0))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let occluders = args.get::<Rc<Surface>>("occluders")?;
+			let rays = args.get_or::<usize>("rays", 16)?;
+			let radius = args.get_or::<f32>("radius", 0.25)?;
+			let strength = args.get_or::<f32>("strength", 1.0)?;
+			Ok(Value::Surface(Rc::new(surface.bake_ao(&occluders, rays, radius, strength))))
+		},
+	);
+
 	gridmesh::register_gridmesh(env);
 	sdf::register_sdf(env);
 }

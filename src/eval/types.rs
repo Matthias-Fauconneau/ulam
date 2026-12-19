@@ -49,6 +49,7 @@ fn structural_type_hash(ty: &Type) -> u64 {
 			TypeKind::String => hasher.write_u8(8),
 			TypeKind::Spline => hasher.write_u8(9),
 			TypeKind::Surface => hasher.write_u8(10),
+			TypeKind::Texture => hasher.write_u8(12),
 			TypeKind::Any => hasher.write_u8(11),
 		}
 	}
@@ -210,6 +211,7 @@ impl<'t> TypeRegistry<'t> {
 				| TypeKind::String
 				| TypeKind::Spline
 				| TypeKind::Surface
+				| TypeKind::Texture
 				| TypeKind::Any
 		)
 	}
