@@ -32,16 +32,6 @@ use std::{
 const DEFAULT_FONT_PATH: &str = "/usr/share/fonts/dejavu/DejaVuSans.ttf";
 const LABEL_BANNER_HEIGHT: u32 = 20;
 const LABEL_FONT_SIZE: f32 = 13.0;
-const OVERLAY_FONT_SIZE: f32 = 11.5;
-
-const BOX_COLORS: [[u8; 3]; 6] = [
-    [0, 220, 255],
-    [255, 200, 0],
-    [80, 255, 120],
-    [255, 90, 90],
-    [210, 130, 255],
-    [255, 145, 50],
-];
 
 #[derive(Parser, Debug)]
 #[command(
@@ -572,28 +562,6 @@ fn draw_filled_rect(image: &mut RgbImage, x0: i32, y0: i32, x1: i32, y1: i32, co
     }
 }
 
-fn draw_rect_outline(
-    image: &mut RgbImage,
-    x0: i32,
-    y0: i32,
-    x1: i32,
-    y1: i32,
-    thickness: i32,
-    color: [u8; 3],
-) {
-    let width = image.width() as i32;
-    let height = image.height() as i32;
-    let left = x0.clamp(0, width.saturating_sub(1));
-    let top = y0.clamp(0, height.saturating_sub(1));
-    let right = x1.clamp(left + 1, width);
-    let bottom = y1.clamp(top + 1, height);
-    let t = thickness.max(1);
-    draw_filled_rect(image, left, top, right, top + t, color);
-    draw_filled_rect(image, left, bottom - t, right, bottom, color);
-    draw_filled_rect(image, left, top, left + t, bottom, color);
-    draw_filled_rect(image, right - t, top, right, bottom, color);
-}
-
 fn measure_text_width(font: &FontArc, px_scale: f32, text: &str) -> u32 {
     let scaled = font.as_scaled(PxScale::from(px_scale));
     let mut width = 0.0_f32;
@@ -1069,16 +1037,14 @@ fn run_vision_map(
     ))
 }
 
-fn apply_landmark_overlay(
+fn print_landmark_metrics(
     panel: &RgbImage,
     detections: &[Detection],
     crop_box: Option<(u32, u32, u32, u32)>,
-    font: &FontArc,
     kind: &str,
-) -> RgbImage {
-    let mut output = panel.clone();
+) {
     if detections.is_empty() {
-        return output;
+        return;
     }
     let (origin_x, origin_y, box_w, box_h) = match crop_box {
         Some((x0, y0, x1, y1)) => (
@@ -1089,10 +1055,8 @@ fn apply_landmark_overlay(
         ),
         None => (0.0, 0.0, panel.width().max(1) as f32, panel.height().max(1) as f32),
     };
-    let scale_x = panel.width() as f32 / box_w;
-    let scale_y = panel.height() as f32 / box_h;
 
-    for (index, det) in detections.iter().enumerate() {
+    for det in detections {
         let local_x0 = det.x1 - origin_x;
         let local_y0 = det.y1 - origin_y;
         let local_x1 = det.x2 - origin_x;
@@ -1110,35 +1074,7 @@ fn apply_landmark_overlay(
             "{kind} landmark '{}' (score={:.2}): center=({:.3},{:.3}) size=({:.3},{:.3}) box=({:.3},{:.3},{:.3},{:.3})",
             det.label, det.score, ncx, ncy, nw, nh, nx0, ny0, nx1, ny1
         );
-
-        let color = BOX_COLORS[index % BOX_COLORS.len()];
-        let px0 = (local_x0 * scale_x).round() as i32;
-        let py0 = (local_y0 * scale_y).round() as i32;
-        let px1 = (local_x1 * scale_x).round() as i32;
-        let py1 = (local_y1 * scale_y).round() as i32;
-        draw_rect_outline(&mut output, px0, py0, px1, py1, 2, color);
-
-        let tag = format!("{} {:.2}", det.label, det.score);
-        let tag_w = measure_text_width(font, OVERLAY_FONT_SIZE, &tag) as i32 + 6;
-        let tag_h = 15_i32;
-        let tag_x = px0.clamp(0, (output.width() as i32 - tag_w).max(0));
-        let tag_y = if py0 >= tag_h + 1 {
-            py0 - tag_h
-        } else {
-            py0.clamp(0, (output.height() as i32 - tag_h).max(0))
-        };
-        draw_filled_rect(&mut output, tag_x, tag_y, tag_x + tag_w, tag_y + tag_h, [20, 20, 20]);
-        draw_text(
-            &mut output,
-            font,
-            tag_x + 3,
-            tag_y + 1,
-            OVERLAY_FONT_SIZE,
-            &tag,
-            color,
-        );
     }
-    output
 }
 
 fn paste_rgb(canvas: &mut RgbImage, panel: &RgbImage, dst_x: u32, dst_y: u32) {
@@ -1357,14 +1293,13 @@ fn build_reference_comparison(
     };
 
     let (lit_image, render_crop_px) = load_render(&lit_path)?;
-    let ref_display = apply_landmark_overlay(&ref_image, &ref_detections, ref_crop_px, font, "ref");
-    let lit_display =
-        apply_landmark_overlay(&lit_image, &render_detections, render_crop_px, font, "render");
+    print_landmark_metrics(&ref_image, &ref_detections, ref_crop_px, "ref");
+    print_landmark_metrics(&lit_image, &render_detections, render_crop_px, "render");
 
     let rows: Vec<Vec<(String, RgbImage)>> = if cli.ref_lit_only {
         vec![vec![
-            ("reference".to_string(), ref_display),
-            ("lit".to_string(), lit_display),
+            ("reference".to_string(), ref_image.clone()),
+            ("lit".to_string(), lit_image.clone()),
         ]]
     } else {
         let (clay_image, _) = load_render(&clay_path)?;
@@ -1377,8 +1312,8 @@ fn build_reference_comparison(
             palette_comparison_panel(&ref_image, &lit_image, lit_image.width(), lit_image.height(), font);
 
         let mut all_rows = vec![vec![
-            ("reference".to_string(), ref_display),
-            ("lit".to_string(), lit_display),
+            ("reference".to_string(), ref_image.clone()),
+            ("lit".to_string(), lit_image.clone()),
             ("clay".to_string(), clay_image),
         ]];
 

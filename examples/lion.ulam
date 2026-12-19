@@ -135,7 +135,7 @@ fn mane_depth_field(p: Vec3) -> (depth: float, crown_tip: float, cheek_warmth: f
     py_local = p.y - HEAD_SHIFT.y;
     ax = abs(p.x);
     cape_z = smoothstep(1.06, 0.62, pz_local);
-    is_crown = smoothstep(1.21, 1.38, py_local) * smoothstep(1.24, 0.92, pz_local);
+    is_crown = smoothstep(1.19, 1.34, py_local) * smoothstep(1.28, 0.94, pz_local);
     // Cohesive dark brisket/chest bib wrapping solidly over the entire lower chest
     is_chest = smoothstep(0.96, 0.64, py_local) * smoothstep(1.14, 0.56, pz_local);
     // Natural buff-gold cheek ruff framing both sides of the face
@@ -144,7 +144,7 @@ fn mane_depth_field(p: Vec3) -> (depth: float, crown_tip: float, cheek_warmth: f
         * (1.0 - smoothstep(1.24, 1.38, py_local))
         * smoothstep(0.05, 0.20, ax);
     depth = clamp(max_f(cape_z * 0.98, is_chest * 0.96), 0.0, 1.0);
-    crown_tip = clamp(max_f(is_crown * 0.92, is_chest * 0.94), 0.0, 1.0);
+    crown_tip = clamp(max_f(is_crown * 0.96, is_chest * 0.94), 0.0, 1.0);
     (depth: depth, crown_tip: crown_tip, cheek_warmth: cheek_warmth)
 }
 
@@ -463,7 +463,7 @@ fn mane_collar_point(seed: int, u: float, v: float, shell_t: float) -> (pos: Vec
     cap = smoothstep(0.0, 0.055, v) * (1.0 - smoothstep(0.90, 1.0, v));
     widow_peak = if st > 0.35 { 0.022 * exp(-12.0 * ct * ct) * (1.0 - smoothstep(0.0, 0.24, v)) } else { 0.0 };
     bib_drop = smoothstep(-0.04, -0.95, st) * 0.34 * smoothstep(0.04, 0.88, v);
-    crest_lift = smoothstep(0.02, 0.85, st) * 0.36 * smoothstep(0.04, 0.62, v);
+    crest_lift = smoothstep(0.02, 0.85, st) * 0.44 * smoothstep(0.04, 0.62, v);
     chest_cov = smoothstep(-0.08, -0.88, st) * smoothstep(0.18, 0.82, v) * 0.125;
     cheek_flare = smoothstep(0.45, 0.96, abs(ct)) * smoothstep(0.06, 0.30, v) * (1.0 - smoothstep(0.32, 0.70, v)) * (1.0 - smoothstep(0.55, 0.95, st)) * 0.048;
 
@@ -1308,11 +1308,10 @@ fn main(seed: int) -> Surface {
     );
 
     fur_shells = mane_mask_shells(seed, collar);
-    hair_cards = mane_hair_cards(seed, collar);
     belly_mane = mane_belly_fringe(seed);
 
     face = lion_face_features(seed);
 
-    assembled = combine([body, tail_tuft, mane_collar_mat, fur_shells, hair_cards, belly_mane, face, lion_claws()]);
+    assembled = combine([body, tail_tuft, mane_collar_mat, fur_shells, belly_mane, face, lion_claws()]);
     skin(assembled, LION_JOINTS)
 }
