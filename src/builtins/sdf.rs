@@ -141,6 +141,76 @@ fn sdf_normal_ao(
 	(1.0 - normalized * strength).clamp(0.0, 1.0)
 }
 
+/// Pure-Rust chart UV unwrap using `uvunwrap` (normal-cone segmentation + LSCM/ARAP parameterization + shape packing).
+/// Duplicates vertices along chart seams via `OutputVertex::xref` while copying all attributes.
+#[allow(clippy::too_many_arguments)]
+fn uvunwrap_uv_unwrap(
+	positions: &mut Vec<[f32; 3]>,
+	normals: &mut Vec<[f32; 3]>,
+	tangents: &mut Vec<[f32; 4]>,
+	colors: &mut Vec<[f32; 3]>,
+	vert_joints: &mut Vec<[u16; 4]>,
+	vert_weights: &mut Vec<[f32; 4]>,
+	part_names: &mut Vec<String>,
+	indices: &mut Vec<[u32; 3]>,
+) -> std::result::Result<Vec<[f32; 2]>, uvunwrap::Error> {
+	let flat_indices: Vec<u32> = indices.iter().flat_map(|tri| *tri).collect();
+	let input = uvunwrap::MeshInput::new(positions, &flat_indices);
+	let atlas = uvunwrap::generate(&[input], &uvunwrap::Options::default())?;
+	let out = &atlas.meshes[0];
+
+	let has_normals = normals.len() == positions.len();
+	let has_tangents = tangents.len() == positions.len();
+	let has_colors = colors.len() == positions.len();
+	let has_joints = vert_joints.len() == positions.len();
+	let has_weights = vert_weights.len() == positions.len();
+	let has_parts = part_names.len() == positions.len();
+
+	let new_positions: Vec<[f32; 3]> = out.vertices.iter().map(|v| positions[v.xref as usize]).collect();
+	let new_normals = if has_normals {
+		out.vertices.iter().map(|v| normals[v.xref as usize]).collect()
+	} else {
+		Vec::new()
+	};
+	let new_tangents = if has_tangents {
+		out.vertices.iter().map(|v| tangents[v.xref as usize]).collect()
+	} else {
+		Vec::new()
+	};
+	let new_colors = if has_colors {
+		out.vertices.iter().map(|v| colors[v.xref as usize]).collect()
+	} else {
+		Vec::new()
+	};
+	let new_joints = if has_joints {
+		out.vertices.iter().map(|v| vert_joints[v.xref as usize]).collect()
+	} else {
+		Vec::new()
+	};
+	let new_weights = if has_weights {
+		out.vertices.iter().map(|v| vert_weights[v.xref as usize]).collect()
+	} else {
+		Vec::new()
+	};
+	let new_parts = if has_parts {
+		out.vertices.iter().map(|v| part_names[v.xref as usize].clone()).collect()
+	} else {
+		Vec::new()
+	};
+	let new_uvs: Vec<[f32; 2]> = out.vertices.iter().map(|v| v.uv).collect();
+	let new_indices: Vec<[u32; 3]> = out.indices.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+
+	*positions = new_positions;
+	*normals = new_normals;
+	*tangents = new_tangents;
+	*colors = new_colors;
+	*vert_joints = new_joints;
+	*vert_weights = new_weights;
+	*part_names = new_parts;
+	*indices = new_indices;
+	Ok(new_uvs)
+}
+
 /// Pure-Rust triplanar 6-face packed chart UV unwrap.
 /// Assigns each triangle to a dominant signed axis chart (+X, -X, +Y, -Y, +Z, -Z),
 /// duplicates vertices shared across different charts, and packs charts into a 3×2 atlas.
@@ -407,15 +477,22 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 			let unwrap_mode = args.get_or("unwrap", String::new())?;
 			let span = args.call_span;
 
-			let do_box_unwrap = match unwrap_mode.as_str() {
-				"" => false,
-				"box" => true,
+			#[derive(Clone, Copy, PartialEq, Eq)]
+			enum UnwrapMode {
+				None,
+				Box,
+				UvUnwrap,
+			}
+			let unwrap_mode_parsed = match unwrap_mode.as_str() {
+				"" => UnwrapMode::None,
+				"box" => UnwrapMode::Box,
+				"uvunwrap" => UnwrapMode::UvUnwrap,
 				_ => {
 					return Err(TypeError::Mismatch {
 						expected: Spanned::new(
 							Type {
 								kind: TypeKind::String,
-								alias: Some("unwrap mode (\"\" | \"box\")"),
+								alias: Some("unwrap mode (\"\" | \"box\" | \"uvunwrap\")"),
 							},
 							span,
 						),
@@ -798,51 +875,76 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 			}
 
 			let mut indices = mesh.indices;
-			let (uvs, texture) = if do_box_unwrap {
-				let box_uvs = box_uv_unwrap(
-					&mut positions,
-					&mut normals,
-					&mut tangents,
-					&mut colors,
-					&mut vert_joints,
-					&mut vert_weights,
-					&mut part_names,
-					&mut indices,
-				);
-				(box_uvs, None)
-			} else if has_pbr_attrs {
-				const LUT_SIZE: usize = 32;
-				let mut mr_rgb = Vec::with_capacity(LUT_SIZE * LUT_SIZE * 3);
-				for iy in 0..LUT_SIZE {
-					let m_byte = ((iy as f32 / (LUT_SIZE - 1) as f32) * 255.0).round() as u8;
-					for ix in 0..LUT_SIZE {
-						let r_byte = ((ix as f32 / (LUT_SIZE - 1) as f32) * 255.0).round() as u8;
-						mr_rgb.push(0);
-						mr_rgb.push(r_byte);
-						mr_rgb.push(m_byte);
+			let (uvs, texture) = match unwrap_mode_parsed {
+				UnwrapMode::Box => {
+					let box_uvs = box_uv_unwrap(
+						&mut positions,
+						&mut normals,
+						&mut tangents,
+						&mut colors,
+						&mut vert_joints,
+						&mut vert_weights,
+						&mut part_names,
+						&mut indices,
+					);
+					(box_uvs, None)
+				},
+				UnwrapMode::UvUnwrap => {
+					let chart_uvs = uvunwrap_uv_unwrap(
+						&mut positions,
+						&mut normals,
+						&mut tangents,
+						&mut colors,
+						&mut vert_joints,
+						&mut vert_weights,
+						&mut part_names,
+						&mut indices,
+					)
+					.map_err(|_| TypeError::Mismatch {
+						expected: Spanned::new(
+							Type {
+								kind: TypeKind::Surface,
+								alias: Some("valid mesh for uvunwrap"),
+							},
+							span,
+						),
+						actual: Spanned::new(Type::anonymous(TypeKind::Surface), span),
+					})?;
+					(chart_uvs, None)
+				},
+				UnwrapMode::None if has_pbr_attrs => {
+					const LUT_SIZE: usize = 32;
+					let mut mr_rgb = Vec::with_capacity(LUT_SIZE * LUT_SIZE * 3);
+					for iy in 0..LUT_SIZE {
+						let m_byte = ((iy as f32 / (LUT_SIZE - 1) as f32) * 255.0).round() as u8;
+						for ix in 0..LUT_SIZE {
+							let r_byte = ((ix as f32 / (LUT_SIZE - 1) as f32) * 255.0).round() as u8;
+							mr_rgb.push(0);
+							mr_rgb.push(r_byte);
+							mr_rgb.push(m_byte);
+						}
 					}
-				}
-				let uvs = roughnesses
-					.iter()
-					.zip(metallics.iter())
-					.map(|(&r, &m)| [
-						(0.5 + r * (LUT_SIZE - 1) as f32) / LUT_SIZE as f32,
-						(0.5 + m * (LUT_SIZE - 1) as f32) / LUT_SIZE as f32,
-					])
-					.collect();
-				let tex = Rc::new(crate::surface::TextureData {
-					width: LUT_SIZE as u32,
-					height: LUT_SIZE as u32,
-					rgb: Vec::new(),
-					alpha: None,
-					normal_rgb: None,
-					metallic_roughness_rgb: Some(mr_rgb),
-					biome_mask: None,
-					occlusion: None,
-				});
-				(uvs, Some(tex))
-			} else {
-				(Vec::new(), None)
+					let uvs = roughnesses
+						.iter()
+						.zip(metallics.iter())
+						.map(|(&r, &m)| [
+							(0.5 + r * (LUT_SIZE - 1) as f32) / LUT_SIZE as f32,
+							(0.5 + m * (LUT_SIZE - 1) as f32) / LUT_SIZE as f32,
+						])
+						.collect();
+					let tex = Rc::new(crate::surface::TextureData {
+						width: LUT_SIZE as u32,
+						height: LUT_SIZE as u32,
+						rgb: Vec::new(),
+						alpha: None,
+						normal_rgb: None,
+						metallic_roughness_rgb: Some(mr_rgb),
+						biome_mask: None,
+						occlusion: None,
+					});
+					(uvs, Some(tex))
+				},
+				UnwrapMode::None => (Vec::new(), None),
 			};
 
 			let sdf_info = Some(crate::surface::SdfGridInfo {

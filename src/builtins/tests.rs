@@ -414,3 +414,31 @@ fn main() -> Surface {
 		assert_eq!(occ.len(), 16 * 16);
 		assert!(occ.iter().any(|&v| v < 255));
 	}
+
+	#[test]
+	fn test_sdf_mesh_uvunwrap() {
+		let src = r#"
+fn main() -> Surface {
+    sdf_mesh(
+        min: (x: -1.0, y: -1.0, z: -1.0),
+        max: (x:  1.0, y:  1.0, z:  1.0),
+        res: 12,
+        unwrap: "uvunwrap",
+        eval_sdf: fn(p: (x: float, y: float, z: float)) -> float {
+            sqrt(p.x * p.x + p.y * p.y + p.z * p.z) - 0.65
+        },
+        shade: fn(p: (x: float, y: float, z: float), n: (x: float, y: float, z: float)) -> (r: float, g: float, b: float) {
+            (r: 0.7, g: 0.5, b: 0.3)
+        },
+    )
+}
+"#;
+		let surf = eval_surface(src);
+		let sm = &surf.submeshes[0];
+		assert!(!sm.positions.is_empty());
+		assert_eq!(sm.uvs.len(), sm.positions.len());
+		assert_eq!(sm.colors.len(), sm.positions.len());
+		for uv in &sm.uvs {
+			assert!(uv[0] >= 0.0 && uv[0] <= 1.0 && uv[1] >= 0.0 && uv[1] <= 1.0, "uv out of range: {uv:?}");
+		}
+	}
