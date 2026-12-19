@@ -598,6 +598,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				normal_rgb: has_normal.then_some(normal_buf),
 				metallic_roughness_rgb: has_mr.then_some(mr_buf),
 				biome_mask: None,
+				occlusion: None,
 			})))
 		},
 	);

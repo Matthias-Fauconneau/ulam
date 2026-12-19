@@ -483,6 +483,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 					normal_rgb: None,
 					metallic_roughness_rgb: Some(mr_rgb),
 					biome_mask: None,
+					occlusion: None,
 				});
 				(uvs, Some(tex))
 			} else {
@@ -561,6 +562,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 					out.push(crate::surface::SubMesh {
 						positions: sub_pos,
 						normals: sub_norm,
+						tangents: Vec::new(),
 						colors: sub_col,
 						uvs: sub_uv,
 						biome_weights: Vec::new(),
@@ -570,6 +572,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 						material: mat,
 						texture: texture.clone(),
 						sdf_info,
+						instance_transforms: Vec::new(),
 					});
 				}
 				out
@@ -577,6 +580,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 				vec![crate::surface::SubMesh {
 					positions,
 					normals,
+					tangents: Vec::new(),
 					colors,
 					uvs,
 					biome_weights: Vec::new(),
@@ -586,6 +590,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 					material: crate::surface::PbrMaterial::default(),
 					texture,
 					sdf_info,
+					instance_transforms: Vec::new(),
 				}]
 			};
 

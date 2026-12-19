@@ -19,6 +19,12 @@ pub struct PbrMaterial {
 	pub metallic: f32,
 	pub alpha_cutoff: Option<f32>,
 	pub alpha_mode: Option<AlphaMode>,
+	pub sheen_color: Option<[f32; 3]>,
+	pub sheen_roughness: Option<f32>,
+	pub anisotropy_strength: Option<f32>,
+	pub anisotropy_rotation: Option<f32>,
+	pub clearcoat: Option<f32>,
+	pub clearcoat_roughness: Option<f32>,
 }
 
 impl Default for PbrMaterial {
@@ -29,6 +35,12 @@ impl Default for PbrMaterial {
 			metallic: 0.0,
 			alpha_cutoff: None,
 			alpha_mode: None,
+			sheen_color: None,
+			sheen_roughness: None,
+			anisotropy_strength: None,
+			anisotropy_rotation: None,
+			clearcoat: None,
+			clearcoat_roughness: None,
 		}
 	}
 }
@@ -47,6 +59,8 @@ pub struct TextureData {
 	pub metallic_roughness_rgb: Option<Vec<u8>>,
 	/// Optional row-major linear biome weight mask (width * height * 1)
 	pub biome_mask: Option<Vec<u8>>,
+	/// Optional row-major linear ambient occlusion channel (width * height * 1)
+	pub occlusion: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -68,6 +82,8 @@ pub struct JointDef {
 pub struct SubMesh {
 	pub positions: Vec<[f32; 3]>,
 	pub normals: Vec<[f32; 3]>,
+	/// Optional per-vertex tangent vectors (xyz + w handedness, matching glTF TANGENT)
+	pub tangents: Vec<[f32; 4]>,
 	pub colors: Vec<[f32; 3]>,
 	pub uvs: Vec<[f32; 2]>,
 	pub biome_weights: Vec<f32>,
@@ -77,6 +93,8 @@ pub struct SubMesh {
 	pub material: PbrMaterial,
 	pub texture: Option<Rc<TextureData>>,
 	pub sdf_info: Option<SdfGridInfo>,
+	/// Optional per-instance world transform matrices (empty => single uninstanced mesh)
+	pub instance_transforms: Vec<Mat4>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -137,6 +155,7 @@ impl Surface {
 			submeshes: vec![SubMesh {
 				positions,
 				normals: Vec::new(),
+				tangents: Vec::new(),
 				colors,
 				uvs: Vec::new(),
 				biome_weights,
@@ -146,6 +165,7 @@ impl Surface {
 				material: PbrMaterial::default(),
 				texture: None,
 				sdf_info: None,
+				instance_transforms: Vec::new(),
 			}],
 			joints: Vec::new(),
 		}
@@ -161,6 +181,7 @@ impl Surface {
 			submeshes: vec![SubMesh {
 				positions,
 				normals: Vec::new(),
+				tangents: Vec::new(),
 				colors: Vec::new(),
 				uvs,
 				biome_weights: Vec::new(),
@@ -170,6 +191,7 @@ impl Surface {
 				material: PbrMaterial::default(),
 				texture: Some(texture),
 				sdf_info: None,
+				instance_transforms: Vec::new(),
 			}],
 			joints: Vec::new(),
 		}
@@ -183,6 +205,7 @@ impl Surface {
 				.map(|sm| SubMesh {
 					positions: sm.positions.clone(),
 					normals: sm.normals.clone(),
+					tangents: sm.tangents.clone(),
 					colors: sm.colors.clone(),
 					uvs: sm.uvs.clone(),
 					biome_weights: sm.biome_weights.clone(),
@@ -192,6 +215,7 @@ impl Surface {
 					material: sm.material.clone(),
 					texture: Some(Rc::clone(&texture)),
 					sdf_info: sm.sdf_info,
+					instance_transforms: sm.instance_transforms.clone(),
 				})
 				.collect(),
 			joints: self.joints.clone(),
@@ -575,6 +599,7 @@ impl Surface {
 				SubMesh {
 					positions: sm.positions.clone(),
 					normals: sm.normals.clone(),
+					tangents: sm.tangents.clone(),
 					colors,
 					uvs: sm.uvs.clone(),
 					biome_weights: sm.biome_weights.clone(),
@@ -584,6 +609,7 @@ impl Surface {
 					material: sm.material.clone(),
 					texture: sm.texture.clone(),
 					sdf_info: sm.sdf_info,
+					instance_transforms: sm.instance_transforms.clone(),
 				}
 			})
 			.collect();
@@ -611,6 +637,7 @@ impl Surface {
 				.map(|sm| SubMesh {
 					positions: sm.positions.clone(),
 					normals: sm.normals.clone(),
+					tangents: sm.tangents.clone(),
 					colors: sm.colors.clone(),
 					uvs: sm.uvs.clone(),
 					biome_weights: sm.biome_weights.clone(),
@@ -623,9 +650,16 @@ impl Surface {
 						metallic: m,
 						alpha_cutoff: ac,
 						alpha_mode,
+						sheen_color: sm.material.sheen_color,
+						sheen_roughness: sm.material.sheen_roughness,
+						anisotropy_strength: sm.material.anisotropy_strength,
+						anisotropy_rotation: sm.material.anisotropy_rotation,
+						clearcoat: sm.material.clearcoat,
+						clearcoat_roughness: sm.material.clearcoat_roughness,
 					},
 					texture: sm.texture.clone(),
 					sdf_info: sm.sdf_info,
+					instance_transforms: sm.instance_transforms.clone(),
 				})
 				.collect(),
 			joints: self.joints.clone(),
@@ -754,6 +788,14 @@ impl Surface {
 				.map(|sm| SubMesh {
 					positions: sm.positions.iter().map(|&p| mat.transform_point(p)).collect(),
 					normals: sm.normals.iter().map(|&n| mat.transform_normal(n)).collect(),
+					tangents: sm
+						.tangents
+						.iter()
+						.map(|&t| {
+							let v = mat.transform_normal([t[0], t[1], t[2]]);
+							[v[0], v[1], v[2], t[3]]
+						})
+						.collect(),
 					indices: sm.indices.clone(),
 					colors: sm.colors.clone(),
 					uvs: sm.uvs.clone(),
@@ -763,6 +805,7 @@ impl Surface {
 					material: sm.material.clone(),
 					texture: sm.texture.clone(),
 					sdf_info: sm.sdf_info,
+					instance_transforms: sm.instance_transforms.clone(),
 				})
 				.collect(),
 			joints: self

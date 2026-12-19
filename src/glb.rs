@@ -289,6 +289,7 @@ pub fn export_glb<P: AsRef<Path>>(path: P, mesh: &MeshData) -> io::Result<()> {
     let submesh = SubMesh {
         positions: mesh.positions.clone(),
         normals: Vec::new(),
+        tangents: Vec::new(),
         colors: mesh.colors.clone(),
         uvs: Vec::new(),
         biome_weights: Vec::new(),
@@ -298,6 +299,7 @@ pub fn export_glb<P: AsRef<Path>>(path: P, mesh: &MeshData) -> io::Result<()> {
         material: PbrMaterial::default(),
         texture: None,
         sdf_info: None,
+        instance_transforms: Vec::new(),
     };
     export_submeshes_glb(path, &[submesh], &[], None)
 }
@@ -315,6 +317,7 @@ pub fn export_surface_glb_with_metadata<P: AsRef<Path>>(
         let empty = SubMesh {
             positions: Vec::new(),
             normals: Vec::new(),
+            tangents: Vec::new(),
             colors: Vec::new(),
             uvs: Vec::new(),
             biome_weights: Vec::new(),
@@ -324,6 +327,7 @@ pub fn export_surface_glb_with_metadata<P: AsRef<Path>>(
             material: PbrMaterial::default(),
             texture: None,
             sdf_info: None,
+            instance_transforms: Vec::new(),
         };
         return export_submeshes_glb(path, &[empty], &[], metadata);
     }
@@ -995,6 +999,7 @@ mod tests {
             normal_rgb: None,
             metallic_roughness_rgb: None,
             biome_mask: None,
+            occlusion: None,
         });
         let s = Surface::from_textured_mesh(
             vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
@@ -1025,6 +1030,7 @@ mod tests {
             normal_rgb: Some(vec![[128, 128, 255]; 4].into_iter().flatten().collect()),
             metallic_roughness_rgb: Some(vec![[0, 200, 0]; 4].into_iter().flatten().collect()),
             biome_mask: None,
+            occlusion: None,
         });
         let s = Surface::from_textured_mesh(
             vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
