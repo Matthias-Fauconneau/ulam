@@ -1103,6 +1103,108 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
+	register(
+		env,
+		"unwrap",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("mode"),
+				ty: nospan(String::expected_type()),
+				default: Some(nospan(crate::ast::Expr::String("uvunwrap".to_string()))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let mode = args.get_or::<String>("mode", "uvunwrap".to_string())?;
+			if mode != "uvunwrap" && mode != "box" {
+				return Err(TypeError::Mismatch {
+					expected: Spanned::new(
+						Type {
+							kind: TypeKind::String,
+							alias: Some("unwrap mode (\"uvunwrap\" | \"box\")"),
+						},
+						args.call_span,
+					),
+					actual: Spanned::new(Type::anonymous(TypeKind::String), args.call_span),
+				});
+			}
+			let mut out_submeshes = Vec::with_capacity(surface.submeshes.len());
+			for sm in &surface.submeshes {
+				let mut positions = sm.positions.clone();
+				let mut normals = sm.normals.clone();
+				let mut tangents = sm.tangents.clone();
+				let mut colors = sm.colors.clone();
+				let mut vert_joints = sm.joints.clone();
+				let mut vert_weights = sm.weights.clone();
+				let mut part_names: Vec<String> = Vec::new();
+				let mut indices = sm.indices.clone();
+				let uvs = if positions.is_empty() || indices.is_empty() {
+					Vec::new()
+				} else if mode == "box" {
+					sdf::box_uv_unwrap(
+						&mut positions,
+						&mut normals,
+						&mut tangents,
+						&mut colors,
+						&mut vert_joints,
+						&mut vert_weights,
+						&mut part_names,
+						&mut indices,
+					)
+				} else {
+					sdf::uvunwrap_uv_unwrap(
+						&mut positions,
+						&mut normals,
+						&mut tangents,
+						&mut colors,
+						&mut vert_joints,
+						&mut vert_weights,
+						&mut part_names,
+						&mut indices,
+					)
+					.map_err(|_| TypeError::Mismatch {
+						expected: Spanned::new(
+							Type {
+								kind: TypeKind::Surface,
+								alias: Some("valid mesh for uvunwrap"),
+							},
+							args.call_span,
+						),
+						actual: Spanned::new(Type::anonymous(TypeKind::Surface), args.call_span),
+					})?
+				};
+				out_submeshes.push(crate::surface::SubMesh {
+					positions,
+					normals,
+					tangents,
+					colors,
+					uvs,
+					biome_weights: Vec::new(),
+					joints: vert_joints,
+					weights: vert_weights,
+					indices,
+					material: sm.material.clone(),
+					texture: None,
+					sdf_info: None,
+					instance_transforms: sm.instance_transforms.clone(),
+					instance_colors: sm.instance_colors.clone(),
+					instance_joints: sm.instance_joints.clone(),
+					instance_weights: sm.instance_weights.clone(),
+				});
+			}
+			Ok(Value::Surface(Rc::new(Surface {
+				submeshes: out_submeshes,
+				joints: surface.joints.clone(),
+			})))
+		},
+	);
+
 	gridmesh::register_gridmesh(env);
 	sdf::register_sdf(env);
 }

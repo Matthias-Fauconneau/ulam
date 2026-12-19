@@ -144,7 +144,7 @@ fn sdf_normal_ao(
 /// Pure-Rust chart UV unwrap using `uvunwrap` (normal-cone segmentation + LSCM/ARAP parameterization + shape packing).
 /// Duplicates vertices along chart seams via `OutputVertex::xref` while copying all attributes.
 #[allow(clippy::too_many_arguments)]
-fn uvunwrap_uv_unwrap(
+pub(crate) fn uvunwrap_uv_unwrap(
 	positions: &mut Vec<[f32; 3]>,
 	normals: &mut Vec<[f32; 3]>,
 	tangents: &mut Vec<[f32; 4]>,
@@ -215,7 +215,7 @@ fn uvunwrap_uv_unwrap(
 /// Assigns each triangle to a dominant signed axis chart (+X, -X, +Y, -Y, +Z, -Z),
 /// duplicates vertices shared across different charts, and packs charts into a 3×2 atlas.
 #[allow(clippy::too_many_arguments)]
-fn box_uv_unwrap(
+pub(crate) fn box_uv_unwrap(
 	positions: &mut Vec<[f32; 3]>,
 	normals: &mut Vec<[f32; 3]>,
 	tangents: &mut Vec<[f32; 4]>,

@@ -306,6 +306,7 @@ fn lion_body_sdf_mesh(seed: int) -> Surface {
             roughness: float,
             metallic: float,
             normal: Vec3,
+            tangent: Vec3,
             joints: (j0: int, j1: int, j2: int, j3: int),
             weights: (w0: float, w1: float, w2: float, w3: float),
         ) {
@@ -379,7 +380,8 @@ fn lion_body_sdf_mesh(seed: int) -> Surface {
             } else {
                 (w0: w_hips_raw, w1: w_chest_raw, w2: w_neck_raw, w3: w_head_raw)
             };
-            (color: final_col, roughness: rough, metallic: 0.0, normal: p_norm, joints: j_out, weights: w_out)
+            coat_tangent = project_tangent(v3(0.0, -0.35, -0.92), p_norm);
+            (color: final_col, roughness: rough, metallic: 0.0, normal: p_norm, tangent: coat_tangent, joints: j_out, weights: w_out)
         }
     )
 }
@@ -959,15 +961,17 @@ fn main(seed: int) -> Surface {
     );
 
     body_raw = lion_body_sdf_mesh(seed);
-    body_ao = bake_ao(body_raw, against: [mane_collar_mat], self_occlude: true, rays: 12, radius: 0.28, strength: 0.52, target: "vertex");
-    body_opt = simplify(body_ao, target_ratio: 0.25, max_error: 0.002);
+    body_opt = simplify(body_raw, target_ratio: 0.25, max_error: 0.002);
+    body_uv = unwrap(body_opt, mode: "uvunwrap");
+    body_ao = bake_ao(body_uv, against: [mane_collar_mat], self_occlude: true, rays: 12, radius: 0.28, strength: 0.52, target: "texture");
     body = material(
-        body_opt,
+        body_ao,
         roughness: 0.80,
         metallic: 0.0,
         name: "body",
         sheen_color: rgb(0.28, 0.16, 0.06),
-        sheen_roughness: 0.72
+        sheen_roughness: 0.72,
+        anisotropy_strength: 0.22
     );
     tail_tuft = material(
         lion_tail_tuft(),

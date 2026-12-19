@@ -47,6 +47,7 @@ fn sqrt(x: float) -> float
 fn tan(x: float) -> float
 fn texture(width: int = 128, height: int = 128, eval: fn(float, float) -> any) -> Texture
 fn transfer_normals(surface: Surface, base: Surface, weight: float = 1.0) -> Surface
+fn unwrap(surface: Surface, mode: string = "uvunwrap") -> Surface
 fn with_texture(surface: Surface, texture: Texture) -> Surface
 fn worley(seed: int, x: float, y: float, z: float = 0.0) -> WorleyCell
 ```
