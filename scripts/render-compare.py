@@ -267,6 +267,40 @@ def crop_cache_path(
     return base / "ulam" / "crop-cache" / f"{digest}.json"
 
 
+def render_bbox_cache_path(
+    model_path: Path,
+    ref_view: str | None,
+    fov: float | None,
+    poses: list[str],
+    size: str,
+    ortho: bool,
+    prompt: str,
+    keep: list[str],
+    pad: float,
+    threshold: float,
+) -> Path:
+    """Compute a stable JSON cache path for reusing a render bbox across model iterations."""
+    key_meta = json.dumps(
+        {
+            "model": str(model_path.resolve()),
+            "ref_view": ref_view,
+            "fov": fov,
+            "poses": poses,
+            "size": size,
+            "ortho": ortho,
+            "prompt": prompt,
+            "keep": sorted(k.lower() for k in keep),
+            "pad": round(pad, 6),
+            "threshold": round(threshold, 6),
+        },
+        sort_keys=True,
+    )
+    digest = hashlib.sha256(key_meta.encode("utf-8")).hexdigest()[:24]
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    base = Path(xdg) if xdg else Path.home() / ".cache"
+    return base / "ulam" / "crop-cache" / f"render-bbox-{digest}.json"
+
+
 def run_crop_rs(
     image_path: Path,
     prompt: str,
@@ -360,6 +394,7 @@ def build_reference_comparison(
     size: str,
     ortho: bool,
     ref_lit_only: bool = False,
+    skip_render_bbox: bool = False,
 ) -> None:
     """Create a comparison strip: reference, lit (and optionally clay, normals, depth, overlay, palette)."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -404,14 +439,38 @@ def build_reference_comparison(
                 else:
                     print(f"WARNING: --crop-prompt found no reference detections on {ref_path}", file=sys.stderr)
             if not render_crop:
-                found_render, render_dets = run_crop_rs(
-                    lit_path, crop_prompt, crop_keep, crop_pad, crop_threshold, tmp_dir
+                bbox_cache = render_bbox_cache_path(
+                    model, view, fov, poses, size, ortho, crop_prompt, crop_keep, crop_pad, crop_threshold
                 )
-                if found_render:
-                    render_crop = found_render
-                    print(f"Auto render-crop ({len(render_dets)} dets): {render_crop}")
+                if skip_render_bbox:
+                    if bbox_cache.is_file():
+                        try:
+                            cached = json.loads(bbox_cache.read_text())
+                            found_cached = cached.get("render_crop")
+                            if found_cached:
+                                render_crop = found_cached
+                                print(f"Cached render-crop (skipped recompute): {render_crop}")
+                        except (OSError, ValueError, TypeError):
+                            pass
+                    if not render_crop:
+                        print(
+                            "WARNING: --skip-render-bbox requested, but no cached render bbox exists for this view/prompt",
+                            file=sys.stderr,
+                        )
                 else:
-                    print(f"WARNING: --crop-prompt found no render detections on {lit_path}", file=sys.stderr)
+                    found_render, render_dets = run_crop_rs(
+                        lit_path, crop_prompt, crop_keep, crop_pad, crop_threshold, tmp_dir
+                    )
+                    if found_render:
+                        render_crop = found_render
+                        print(f"Auto render-crop ({len(render_dets)} dets): {render_crop}")
+                        try:
+                            bbox_cache.parent.mkdir(parents=True, exist_ok=True)
+                            bbox_cache.write_text(json.dumps({"render_crop": render_crop}))
+                        except OSError:
+                            pass
+                    else:
+                        print(f"WARNING: --crop-prompt found no render detections on {lit_path}", file=sys.stderr)
 
         ref_img = composite_on_neutral(ImageOps.exif_transpose(Image.open(ref_path)))
         if ref_crop:
@@ -579,6 +638,11 @@ def main() -> int:
         help="Confidence threshold passed as --threshold to scripts/crop.rs (default: 0.15)",
     )
     parser.add_argument(
+        "--skip-render-bbox",
+        action="store_true",
+        help="Skip running crop.rs on the render; reuse the last cached render bbox for this model/view/prompt (or --render-crop if given)",
+    )
+    parser.add_argument(
         "--ref-edge-blur",
         type=float,
         default=2.0,
@@ -685,6 +749,7 @@ def main() -> int:
             size=args.size,
             ortho=args.ortho,
             ref_lit_only=args.ref_lit_only,
+            skip_render_bbox=args.skip_render_bbox,
         )
         print(f"Wrote comparison: {cmp_out}")
     elif args.no_sheet:
