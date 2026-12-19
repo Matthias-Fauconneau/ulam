@@ -209,6 +209,40 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				ty: nospan(String::expected_type()),
 				default: Some(nospan(crate::ast::Expr::String(String::new()))),
 			},
+			Parameter {
+				name: nospan("sheen_color"),
+				ty: nospan(rgb3::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Record(vec![
+					("r", nospan(crate::ast::Expr::Float(-1.0))),
+					("g", nospan(crate::ast::Expr::Float(-1.0))),
+					("b", nospan(crate::ast::Expr::Float(-1.0))),
+				]))),
+			},
+			Parameter {
+				name: nospan("sheen_roughness"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(-1.0))),
+			},
+			Parameter {
+				name: nospan("anisotropy_strength"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(-1.0))),
+			},
+			Parameter {
+				name: nospan("anisotropy_rotation"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.0))),
+			},
+			Parameter {
+				name: nospan("clearcoat"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(-1.0))),
+			},
+			Parameter {
+				name: nospan("clearcoat_roughness"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(-1.0))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_, args: &mut Args| {
@@ -241,12 +275,24 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					},
 				}
 			};
-			Ok(Value::Surface(Rc::new(surface.with_material(
+			let sheen_color = args.named::<rgb3>("sheen_color")?.map(|rgb3(c)| c);
+			let sheen_roughness = args.named::<f32>("sheen_roughness")?;
+			let anisotropy_strength = args.named::<f32>("anisotropy_strength")?;
+			let anisotropy_rotation = args.named::<f32>("anisotropy_rotation")?;
+			let clearcoat = args.named::<f32>("clearcoat")?;
+			let clearcoat_roughness = args.named::<f32>("clearcoat_roughness")?;
+			Ok(Value::Surface(Rc::new(surface.with_material_ext(
 				roughness,
 				metallic,
 				name,
 				alpha_cutoff,
 				alpha_mode,
+				sheen_color,
+				sheen_roughness,
+				anisotropy_strength,
+				anisotropy_rotation,
+				clearcoat,
+				clearcoat_roughness,
 			))))
 		},
 	);

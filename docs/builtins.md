@@ -29,7 +29,7 @@ fn instance(surface: Surface, transforms: [frame]) -> Surface
 fn int(x: int) -> int
 fn len(list: [any]) -> int
 fn ln(x: float) -> float
-fn material(surface: Surface, roughness: float = 0.6, metallic: float = 0.0, name: string = "", alpha_cutoff: float = -1.0, alpha_mode: string = "") -> Surface
+fn material(surface: Surface, roughness: float = 0.6, metallic: float = 0.0, name: string = "", alpha_cutoff: float = -1.0, alpha_mode: string = "", sheen_color: rgb3 = (r: -1.0, g: -1.0, b: -1.0), sheen_roughness: float = -1.0, anisotropy_strength: float = -1.0, anisotropy_rotation: float = 0.0, clearcoat: float = -1.0, clearcoat_roughness: float = -1.0) -> Surface
 fn noise(seed: int, x: float, y: float, z: float = 0.0) -> float
 fn place(model: Surface, on: frame) -> Surface
 fn rand(seed: int, x: int, y: int, z: int) -> float

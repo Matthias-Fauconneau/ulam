@@ -912,9 +912,44 @@ impl Surface {
 		alpha_cutoff: Option<f32>,
 		alpha_mode: Option<AlphaMode>,
 	) -> Self {
+		self.with_material_ext(
+			roughness,
+			metallic,
+			name,
+			alpha_cutoff,
+			alpha_mode,
+			None,
+			None,
+			None,
+			None,
+			None,
+			None,
+		)
+	}
+
+	#[allow(clippy::too_many_arguments)]
+	pub fn with_material_ext(
+		&self,
+		roughness: f32,
+		metallic: f32,
+		name: Option<String>,
+		alpha_cutoff: Option<f32>,
+		alpha_mode: Option<AlphaMode>,
+		sheen_color: Option<[f32; 3]>,
+		sheen_roughness: Option<f32>,
+		anisotropy_strength: Option<f32>,
+		anisotropy_rotation: Option<f32>,
+		clearcoat: Option<f32>,
+		clearcoat_roughness: Option<f32>,
+	) -> Self {
 		let r = roughness.clamp(0.0, 1.0);
 		let m = metallic.clamp(0.0, 1.0);
 		let ac = alpha_cutoff.map(|c| c.clamp(0.0, 1.0));
+		let sc = sheen_color.map(|c| [c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0)]);
+		let sr = sheen_roughness.map(|v| v.clamp(0.0, 1.0));
+		let aniso_s = anisotropy_strength.map(|v| v.clamp(0.0, 1.0));
+		let cc = clearcoat.map(|v| v.clamp(0.0, 1.0));
+		let cc_r = clearcoat_roughness.map(|v| v.clamp(0.0, 1.0));
 		Self {
 			submeshes: self
 				.submeshes
@@ -935,12 +970,12 @@ impl Surface {
 						metallic: m,
 						alpha_cutoff: ac,
 						alpha_mode,
-						sheen_color: sm.material.sheen_color,
-						sheen_roughness: sm.material.sheen_roughness,
-						anisotropy_strength: sm.material.anisotropy_strength,
-						anisotropy_rotation: sm.material.anisotropy_rotation,
-						clearcoat: sm.material.clearcoat,
-						clearcoat_roughness: sm.material.clearcoat_roughness,
+						sheen_color: sc.or(sm.material.sheen_color),
+						sheen_roughness: sr.or(sm.material.sheen_roughness),
+						anisotropy_strength: aniso_s.or(sm.material.anisotropy_strength),
+						anisotropy_rotation: anisotropy_rotation.or(sm.material.anisotropy_rotation),
+						clearcoat: cc.or(sm.material.clearcoat),
+						clearcoat_roughness: cc_r.or(sm.material.clearcoat_roughness),
 					},
 					texture: sm.texture.clone(),
 					sdf_info: sm.sdf_info,
