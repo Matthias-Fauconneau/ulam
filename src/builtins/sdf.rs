@@ -153,9 +153,13 @@ pub(crate) fn uvunwrap_uv_unwrap(
 	vert_weights: &mut Vec<[f32; 4]>,
 	part_names: &mut Vec<String>,
 	indices: &mut Vec<[u32; 3]>,
+	seams: Option<&[[bool; 3]]>,
 ) -> std::result::Result<Vec<[f32; 2]>, uvunwrap::Error> {
 	let flat_indices: Vec<u32> = indices.iter().flat_map(|tri| *tri).collect();
-	let input = uvunwrap::MeshInput::new(positions, &flat_indices);
+	let input = uvunwrap::MeshInput {
+		seams,
+		..uvunwrap::MeshInput::new(positions, &flat_indices)
+	};
 	let atlas = uvunwrap::generate(&[input], &uvunwrap::Options::default())?;
 	let out = &atlas.meshes[0];
 
@@ -899,6 +903,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 						&mut vert_weights,
 						&mut part_names,
 						&mut indices,
+						None,
 					)
 					.map_err(|_| TypeError::Mismatch {
 						expected: Spanned::new(

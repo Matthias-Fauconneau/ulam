@@ -674,3 +674,48 @@ fn main() -> Surface {
 		assert_eq!(mr[2], 64);
 		assert!(tex.occlusion.is_some(), "existing occlusion channel should be preserved on merge");
 	}
+
+	#[test]
+	fn test_split_by_region_and_unwrap_seam_and_with_texture_modes() {
+		let src = r#"
+fn main() -> Surface {
+    mesh = gridmesh(
+        res_u: 4,
+        res_v: 4,
+        tex_res: 4,
+        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+            (position: (x: u - 0.5, y: 0.0, z: v - 0.5), color: (r: 0.8, g: 0.6, b: 0.4))
+        }
+    );
+    parts = split_by_region(mesh, region: fn(p: (x: float, y: float, z: float)) -> string {
+        if p.z >= 0.0 { "front" } else { "back" }
+    });
+    unwrapped = unwrap(parts, mode: "uvunwrap", seam: fn(a: (x: float, y: float, z: float), b: (x: float, y: float, z: float)) -> bool {
+        (a.x <= 0.0 && b.x >= 0.0) || (b.x <= 0.0 && a.x >= 0.0)
+    });
+    base = texture(width: 4, height: 4, eval: fn(u: float, v: float) -> (color: (r: float, g: float, b: float)) {
+        (color: (r: 0.8, g: 0.6, b: 0.4))
+    });
+    with_base = with_texture(unwrapped, base, mode: "replace");
+    incoming = texture(width: 4, height: 4, eval: fn(u: float, v: float) -> (color: (r: float, g: float, b: float), roughness: float) {
+        (color: (r: 0.1, g: 0.2, b: 0.3), roughness: 0.5)
+    });
+    with_texture(with_base, incoming, mode: "keep", channels: ["metallic_roughness"])
+}
+"#;
+		let surf = eval_surface(src);
+		assert_eq!(surf.submeshes.len(), 2, "expected two split region submeshes");
+		let mut names: Vec<&str> = surf
+			.submeshes
+			.iter()
+			.filter_map(|sm| sm.material.name.as_deref())
+			.collect();
+		names.sort();
+		assert_eq!(names, vec!["back", "front"]);
+		for sm in &surf.submeshes {
+			assert_eq!(sm.uvs.len(), sm.positions.len(), "each region submesh must have UVs");
+			let tex = sm.texture.as_ref().expect("region texture");
+			assert!(tex.rgb.is_some(), "original rgb must remain intact");
+			assert!(tex.metallic_roughness_rgb.is_some(), "filtered metallic_roughness channel should be added");
+		}
+	}

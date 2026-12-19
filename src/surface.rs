@@ -111,6 +111,13 @@ pub enum AoTarget {
 	Texture,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextureMergeMode {
+	Merge,
+	Keep,
+	Replace,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ShadeSample {
 	pub color: Option<[f32; 3]>,
@@ -268,11 +275,40 @@ impl Surface {
 		}
 	}
 
-	/// Attaches `texture` to every submesh. When a submesh already has a texture with the same
-	/// dimensions, any `Some(...)` optional channels from `texture` override the existing ones
-	/// while channels left as `None` (such as `occlusion` baked by `bake`) are preserved.
-	/// When there is no existing texture or the dimensions differ, the texture is replaced.
+	/// Attaches `texture` to every submesh using `mode: "merge"` and no channel filter.
 	pub fn with_texture(&self, texture: Rc<TextureData>) -> Self {
+		self.with_texture_options(texture, TextureMergeMode::Merge, &[])
+	}
+
+	/// Attaches `texture` to every submesh with explicit merge policy and optional channel filter.
+	/// Valid channel names: `"color"`, `"alpha"`, `"normal"`, `"metallic_roughness"`, `"biome_mask"`, `"occlusion"`.
+	pub fn with_texture_options(
+		&self,
+		texture: Rc<TextureData>,
+		mode: TextureMergeMode,
+		channels: &[String],
+	) -> Self {
+		let allow = |name: &str| channels.is_empty() || channels.iter().any(|c| c == name);
+		let pick_channel = |name: &str,
+		                    existing: &Option<Vec<u8>>,
+		                    incoming: &Option<Vec<u8>>,
+		                    overwritten: &mut Vec<&'static str>,
+		                    static_name: &'static str|
+		 -> Option<Vec<u8>> {
+			if !allow(name) {
+				return existing.clone();
+			}
+			match mode {
+				TextureMergeMode::Replace => incoming.clone(),
+				TextureMergeMode::Keep => existing.clone().or_else(|| incoming.clone()),
+				TextureMergeMode::Merge => {
+					if incoming.is_some() && existing.is_some() {
+						overwritten.push(static_name);
+					}
+					incoming.clone().or_else(|| existing.clone())
+				},
+			}
+		};
 		Self {
 			submeshes: self
 				.submeshes
@@ -280,32 +316,96 @@ impl Surface {
 				.map(|sm| {
 					let merged_texture = match &sm.texture {
 						Some(existing)
-							if existing.width == texture.width
+							if mode != TextureMergeMode::Replace
+								&& existing.width == texture.width
 								&& existing.height == texture.height =>
 						{
+							let mut overwritten = Vec::new();
+							let rgb = pick_channel("color", &existing.rgb, &texture.rgb, &mut overwritten, "color");
+							let alpha = pick_channel("alpha", &existing.alpha, &texture.alpha, &mut overwritten, "alpha");
+							let normal_rgb = pick_channel(
+								"normal",
+								&existing.normal_rgb,
+								&texture.normal_rgb,
+								&mut overwritten,
+								"normal",
+							);
+							let metallic_roughness_rgb = pick_channel(
+								"metallic_roughness",
+								&existing.metallic_roughness_rgb,
+								&texture.metallic_roughness_rgb,
+								&mut overwritten,
+								"metallic_roughness",
+							);
+							let biome_mask = pick_channel(
+								"biome_mask",
+								&existing.biome_mask,
+								&texture.biome_mask,
+								&mut overwritten,
+								"biome_mask",
+							);
+							let occlusion = pick_channel(
+								"occlusion",
+								&existing.occlusion,
+								&texture.occlusion,
+								&mut overwritten,
+								"occlusion",
+							);
+							if !overwritten.is_empty() {
+								let label = sm
+									.material
+									.name
+									.as_deref()
+									.filter(|n| !n.is_empty())
+									.unwrap_or("unnamed");
+								eprintln!(
+									"warning: with_texture overwrote existing channel(s) [{}] on material '{}'; pass mode: \"keep\" | \"replace\" or channels: [...] to make this explicit",
+									overwritten.join(", "),
+									label
+								);
+							}
 							Rc::new(TextureData {
 								width: texture.width,
 								height: texture.height,
-								rgb: texture.rgb.clone().or_else(|| existing.rgb.clone()),
-								alpha: texture.alpha.clone().or_else(|| existing.alpha.clone()),
-								normal_rgb: texture
-									.normal_rgb
-									.clone()
-									.or_else(|| existing.normal_rgb.clone()),
-								metallic_roughness_rgb: texture
-									.metallic_roughness_rgb
-									.clone()
-									.or_else(|| existing.metallic_roughness_rgb.clone()),
-								biome_mask: texture
-									.biome_mask
-									.clone()
-									.or_else(|| existing.biome_mask.clone()),
-								occlusion: texture
-									.occlusion
-									.clone()
-									.or_else(|| existing.occlusion.clone()),
+								rgb,
+								alpha,
+								normal_rgb,
+								metallic_roughness_rgb,
+								biome_mask,
+								occlusion,
 							})
 						},
+						Some(existing) if mode == TextureMergeMode::Merge && channels.is_empty() => {
+							let label = sm
+								.material
+								.name
+								.as_deref()
+								.filter(|n| !n.is_empty())
+								.unwrap_or("unnamed");
+							eprintln!(
+								"warning: with_texture replaced {}x{} texture with {}x{} texture on material '{}' (dimensions differ)",
+								existing.width,
+								existing.height,
+								texture.width,
+								texture.height,
+								label
+							);
+							Rc::clone(&texture)
+						},
+						_ if !channels.is_empty() => Rc::new(TextureData {
+							width: texture.width,
+							height: texture.height,
+							rgb: if allow("color") { texture.rgb.clone() } else { None },
+							alpha: if allow("alpha") { texture.alpha.clone() } else { None },
+							normal_rgb: if allow("normal") { texture.normal_rgb.clone() } else { None },
+							metallic_roughness_rgb: if allow("metallic_roughness") {
+								texture.metallic_roughness_rgb.clone()
+							} else {
+								None
+							},
+							biome_mask: if allow("biome_mask") { texture.biome_mask.clone() } else { None },
+							occlusion: if allow("occlusion") { texture.occlusion.clone() } else { None },
+						}),
 						_ => Rc::clone(&texture),
 					};
 					SubMesh {
@@ -331,6 +431,119 @@ impl Surface {
 				.collect(),
 			joints: self.joints.clone(),
 		}
+	}
+
+	/// Splits each submesh into separate named submeshes by evaluating `region_fn` at each
+	/// triangle's centroid, preserving original smooth welded normals, tangents, colors, UVs,
+	/// and skin weights across the region boundaries.
+	pub fn split_by_region(
+		&self,
+		mut region_fn: impl FnMut([f32; 3]) -> std::result::Result<String, String>,
+	) -> std::result::Result<Self, String> {
+		let mut out_submeshes = Vec::new();
+		for sm in &self.submeshes {
+			if sm.positions.is_empty() || sm.indices.is_empty() {
+				out_submeshes.push(sm.clone());
+				continue;
+			}
+			let mut groups: std::collections::BTreeMap<String, Vec<[u32; 3]>> =
+				std::collections::BTreeMap::new();
+			for tri in &sm.indices {
+				let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+				if i0 >= sm.positions.len() || i1 >= sm.positions.len() || i2 >= sm.positions.len() {
+					continue;
+				}
+				let p0 = sm.positions[i0];
+				let p1 = sm.positions[i1];
+				let p2 = sm.positions[i2];
+				let centroid = [
+					(p0[0] + p1[0] + p2[0]) / 3.0,
+					(p0[1] + p1[1] + p2[1]) / 3.0,
+					(p0[2] + p1[2] + p2[2]) / 3.0,
+				];
+				let region_name = region_fn(centroid)?;
+				groups.entry(region_name).or_default().push(*tri);
+			}
+			for (region_name, tris) in groups {
+				let mut remap: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+				let mut positions = Vec::new();
+				let mut normals = Vec::new();
+				let mut tangents = Vec::new();
+				let mut colors = Vec::new();
+				let mut uvs = Vec::new();
+				let mut biome_weights = Vec::new();
+				let mut joints = Vec::new();
+				let mut weights = Vec::new();
+				let has_normals = sm.normals.len() == sm.positions.len();
+				let has_tangents = sm.tangents.len() == sm.positions.len();
+				let has_colors = sm.colors.len() == sm.positions.len();
+				let has_uvs = sm.uvs.len() == sm.positions.len();
+				let has_biomes = sm.biome_weights.len() == sm.positions.len();
+				let has_joints = sm.joints.len() == sm.positions.len();
+				let has_weights = sm.weights.len() == sm.positions.len();
+				let mut new_indices = Vec::with_capacity(tris.len());
+				for tri in tris {
+					let mut out_tri = [0u32; 3];
+					for k in 0..3 {
+						let old_idx = tri[k];
+						let new_idx = *remap.entry(old_idx).or_insert_with(|| {
+							let idx = positions.len() as u32;
+							let oi = old_idx as usize;
+							positions.push(sm.positions[oi]);
+							if has_normals {
+								normals.push(sm.normals[oi]);
+							}
+							if has_tangents {
+								tangents.push(sm.tangents[oi]);
+							}
+							if has_colors {
+								colors.push(sm.colors[oi]);
+							}
+							if has_uvs {
+								uvs.push(sm.uvs[oi]);
+							}
+							if has_biomes {
+								biome_weights.push(sm.biome_weights[oi]);
+							}
+							if has_joints {
+								joints.push(sm.joints[oi]);
+							}
+							if has_weights {
+								weights.push(sm.weights[oi]);
+							}
+							idx
+						});
+						out_tri[k] = new_idx;
+					}
+					new_indices.push(out_tri);
+				}
+				let mut mat = sm.material.clone();
+				mat.name = Some(region_name);
+				out_submeshes.push(SubMesh {
+					positions,
+					normals,
+					tangents,
+					colors,
+					uvs,
+					biome_weights,
+					joints,
+					weights,
+					indices: new_indices,
+					material: mat,
+					texture: sm.texture.clone(),
+					sdf_info: sm.sdf_info,
+					instance_transforms: sm.instance_transforms.clone(),
+					instance_colors: sm.instance_colors.clone(),
+					instance_normals: sm.instance_normals.clone(),
+					instance_joints: sm.instance_joints.clone(),
+					instance_weights: sm.instance_weights.clone(),
+				});
+			}
+		}
+		Ok(Self {
+			submeshes: out_submeshes,
+			joints: self.joints.clone(),
+		})
 	}
 
 	/// Area-weighted triangle sampling returning enriched surface samples containing
@@ -1190,30 +1403,46 @@ impl Surface {
 							})
 							.collect();
 
-						// 1-pass gutter dilation for unhit UV border texels.
-						let snapshot = occlusion.clone();
-						for py in 0..height {
-							for px in 0..width {
-								let idx = py * width + px;
-								if samples[idx].is_some() {
-									continue;
-								}
-								let mut sum = 0u32;
-								let mut count = 0u32;
-								for (dx, dy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
-									let nx = px as isize + dx;
-									let ny = py as isize + dy;
-									if nx >= 0 && nx < width as isize && ny >= 0 && ny < height as isize {
-										let n_idx = ny as usize * width + nx as usize;
-										if samples[n_idx].is_some() {
-											sum += snapshot[n_idx] as u32;
-											count += 1;
+						// Multi-pass 8-neighbor gutter dilation so bilinear filtering and mipmaps
+						// never bleed unhit background texels across UV chart seams.
+						let mut occ_filled: Vec<bool> = samples.iter().map(|s| s.is_some()).collect();
+						for _ in 0..4 {
+							let snapshot = occlusion.clone();
+							let filled_snap = occ_filled.clone();
+							let mut changed = false;
+							for py in 0..height {
+								for px in 0..width {
+									let idx = py * width + px;
+									if filled_snap[idx] {
+										continue;
+									}
+									let mut sum = 0u32;
+									let mut count = 0u32;
+									for dy in -1isize..=1 {
+										for dx in -1isize..=1 {
+											if dx == 0 && dy == 0 {
+												continue;
+											}
+											let nx = px as isize + dx;
+											let ny = py as isize + dy;
+											if nx >= 0 && nx < width as isize && ny >= 0 && ny < height as isize {
+												let n_idx = ny as usize * width + nx as usize;
+												if filled_snap[n_idx] {
+													sum += snapshot[n_idx] as u32;
+													count += 1;
+												}
+											}
 										}
 									}
+									if count > 0 {
+										occlusion[idx] = (sum / count) as u8;
+										occ_filled[idx] = true;
+										changed = true;
+									}
 								}
-								if count > 0 {
-									occlusion[idx] = (sum / count) as u8;
-								}
+							}
+							if !changed {
+								break;
 							}
 						}
 						Some(occlusion)
@@ -1302,33 +1531,48 @@ impl Surface {
 						}
 
 						let dilate_rgb = |buf: &mut Vec<u8>| {
-							let snapshot = buf.clone();
-							for py in 0..height {
-								for px in 0..width {
-									let idx = py * width + px;
-									if samples[idx].is_some() {
-										continue;
-									}
-									let mut sum = [0u32; 3];
-									let mut count = 0u32;
-									for (dx, dy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
-										let nx = px as isize + dx;
-										let ny = py as isize + dy;
-										if nx >= 0 && nx < width as isize && ny >= 0 && ny < height as isize {
-											let n_idx = ny as usize * width + nx as usize;
-											if samples[n_idx].is_some() {
-												sum[0] += snapshot[n_idx * 3] as u32;
-												sum[1] += snapshot[n_idx * 3 + 1] as u32;
-												sum[2] += snapshot[n_idx * 3 + 2] as u32;
-												count += 1;
+							let mut filled: Vec<bool> = samples.iter().map(|s| s.is_some()).collect();
+							for _ in 0..4 {
+								let snapshot = buf.clone();
+								let filled_snap = filled.clone();
+								let mut changed = false;
+								for py in 0..height {
+									for px in 0..width {
+										let idx = py * width + px;
+										if filled_snap[idx] {
+											continue;
+										}
+										let mut sum = [0u32; 3];
+										let mut count = 0u32;
+										for dy in -1isize..=1 {
+											for dx in -1isize..=1 {
+												if dx == 0 && dy == 0 {
+													continue;
+												}
+												let nx = px as isize + dx;
+												let ny = py as isize + dy;
+												if nx >= 0 && nx < width as isize && ny >= 0 && ny < height as isize {
+													let n_idx = ny as usize * width + nx as usize;
+													if filled_snap[n_idx] {
+														sum[0] += snapshot[n_idx * 3] as u32;
+														sum[1] += snapshot[n_idx * 3 + 1] as u32;
+														sum[2] += snapshot[n_idx * 3 + 2] as u32;
+														count += 1;
+													}
+												}
 											}
 										}
+										if count > 0 {
+											buf[idx * 3] = (sum[0] / count) as u8;
+											buf[idx * 3 + 1] = (sum[1] / count) as u8;
+											buf[idx * 3 + 2] = (sum[2] / count) as u8;
+											filled[idx] = true;
+											changed = true;
+										}
 									}
-									if count > 0 {
-										buf[idx * 3] = (sum[0] / count) as u8;
-										buf[idx * 3 + 1] = (sum[1] / count) as u8;
-										buf[idx * 3 + 2] = (sum[2] / count) as u8;
-									}
+								}
+								if !changed {
+									break;
 								}
 							}
 						};

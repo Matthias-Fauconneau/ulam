@@ -668,12 +668,129 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				ty: nospan(Rc::<crate::surface::TextureData>::expected_type()),
 				default: None,
 			},
+			Parameter {
+				name: nospan("mode"),
+				ty: nospan(String::expected_type()),
+				default: Some(nospan(crate::ast::Expr::String("merge".to_string()))),
+			},
+			Parameter {
+				name: nospan("channels"),
+				ty: nospan(Vec::<String>::expected_type()),
+				default: Some(nospan(crate::ast::Expr::List(Vec::new()))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_, args: &mut Args| {
 			let surface = args.get::<Rc<Surface>>("surface")?;
 			let texture = args.get::<Rc<crate::surface::TextureData>>("texture")?;
-			Ok(Value::Surface(Rc::new(surface.with_texture(texture))))
+			let mode_str = args.get_or::<String>("mode", "merge".to_string())?;
+			let mode = match mode_str.as_str() {
+				"merge" => crate::surface::TextureMergeMode::Merge,
+				"keep" => crate::surface::TextureMergeMode::Keep,
+				"replace" => crate::surface::TextureMergeMode::Replace,
+				_ => {
+					return Err(TypeError::Mismatch {
+						expected: Spanned::new(
+							Type {
+								kind: TypeKind::String,
+								alias: Some("texture merge mode (\"merge\" | \"keep\" | \"replace\")"),
+							},
+							args.call_span,
+						),
+						actual: Spanned::new(Type::anonymous(TypeKind::String), args.call_span),
+					});
+				},
+			};
+			let channels = args.get_or::<Vec<String>>("channels", Vec::new())?;
+			for ch in &channels {
+				if !matches!(
+					ch.as_str(),
+					"color" | "alpha" | "normal" | "metallic_roughness" | "biome_mask" | "occlusion"
+				) {
+					return Err(TypeError::Mismatch {
+						expected: Spanned::new(
+							Type {
+								kind: TypeKind::String,
+								alias: Some("channel (\"color\" | \"alpha\" | \"normal\" | \"metallic_roughness\" | \"biome_mask\" | \"occlusion\")"),
+							},
+							args.call_span,
+						),
+						actual: Spanned::new(Type::anonymous(TypeKind::String), args.call_span),
+					});
+				}
+			}
+			Ok(Value::Surface(Rc::new(surface.with_texture_options(texture, mode, &channels))))
+		},
+	);
+
+	/// Splits each submesh into separate named submeshes by evaluating `region(centroid)` per triangle,
+	/// preserving original smooth welded normals, tangents, colors, UVs, and skin weights across seams.
+	register(
+		env,
+		"split_by_region",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("region"),
+				ty: nospan(Type {
+					kind: TypeKind::Function {
+						parameter_types: vec![nospan(vec3::expected_type())],
+						return_type: Box::new(nospan(String::expected_type())),
+					},
+					alias: None,
+				}),
+				default: None,
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|evaluator, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let region_fn = args.get::<Value>("region")?;
+			let span = args.call_span;
+			let make_vec3 = |v: [f32; 3]| {
+				Value::Record(Rc::new(vec![
+					("x", Value::Float(v[0])),
+					("y", Value::Float(v[1])),
+					("z", Value::Float(v[2])),
+				]))
+			};
+			let mut eval_error: Option<TypeError<'t>> = None;
+			let split = surface.split_by_region(|centroid| {
+				match evaluator.invoke_callable(
+					Spanned::new(region_fn.clone(), span),
+					&[EvaluatedArg {
+						name: None,
+						value: Spanned::new(make_vec3(centroid), span),
+						span,
+					}],
+					span,
+				) {
+					Ok(Value::String(name)) => Ok(name),
+					Ok(_) => Err("region callback must return string".to_string()),
+					Err(err) => {
+						eval_error = Some(err);
+						Err("region callback failed".to_string())
+					},
+				}
+			});
+			if let Some(err) = eval_error {
+				return Err(err);
+			}
+			let result = split.map_err(|_| TypeError::Mismatch {
+				expected: Spanned::new(
+					Type {
+						kind: TypeKind::String,
+						alias: Some("region name"),
+					},
+					span,
+				),
+				actual: Spanned::new(Type::anonymous(TypeKind::Any), span),
+			})?;
+			Ok(Value::Surface(Rc::new(result)))
 		},
 	);
 
@@ -1299,11 +1416,26 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				ty: nospan(String::expected_type()),
 				default: Some(nospan(crate::ast::Expr::String("uvunwrap".to_string()))),
 			},
+			Parameter {
+				name: nospan("seam"),
+				ty: nospan(Type {
+					kind: TypeKind::Function {
+						parameter_types: vec![nospan(vec3::expected_type()), nospan(vec3::expected_type())],
+						return_type: Box::new(nospan(bool::expected_type())),
+					},
+					alias: None,
+				}),
+				default: Some(nospan(crate::ast::Expr::Bool(false))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
-		|_, args: &mut Args| {
+		|evaluator, args: &mut Args| {
 			let surface = args.get::<Rc<Surface>>("surface")?;
 			let mode = args.get_or::<String>("mode", "uvunwrap".to_string())?;
+			let seam_value = args
+				.named::<Value>("seam")?
+				.filter(|val| !matches!(val, Value::Bool(false)));
+			let span = args.call_span;
 			if mode != "uvunwrap" && mode != "box" {
 				return Err(TypeError::Mismatch {
 					expected: Spanned::new(
@@ -1311,11 +1443,18 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 							kind: TypeKind::String,
 							alias: Some("unwrap mode (\"uvunwrap\" | \"box\")"),
 						},
-						args.call_span,
+						span,
 					),
-					actual: Spanned::new(Type::anonymous(TypeKind::String), args.call_span),
+					actual: Spanned::new(Type::anonymous(TypeKind::String), span),
 				});
 			}
+			let make_vec3 = |v: [f32; 3]| {
+				Value::Record(Rc::new(vec![
+					("x", Value::Float(v[0])),
+					("y", Value::Float(v[1])),
+					("z", Value::Float(v[2])),
+				]))
+			};
 			let mut out_submeshes = Vec::with_capacity(surface.submeshes.len());
 			for sm in &surface.submeshes {
 				let mut positions = sm.positions.clone();
@@ -1326,6 +1465,41 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				let mut vert_weights = sm.weights.clone();
 				let mut part_names: Vec<String> = Vec::new();
 				let mut indices = sm.indices.clone();
+				let seam_flags: Option<Vec<[bool; 3]>> = if mode == "uvunwrap" {
+					if let Some(ref seam_fn) = seam_value {
+						let mut flags = Vec::with_capacity(indices.len());
+						for tri in &indices {
+							let mut edge_flags = [false; 3];
+							for k in 0..3 {
+								let a = positions[tri[k] as usize];
+								let b = positions[tri[(k + 1) % 3] as usize];
+								let val = evaluator.invoke_callable(
+									Spanned::new(seam_fn.clone(), span),
+									&[
+										EvaluatedArg {
+											name: None,
+											value: Spanned::new(make_vec3(a), span),
+											span,
+										},
+										EvaluatedArg {
+											name: None,
+											value: Spanned::new(make_vec3(b), span),
+											span,
+										},
+									],
+									span,
+								)?;
+								edge_flags[k] = matches!(val, Value::Bool(true));
+							}
+							flags.push(edge_flags);
+						}
+						Some(flags)
+					} else {
+						None
+					}
+				} else {
+					None
+				};
 				let uvs = if positions.is_empty() || indices.is_empty() {
 					Vec::new()
 				} else if mode == "box" {
@@ -1349,6 +1523,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						&mut vert_weights,
 						&mut part_names,
 						&mut indices,
+						seam_flags.as_deref(),
 					)
 					.map_err(|_| TypeError::Mismatch {
 						expected: Spanned::new(
@@ -1356,9 +1531,9 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 								kind: TypeKind::Surface,
 								alias: Some("valid mesh for uvunwrap"),
 							},
-							args.call_span,
+							span,
 						),
-						actual: Spanned::new(Type::anonymous(TypeKind::Surface), args.call_span),
+						actual: Spanned::new(Type::anonymous(TypeKind::Surface), span),
 					})?
 				};
 				out_submeshes.push(crate::surface::SubMesh {

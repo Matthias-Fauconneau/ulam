@@ -46,11 +46,14 @@ fn sin(x: float) -> float
 fn skin(surface: Surface, joints: [(name: string, parent: int, position: vec3, radius: float)], sharpness: float = 4.0) -> Surface
 fn snap_to(surface: Surface, point: vec3) -> frame
 fn spline(points: [vec3]) -> Spline
+/// Splits each submesh into separate named submeshes by evaluating `region(centroid)` per triangle,
+/// preserving original smooth welded normals, tangents, colors, UVs, and skin weights across seams.
+fn split_by_region(surface: Surface, region: fn(vec3) -> string) -> Surface
 fn sqrt(x: float) -> float
 fn tan(x: float) -> float
 fn texture(width: int = 128, height: int = 128, eval: fn(float, float) -> any) -> Texture
 fn transfer_normals(surface: Surface, base: Surface, weight: float = 1.0) -> Surface
-fn unwrap(surface: Surface, mode: string = "uvunwrap") -> Surface
-fn with_texture(surface: Surface, texture: Texture) -> Surface
+fn unwrap(surface: Surface, mode: string = "uvunwrap", seam: fn(vec3, vec3) -> bool = false) -> Surface
+fn with_texture(surface: Surface, texture: Texture, mode: string = "merge", channels: [string] = []) -> Surface
 fn worley(seed: int, x: float, y: float, z: float = 0.0) -> WorleyCell
 ```
