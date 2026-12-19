@@ -719,3 +719,146 @@ fn main() -> Surface {
 			assert!(tex.metallic_roughness_rgb.is_some(), "filtered metallic_roughness channel should be added");
 		}
 	}
+
+	#[test]
+	fn test_sdf_mesh_uvunwrap_refine_boosts_texel_density() {
+		let src = r#"
+fn main() -> Surface {
+    sdf_mesh(
+        min: (x: -1.0, y: -1.0, z: -1.0),
+        max: (x:  1.0, y:  1.0, z:  1.0),
+        res: 12,
+        refine: [(min: (x: -0.35, y: -0.35, z: 0.3), max: (x: 0.35, y: 0.35, z: 0.85), scale: 3)],
+        unwrap: "uvunwrap",
+        eval_sdf: fn(p: (x: float, y: float, z: float)) -> float {
+            sqrt(p.x * p.x + p.y * p.y + p.z * p.z) - 0.65
+        },
+        shade: fn(p: (x: float, y: float, z: float), n: (x: float, y: float, z: float)) -> (r: float, g: float, b: float) {
+            (r: 0.7, g: 0.5, b: 0.3)
+        },
+    )
+}
+"#;
+		let surf = eval_surface(src);
+		let sm = &surf.submeshes[0];
+		assert!(!sm.indices.is_empty());
+		for uv in &sm.uvs {
+			assert!(uv[0] >= 0.0 && uv[0] <= 1.0 && uv[1] >= 0.0 && uv[1] <= 1.0, "uv out of range: {uv:?}");
+		}
+
+		let mut refined_area_3d = 0.0f64;
+		let mut refined_area_uv = 0.0f64;
+		let mut base_area_3d = 0.0f64;
+		let mut base_area_uv = 0.0f64;
+		for tri in &sm.indices {
+			let a = sm.positions[tri[0] as usize];
+			let b = sm.positions[tri[1] as usize];
+			let c = sm.positions[tri[2] as usize];
+			let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+			let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+			let cross = [
+				ab[1] * ac[2] - ab[2] * ac[1],
+				ab[2] * ac[0] - ab[0] * ac[2],
+				ab[0] * ac[1] - ab[1] * ac[0],
+			];
+			let area_3d = 0.5 * ((cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]) as f64).sqrt();
+
+			let uva = sm.uvs[tri[0] as usize];
+			let uvb = sm.uvs[tri[1] as usize];
+			let uvc = sm.uvs[tri[2] as usize];
+			let area_uv = 0.5 * (((uvb[0] - uva[0]) * (uvc[1] - uva[1]) - (uvc[0] - uva[0]) * (uvb[1] - uva[1])).abs() as f64);
+
+			let cx = (a[0] + b[0] + c[0]) / 3.0;
+			let cy = (a[1] + b[1] + c[1]) / 3.0;
+			let cz = (a[2] + b[2] + c[2]) / 3.0;
+			let in_refine = (-0.35..=0.35).contains(&cx) && (-0.35..=0.35).contains(&cy) && (0.3..=0.85).contains(&cz);
+			if in_refine {
+				refined_area_3d += area_3d;
+				refined_area_uv += area_uv;
+			} else {
+				base_area_3d += area_3d;
+				base_area_uv += area_uv;
+			}
+		}
+
+		assert!(refined_area_3d > 0.0 && base_area_3d > 0.0);
+		let refined_density = refined_area_uv / refined_area_3d;
+		let base_density = base_area_uv / base_area_3d;
+		let ratio = refined_density / base_density;
+		assert!(ratio > 4.0, "expected refined UV area density ratio > 4.0 for scale 3, got {ratio:.2}");
+	}
+
+	#[test]
+	fn test_sdf_slice_planes_and_validation() {
+		let unique_id = std::process::id();
+		let temp_dir = std::env::temp_dir().join(format!("ulam_sdf_slice_test_{unique_id}"));
+		let _ = std::fs::remove_dir_all(&temp_dir);
+		std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+
+		for plane in ["yz", "xz", "xy"] {
+			let out_path = temp_dir.join(format!("slice_{plane}.png"));
+			let out_path_str = out_path.to_string_lossy().replace('\\', "/");
+			let src = format!(
+				r#"
+fn main() -> string {{
+    sdf_slice(
+        eval_sdf: fn(p: (x: float, y: float, z: float)) -> float {{
+            sqrt(p.x * p.x + p.y * p.y + p.z * p.z) - 0.5
+        }},
+        plane: "{plane}",
+        offset: 0.0,
+        min: (x: -1.0, y: -1.0, z: -1.0),
+        max: (x:  1.0, y:  1.0, z:  1.0),
+        res: 64,
+        path: "{out_path_str}",
+    )
+}}
+"#
+			);
+			let program = parser().parse(&src).into_result().expect("parse");
+			let program = Box::leak(Box::new(program));
+			let mut env = Environment::new_root();
+			register_std_builtins(&mut env);
+			env.load_program(program).expect("load");
+			let val = env.invoke_entry("main", program.span, &[]).expect("eval");
+			let returned_path = String::from_value(&val, program.span).expect("string");
+			assert_eq!(returned_path, out_path_str);
+
+			let img = image::open(&out_path).expect("open slice png").to_rgb8();
+			assert_eq!(img.dimensions(), (64, 64));
+
+			// Center pixel is strictly inside the sphere (d = -0.5) -> dark blue-gray
+			let center = img.get_pixel(32, 32);
+			assert!(center[2] > center[0], "expected blue-gray interior, got {:?}", center.0);
+			assert!(center[0] < 100 && center[1] < 120, "expected dark interior, got {:?}", center.0);
+
+			// Corner pixel is strictly outside the sphere (d > 0) -> warm light gray
+			let corner = img.get_pixel(0, 0);
+			assert!(corner[0] > 150 && corner[1] > 150 && corner[2] > 140, "expected light exterior, got {:?}", corner.0);
+
+			// Zero-isosurface highlight exists (bright yellow/white)
+			let has_iso_highlight = img.pixels().any(|p| p[0] >= 250 && p[1] >= 235 && p[2] >= 100);
+			assert!(has_iso_highlight, "expected bright zero-isosurface ring for plane {plane}");
+		}
+
+		// Invalid plane returns an error
+		let bad_src = r#"
+fn main() -> string {
+    sdf_slice(
+        eval_sdf: fn(p: (x: float, y: float, z: float)) -> float { 1.0 },
+        plane: "ab",
+        offset: 0.0,
+        min: (x: -1.0, y: -1.0, z: -1.0),
+        max: (x:  1.0, y:  1.0, z:  1.0),
+    )
+}
+"#;
+		let bad_program = parser().parse(bad_src).into_result().expect("parse bad");
+		let bad_program = Box::leak(Box::new(bad_program));
+		let mut env = Environment::new_root();
+		register_std_builtins(&mut env);
+		env.load_program(bad_program).expect("load bad");
+		assert!(env.invoke_entry("main", bad_program.span, &[]).is_err());
+
+		let _ = std::fs::remove_dir_all(&temp_dir);
+	}

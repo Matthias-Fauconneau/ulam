@@ -1524,6 +1524,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						&mut part_names,
 						&mut indices,
 						seam_flags.as_deref(),
+						&[],
 					)
 					.map_err(|_| TypeError::Mismatch {
 						expected: Spanned::new(

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S ulam common.ulam lion.ulam
+#!/usr/bin/env -S ulam common.ulam creature.ulam lion.ulam
 // Procedural African Male Lion (Panthera leo)
 // Canonical object space: +Y up, +Z forward, ground plane at y = 0.
 // Proportions: ~1.08m withers height, ~1.85m head-to-rump length, ~0.85m tail.
@@ -254,8 +254,8 @@ fn lion_body_shade(seed: int, p: Vec3, n: Vec3) -> (
     ax = abs(p.x);
     is_head = smoothstep(0.95, 1.10, ph.z) * smoothstep(0.95, 1.08, ph.y);
     belly_mix = smoothstep(0.10, -0.75, n.y) * (1.0 - smoothstep(0.05, 0.25, ax) * 0.4) * 0.85;
-    // Crisp bright white/cream chin beard directly under the lower lip + pale whisker pads
-    chin_white = is_head * smoothstep(1.084, 1.056, ph.y) * smoothstep(1.16, 1.24, ph.z) * smoothstep(0.064, 0.014, ax) * 2.10;
+    // Crisp bright white/cream chin beard directly under the closed lower lip + pale whisker pads
+    chin_white = is_head * smoothstep(1.087, 1.058, ph.y) * smoothstep(1.16, 1.24, ph.z) * smoothstep(0.064, 0.014, ax) * 2.20;
     pad_pale = is_head * exp(-780.0 * ((ax - 0.030) * (ax - 0.030) + (ph.y - 1.112) * (ph.y - 1.112))) * smoothstep(1.22, 1.28, ph.z) * 0.72;
     // Signature lion cream under-eye crescent & supraorbital spot
     under_eye = is_head * exp(-2800.0 * ((ax - 0.056) * (ax - 0.056) + (ph.y - 1.170) * (ph.y - 1.170))) * smoothstep(1.19, 1.22, ph.z) * 0.85;
@@ -287,27 +287,23 @@ fn lion_body_shade(seed: int, p: Vec3, n: Vec3) -> (
     lash_dark = exp(-15000.0 * (eye_r - 0.0178) * (eye_r - 0.0178)) * smoothstep(1.190, 1.212, ph.z);
     tear_dark = exp(-14000.0 * ((ax - 0.042) * (ax - 0.042) + (ph.y - 1.182) * (ph.y - 1.182))) * smoothstep(1.198, 1.222, ph.z) * 0.98;
     socket_inner = smoothstep(0.0195, 0.0135, eye_r) * smoothstep(1.190, 1.212, ph.z);
-    mouth_y = if ax < 0.030 { 1.091 - ax * 0.12 } else { 1.087 + (ax - 0.030) * 0.30 };
-    mouth_dark = exp(-6500.0 * (ph.y - mouth_y) * (ph.y - mouth_y)) * smoothstep(1.20, 1.26, ph.z) * smoothstep(0.068, 0.036, ax);
-    philtrum_dark = exp(-16000.0 * ax * ax) * smoothstep(1.088, 1.100, ph.y) * smoothstep(1.142, 1.124, ph.y) * smoothstep(1.278, 1.298, ph.z);
     // Subtle dark whisker-follicle rows on the pads & forehead frown crease
     w_row1 = exp(-120000.0 * (ph.y - 1.118 + ax * 0.10) * (ph.y - 1.118 + ax * 0.10));
     w_row2 = exp(-120000.0 * (ph.y - 1.108 + ax * 0.10) * (ph.y - 1.108 + ax * 0.10));
     w_dots = (w_row1 + w_row2) * (0.5 + 0.5 * sin(ax * 520.0)) * smoothstep(0.018, 0.026, ax) * smoothstep(0.048, 0.038, ax) * smoothstep(1.26, 1.29, ph.z) * 0.42;
     frown_dark = exp(-16000.0 * ax * ax) * smoothstep(1.190, 1.208, ph.y) * smoothstep(1.245, 1.220, ph.y) * smoothstep(1.18, 1.22, ph.z) * 0.40;
 
-    // Remove blurry atlas blotches for mouth/philtrum (handled cleanly by dedicated mouth geometry)
     col = coat_color(
         seed,
         p,
         clamp(belly_mix + chin_white + pad_pale + under_eye + brow_spot, 0.0, 1.0),
         dorsal_dark + under_shade + tail_tip_dark + frown_dark + crown_frame + paw_crease + flank_shade
     );
-    // Darken the recessed mouth cleft & philtrum cavity inside the sculpted SDF opening
-    mouth_y = if ax < 0.032 { 1.090 - ax * 0.19 } else { 1.084 + (ax - 0.032) * 0.44 };
-    mouth_dark = exp(-9000.0 * (ph.y - mouth_y) * (ph.y - mouth_y)) * smoothstep(1.22, 1.28, ph.z) * smoothstep(0.068, 0.042, ax);
-    philtrum_dark = exp(-22000.0 * ax * ax) * smoothstep(1.088, 1.100, ph.y) * smoothstep(1.140, 1.124, ph.y) * smoothstep(1.285, 1.304, ph.z);
-    dark_mask = clamp(lash_dark * 0.96 + tear_dark + socket_inner * 0.80 + mouth_dark * 0.98 + philtrum_dark * 0.92 + w_dots, 0.0, 1.0);
+    // Crisp firm closed feline lip seam & philtrum cleft matching muzzle_jaw_sdf
+    mouth_y = if ax < 0.032 { 1.091 - ax * 0.156 } else { 1.086 + (ax - 0.032) * 0.433 };
+    mouth_dark = exp(-18000.0 * (ph.y - mouth_y) * (ph.y - mouth_y)) * smoothstep(1.22, 1.275, ph.z) * smoothstep(0.066, 0.042, ax);
+    philtrum_dark = exp(-28000.0 * ax * ax) * smoothstep(1.089, 1.100, ph.y) * smoothstep(1.140, 1.124, ph.y) * smoothstep(1.286, 1.304, ph.z);
+    dark_mask = clamp(lash_dark * 0.96 + tear_dark + socket_inner * 0.80 + mouth_dark * 0.96 + philtrum_dark * 0.90 + w_dots, 0.0, 1.0);
     final_col = lerp_color(col, rgb(0.012, 0.007, 0.004), dark_mask);
     rough = lerp(0.84, 0.34, clamp(lash_dark + socket_inner, 0.0, 1.0));
 
@@ -376,37 +372,54 @@ fn lion_body_sdf_mesh(seed: int) -> Surface {
             d_neck = sdf_tapered_capsule(p, v3(0.0, 0.80, 0.44), add3(v3(0.0, 1.09, 0.94), HEAD_SHIFT), 0.235, 0.172);
             d_body = smin(d_torso, d_neck, 0.10);
 
-            // 3. Feline Skull, Broad Snout, Straight Nasal Bridge, Heavy Brow & Separate Lower Jaw
+            // 3. Feline Skull, Broad Snout, Straight Nasal Bridge, Heavy Brow & Distinct Closed Jaw
             d_cranium = sdf_ellipsoid(ph, v3(0.0, 1.194, 1.055), v3(0.118, 0.132, 0.168));
             d_cheeks  = sdf_ellipsoid(ph_sym, v3(0.066, 1.132, 1.098), v3(0.046, 0.052, 0.078));
             d_zygo    = sdf_capsule(ph_sym, v3(0.044, 1.164, 1.224), v3(0.086, 1.158, 1.142), 0.020);
-            d_muzzle  = sdf_box(ph, v3(0.0, 1.129, 1.228), v3(0.040, 0.026, 0.068)) - 0.018;
-            d_bridge  = sdf_tapered_capsule(ph, v3(0.0, 1.220, 1.134), v3(0.0, 1.150, 1.292), 0.046, 0.032);
-            d_pads    = sdf_ellipsoid(ph_sym, v3(0.035, 1.114, 1.284), v3(0.032, 0.026, 0.030));
-            d_chin    = sdf_tapered_capsule(ph, v3(0.0, 1.064, 1.174), v3(0.0, 1.058, 1.286), 0.038, 0.031);
             // Smooth broad brow ridge hooding the eyes without bulbous bumps
             d_brow    = sdf_capsule(ph_sym, v3(0.012, 1.214, 1.226), v3(0.078, 1.220, 1.186), 0.021);
 
             d_head = smin(d_cranium, d_cheeks, 0.044);
             d_head = smin(d_head, d_zygo, 0.030);
-            d_head = smin(d_head, d_muzzle, 0.030);
-            d_head = smin(d_head, d_bridge, 0.024);
-            d_head = smin(d_head, d_pads, 0.016);
-            // Tighter blend keeps the chin/lower jaw distinct from the overhanging upper whisker pads
-            d_head = smin(d_head, d_chin, 0.008);
             d_head = smin(d_head, d_brow, 0.046);
+
+            // Reusable upper-muzzle / whisker-pad / lower-jaw composition with firm closed feline lip seam
+            d_head = muzzle_jaw_sdf(
+                point: ph,
+                head_distance: d_head,
+                muzzle_center: v3(0.0, 1.129, 1.228),
+                muzzle_half_extents: v3(0.040, 0.026, 0.068),
+                muzzle_rounding: 0.018,
+                nasal_bridge_start: v3(0.0, 1.220, 1.134),
+                nasal_bridge_end: v3(0.0, 1.150, 1.292),
+                nasal_bridge_radius_start: 0.046,
+                nasal_bridge_radius_end: 0.032,
+                whisker_pad_center: v3(0.035, 1.114, 1.284),
+                whisker_pad_radii: v3(0.032, 0.026, 0.030),
+                lower_jaw_start: v3(0.0, 1.072, 1.174),
+                lower_jaw_end: v3(0.0, 1.066, 1.280),
+                lower_jaw_radius_start: 0.036,
+                lower_jaw_radius_end: 0.028,
+                philtrum_top: v3(0.0, 1.136, 1.314),
+                philtrum_bottom: v3(0.0, 1.091, 1.311),
+                mouth_center: v3(0.000, 1.091, 1.311),
+                mouth_corner_dip: v3(0.032, 1.086, 1.300),
+                mouth_corner_end: v3(0.062, 1.099, 1.264),
+                muzzle_blend: 0.030,
+                nasal_bridge_blend: 0.024,
+                whisker_pad_blend: 0.015,
+                jaw_blend: 0.008,
+                philtrum_radius: 0.0038,
+                philtrum_smooth: 0.0026,
+                mouth_seam_radius: 0.0025,
+                mouth_seam_smooth: 0.0020,
+                mouth_open_gap: 0.0
+            );
 
             // Deeper anatomical eye orbit matching the recessed eyeball sphere (forehead furrow handled cleanly by shading)
             d_socket   = sdf_ellipsoid_rot(ph_sym, v3(0.056, 1.189, 1.212), v3(0.023, 0.0145, 0.022), v3(0.0, -0.22, 0.16));
             d_canthus  = sdf_capsule(ph_sym, v3(0.036, 1.179, 1.228), v3(0.048, 1.185, 1.219), 0.0045);
             d_head     = smax(d_head, -min_f(d_socket, d_canthus), 0.011);
-
-            // Sculpted recessed feline philtrum & gull-wing mouth opening between upper pads and lower jaw
-            d_philtrum = sdf_capsule(ph, v3(0.0, 1.136, 1.314), v3(0.0, 1.090, 1.310), 0.0055);
-            d_head     = smax(d_head, -d_philtrum, 0.0045);
-            d_mouth_in = sdf_capsule(ph_sym, v3(0.000, 1.090, 1.308), v3(0.032, 1.084, 1.298), 0.0068);
-            d_mouth_up = sdf_capsule(ph_sym, v3(0.032, 1.084, 1.298), v3(0.062, 1.098, 1.262), 0.0058);
-            d_head     = smax(d_head, -min_f(d_mouth_in, d_mouth_up), 0.0038);
 
             d_body = smin(d_body, d_head * HEAD_SCALE, 0.06);
 
@@ -444,47 +457,48 @@ fn mane_collar_point(seed: int, u: float, v: float, shell_t: float) -> (pos: Vec
 
     chin_hug = smoothstep(-0.15, -0.92, st) * (1.0 - smoothstep(0.0, 0.34, v));
     shoulder_sweep = smoothstep(0.18, 0.88, v) * (0.16 * smoothstep(-0.25, 0.85, st));
-    z_center = lerp(1.10 + HEAD_SHIFT.z, 0.34, v) - shoulder_sweep + st * 0.05 * (1.0 - v) + chin_hug * 0.095;
+    z_center = lerp(1.10 + HEAD_SHIFT.z, 0.34, v) - shoulder_sweep + st * 0.05 * (1.0 - v) + chin_hug * 0.095 - smoothstep(0.0, 0.24, v) * 0.025;
     y_center = lerp(1.16 + HEAD_SHIFT.y, 0.78, v) + st * 0.045 + chin_hug * 0.030;
 
-    cap = smoothstep(0.0, 0.035, v) * (1.0 - smoothstep(0.90, 1.0, v));
+    cap = smoothstep(0.0, 0.055, v) * (1.0 - smoothstep(0.90, 1.0, v));
     widow_peak = if st > 0.35 { 0.022 * exp(-12.0 * ct * ct) * (1.0 - smoothstep(0.0, 0.24, v)) } else { 0.0 };
     bib_drop = smoothstep(-0.04, -0.95, st) * 0.34 * smoothstep(0.04, 0.88, v);
-    crest_lift = smoothstep(0.02, 0.85, st) * 0.34 * smoothstep(0.02, 0.60, v);
+    crest_lift = smoothstep(0.02, 0.85, st) * 0.36 * smoothstep(0.04, 0.62, v);
     chest_cov = smoothstep(-0.08, -0.88, st) * smoothstep(0.18, 0.82, v) * 0.125;
-    cheek_flare = smoothstep(0.45, 0.96, abs(ct)) * (1.0 - smoothstep(0.18, 0.62, v)) * (1.0 - smoothstep(0.55, 0.95, st)) * 0.055;
+    cheek_flare = smoothstep(0.45, 0.96, abs(ct)) * smoothstep(0.06, 0.30, v) * (1.0 - smoothstep(0.32, 0.70, v)) * (1.0 - smoothstep(0.55, 0.95, st)) * 0.048;
 
     warp_v = v * 2.4 + noise(seed + 3, ct * 1.9, st * 1.9, v * 1.9) * 0.42;
-    clump_macro = noise(seed + 5, ct * 3.8, st * 3.8, warp_v);
-    clump_mid   = noise(seed + 11, ct * 7.8, st * 7.8, warp_v * 1.6);
-    n_strand    = noise(seed + 41, ct * 14.0, st * 14.0, v * 4.4);
-    n_fine      = noise(seed + 73, ct * 26.0, st * 26.0, v * 7.8);
+    clump_macro = noise(seed + 5, ct * 3.0, st * 3.0, warp_v);
+    clump_mid   = noise(seed + 11, ct * 5.6, st * 5.6, warp_v * 1.4);
+    n_strand    = noise(seed + 41, ct * 11.0, st * 11.0, v * 4.2);
+    n_fine      = noise(seed + 73, ct * 22.0, st * 22.0, v * 7.4);
 
-    front_blend = 1.0 - smoothstep(0.0, 0.36, v);
-    front_tuft = (clump_mid * 0.55 + n_strand * 0.45) * front_blend;
+    // Smooth pillowy hairline transition so the front collar never pinches into radial wedge pleats
+    front_fade = smoothstep(0.06, 0.32, v);
+    front_tuft = (clump_mid * 0.45 + n_strand * 0.35) * (1.0 - smoothstep(0.0, 0.36, v)) * 0.42;
     // Balanced ear nest pocket so rounded ears peek naturally out of the shaggy crown ruff
-    ear_nest = exp(-10.5 * (abs(ct) - 0.64) * (abs(ct) - 0.64)) * exp(-10.5 * (st - 0.64) * (st - 0.64)) * (1.0 - smoothstep(0.06, 0.42, v));
+    ear_nest = exp(-10.0 * (abs(ct) - 0.64) * (abs(ct) - 0.64)) * exp(-10.0 * (st - 0.64) * (st - 0.64)) * (1.0 - smoothstep(0.06, 0.44, v));
 
     crown_flat = smoothstep(0.75, 0.99, st) * 0.010;
-    base_r = (0.146 + 0.156 * sin(v * pi * 0.84) + front_tuft * 0.022 + cheek_flare - ear_nest * 0.028) * cap;
-    rx = base_r * (1.16 - 0.08 * abs(st));
-    ry = base_r * (1.08 + crest_lift * 0.94 + bib_drop * 0.88) - crown_flat;
+    base_r = (0.142 + 0.156 * sin(v * pi * 0.84) + front_tuft * 0.016 + cheek_flare - ear_nest * 0.030) * cap;
+    rx = base_r * (1.14 - 0.08 * abs(st));
+    ry = base_r * (1.07 + crest_lift * 0.96 + bib_drop * 0.88) - crown_flat;
 
-    lock_profile = abs(clump_macro) * 0.024 + abs(clump_mid) * 0.015 + n_strand * 0.010 + n_fine * 0.006;
+    lock_profile = abs(clump_macro) * 0.016 + abs(clump_mid) * 0.010 + n_strand * 0.007 + n_fine * 0.005;
     hem_jag = (0.090 * clump_macro + 0.052 * clump_mid + 0.026 * n_strand) * smoothstep(0.54, 1.0, v);
     // Organic per-vertex tip-length variation breaks up concentric shell contour rings on the crown
-    crown_feathers = 0.70 + 0.44 * abs(clump_mid) + 0.24 * n_strand;
-    shell_len = (0.092 + 0.048 * abs(clump_macro)) * crown_feathers * (1.0 - ear_nest * 0.66) * smoothstep(0.0, 0.08, v) * (1.0 - smoothstep(0.92, 1.0, v));
+    crown_feathers = 0.72 + 0.40 * abs(clump_mid) + 0.22 * n_strand;
+    shell_len = (0.082 + 0.040 * abs(clump_macro)) * crown_feathers * (1.0 - ear_nest * 0.68) * smoothstep(0.04, 0.24, v) * (1.0 - smoothstep(0.92, 1.0, v));
     shell_out = shell_t * shell_len;
-    // Gentle radial buildup near v=0 avoids sharp cheek/temple wedge pleats where face meets mane
-    fur_disp = lock_profile * smoothstep(0.04, 0.24, v) + shell_out;
+    // Soft radial buildup near v=0 prevents cheek/temple wedge pleats where face meets mane
+    fur_disp = lock_profile * front_fade + shell_out;
 
-    droop_y = shell_t * shell_t * 0.044 * (1.0 - smoothstep(0.45, 0.92, st));
-    sweep_z = shell_t * 0.044;
+    droop_y = shell_t * shell_t * 0.046 * (1.0 - smoothstep(0.45, 0.92, st));
+    sweep_z = shell_t * 0.054;
     x = ct * (rx + fur_disp);
     y = y_center + st * (ry + fur_disp) - bib_drop * 0.28 - widow_peak - droop_y;
-    z = z_center + fur_disp * 0.45 + chest_cov - 0.065 * abs(ct) * smoothstep(0.15, 0.85, v) - hem_jag + widow_peak * 0.5 + front_tuft * 0.022 - sweep_z;
-    valley = clamp(-clump_mid * 0.24 - n_strand * 0.18, -0.22, 0.22);
+    z = z_center + fur_disp * 0.34 + chest_cov - 0.072 * abs(ct) * smoothstep(0.14, 0.85, v) - hem_jag + widow_peak * 0.5 + front_tuft * 0.014 - sweep_z;
+    valley = clamp((-clump_mid * 0.16 - n_strand * 0.14) * front_fade, -0.18, 0.18);
     (pos: v3(x, y, z), valley: valley, ear_nest: ear_nest, n_fine: n_fine)
 }
 
@@ -523,8 +537,8 @@ fn make_mane_shell_texture(seed: int) -> Texture {
         clump = smoothstep(0.95, 0.18, w_cell.d1);
         tuft = clamp(0.54 + 0.58 * noise(seed + 521, (cu + warp * 0.5) * 34.0, (su + warp * 0.5) * 34.0, v * 5.8), 0.0, 1.0);
         hair = clamp(0.52 + 0.52 * noise(seed + 547, cu * 64.0, su * 64.0, v * 10.5), 0.0, 1.0);
-        // Soft organic blending produces feathery hair locks without harsh radial zebra banding
-        strand_h = clamp(clump * 0.52 + tuft * 0.30 + hair * 0.22, 0.0, 1.0);
+        // Soft organic blending produces feathery hair locks without harsh radial wedge banding
+        strand_h = clamp(clump * 0.42 + tuft * 0.34 + hair * 0.28, 0.0, 1.0);
         dx = noise(seed + 563, cu * 52.0, su * 52.0, v * 8.0) * 0.24;
         dy = noise(seed + 577, cu * 26.0, su * 26.0, v * 11.0) * 0.10;
         n_ts = norm3(v3(dx, dy, 1.0));
@@ -586,6 +600,214 @@ fn mane_mask_shells(seed: int, collar: Surface) -> Surface {
         )
     };
     combine(layers)
+}
+
+/// High-detail multi-strand feathered alpha texture for flow-aligned mane hair cards.
+fn make_mane_hair_card_texture(seed: int) -> Texture {
+    texture(width: 256, height: 256, eval: fn(u: float, v: float) -> (alpha: float, normal: Vec3, roughness: float) {
+        edge_dist = abs(u - 0.5) * 2.0;
+        // Full, lush tapered lock silhouette that blends softly instead of thin needles
+        taper = (1.0 - pow(v, 1.35) * 0.78) * (0.90 + 0.10 * sin(v * pi));
+        // Multiple flowing sub-strands break each card into fine wispy hair fibers
+        strand_wave = 0.5 + 0.5 * sin((u * 30.0 + noise(seed + 703, u * 10.0, v * 4.0) * 1.6) * pi);
+        wisp = 0.56 + 0.44 * noise(seed + 709, u * 16.0, v * 4.5);
+        fiber = 0.62 + 0.38 * noise(seed + 719, u * 44.0, v * 9.0);
+        body_mask = smoothstep(taper, taper * 0.18, edge_dist);
+        tip_split = smoothstep(1.0, 0.52, v) * (0.64 + 0.36 * strand_wave);
+        root_soft = smoothstep(0.0, 0.08, v);
+        alpha = clamp(body_mask * (0.60 + 0.40 * wisp) * (0.68 + 0.32 * fiber) * (0.34 + 0.66 * tip_split) * (0.72 + 0.28 * root_soft), 0.0, 1.0);
+        dx = (strand_wave - 0.5) * 0.30 + noise(seed + 733, u * 30.0, v * 7.0) * 0.18;
+        n_ts = norm3(v3(dx, 0.06, 1.0));
+        rough = clamp(0.88 - fiber * 0.16 - strand_wave * 0.06, 0.62, 0.95);
+        (alpha: alpha, normal: n_ts, roughness: rough)
+    })
+}
+
+/// Evaluates a spline-guided curved, cupped, tapered hair card with smooth head/neck/chest skinning.
+fn build_mane_hair_card(
+    seed: int,
+    curve: Spline,
+    root_width: float,
+    tip_width: float,
+    arch_height: float,
+    side_hint: Vec3,
+    base_v: float,
+    dark_tip_boost: float,
+    cheek_warmth_boost: float
+) -> Surface {
+    w_head = 1.0 - smoothstep(0.18, 0.54, base_v);
+    w_chest = smoothstep(0.48, 0.85, base_v);
+    w_neck = max_f(0.0, 1.0 - w_head - w_chest);
+    gridmesh(res_u: 5, res_v: 10, eval_point: fn(u: float, v: float) -> Vertex {
+        frame = eval_frame(curve, v);
+        tangent_dir = frame.up;
+        side_dir = project_tangent(side_hint, tangent_dir);
+        normal_dir = norm3(cross3(tangent_dir, side_dir));
+
+        width = lerp(root_width, tip_width, pow(v, 0.85)) * (0.85 + 0.15 * sin(v * pi));
+        across_t = (u - 0.5) * 2.0; // -1 .. +1
+        across = across_t * width * 0.5;
+        // Subtle convex cross-sectional cup so cards catch rim/key light volumetrically
+        cup = (1.0 - across_t * across_t) * arch_height * (1.0 - 0.55 * v);
+        position = add3(frame.position, add3(scale3(side_dir, across), scale3(normal_dir, cup)));
+
+        mf = mane_depth_field(position);
+        depth_t = clamp(max_f(mf.depth, base_v * 0.82) + v * dark_tip_boost * 0.65, 0.0, 1.0);
+        crown_tip = clamp(max_f(mf.crown_tip, smoothstep(0.20, 0.88, v) * dark_tip_boost), 0.0, 1.0);
+        cheek_warmth = clamp(max_f(mf.cheek_warmth, cheek_warmth_boost * (1.0 - smoothstep(0.35, 0.92, v))), 0.0, 1.0);
+        col = mane_color(seed, position, depth_t, 0.10 * (1.0 - v) - 0.06 * abs(across_t), crown_tip, cheek_warmth);
+        (
+            position: position,
+            color: col,
+            joints: (j0: 1, j1: 2, j2: 3, j3: 0),
+            weights: (w0: w_chest, w1: w_neck, w2: w_head, w3: 0.0)
+        )
+    })
+}
+
+/// Flow-aligned spline-guided mane hair cards flowing backward and downward from the hairline:
+/// - Tall dark spiky crown crest rising cleanly above the forehead and ears,
+/// - Soft forehead/temple transition locks covering the skull-to-mane seam,
+/// - Layered cheek/ruff cards masking the radial wedge pleats where the face meets the mane,
+/// - Throat/brisket drape cards beneath the projecting white chin beard.
+fn mane_hair_cards(seed: int, collar: Surface) -> Surface {
+    card_tex = make_mane_hair_card_texture(seed);
+
+    // 1. Lush dark crown crest rising cleanly above forehead and ears (overlapping swept-back locks)
+    make_crest_cards = fn(tier: int, count: int, base_v: float, base_len: float, root_w: float, lift: float, seed_off: int) -> Surface {
+        combine(range(0, count) |>> fn(i: int) -> Surface {
+            t = i / (count - 1.0);
+            // Span top arch above forehead while leaving clear breathing room around the ear cups
+            angle = lerp(pi * 0.28, pi * 0.72, t);
+            u = angle / (2.0 * pi);
+            jitter_u = (rand(seed, i, seed_off, 1) - 0.5) * 0.008;
+            jitter_v = (rand(seed, i, seed_off, 2) - 0.5) * 0.04;
+            anchor = mane_collar_point(seed, u + jitter_u, base_v + jitter_v, 0.30 + tier * 0.22).pos;
+            radial = norm3(v3(cos(angle), sin(angle), 0.0));
+            // Sweep upward gently and strongly backward so the crest forms a cohesive dark mane mass
+            len = base_len * (0.86 + 0.28 * rand(seed, i, seed_off, 3)) * (0.82 + 0.24 * sin(t * pi));
+            mid_pt = add3(anchor, v3(radial.x * len * 0.16, radial.y * len * (0.42 + lift), -len * 0.50));
+            end_pt = add3(anchor, v3(radial.x * len * 0.20, radial.y * len * (0.50 + lift * 0.70), -len * 0.96));
+            curve = spline([add3(anchor, v3(0.0, -0.016, 0.016)), mid_pt, end_pt]);
+            side_hint = v3(-sin(angle), cos(angle), 0.0);
+            build_mane_hair_card(
+                seed: seed,
+                curve: curve,
+                root_width: root_w * (0.90 + 0.22 * rand(seed, i, seed_off, 4)),
+                tip_width: root_w * 0.30,
+                arch_height: 0.014,
+                side_hint: side_hint,
+                base_v: base_v,
+                dark_tip_boost: 0.96,
+                cheek_warmth_boost: 0.08
+            )
+        })
+    };
+
+    // 2. Forehead widow's-peak transition locks softening the brow/skull hairline into the crest
+    forehead_cards = combine(range(0, 16) |>> fn(i: int) -> Surface {
+        t = i / 15.0;
+        angle = lerp(pi * 0.33, pi * 0.67, t);
+        u = angle / (2.0 * pi);
+        jitter_v = (rand(seed, i, 210, 0) - 0.5) * 0.03;
+        anchor = mane_collar_point(seed, u, 0.10 + jitter_v, 0.14).pos;
+        center_peak = exp(-10.0 * (t - 0.5) * (t - 0.5));
+        len = (0.085 + 0.032 * rand(seed, i, 211, 0)) * (0.92 + 0.22 * center_peak);
+        mid_pt = add3(anchor, v3(cos(angle) * len * 0.12, sin(angle) * len * 0.34 + 0.012, -len * 0.48));
+        end_pt = add3(anchor, v3(cos(angle) * len * 0.18, sin(angle) * len * 0.46, -len * 0.90));
+        curve = spline([add3(anchor, v3(0.0, -0.014, 0.020)), mid_pt, end_pt]);
+        side_hint = v3(-sin(angle), cos(angle), 0.0);
+        build_mane_hair_card(
+            seed: seed,
+            curve: curve,
+            root_width: 0.095,
+            tip_width: 0.028,
+            arch_height: 0.012,
+            side_hint: side_hint,
+            base_v: 0.10,
+            dark_tip_boost: 0.68,
+            cheek_warmth_boost: 0.28
+        )
+    });
+
+    // 3. Layered cheek & temple cards hugging the ruff and flowing backward/downward over radial wedge pleats
+    make_cheek_cards = fn(side: float, seed_off: int) -> Surface {
+        combine(range(0, 30) |>> fn(i: int) -> Surface {
+            layer = i / 15; // 0 = inner hairline row, 1 = outer overlapping row
+            row_i = i % 15;
+            t = row_i / 14.0; // 0 = lower jaw/cheek -> 1 = upper temple below ear
+            angle_base = lerp(-pi * 0.26, pi * 0.20, t);
+            angle = if side > 0.0 { angle_base } else { pi - angle_base };
+            u = if angle < 0.0 { angle / (2.0 * pi) + 1.0 } else { angle / (2.0 * pi) };
+            base_v = lerp(0.09, 0.26, layer * 0.72 + rand(seed, i, seed_off, 1) * 0.28);
+            anchor = mane_collar_point(seed, u, base_v, 0.12 + layer * 0.34).pos;
+            len = (0.145 + 0.045 * rand(seed, i, seed_off, 2)) * (0.90 + 0.20 * (1.0 - t));
+            // Hug the collar contour smoothly (low outward flare) while sweeping backward & downward
+            out_x = side * (0.06 + 0.05 * layer + 0.04 * (1.0 - abs(t - 0.45)));
+            mid_pt = add3(anchor, v3(out_x * len, -len * (0.24 + 0.14 * (1.0 - t)), -len * 0.48));
+            end_pt = add3(anchor, v3(out_x * len * 1.15, -len * (0.56 + 0.20 * (1.0 - t)), -len * 0.92));
+            curve = spline([add3(anchor, v3(-side * 0.006, 0.008, 0.016)), mid_pt, end_pt]);
+            side_hint = v3(0.0, 1.0, 0.0);
+            build_mane_hair_card(
+                seed: seed,
+                curve: curve,
+                root_width: 0.115 + 0.020 * layer,
+                tip_width: 0.032,
+                arch_height: 0.012,
+                side_hint: side_hint,
+                base_v: base_v,
+                dark_tip_boost: 0.22 + layer * 0.30,
+                cheek_warmth_boost: 0.90 - layer * 0.24
+            )
+        })
+    };
+
+    // 4. Throat & upper brisket drape cards flowing backward and downward beneath the white chin beard
+    throat_cards = combine(range(0, 18) |>> fn(i: int) -> Surface {
+        t = i / 17.0;
+        angle = lerp(pi * 1.24, pi * 1.76, t);
+        u = angle / (2.0 * pi);
+        base_v = 0.16 + 0.24 * rand(seed, i, 240, 0);
+        anchor = mane_collar_point(seed, u, base_v, 0.24 + 0.30 * rand(seed, i, 241, 0)).pos;
+        len = 0.155 + 0.048 * rand(seed, i, 242, 0);
+        mid_pt = add3(anchor, v3(cos(angle) * len * 0.10, -len * 0.52, -len * 0.28));
+        end_pt = add3(anchor, v3(cos(angle) * len * 0.14, -len * 0.94, -len * 0.52));
+        curve = spline([add3(anchor, v3(0.0, 0.010, 0.016)), mid_pt, end_pt]);
+        side_hint = v3(1.0, 0.0, 0.0);
+        build_mane_hair_card(
+            seed: seed,
+            curve: curve,
+            root_width: 0.115,
+            tip_width: 0.034,
+            arch_height: 0.012,
+            side_hint: side_hint,
+            base_v: base_v,
+            dark_tip_boost: 0.65,
+            cheek_warmth_boost: 0.64 * (1.0 - smoothstep(0.18, 0.46, base_v))
+        )
+    });
+
+    all_cards = combine([
+        make_crest_cards(0, 24, 0.14, 0.135, 0.105, 0.08, 200),
+        make_crest_cards(1, 22, 0.28, 0.160, 0.118, 0.06, 205),
+        forehead_cards,
+        make_cheek_cards(1.0, 220),
+        make_cheek_cards(-1.0, 230),
+        throat_cards,
+    ]);
+    smoothed = transfer_normals(all_cards, collar, 0.78);
+    textured = with_texture(smoothed, card_tex);
+    material(
+        textured,
+        roughness: 0.88,
+        metallic: 0.0,
+        name: "mane_hair_cards",
+        alpha_cutoff: 0.30,
+        alpha_mode: "mask",
+        sheen_color: rgb(0.32, 0.17, 0.06),
+        sheen_roughness: 0.60,
+        anisotropy_strength: 0.60
+    )
 }
 
 /// Alpha-masked tapered feather-lock texture for sparse silhouette tuft cards.
@@ -1085,10 +1307,11 @@ fn main(seed: int) -> Surface {
     );
 
     fur_shells = mane_mask_shells(seed, collar);
+    hair_cards = mane_hair_cards(seed, collar);
     belly_mane = mane_belly_fringe(seed);
 
     face = lion_face_features(seed);
 
-    assembled = combine([body, tail_tuft, mane_collar_mat, fur_shells, belly_mane, face, lion_claws()]);
+    assembled = combine([body, tail_tuft, mane_collar_mat, fur_shells, hair_cards, belly_mane, face, lion_claws()]);
     skin(assembled, LION_JOINTS)
 }

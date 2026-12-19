@@ -141,8 +141,34 @@ fn sdf_normal_ao(
 	(1.0 - normalized * strength).clamp(0.0, 1.0)
 }
 
+fn triangle_refine_scale(
+	a: [f32; 3],
+	b: [f32; 3],
+	c: [f32; 3],
+	refine_boxes: &[crate::sdf::SdfRefineBox],
+) -> usize {
+	let centroid = [
+		(a[0] + b[0] + c[0]) / 3.0,
+		(a[1] + b[1] + c[1]) / 3.0,
+		(a[2] + b[2] + c[2]) / 3.0,
+	];
+	let mut best_scale = 1usize;
+	for refine_box in refine_boxes {
+		let inside = (0..3).all(|axis| {
+			centroid[axis] >= refine_box.min[axis] && centroid[axis] <= refine_box.max[axis]
+		});
+		if inside && refine_box.scale > best_scale {
+			best_scale = refine_box.scale;
+		}
+	}
+	best_scale
+}
+
 /// Pure-Rust chart UV unwrap using `uvunwrap` (normal-cone segmentation + LSCM/ARAP parameterization + shape packing).
 /// Duplicates vertices along chart seams via `OutputVertex::xref` while copying all attributes.
+/// When `refine_boxes` contains regions with differing scales, triangles are partitioned by their
+/// highest matching `refine_box.scale` and passed to `uvunwrap::generate` with per-mesh `scale` so
+/// refined regions receive proportionally higher linear texel density inside the same `[0, 1]^2` atlas.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn uvunwrap_uv_unwrap(
 	positions: &mut Vec<[f32; 3]>,
@@ -154,15 +180,8 @@ pub(crate) fn uvunwrap_uv_unwrap(
 	part_names: &mut Vec<String>,
 	indices: &mut Vec<[u32; 3]>,
 	seams: Option<&[[bool; 3]]>,
+	refine_boxes: &[crate::sdf::SdfRefineBox],
 ) -> std::result::Result<Vec<[f32; 2]>, uvunwrap::Error> {
-	let flat_indices: Vec<u32> = indices.iter().flat_map(|tri| *tri).collect();
-	let input = uvunwrap::MeshInput {
-		seams,
-		..uvunwrap::MeshInput::new(positions, &flat_indices)
-	};
-	let atlas = uvunwrap::generate(&[input], &uvunwrap::Options::default())?;
-	let out = &atlas.meshes[0];
-
 	let has_normals = normals.len() == positions.len();
 	let has_tangents = tangents.len() == positions.len();
 	let has_colors = colors.len() == positions.len();
@@ -170,39 +189,176 @@ pub(crate) fn uvunwrap_uv_unwrap(
 	let has_weights = vert_weights.len() == positions.len();
 	let has_parts = part_names.len() == positions.len();
 
-	let new_positions: Vec<[f32; 3]> = out.vertices.iter().map(|v| positions[v.xref as usize]).collect();
-	let new_normals = if has_normals {
-		out.vertices.iter().map(|v| normals[v.xref as usize]).collect()
-	} else {
-		Vec::new()
-	};
-	let new_tangents = if has_tangents {
-		out.vertices.iter().map(|v| tangents[v.xref as usize]).collect()
-	} else {
-		Vec::new()
-	};
-	let new_colors = if has_colors {
-		out.vertices.iter().map(|v| colors[v.xref as usize]).collect()
-	} else {
-		Vec::new()
-	};
-	let new_joints = if has_joints {
-		out.vertices.iter().map(|v| vert_joints[v.xref as usize]).collect()
-	} else {
-		Vec::new()
-	};
-	let new_weights = if has_weights {
-		out.vertices.iter().map(|v| vert_weights[v.xref as usize]).collect()
-	} else {
-		Vec::new()
-	};
-	let new_parts = if has_parts {
-		out.vertices.iter().map(|v| part_names[v.xref as usize].clone()).collect()
-	} else {
-		Vec::new()
-	};
-	let new_uvs: Vec<[f32; 2]> = out.vertices.iter().map(|v| v.uv).collect();
-	let new_indices: Vec<[u32; 3]> = out.indices.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+	// Group triangles by refine scale bucket only when refine boxes are provided.
+	let mut scale_buckets: std::collections::BTreeMap<usize, Vec<usize>> =
+		std::collections::BTreeMap::new();
+	if !refine_boxes.is_empty() && !indices.is_empty() {
+		for (tri_index, tri) in indices.iter().enumerate() {
+			let scale = triangle_refine_scale(
+				positions[tri[0] as usize],
+				positions[tri[1] as usize],
+				positions[tri[2] as usize],
+				refine_boxes,
+			);
+			scale_buckets.entry(scale).or_default().push(tri_index);
+		}
+	}
+
+	if scale_buckets.len() <= 1 {
+		let flat_indices: Vec<u32> = indices.iter().flat_map(|tri| *tri).collect();
+		let input = uvunwrap::MeshInput {
+			seams,
+			..uvunwrap::MeshInput::new(positions, &flat_indices)
+		};
+		let atlas = uvunwrap::generate(&[input], &uvunwrap::Options::default())?;
+		let out = &atlas.meshes[0];
+
+		let new_positions: Vec<[f32; 3]> = out.vertices.iter().map(|v| positions[v.xref as usize]).collect();
+		let new_normals = if has_normals {
+			out.vertices.iter().map(|v| normals[v.xref as usize]).collect()
+		} else {
+			Vec::new()
+		};
+		let new_tangents = if has_tangents {
+			out.vertices.iter().map(|v| tangents[v.xref as usize]).collect()
+		} else {
+			Vec::new()
+		};
+		let new_colors = if has_colors {
+			out.vertices.iter().map(|v| colors[v.xref as usize]).collect()
+		} else {
+			Vec::new()
+		};
+		let new_joints = if has_joints {
+			out.vertices.iter().map(|v| vert_joints[v.xref as usize]).collect()
+		} else {
+			Vec::new()
+		};
+		let new_weights = if has_weights {
+			out.vertices.iter().map(|v| vert_weights[v.xref as usize]).collect()
+		} else {
+			Vec::new()
+		};
+		let new_parts = if has_parts {
+			out.vertices.iter().map(|v| part_names[v.xref as usize].clone()).collect()
+		} else {
+			Vec::new()
+		};
+		let new_uvs: Vec<[f32; 2]> = out.vertices.iter().map(|v| v.uv).collect();
+		let new_indices: Vec<[u32; 3]> = out.indices.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+
+		*positions = new_positions;
+		*normals = new_normals;
+		*tangents = new_tangents;
+		*colors = new_colors;
+		*vert_joints = new_joints;
+		*vert_weights = new_weights;
+		*part_names = new_parts;
+		*indices = new_indices;
+		return Ok(new_uvs);
+	}
+
+	struct BucketMesh {
+		scale: f32,
+		local_positions: Vec<[f32; 3]>,
+		local_indices: Vec<u32>,
+		local_seams: Option<Vec<[bool; 3]>>,
+		local_to_global: Vec<u32>,
+	}
+
+	let mut bucket_meshes: Vec<BucketMesh> = Vec::with_capacity(scale_buckets.len());
+	for (scale, tri_indices) in scale_buckets {
+		let mut global_to_local: std::collections::HashMap<u32, u32> =
+			std::collections::HashMap::new();
+		let mut local_positions = Vec::new();
+		let mut local_indices = Vec::with_capacity(tri_indices.len() * 3);
+		let mut local_to_global = Vec::new();
+		let mut local_seams = seams.map(|_| Vec::with_capacity(tri_indices.len()));
+
+		for tri_index in tri_indices {
+			let tri = indices[tri_index];
+			for &global_vertex in &tri {
+				let local_vertex = if let Some(&existing) = global_to_local.get(&global_vertex) {
+					existing
+				} else {
+					let next_local = local_positions.len() as u32;
+					global_to_local.insert(global_vertex, next_local);
+					local_positions.push(positions[global_vertex as usize]);
+					local_to_global.push(global_vertex);
+					next_local
+				};
+				local_indices.push(local_vertex);
+			}
+			if let (Some(dst_seams), Some(src_seams)) = (local_seams.as_mut(), seams) {
+				dst_seams.push(src_seams[tri_index]);
+			}
+		}
+
+		bucket_meshes.push(BucketMesh {
+			scale: scale.max(1) as f32,
+			local_positions,
+			local_indices,
+			local_seams,
+			local_to_global,
+		});
+	}
+
+	let inputs: Vec<uvunwrap::MeshInput<'_>> = bucket_meshes
+		.iter()
+		.map(|bucket| uvunwrap::MeshInput {
+			seams: bucket.local_seams.as_deref(),
+			scale: bucket.scale,
+			..uvunwrap::MeshInput::new(&bucket.local_positions, &bucket.local_indices)
+		})
+		.collect();
+
+	let atlas = uvunwrap::generate(&inputs, &uvunwrap::Options::default())?;
+
+	let total_vertices: usize = atlas.meshes.iter().map(|m| m.vertices.len()).sum();
+	let total_triangles: usize = atlas.meshes.iter().map(|m| m.indices.len() / 3).sum();
+	let mut new_positions = Vec::with_capacity(total_vertices);
+	let mut new_normals = Vec::with_capacity(if has_normals { total_vertices } else { 0 });
+	let mut new_tangents = Vec::with_capacity(if has_tangents { total_vertices } else { 0 });
+	let mut new_colors = Vec::with_capacity(if has_colors { total_vertices } else { 0 });
+	let mut new_joints = Vec::with_capacity(if has_joints { total_vertices } else { 0 });
+	let mut new_weights = Vec::with_capacity(if has_weights { total_vertices } else { 0 });
+	let mut new_parts = Vec::with_capacity(if has_parts { total_vertices } else { 0 });
+	let mut new_uvs = Vec::with_capacity(total_vertices);
+	let mut new_indices = Vec::with_capacity(total_triangles);
+
+	for (bucket, out_mesh) in bucket_meshes.iter().zip(atlas.meshes.iter()) {
+		let vertex_offset = new_positions.len() as u32;
+		for vertex in &out_mesh.vertices {
+			let original_index = bucket.local_to_global[vertex.xref as usize] as usize;
+			new_positions.push(positions[original_index]);
+			if has_normals {
+				new_normals.push(normals[original_index]);
+			}
+			if has_tangents {
+				new_tangents.push(tangents[original_index]);
+			}
+			if has_colors {
+				new_colors.push(colors[original_index]);
+			}
+			if has_joints {
+				new_joints.push(vert_joints[original_index]);
+			}
+			if has_weights {
+				new_weights.push(vert_weights[original_index]);
+			}
+			if has_parts {
+				new_parts.push(part_names[original_index].clone());
+			}
+			new_uvs.push(vertex.uv);
+		}
+		for tri in out_mesh.indices.chunks_exact(3) {
+			new_indices.push([
+				vertex_offset + tri[0],
+				vertex_offset + tri[1],
+				vertex_offset + tri[2],
+			]);
+		}
+	}
 
 	*positions = new_positions;
 	*normals = new_normals;
@@ -375,6 +531,7 @@ impl<'t> FromValue<'t> for SdfResArg {
 	}
 }
 
+#[allow(unused_doc_comments)] // `///` lines above `register(...)` are extracted by `docs.rs` for `ulam --builtins`.
 pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 	register(
 		env,
@@ -904,6 +1061,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 						&mut part_names,
 						&mut indices,
 						None,
+						&refine_boxes,
 					)
 					.map_err(|_| TypeError::Mismatch {
 						expected: Spanned::new(
@@ -1118,4 +1276,273 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 			Ok(Value::Float(sdf_capsule_chain_core(p, &pts, r0, r1)))
 		},
 	);
+
+	/// Evaluates `eval_sdf` on a `res × res` 2D cross-section plane (`"yz"` at `x = offset`,
+	/// `"xz"` at `y = offset`, or `"xy"` at `z = offset`), saves a color-coded PNG with iso-distance
+	/// contours and a crisp zero-isosurface highlight, and returns the written file path.
+	register(
+		env,
+		"sdf_slice",
+		vec![
+			Parameter {
+				name: nospan("eval_sdf"),
+				ty: nospan(Type {
+					kind: TypeKind::Function {
+						parameter_types: vec![nospan(vec3::expected_type())],
+						return_type: Box::new(nospan(f32::expected_type())),
+					},
+					alias: None,
+				}),
+				default: None,
+			},
+			Parameter {
+				name: nospan("plane"),
+				ty: nospan(String::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("offset"),
+				ty: nospan(f32::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("min"),
+				ty: nospan(vec3::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("max"),
+				ty: nospan(vec3::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("res"),
+				ty: nospan(usize::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(256))),
+			},
+			Parameter {
+				name: nospan("path"),
+				ty: nospan(String::expected_type()),
+				default: Some(nospan(crate::ast::Expr::String("slice.png".to_string()))),
+			},
+		],
+		String::expected_type(),
+		|env, args: &mut Args| {
+			let eval_sdf = args.get::<Value>("eval_sdf")?;
+			let plane = args.get::<String>("plane")?;
+			let offset = args.get::<f32>("offset")?;
+			let vec3(min) = args.get::<vec3>("min")?;
+			let vec3(max) = args.get::<vec3>("max")?;
+			let resolution = args.get_or("res", 256usize)?.max(1);
+			let path = args.get_or("path", "slice.png".to_string())?;
+			let span = args.call_span;
+
+			#[derive(Clone, Copy)]
+			enum SlicePlane {
+				Yz,
+				Xz,
+				Xy,
+			}
+			let slice_plane = match plane.as_str() {
+				"yz" => SlicePlane::Yz,
+				"xz" => SlicePlane::Xz,
+				"xy" => SlicePlane::Xy,
+				_ => {
+					return Err(TypeError::Mismatch {
+						expected: Spanned::new(
+							Type {
+								kind: TypeKind::String,
+								alias: Some("slice plane (\"yz\" | \"xz\" | \"xy\")"),
+							},
+							span,
+						),
+						actual: Spanned::new(Type::anonymous(TypeKind::String), span),
+					});
+				},
+			};
+
+			let (horizontal_min, horizontal_max, vertical_min, vertical_max) = match slice_plane {
+				SlicePlane::Yz => (min[2], max[2], min[1], max[1]),
+				SlicePlane::Xz => (min[0], max[0], min[2], max[2]),
+				SlicePlane::Xy => (min[0], max[0], min[1], max[1]),
+			};
+			let point_for_pixel = |px: usize, py: usize| -> [f32; 3] {
+				let denom = (resolution - 1).max(1) as f32;
+				let u = px as f32 / denom;
+				let v = 1.0 - py as f32 / denom;
+				let h = horizontal_min + (horizontal_max - horizontal_min) * u;
+				let vert = vertical_min + (vertical_max - vertical_min) * v;
+				match slice_plane {
+					SlicePlane::Yz => [offset, vert, h],
+					SlicePlane::Xz => [h, offset, vert],
+					SlicePlane::Xy => [h, vert, offset],
+				}
+			};
+
+			let compiled_sdf = crate::eval::jit::compile_closure(&eval_sdf);
+			let distances: Vec<f32> = if let Some(ref compiled) = compiled_sdf
+				&& compiled.input_slots() == 3
+				&& compiled.float_output_slots() == Some(1)
+				&& let (Some(sx), Some(sy), Some(sz)) = (
+					compiled.record_float_field_slot(0, "x"),
+					compiled.record_float_field_slot(0, "y"),
+					compiled.record_float_field_slot(0, "z"),
+				)
+			{
+				use rayon::prelude::*;
+				(0..resolution * resolution)
+					.into_par_iter()
+					.map(|index| {
+						let px = index % resolution;
+						let py = index / resolution;
+						let p = point_for_pixel(px, py);
+						let mut buf = [0u64; 4];
+						buf[sx] = p[0].to_bits() as u64;
+						buf[sy] = p[1].to_bits() as u64;
+						buf[sz] = p[2].to_bits() as u64;
+						compiled.call_raw(&mut buf);
+						f32::from_bits(buf[0] as u32)
+					})
+					.collect()
+			} else {
+				let mut values = Vec::with_capacity(resolution * resolution);
+				for py in 0..resolution {
+					for px in 0..resolution {
+						let p = point_for_pixel(px, py);
+						let pos_val = Value::Record(Rc::new(vec![
+							("x", Value::Float(p[0])),
+							("y", Value::Float(p[1])),
+							("z", Value::Float(p[2])),
+						]));
+						let val = env.invoke_callable(
+							Spanned::new(eval_sdf.clone(), span),
+							&[EvaluatedArg {
+								name: None,
+								value: Spanned::new(pos_val, span),
+								span,
+							}],
+							span,
+						)?;
+						values.push(f32::from_value(&val, span)?);
+					}
+				}
+				values
+			};
+
+			let extent = (horizontal_max - horizontal_min)
+				.abs()
+				.max((vertical_max - vertical_min).abs())
+				.max(1e-5);
+			let rgb = render_sdf_slice_rgb(&distances, resolution, extent);
+
+			let output_path = std::path::Path::new(&path);
+			if let Some(parent) = output_path.parent()
+				&& !parent.as_os_str().is_empty()
+			{
+				let _ = std::fs::create_dir_all(parent);
+			}
+			let file = std::fs::File::create(output_path).map_err(|_| TypeError::Mismatch {
+				expected: Spanned::new(
+					Type {
+						kind: TypeKind::String,
+						alias: Some("writable PNG output path"),
+					},
+					span,
+				),
+				actual: Spanned::new(Type::anonymous(TypeKind::String), span),
+			})?;
+			let encoder = image::codecs::png::PngEncoder::new(file);
+			image::ImageEncoder::write_image(
+				encoder,
+				&rgb,
+				resolution as u32,
+				resolution as u32,
+				image::ExtendedColorType::Rgb8,
+			)
+			.map_err(|_| TypeError::Mismatch {
+				expected: Spanned::new(
+					Type {
+						kind: TypeKind::String,
+						alias: Some("valid PNG image encoding"),
+					},
+					span,
+				),
+				actual: Spanned::new(Type::anonymous(TypeKind::String), span),
+			})?;
+
+			Ok(Value::String(path))
+		},
+	);
+}
+
+fn render_sdf_slice_rgb(distances: &[f32], resolution: usize, extent: f32) -> Vec<u8> {
+	let cell_size = extent / resolution.max(1) as f32;
+	let iso_width = cell_size * 1.1;
+	let contour_step = (extent / 16.0).max(cell_size * 4.0);
+	let contour_width = cell_size * 0.65;
+	let depth_scale = extent * 0.35;
+	let mut rgb = Vec::with_capacity(resolution * resolution * 3);
+
+	for py in 0..resolution {
+		for px in 0..resolution {
+			let d = distances[py * resolution + px];
+			if !d.is_finite() {
+				rgb.extend_from_slice(&[255, 0, 255]);
+				continue;
+			}
+
+			let mut crosses_zero = false;
+			if px > 0 && d * distances[py * resolution + (px - 1)] < 0.0 {
+				crosses_zero = true;
+			} else if px + 1 < resolution && d * distances[py * resolution + (px + 1)] < 0.0 {
+				crosses_zero = true;
+			} else if py > 0 && d * distances[(py - 1) * resolution + px] < 0.0 {
+				crosses_zero = true;
+			} else if py + 1 < resolution && d * distances[(py + 1) * resolution + px] < 0.0 {
+				crosses_zero = true;
+			}
+
+			if crosses_zero || d.abs() <= iso_width {
+				let blend = (d.abs() / iso_width.max(1e-6)).clamp(0.0, 1.0);
+				let r = 255.0f32;
+				let g = 255.0 - 15.0 * blend;
+				let b = 245.0 - 135.0 * blend;
+				rgb.push(r.round() as u8);
+				rgb.push(g.round() as u8);
+				rgb.push(b.round() as u8);
+				continue;
+			}
+
+			let ring_phase = d.abs() % contour_step;
+			let ring_dist = ring_phase.min(contour_step - ring_phase);
+			let on_contour = ring_dist <= contour_width;
+			let falloff = (d.abs() / depth_scale.max(1e-6)).clamp(0.0, 1.0);
+
+			let (base_r, base_g, base_b) = if d < 0.0 {
+				// Interior: dark blue-gray deepening inward
+				let shade = 1.0 - 0.55 * falloff;
+				let contour_delta = if on_contour { 18.0 } else { 0.0 };
+				(
+					50.0 * shade + contour_delta,
+					70.0 * shade + contour_delta,
+					100.0 * shade + contour_delta,
+				)
+			} else {
+				// Exterior: warm light gray with subtle iso-distance contour rings
+				let shade = 1.0 - 0.16 * falloff;
+				let contour_delta = if on_contour { -24.0 } else { 0.0 };
+				(
+					228.0 * shade + contour_delta,
+					221.0 * shade + contour_delta,
+					210.0 * shade + contour_delta,
+				)
+			};
+
+			rgb.push(base_r.clamp(0.0, 255.0).round() as u8);
+			rgb.push(base_g.clamp(0.0, 255.0).round() as u8);
+			rgb.push(base_b.clamp(0.0, 255.0).round() as u8);
+		}
+	}
+
+	rgb
 }

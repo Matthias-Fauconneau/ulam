@@ -40,6 +40,10 @@ fn round(x: float) -> float
 /// `up` (`+Y`) = outward surface normal, `right` (`+X`) = projected `flow` direction, `forward` (`+Z`) = `up x right`.
 fn sample_surface(surface: Surface, count: int = 64, seed: int = 0, min_spacing: float = 0.0, density: fn(vec3, vec3) -> float = false, flow: fn(vec3, vec3) -> vec3 = false) -> [surface_sample]
 fn sdf_mesh(min: vec3, max: vec3, res: int | (x, y, z) = 64, eval_sdf: fn(vec3) -> float, shade: fn(vec3, vec3) -> rgb3, res_x: int = 0, res_y: int = 0, res_z: int = 0, refine: [(min: vec3, max: vec3, scale: int)] = [], ao_steps: int = 0, ao_radius: float = 0.08, ao_strength: float = 1.0, unwrap: string = "") -> Surface
+/// Evaluates `eval_sdf` on a `res × res` 2D cross-section plane (`"yz"` at `x = offset`,
+/// `"xz"` at `y = offset`, or `"xy"` at `z = offset`), saves a color-coded PNG with iso-distance
+/// contours and a crisp zero-isosurface highlight, and returns the written file path.
+fn sdf_slice(eval_sdf: fn(vec3) -> float, plane: string, offset: float, min: vec3, max: vec3, res: int = 256, path: string = "slice.png") -> string
 fn sdf_spline(p: vec3, curve: Spline, r0: float, r1: float, segments: int = 8) -> float
 fn simplify(surface: Surface, target_ratio: float = 0.5, target_tris: int = 0, max_error: float = 0.01, lock_border: bool = false) -> Surface
 fn sin(x: float) -> float

@@ -1,0 +1,82 @@
+// Shared Anatomical Creature SDF Helpers
+// Layered on top of common.ulam (do not redeclare its type aliases or helpers).
+// Usage: #!/usr/bin/env -S ulam common.ulam creature.ulam <example>.ulam
+
+/// Composes an anatomically distinct upper muzzle, nasal bridge, bilateral whisker pads,
+/// and lower jaw/chin onto `head_distance`, then carves a recessed philtrum cleft and
+/// gull-wing mouth parting between the upper pads and lower jaw.
+///
+/// Defaults to `mouth_open_gap = 0.0` for a firm closed feline lip seam rather than an open gap.
+/// When `mouth_open_gap > 0.0`, the lower jaw lowers and the mouth parting widens accordingly.
+fn muzzle_jaw_sdf(
+    point: Vec3,
+    head_distance: float,
+    muzzle_center: Vec3,
+    muzzle_half_extents: Vec3,
+    muzzle_rounding: float,
+    nasal_bridge_start: Vec3,
+    nasal_bridge_end: Vec3,
+    nasal_bridge_radius_start: float,
+    nasal_bridge_radius_end: float,
+    whisker_pad_center: Vec3,
+    whisker_pad_radii: Vec3,
+    lower_jaw_start: Vec3,
+    lower_jaw_end: Vec3,
+    lower_jaw_radius_start: float,
+    lower_jaw_radius_end: float,
+    philtrum_top: Vec3,
+    philtrum_bottom: Vec3,
+    mouth_center: Vec3,
+    mouth_corner_dip: Vec3,
+    mouth_corner_end: Vec3,
+    muzzle_blend: float = 0.030,
+    nasal_bridge_blend: float = 0.024,
+    whisker_pad_blend: float = 0.015,
+    jaw_blend: float = 0.005,
+    philtrum_radius: float = 0.0038,
+    philtrum_smooth: float = 0.0026,
+    mouth_seam_radius: float = 0.0026,
+    mouth_seam_smooth: float = 0.0022,
+    mouth_open_gap: float = 0.0
+) -> float {
+    symmetric_point = v3(abs(point.x), point.y, point.z);
+    clamped_open_gap = max_f(mouth_open_gap, 0.0);
+
+    muzzle_distance = sdf_box(point, muzzle_center, muzzle_half_extents) - muzzle_rounding;
+    nasal_bridge_distance = sdf_tapered_capsule(
+        point,
+        nasal_bridge_start,
+        nasal_bridge_end,
+        nasal_bridge_radius_start,
+        nasal_bridge_radius_end
+    );
+    whisker_pad_distance = sdf_ellipsoid(symmetric_point, whisker_pad_center, whisker_pad_radii);
+
+    jaw_start_posed = v3(lower_jaw_start.x, lower_jaw_start.y - clamped_open_gap * 0.45, lower_jaw_start.z);
+    jaw_end_posed = v3(lower_jaw_end.x, lower_jaw_end.y - clamped_open_gap, lower_jaw_end.z);
+    lower_jaw_distance = sdf_tapered_capsule(
+        point,
+        jaw_start_posed,
+        jaw_end_posed,
+        lower_jaw_radius_start,
+        lower_jaw_radius_end
+    );
+
+    combined = smin(head_distance, muzzle_distance, muzzle_blend);
+    combined = smin(combined, nasal_bridge_distance, nasal_bridge_blend);
+    combined = smin(combined, whisker_pad_distance, whisker_pad_blend);
+    // Tight blend keeps the lower jaw / chin distinct from the overhanging upper whisker pads.
+    combined = smin(combined, lower_jaw_distance, jaw_blend);
+
+    // Recessed vertical philtrum cleft dividing the bilateral whisker pads beneath the nose.
+    philtrum_distance = sdf_capsule(point, philtrum_top, philtrum_bottom, philtrum_radius);
+    combined = smax(combined, -philtrum_distance, philtrum_smooth);
+
+    // Gull-wing mouth parting following the feline lip line (firm closed seam by default).
+    inner_mouth_radius = mouth_seam_radius + clamped_open_gap * 0.55;
+    outer_mouth_radius = mouth_seam_radius * 0.88 + clamped_open_gap * 0.40;
+    mouth_inner_distance = sdf_capsule(symmetric_point, mouth_center, mouth_corner_dip, inner_mouth_radius);
+    mouth_outer_distance = sdf_capsule(symmetric_point, mouth_corner_dip, mouth_corner_end, outer_mouth_radius);
+    mouth_parting_distance = min_f(mouth_inner_distance, mouth_outer_distance);
+    smax(combined, -mouth_parting_distance, mouth_seam_smooth)
+}
