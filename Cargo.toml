@@ -20,6 +20,7 @@ cranelift-frontend = "*"
 cranelift-module = "*"
 rayon = "*"
 uvunwrap = "0.3.0"
+meshoptimizer-rs = { version = "0.2.20", features = ["parallel"] }
 
 [profile.profile]
 inherits = "release"

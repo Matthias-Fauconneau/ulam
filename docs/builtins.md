@@ -25,7 +25,7 @@ fn exp(x: float) -> float
 fn floor(x: float) -> float
 fn fract(x: float) -> float
 fn gridmesh(res_u: int = 4, res_v: int = 4, eval_point: fn(float, float) -> float, tex_res: int = 0) -> Surface
-fn instance(surface: Surface, transforms: [frame]) -> Surface
+fn instance(surface: Surface, transforms: [frame], colors: [rgb3] = []) -> Surface
 fn int(x: int) -> int
 fn len(list: [any]) -> int
 fn ln(x: float) -> float
@@ -38,6 +38,7 @@ fn round(x: float) -> float
 fn sample_surface(surface: Surface, count: int = 64, seed: int = 0, min_spacing: float = 0.0, density: fn(vec3, vec3) -> float = false, flow: fn(vec3, vec3) -> vec3 = false) -> [surface_sample]
 fn sdf_mesh(min: vec3, max: vec3, res: int | (x, y, z) = 64, eval_sdf: fn(vec3) -> float, shade: fn(vec3, vec3) -> rgb3, res_x: int = 0, res_y: int = 0, res_z: int = 0, refine: [(min: vec3, max: vec3, scale: int)] = [], ao_steps: int = 0, ao_radius: float = 0.08, ao_strength: float = 1.0, unwrap: string = "") -> Surface
 fn sdf_spline(p: vec3, curve: Spline, r0: float, r1: float, segments: int = 8) -> float
+fn simplify(surface: Surface, target_ratio: float = 0.5, target_tris: int = 0, max_error: float = 0.01, lock_border: bool = false) -> Surface
 fn sin(x: float) -> float
 fn skin(surface: Surface, joints: [(name: string, parent: int, position: vec3, radius: float)], sharpness: float = 4.0) -> Surface
 fn snap_to(surface: Surface, point: vec3) -> frame

@@ -442,3 +442,28 @@ fn main() -> Surface {
 			assert!(uv[0] >= 0.0 && uv[0] <= 1.0 && uv[1] >= 0.0 && uv[1] <= 1.0, "uv out of range: {uv:?}");
 		}
 	}
+
+	#[test]
+	fn test_simplify_preserves_attributes() {
+		let src = r#"
+fn main() -> Surface {
+    mesh = gridmesh(
+        res_u: 16,
+        res_v: 16,
+        tex_res: 8,
+        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+            h = sin(u * 6.2831853) * cos(v * 6.2831853) * 0.15;
+            (position: (x: u, y: h, z: v), color: (r: u, g: v, b: 0.5))
+        }
+    );
+    simplify(mesh, target_ratio: 0.35, max_error: 0.2)
+}
+"#;
+		let surf = eval_surface(src);
+		let sm = &surf.submeshes[0];
+		assert!(!sm.indices.is_empty());
+		assert!(sm.indices.len() < 16 * 16 * 2, "expected fewer triangles, got {}", sm.indices.len());
+		assert_eq!(sm.uvs.len(), sm.positions.len());
+		assert_eq!(sm.tangents.len(), sm.positions.len());
+		assert!(sm.texture.is_some());
+	}

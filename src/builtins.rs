@@ -922,12 +922,90 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				))))),
 				default: None,
 			},
+			Parameter {
+				name: nospan("colors"),
+				ty: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(
+					rgb3::expected_type(),
+				))))),
+				default: Some(nospan(crate::ast::Expr::List(Vec::new()))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_, args: &mut Args| {
 			let surface = args.get::<Rc<Surface>>("surface")?;
 			let transforms = args.get::<Vec<Frame>>("transforms")?;
-			Ok(Value::Surface(Rc::new(surface.instance(&transforms))))
+			let raw_colors = args.get_or::<Vec<rgb3>>("colors", Vec::new())?;
+			if !raw_colors.is_empty() && raw_colors.len() != transforms.len() {
+				return Err(TypeError::Mismatch {
+					expected: Spanned::new(
+						Type {
+							kind: TypeKind::List(Box::new(nospan(rgb3::expected_type()))),
+							alias: Some("colors list matching transforms length"),
+						},
+						args.call_span,
+					),
+					actual: Spanned::new(
+						Type::anonymous(TypeKind::List(Box::new(nospan(rgb3::expected_type())))),
+						args.call_span,
+					),
+				});
+			}
+			let colors: Vec<[f32; 3]> = raw_colors.into_iter().map(|rgb3(c)| c).collect();
+			let opt_colors = if colors.is_empty() { None } else { Some(colors.as_slice()) };
+			Ok(Value::Surface(Rc::new(surface.instance(&transforms, opt_colors))))
+		},
+	);
+
+	register(
+		env,
+		"simplify",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("target_ratio"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.5))),
+			},
+			Parameter {
+				name: nospan("target_tris"),
+				ty: nospan(i64::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(0))),
+			},
+			Parameter {
+				name: nospan("max_error"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.01))),
+			},
+			Parameter {
+				name: nospan("lock_border"),
+				ty: nospan(bool::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Bool(false))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let target_ratio = args.get_or::<f32>("target_ratio", 0.5)?;
+			let target_tris = args.get_or::<i64>("target_tris", 0)?.max(0) as usize;
+			let max_error = args.get_or::<f32>("max_error", 0.01)?;
+			let lock_border = args.get_or::<bool>("lock_border", false)?;
+			let simplified = surface
+				.simplify(target_ratio, target_tris, max_error, lock_border)
+				.map_err(|_| TypeError::Mismatch {
+					expected: Spanned::new(
+						Type {
+							kind: TypeKind::Surface,
+							alias: Some("valid mesh for simplify"),
+						},
+						args.call_span,
+					),
+					actual: Spanned::new(Type::anonymous(TypeKind::Surface), args.call_span),
+				})?;
+			Ok(Value::Surface(Rc::new(simplified)))
 		},
 	);
 

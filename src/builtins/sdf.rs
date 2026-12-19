@@ -1034,6 +1034,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 						texture: texture.clone(),
 						sdf_info,
 						instance_transforms: Vec::new(),
+						instance_colors: Vec::new(),
 					});
 				}
 				out
@@ -1052,6 +1053,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 					texture,
 					sdf_info,
 					instance_transforms: Vec::new(),
+					instance_colors: Vec::new(),
 				}]
 			};
 

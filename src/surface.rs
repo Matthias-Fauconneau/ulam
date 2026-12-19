@@ -95,6 +95,8 @@ pub struct SubMesh {
 	pub sdf_info: Option<SdfGridInfo>,
 	/// Optional per-instance world transform matrices (empty => single uninstanced mesh)
 	pub instance_transforms: Vec<Mat4>,
+	/// Optional per-instance linear-RGB color multipliers (aligned with `instance_transforms`)
+	pub instance_colors: Vec<[f32; 3]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,6 +215,7 @@ impl Surface {
 				texture: None,
 				sdf_info: None,
 				instance_transforms: Vec::new(),
+				instance_colors: Vec::new(),
 			}],
 			joints: Vec::new(),
 		}
@@ -239,6 +242,7 @@ impl Surface {
 				texture: Some(texture),
 				sdf_info: None,
 				instance_transforms: Vec::new(),
+				instance_colors: Vec::new(),
 			}],
 			joints: Vec::new(),
 		}
@@ -263,6 +267,7 @@ impl Surface {
 					texture: Some(Rc::clone(&texture)),
 					sdf_info: sm.sdf_info,
 					instance_transforms: sm.instance_transforms.clone(),
+					instance_colors: sm.instance_colors.clone(),
 				})
 				.collect(),
 			joints: self.joints.clone(),
@@ -459,9 +464,11 @@ impl Surface {
 		Ok(out)
 	}
 
-	/// Populates `SubMesh.instance_transforms` from the supplied `Frame` list without duplicating geometry.
-	pub fn instance(&self, frames: &[crate::frame::Frame]) -> Self {
+	/// Populates `SubMesh.instance_transforms` (and optional `instance_colors`) from the supplied
+	/// `Frame` list without duplicating geometry.
+	pub fn instance(&self, frames: &[crate::frame::Frame], colors: Option<&[[f32; 3]]>) -> Self {
 		let transforms: Vec<Mat4> = frames.iter().map(|frame| frame.to_mat4()).collect();
+		let instance_colors: Vec<[f32; 3]> = colors.map(|c| c.to_vec()).unwrap_or_default();
 		Self {
 			submeshes: self
 				.submeshes
@@ -469,11 +476,141 @@ impl Surface {
 				.map(|sm| {
 					let mut out = sm.clone();
 					out.instance_transforms = transforms.clone();
+					out.instance_colors = instance_colors.clone();
 					out
 				})
 				.collect(),
 			joints: self.joints.clone(),
 		}
+	}
+
+	/// Simplifies each submesh using `meshoptimizer-rs`, preserving all vertex attributes
+	/// (`normals`, `tangents`, `colors`, `uvs`, `biome_weights`, `joints`, `weights`) by
+	/// compacting only the surviving referenced vertices.
+	pub fn simplify(
+		&self,
+		target_ratio: f32,
+		target_tris: usize,
+		max_error: f32,
+		lock_border: bool,
+	) -> std::result::Result<Self, String> {
+		use meshoptimizer_rs::{
+			Positions, SimplifyOptions, SimplifySettings, Workspace, simplify as meshopt_simplify,
+		};
+		let mut workspace = Workspace::default();
+		let mut out_submeshes = Vec::with_capacity(self.submeshes.len());
+		let options = if lock_border {
+			SimplifyOptions::LOCK_BORDER
+		} else {
+			SimplifyOptions::EMPTY
+		};
+		let ratio = target_ratio.clamp(0.0, 1.0);
+		let error_limit = max_error.max(0.0);
+
+		for sm in &self.submeshes {
+			if sm.indices.is_empty() || sm.positions.is_empty() {
+				out_submeshes.push(sm.clone());
+				continue;
+			}
+			let flat_indices: Vec<u32> = sm.indices.iter().flat_map(|tri| *tri).collect();
+			let target_index_count = if target_tris > 0 {
+				(target_tris.saturating_mul(3)).min(flat_indices.len())
+			} else {
+				let desired_tris = ((sm.indices.len() as f32) * ratio).round() as usize;
+				(desired_tris.max(1).saturating_mul(3)).min(flat_indices.len())
+			};
+			if target_index_count >= flat_indices.len() {
+				out_submeshes.push(sm.clone());
+				continue;
+			}
+			let settings = SimplifySettings {
+				target_index_count,
+				target_error: error_limit,
+				options,
+			};
+			let simplified = meshopt_simplify(
+				&flat_indices,
+				Positions::from_packed(&sm.positions),
+				settings,
+				&mut workspace,
+			)
+			.map_err(|err| format!("meshoptimizer-rs simplify failed: {err:?}"))?;
+
+			let mut remap = vec![u32::MAX; sm.positions.len()];
+			let mut new_positions = Vec::new();
+			let has_normals = sm.normals.len() == sm.positions.len();
+			let has_tangents = sm.tangents.len() == sm.positions.len();
+			let has_colors = sm.colors.len() == sm.positions.len();
+			let has_uvs = sm.uvs.len() == sm.positions.len();
+			let has_biome = sm.biome_weights.len() == sm.positions.len();
+			let has_joints = sm.joints.len() == sm.positions.len();
+			let has_weights = sm.weights.len() == sm.positions.len();
+			let mut new_normals = Vec::new();
+			let mut new_tangents = Vec::new();
+			let mut new_colors = Vec::new();
+			let mut new_uvs = Vec::new();
+			let mut new_biome = Vec::new();
+			let mut new_joints = Vec::new();
+			let mut new_weights = Vec::new();
+			let mut new_indices = Vec::with_capacity(simplified.indices.len() / 3);
+
+			for tri in simplified.indices.chunks_exact(3) {
+				let mut out_tri = [0u32; 3];
+				for k in 0..3 {
+					let old_idx = tri[k] as usize;
+					if remap[old_idx] == u32::MAX {
+						let new_idx = new_positions.len() as u32;
+						remap[old_idx] = new_idx;
+						new_positions.push(sm.positions[old_idx]);
+						if has_normals {
+							new_normals.push(sm.normals[old_idx]);
+						}
+						if has_tangents {
+							new_tangents.push(sm.tangents[old_idx]);
+						}
+						if has_colors {
+							new_colors.push(sm.colors[old_idx]);
+						}
+						if has_uvs {
+							new_uvs.push(sm.uvs[old_idx]);
+						}
+						if has_biome {
+							new_biome.push(sm.biome_weights[old_idx]);
+						}
+						if has_joints {
+							new_joints.push(sm.joints[old_idx]);
+						}
+						if has_weights {
+							new_weights.push(sm.weights[old_idx]);
+						}
+					}
+					out_tri[k] = remap[old_idx];
+				}
+				new_indices.push(out_tri);
+			}
+
+			out_submeshes.push(SubMesh {
+				positions: new_positions,
+				normals: new_normals,
+				tangents: new_tangents,
+				colors: new_colors,
+				uvs: new_uvs,
+				biome_weights: new_biome,
+				joints: new_joints,
+				weights: new_weights,
+				indices: new_indices,
+				material: sm.material.clone(),
+				texture: sm.texture.clone(),
+				sdf_info: None,
+				instance_transforms: sm.instance_transforms.clone(),
+				instance_colors: sm.instance_colors.clone(),
+			});
+		}
+
+		Ok(Self {
+			submeshes: out_submeshes,
+			joints: self.joints.clone(),
+		})
 	}
 
 	/// Unified ambient occlusion baker combining `against` occluders (and optionally `self`)
@@ -759,6 +896,7 @@ impl Surface {
 						texture: sm.texture.clone(),
 						sdf_info: sm.sdf_info,
 						instance_transforms: sm.instance_transforms.clone(),
+					instance_colors: sm.instance_colors.clone(),
 					});
 				},
 				AoTarget::Texture => {
@@ -893,6 +1031,7 @@ impl Surface {
 						texture: Some(new_tex),
 						sdf_info: sm.sdf_info,
 						instance_transforms: sm.instance_transforms.clone(),
+					instance_colors: sm.instance_colors.clone(),
 					});
 				},
 			}
@@ -980,6 +1119,7 @@ impl Surface {
 					texture: sm.texture.clone(),
 					sdf_info: sm.sdf_info,
 					instance_transforms: sm.instance_transforms.clone(),
+					instance_colors: sm.instance_colors.clone(),
 				})
 				.collect(),
 			joints: self.joints.clone(),
@@ -1126,6 +1266,7 @@ impl Surface {
 					texture: sm.texture.clone(),
 					sdf_info: sm.sdf_info,
 					instance_transforms: sm.instance_transforms.clone(),
+					instance_colors: sm.instance_colors.clone(),
 				})
 				.collect(),
 			joints: self
