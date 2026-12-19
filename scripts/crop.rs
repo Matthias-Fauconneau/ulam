@@ -61,6 +61,9 @@ struct Cli {
     /// Only keep detections matching these labels (repeatable, e.g. --keep snout --keep eyes)
     #[arg(long)]
     keep: Vec<String>,
+    /// Run inference on CPU instead of CUDA (useful when GPU VRAM is constrained)
+    #[arg(long)]
+    cpu: bool,
 }
 
 #[derive(Clone)]
@@ -187,12 +190,15 @@ fn nms(mut dets: Vec<Detection>, iou_thresh: f32) -> Vec<Detection> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
-    let cuda = CUDA::default()
-        .with_arena_extend_strategy(ArenaExtendStrategy::SameAsRequested)
-        .with_conv_algorithm_search(ConvAlgorithmSearch::Default)
-        .build();
-
-    let env = ort::init().with_execution_providers([cuda]).build()?;
+    let env = if cli.cpu {
+        ort::init().build()?
+    } else {
+        let cuda = CUDA::default()
+            .with_arena_extend_strategy(ArenaExtendStrategy::SameAsRequested)
+            .with_conv_algorithm_search(ConvAlgorithmSearch::Default)
+            .build();
+        ort::init().with_execution_providers([cuda]).build()?
+    };
     let mut session = Session::builder(&env)?
         .with_optimization_level(GraphOptimizationLevel::Level1)
         .map_err(|e| format!("{e}"))?

@@ -582,8 +582,8 @@ fn mane_mask_shells(seed: int, collar: Surface) -> Surface {
     ];
     layers = range(0, 20) |>> fn(layer_idx: int) -> Surface {
         layer_t = (layer_idx + 1) / 20.0; // 0.05 -> 1.0
-        // Mildly compensated for strand_color modulation in make_mane_shell_texture so average brightness holds
-        ao_root = lerp(0.72, 1.16, smoothstep(0.0, 0.85, layer_t));
+        // Compensate lightly for strand_color modulation while keeping outer crown tips dark
+        ao_root = lerp(0.72, 1.02, smoothstep(0.0, 0.85, layer_t));
         // Softer progressive cutoff reduces stair-step bands along the upper crown silhouette
         cutoff = lerp(0.18, 0.72, pow(layer_t, 0.85));
         shell_name = shell_names[layer_idx];
