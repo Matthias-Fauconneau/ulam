@@ -218,6 +218,9 @@ fn lion_body_sdf_mesh(seed: int) -> Surface {
         min: v3(-0.42, -0.02, -1.92),
         max: v3(0.42, 1.46, 1.38),
         res: 190,
+        ao_steps: 5,
+        ao_radius: 0.06,
+        ao_strength: 0.65,
         refine: [
             (min: v3(-0.22, 0.96, 0.84), max: v3(0.22, 1.36, 1.34), scale: 6),
             (min: v3(-0.34, -0.02, 0.34), max: v3(0.34, 0.14, 0.74), scale: 3),
@@ -957,17 +960,23 @@ fn main(seed: int) -> Surface {
 
     body_raw = lion_body_sdf_mesh(seed);
     body_ao = bake_ao(body_raw, against: [mane_collar_mat], self_occlude: true, rays: 12, radius: 0.28, strength: 0.52, target: "vertex");
+    body_opt = simplify(body_ao, target_ratio: 0.25, max_error: 0.002);
     body = material(
-        body_ao,
+        body_opt,
         roughness: 0.80,
         metallic: 0.0,
-        name: "body"
+        name: "body",
+        sheen_color: rgb(0.28, 0.16, 0.06),
+        sheen_roughness: 0.72
     );
     tail_tuft = material(
         lion_tail_tuft(),
-        roughness: 0.80,
+        roughness: 0.84,
         metallic: 0.0,
-        name: "tail_tuft"
+        name: "tail_tuft",
+        sheen_color: rgb(0.45, 0.24, 0.08),
+        sheen_roughness: 0.55,
+        anisotropy_strength: 0.65
     );
 
     mane_locks_mat = material(
