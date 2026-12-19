@@ -1035,6 +1035,8 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 						sdf_info,
 						instance_transforms: Vec::new(),
 						instance_colors: Vec::new(),
+						instance_joints: Vec::new(),
+						instance_weights: Vec::new(),
 					});
 				}
 				out
@@ -1054,6 +1056,8 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 					sdf_info,
 					instance_transforms: Vec::new(),
 					instance_colors: Vec::new(),
+					instance_joints: Vec::new(),
+					instance_weights: Vec::new(),
 				}]
 			};
 

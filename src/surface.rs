@@ -97,6 +97,10 @@ pub struct SubMesh {
 	pub instance_transforms: Vec<Mat4>,
 	/// Optional per-instance linear-RGB color multipliers (aligned with `instance_transforms`)
 	pub instance_colors: Vec<[f32; 3]>,
+	/// Optional per-instance skinning joint indices (aligned with `instance_transforms`)
+	pub instance_joints: Vec<[u16; 4]>,
+	/// Optional per-instance skinning joint weights (aligned with `instance_transforms`)
+	pub instance_weights: Vec<[f32; 4]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,6 +220,8 @@ impl Surface {
 				sdf_info: None,
 				instance_transforms: Vec::new(),
 				instance_colors: Vec::new(),
+				instance_joints: Vec::new(),
+				instance_weights: Vec::new(),
 			}],
 			joints: Vec::new(),
 		}
@@ -243,6 +249,8 @@ impl Surface {
 				sdf_info: None,
 				instance_transforms: Vec::new(),
 				instance_colors: Vec::new(),
+				instance_joints: Vec::new(),
+				instance_weights: Vec::new(),
 			}],
 			joints: Vec::new(),
 		}
@@ -268,6 +276,8 @@ impl Surface {
 					sdf_info: sm.sdf_info,
 					instance_transforms: sm.instance_transforms.clone(),
 					instance_colors: sm.instance_colors.clone(),
+					instance_joints: sm.instance_joints.clone(),
+					instance_weights: sm.instance_weights.clone(),
 				})
 				.collect(),
 			joints: self.joints.clone(),
@@ -464,11 +474,19 @@ impl Surface {
 		Ok(out)
 	}
 
-	/// Populates `SubMesh.instance_transforms` (and optional `instance_colors`) from the supplied
-	/// `Frame` list without duplicating geometry.
-	pub fn instance(&self, frames: &[crate::frame::Frame], colors: Option<&[[f32; 3]]>) -> Self {
+	/// Populates `SubMesh.instance_transforms` (and optional `instance_colors`, `instance_joints`,
+	/// `instance_weights`) from the supplied `Frame` list without duplicating geometry.
+	pub fn instance(
+		&self,
+		frames: &[crate::frame::Frame],
+		colors: Option<&[[f32; 3]]>,
+		joints: Option<&[[u16; 4]]>,
+		weights: Option<&[[f32; 4]]>,
+	) -> Self {
 		let transforms: Vec<Mat4> = frames.iter().map(|frame| frame.to_mat4()).collect();
 		let instance_colors: Vec<[f32; 3]> = colors.map(|c| c.to_vec()).unwrap_or_default();
+		let instance_joints: Vec<[u16; 4]> = joints.map(|j| j.to_vec()).unwrap_or_default();
+		let instance_weights: Vec<[f32; 4]> = weights.map(|w| w.to_vec()).unwrap_or_default();
 		Self {
 			submeshes: self
 				.submeshes
@@ -477,6 +495,8 @@ impl Surface {
 					let mut out = sm.clone();
 					out.instance_transforms = transforms.clone();
 					out.instance_colors = instance_colors.clone();
+					out.instance_joints = instance_joints.clone();
+					out.instance_weights = instance_weights.clone();
 					out
 				})
 				.collect(),
@@ -604,6 +624,8 @@ impl Surface {
 				sdf_info: None,
 				instance_transforms: sm.instance_transforms.clone(),
 				instance_colors: sm.instance_colors.clone(),
+				instance_joints: sm.instance_joints.clone(),
+				instance_weights: sm.instance_weights.clone(),
 			});
 		}
 
@@ -897,6 +919,8 @@ impl Surface {
 						sdf_info: sm.sdf_info,
 						instance_transforms: sm.instance_transforms.clone(),
 					instance_colors: sm.instance_colors.clone(),
+					instance_joints: sm.instance_joints.clone(),
+					instance_weights: sm.instance_weights.clone(),
 					});
 				},
 				AoTarget::Texture => {
@@ -1032,6 +1056,8 @@ impl Surface {
 						sdf_info: sm.sdf_info,
 						instance_transforms: sm.instance_transforms.clone(),
 					instance_colors: sm.instance_colors.clone(),
+					instance_joints: sm.instance_joints.clone(),
+					instance_weights: sm.instance_weights.clone(),
 					});
 				},
 			}
@@ -1120,6 +1146,8 @@ impl Surface {
 					sdf_info: sm.sdf_info,
 					instance_transforms: sm.instance_transforms.clone(),
 					instance_colors: sm.instance_colors.clone(),
+					instance_joints: sm.instance_joints.clone(),
+					instance_weights: sm.instance_weights.clone(),
 				})
 				.collect(),
 			joints: self.joints.clone(),
@@ -1267,6 +1295,8 @@ impl Surface {
 					sdf_info: sm.sdf_info,
 					instance_transforms: sm.instance_transforms.clone(),
 					instance_colors: sm.instance_colors.clone(),
+					instance_joints: sm.instance_joints.clone(),
+					instance_weights: sm.instance_weights.clone(),
 				})
 				.collect(),
 			joints: self

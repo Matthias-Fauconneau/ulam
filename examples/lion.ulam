@@ -865,7 +865,8 @@ fn make_fur_tuft_texture(seed: int) -> Texture {
     })
 }
 
-/// Masked A2C fur cards scattered directly on `collar` using enriched `sample_surface` (`density` + `flow`).
+/// Masked A2C fur cards scattered directly on `collar` using enriched `sample_surface` (`density` + `flow`)
+/// and GPU-instanced with per-instance `colors`, `joints`, and `weights`.
 fn mane_sampled_cards(seed: int, collar: Surface) -> Surface {
     fur_tex = make_fur_tuft_texture(seed);
     frames = sample_surface(
@@ -883,42 +884,52 @@ fn mane_sampled_cards(seed: int, collar: Surface) -> Surface {
             norm3(add3(scale3(n, 0.12 + 0.10 * is_crown), v3(p.x * 0.16, -0.38 + 0.62 * is_crown, -0.92)))
         }
     );
-    cards = frames |>> fn(f: (position: Vec3, tangent: Vec3, normal: Vec3, binormal: Vec3, scale: Vec3, uv: (u: float, v: float), color: Color)) -> Surface {
+    // Single shared card prototype in Frame local space: +X = outward normal, +Y = sweep, +Z = width.
+    card_proto = gridmesh(res_u: 4, res_v: 6, eval_point: fn(u: float, v: float) -> Vertex {
+        s = (u - 0.5) * 2.0;
+        lift = 0.006 * sin(v * pi);
+        p = v3(lift, v * 0.10, s * 0.068 * (1.0 - 0.42 * v));
+        // Neutral white base vertex color multiplied by per-instance `_COLOR_0`
+        (position: p, color: rgb(1.0, 1.0, 1.0))
+    });
+    inst_frames = frames |>> fn(f: (position: Vec3, tangent: Vec3, normal: Vec3, binormal: Vec3, scale: Vec3, uv: (u: float, v: float), color: Color)) -> Frame {
         p0 = f.position;
-        out_n = f.tangent;
+        card_len = 0.82 + 0.36 * rand(seed, int(p0.x * 100.0), int(p0.y * 100.0), int(p0.z * 100.0));
+        card_w = 0.85 + 0.32 * rand(seed, int(p0.y * 100.0), int(p0.z * 100.0), int(p0.x * 100.0));
+        (
+            position: f.position,
+            tangent: f.tangent,
+            normal: f.normal,
+            binormal: f.binormal,
+            scale: v3(1.0, card_len, card_w),
+        )
+    };
+    inst_colors = frames |>> fn(f: (position: Vec3, tangent: Vec3, normal: Vec3, binormal: Vec3, scale: Vec3, uv: (u: float, v: float), color: Color)) -> Color {
+        p0 = f.position;
         is_crown = smoothstep(1.16, 1.38, p0.y);
-        sweep_dir = f.normal;
-        side_dir = f.binormal;
-
-        card_len = 0.082 + 0.036 * rand(seed, int(p0.x * 100.0), int(p0.y * 100.0), int(p0.z * 100.0));
-        card_half_w = 0.058 + 0.022 * rand(seed, int(p0.y * 100.0), int(p0.z * 100.0), int(p0.x * 100.0));
         depth_est = clamp(smoothstep(1.00, 0.36, p0.z), 0.14, 0.96);
-
+        mane_color(seed, p0, depth_est + 0.09, 0.0, is_crown * 0.45)
+    };
+    inst_joints = frames |>> fn(_f: (position: Vec3, tangent: Vec3, normal: Vec3, binormal: Vec3, scale: Vec3, uv: (u: float, v: float), color: Color)) -> (j0: int, j1: int, j2: int, j3: int) {
+        (j0: 1, j1: 2, j2: 3, j3: 0)
+    };
+    inst_weights = frames |>> fn(f: (position: Vec3, tangent: Vec3, normal: Vec3, binormal: Vec3, scale: Vec3, uv: (u: float, v: float), color: Color)) -> (w0: float, w1: float, w2: float, w3: float) {
+        p0 = f.position;
         w_head_c = smoothstep(0.76, 1.00, p0.z);
         w_chest_c = smoothstep(0.58, 0.34, p0.z);
         w_neck_c = max_f(0.0, 1.0 - w_head_c - w_chest_c);
-
-        gridmesh(res_u: 4, res_v: 6, eval_point: fn(u: float, v: float) -> Vertex {
-            s = (u - 0.5) * 2.0;
-            lift = 0.006 * sin(v * pi);
-            p = vec3_add3(
-                p0,
-                scale3(side_dir, s * card_half_w * (1.0 - 0.42 * v)),
-                add3(scale3(sweep_dir, v * card_len), scale3(out_n, lift))
-            );
-            col = mane_color(seed, p, depth_est + v * 0.18, 0.0, is_crown * smoothstep(0.25, 0.80, v) * 0.8);
-            (
-                position: p,
-                color: col,
-                joints: (j0: 1, j1: 2, j2: 3, j3: 0),
-                weights: (w0: w_chest_c, w1: w_neck_c, w2: w_head_c, w3: 0.0)
-            )
-        })
+        (w0: w_chest_c, w1: w_neck_c, w2: w_head_c, w3: 0.0)
     };
-    cards_surf = transfer_normals(combine(cards), collar, 0.82);
-    textured = with_texture(cards_surf, fur_tex);
-    material(
+    textured = with_texture(card_proto, fur_tex);
+    instanced = instance(
         textured,
+        inst_frames,
+        colors: inst_colors,
+        joints: inst_joints,
+        weights: inst_weights,
+    );
+    material(
+        instanced,
         roughness: 0.92,
         metallic: 0.0,
         name: "mane_sampled_cards",

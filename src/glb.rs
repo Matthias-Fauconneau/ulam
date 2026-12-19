@@ -301,6 +301,8 @@ pub fn export_glb<P: AsRef<Path>>(path: P, mesh: &MeshData) -> io::Result<()> {
         sdf_info: None,
         instance_transforms: Vec::new(),
         instance_colors: Vec::new(),
+        instance_joints: Vec::new(),
+        instance_weights: Vec::new(),
     };
     export_submeshes_glb(path, &[submesh], &[], None)
 }
@@ -330,6 +332,8 @@ pub fn export_surface_glb_with_metadata<P: AsRef<Path>>(
             sdf_info: None,
             instance_transforms: Vec::new(),
             instance_colors: Vec::new(),
+            instance_joints: Vec::new(),
+            instance_weights: Vec::new(),
         };
         return export_submeshes_glb(path, &[empty], &[], metadata);
     }
@@ -396,7 +400,13 @@ fn export_submeshes_glb<P: AsRef<Path>>(
     let mut bin_data = Vec::new();
     let mut materials_json = Vec::with_capacity(submeshes.len());
     let mut uninstanced_primitives_json = Vec::with_capacity(submeshes.len());
-    let mut instanced_submeshes: Vec<(String, &[crate::mat4::Mat4], &[[f32; 3]])> = Vec::new();
+    let mut instanced_submeshes: Vec<(
+        String,
+        &[crate::mat4::Mat4],
+        &[[f32; 3]],
+        &[[u16; 4]],
+        &[[f32; 4]],
+    )> = Vec::new();
     let mut submesh_metas_json = Vec::with_capacity(submeshes.len());
     let mut uses_sheen_ext = false;
     let mut uses_anisotropy_ext = false;
@@ -891,6 +901,8 @@ fn export_submeshes_glb<P: AsRef<Path>>(
                 primitive_json,
                 sm.instance_transforms.as_slice(),
                 sm.instance_colors.as_slice(),
+                sm.instance_joints.as_slice(),
+                sm.instance_weights.as_slice(),
             ));
         }
         if metadata.is_some() {
@@ -995,13 +1007,16 @@ fn export_submeshes_glb<P: AsRef<Path>>(
     }
 
     // Emit instanced submeshes once each:
-    // - with per-instance `colors`, emit a single node using `EXT_mesh_gpu_instancing`
+    // - with any per-instance attribute (`colors`, `joints`, `weights`), emit a single node using `EXT_mesh_gpu_instancing`
     // - otherwise, emit one node per transform matrix referencing the shared mesh.
     let mut uses_gpu_instancing_ext = false;
-    for (primitive_json, transforms, inst_colors) in instanced_submeshes {
+    for (primitive_json, transforms, inst_colors, inst_joints, inst_weights) in instanced_submeshes {
         let inst_mesh_idx = meshes_json.len();
         meshes_json.push(format!(r#"{{"primitives":[{}]}}"#, primitive_json));
-        if inst_colors.len() == transforms.len() && !inst_colors.is_empty() {
+        let has_colors = inst_colors.len() == transforms.len() && !inst_colors.is_empty();
+        let has_joints = inst_joints.len() == transforms.len() && !inst_joints.is_empty();
+        let has_weights = inst_weights.len() == transforms.len() && !inst_weights.is_empty();
+        if has_colors || has_joints || has_weights {
             uses_gpu_instancing_ext = true;
             let count = transforms.len();
             let mut translations = Vec::with_capacity(count);
@@ -1063,14 +1078,62 @@ fn export_submeshes_glb<P: AsRef<Path>>(
                 ));
                 acc_idx
             };
+            let append_u16_vec4_acc = |bin: &mut Vec<u8>,
+                                       bvs: &mut Vec<String>,
+                                       accs: &mut Vec<String>,
+                                       data: &[[u16; 4]]|
+             -> usize {
+                while bin.len() % 4 != 0 {
+                    bin.push(0x00);
+                }
+                let bv_idx = bvs.len();
+                let acc_idx = accs.len();
+                let offset = bin.len();
+                for v in data {
+                    for c in v {
+                        bin.extend_from_slice(&c.to_le_bytes());
+                    }
+                }
+                let len = bin.len() - offset;
+                bvs.push(format!(r#"{{"buffer":0,"byteOffset":{},"byteLength":{}}}"#, offset, len));
+                accs.push(format!(
+                    r#"{{"bufferView":{},"byteOffset":0,"componentType":5123,"count":{},"type":"VEC4"}}"#,
+                    bv_idx,
+                    data.len()
+                ));
+                acc_idx
+            };
             let tr_acc = append_vec3_acc(&mut bin_data, &mut buffer_views_json, &mut accessors_json, &translations);
             let rot_acc = append_vec4_acc(&mut bin_data, &mut buffer_views_json, &mut accessors_json, &rotations);
             let sc_acc = append_vec3_acc(&mut bin_data, &mut buffer_views_json, &mut accessors_json, &scales);
-            let col_acc = append_vec3_acc(&mut bin_data, &mut buffer_views_json, &mut accessors_json, inst_colors);
+            let mut ext_attrs = vec![
+                format!(r#""TRANSLATION":{}"#, tr_acc),
+                format!(r#""ROTATION":{}"#, rot_acc),
+                format!(r#""SCALE":{}"#, sc_acc),
+            ];
+            if has_colors {
+                let col_acc = append_vec3_acc(&mut bin_data, &mut buffer_views_json, &mut accessors_json, inst_colors);
+                ext_attrs.push(format!(r#""_COLOR_0":{}"#, col_acc));
+            }
+            if has_joints {
+                let j_acc = append_u16_vec4_acc(&mut bin_data, &mut buffer_views_json, &mut accessors_json, inst_joints);
+                ext_attrs.push(format!(r#""_JOINTS_0":{}"#, j_acc));
+            }
+            if has_weights {
+                let w_acc = append_vec4_acc(&mut bin_data, &mut buffer_views_json, &mut accessors_json, inst_weights);
+                ext_attrs.push(format!(r#""_WEIGHTS_0":{}"#, w_acc));
+            }
+            let skin_field = if !joints.is_empty() && (has_joints || has_weights) {
+                r#","skin":0"#
+            } else {
+                ""
+            };
             let node_idx = nodes_json.len();
             nodes_json.push(format!(
-                r#"{{"mesh":{},"extensions":{{"EXT_mesh_gpu_instancing":{{"attributes":{{"TRANSLATION":{},"ROTATION":{},"SCALE":{},"_COLOR_0":{}}}}}}}}}"#,
-                inst_mesh_idx, tr_acc, rot_acc, sc_acc, col_acc
+                r#"{{"mesh":{}{},"extensions":{{"EXT_mesh_gpu_instancing":{{"attributes":{{{}}}}}}}}}"#,
+                inst_mesh_idx,
+                skin_field,
+                ext_attrs.join(",")
             ));
             scene_nodes.push(node_idx.to_string());
         } else {
@@ -1424,6 +1487,8 @@ mod tests {
                 sdf_info: None,
                 instance_transforms: Vec::new(),
                 instance_colors: Vec::new(),
+                instance_joints: Vec::new(),
+                instance_weights: Vec::new(),
             }],
             joints: Vec::new(),
         };
@@ -1494,6 +1559,8 @@ mod tests {
             sdf_info: None,
             instance_transforms: Vec::new(),
             instance_colors: Vec::new(),
+            instance_joints: Vec::new(),
+            instance_weights: Vec::new(),
         };
 
         let single_surface = Surface {

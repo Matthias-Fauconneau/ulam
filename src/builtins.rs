@@ -929,6 +929,30 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				))))),
 				default: Some(nospan(crate::ast::Expr::List(Vec::new()))),
 			},
+			Parameter {
+				name: nospan("joints"),
+				ty: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(
+					Type::anonymous(TypeKind::Record(vec![
+						("j0", nospan(i64::expected_type())),
+						("j1", nospan(i64::expected_type())),
+						("j2", nospan(i64::expected_type())),
+						("j3", nospan(i64::expected_type())),
+					])),
+				))))),
+				default: Some(nospan(crate::ast::Expr::List(Vec::new()))),
+			},
+			Parameter {
+				name: nospan("weights"),
+				ty: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(
+					Type::anonymous(TypeKind::Record(vec![
+						("w0", nospan(f32::expected_type())),
+						("w1", nospan(f32::expected_type())),
+						("w2", nospan(f32::expected_type())),
+						("w3", nospan(f32::expected_type())),
+					])),
+				))))),
+				default: Some(nospan(crate::ast::Expr::List(Vec::new()))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_, args: &mut Args| {
@@ -950,9 +974,79 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					),
 				});
 			}
+			let raw_joints = args.get_or::<Vec<Value>>("joints", Vec::new())?;
+			let raw_weights = args.get_or::<Vec<Value>>("weights", Vec::new())?;
+			if !raw_joints.is_empty() && raw_joints.len() != transforms.len() {
+				return Err(TypeError::Mismatch {
+					expected: Spanned::new(
+						Type {
+							kind: TypeKind::List(Box::new(nospan(Type::anonymous(TypeKind::Record(vec![]))))),
+							alias: Some("joints list matching transforms length"),
+						},
+						args.call_span,
+					),
+					actual: Spanned::new(Type::anonymous(TypeKind::List(Box::new(nospan(Type::anonymous(TypeKind::Record(vec![])))))), args.call_span),
+				});
+			}
+			if !raw_weights.is_empty() && raw_weights.len() != transforms.len() {
+				return Err(TypeError::Mismatch {
+					expected: Spanned::new(
+						Type {
+							kind: TypeKind::List(Box::new(nospan(Type::anonymous(TypeKind::Record(vec![]))))),
+							alias: Some("weights list matching transforms length"),
+						},
+						args.call_span,
+					),
+					actual: Spanned::new(Type::anonymous(TypeKind::List(Box::new(nospan(Type::anonymous(TypeKind::Record(vec![])))))), args.call_span),
+				});
+			}
+			let mut joints_out: Vec<[u16; 4]> = Vec::with_capacity(raw_joints.len());
+			for val in &raw_joints {
+				match val {
+					Value::Record(fields) => {
+						let j0 = extract::<i64>(fields, "j0", args.call_span)?.max(0) as u16;
+						let j1 = extract::<i64>(fields, "j1", args.call_span)?.max(0) as u16;
+						let j2 = extract::<i64>(fields, "j2", args.call_span)?.max(0) as u16;
+						let j3 = extract::<i64>(fields, "j3", args.call_span)?.max(0) as u16;
+						joints_out.push([j0, j1, j2, j3]);
+					},
+					other => {
+						return Err(TypeError::Mismatch {
+							expected: nospan(Type {
+								kind: TypeKind::Record(vec![]),
+								alias: Some("(j0: int, j1: int, j2: int, j3: int)"),
+							}),
+							actual: Spanned::new(other.type_of(), args.call_span),
+						});
+					},
+				}
+			}
+			let mut weights_out: Vec<[f32; 4]> = Vec::with_capacity(raw_weights.len());
+			for val in &raw_weights {
+				match val {
+					Value::Record(fields) => {
+						let w0 = extract::<f32>(fields, "w0", args.call_span)?;
+						let w1 = extract::<f32>(fields, "w1", args.call_span)?;
+						let w2 = extract::<f32>(fields, "w2", args.call_span)?;
+						let w3 = extract::<f32>(fields, "w3", args.call_span)?;
+						weights_out.push([w0, w1, w2, w3]);
+					},
+					other => {
+						return Err(TypeError::Mismatch {
+							expected: nospan(Type {
+								kind: TypeKind::Record(vec![]),
+								alias: Some("(w0: float, w1: float, w2: float, w3: float)"),
+							}),
+							actual: Spanned::new(other.type_of(), args.call_span),
+						});
+					},
+				}
+			}
 			let colors: Vec<[f32; 3]> = raw_colors.into_iter().map(|rgb3(c)| c).collect();
 			let opt_colors = if colors.is_empty() { None } else { Some(colors.as_slice()) };
-			Ok(Value::Surface(Rc::new(surface.instance(&transforms, opt_colors))))
+			let opt_joints = if joints_out.is_empty() { None } else { Some(joints_out.as_slice()) };
+			let opt_weights = if weights_out.is_empty() { None } else { Some(weights_out.as_slice()) };
+			Ok(Value::Surface(Rc::new(surface.instance(&transforms, opt_colors, opt_joints, opt_weights))))
 		},
 	);
 
