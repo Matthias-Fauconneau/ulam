@@ -15,6 +15,11 @@ Never evaluate 3D geometry from a single lit front render. Smooth shading, textu
 ## 1. Multi-Angle References
 - Gather **at least 2–3 angles** (e.g., front, 3/4, and side profile) via `search_web` + `curl` (unsandboxed) into the scratch directory, and inspect them with `read_file`.
 - A single 3/4 photo leaves depth along the view axis ambiguous.
+- **When reference angles are missing**:
+  - **Side profile**: search `<species/subject> side profile photo` (or `standing side view full body`) to verify snout protrusion, spine/belly curve, and leg stance.
+  - **Straight front / close-up face**: search `<species/subject> front view close up portrait` to verify eye spacing, brow width, ear placement, and jaw symmetry.
+  - **Rear / dorsal / top-down**: search `<species/subject> back view` or `aerial / overhead view` to check pelvis width, tail root, and shoulder taper.
+  - **Consistency rule**: prefer neutral standing poses and even daylight over dramatic wide-angle shots (which distort proportions) or heavy occlusion (tall grass, shadows). Check image dimensions and crop out unrelated scenery before running `vision-map.py` or `render-compare.py`.
 
 ## 2. Multi-Mode Contact Sheets (`lit` + `normals` + `clay`)
 Run `scripts/audit-glb.py` for instant static GLB checks (`alphaMode`, `alphaCutoff`, `TEXCOORD_0`, bound textures — exits non-zero on missing UVs) and `scripts/render-compare.py` after each meaningful geometry change:
@@ -36,6 +41,24 @@ python3 scripts/render-compare.py examples/<name>.glb \
 - Inspect submesh names with `glbviewer --list-parts examples/<name>.glb` and skeleton joints with `glbviewer --list-joints examples/<name>.glb`.
 - Use `--hide-part <PART,...>` to strip occluding outer layers (shells, foliage, fur, clothing, canopies) and inspect the underlying structure directly.
 - Use `--frame-part <PART,...>` to frame sub-assemblies without selection highlighting (or `--part <PART,...>` to frame + highlight), `--pose <JOINT=YAW,PITCH[,ROLL]>` to match a rigged model's head/limb pose to the reference, `--zoom` / `--target X,Y,Z` to zoom in, and `--ref` + `--ref-view` + `--ref-crop` + `--render-crop` for 1:1 scale comparison.
+- **Symmetric landmark framing (`--crop-prompt`)**: Run `scripts/crop.rs --union` on **both** the reference photo and the aligned `lit` render so both crops track the same anatomical landmarks automatically (pass `--crop-keep` so a competing whole-body class like `"lion."` absorbs the full-body query without entering the union):
+
+```bash
+python3 scripts/render-compare.py examples/<name>.glb \
+  -o /tmp/<name>_face.png \
+  --no-sheet --size 1024x768 \
+  --pose-file examples/<name>.pose \
+  --ref examples/<name>.jpg \
+  --crop-prompt "lion. snout. eyes." \
+  --crop-keep snout --crop-keep eyes \
+  --crop-pad 0.35 --crop-threshold 0.15
+```
+
+- **Quantitative proportion ratios**: When running `scripts/crop.rs --union` directly, stdout prints each kept detection (`x1,y1,x2,y2,score,label`) before the final padded union row. Compute scale-invariant ratios on both the reference photo and the aligned render to catch subtle sculpting drift alongside the visual `overlay`:
+  - `eye_spacing / face_height` (center-to-center distance between left/right `eyes` boxes ÷ union height)
+  - `snout_width / eye_spacing` (`snout` box width ÷ eye spacing)
+  - `eye_to_snout_y / face_height` (vertical drop from eye center line to `snout` center ÷ union height)
+  - Compare these ratios before/after geometry edits; pair any front close-up with `--views "front;25,10;right"` in `--mode clay` / `--mode view-normals` and `--hide-part` on occluding fur/mane shells to verify protrusion and underlying skull volume.
 - **Automated pose & camera alignment (`align-glb`)**: When matching a reference image, run `align-glb` to solve camera view, FOV, and joint poses rather than guessing them by hand (use `BypassSandbox: true` if CUDA needs `libdevice.10.bc`). Roll defaults to `0` (pass `--search-roll` if the subject is tilted), joint sweeps default to `±50°` yaw / `±20°` pitch (`--pose-yaw-range` / `--pose-pitch-range`), and `align-glb` automatically caches the solved `--view ... --fov ... --pose ...` flags to `<model>.pose` (override with `--pose-out`):
 
 ```bash

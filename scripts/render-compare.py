@@ -2,6 +2,8 @@
 """Render multi-angle lit + normals + clay inspection sheets and optional reference comparisons for .glb models."""
 
 import argparse
+import hashlib
+import json
 import os
 import shlex
 import subprocess
@@ -239,6 +241,97 @@ def load_pose_file(path: Path) -> tuple[str | None, str | None, list[str]]:
     return view, fov, poses
 
 
+def crop_cache_path(
+    image_path: Path,
+    prompt: str,
+    keep: list[str],
+    pad: float,
+    threshold: float,
+) -> Path:
+    """Compute a content-addressed JSON cache path for a crop.rs invocation."""
+    hasher = hashlib.sha256()
+    hasher.update(image_path.read_bytes())
+    key_meta = json.dumps(
+        {
+            "prompt": prompt,
+            "keep": sorted(k.lower() for k in keep),
+            "pad": round(pad, 6),
+            "threshold": round(threshold, 6),
+        },
+        sort_keys=True,
+    )
+    hasher.update(key_meta.encode("utf-8"))
+    digest = hasher.hexdigest()[:24]
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    base = Path(xdg) if xdg else Path.home() / ".cache"
+    return base / "ulam" / "crop-cache" / f"{digest}.json"
+
+
+def run_crop_rs(
+    image_path: Path,
+    prompt: str,
+    keep: list[str],
+    pad: float,
+    threshold: float,
+    tmp_dir: Path,
+) -> tuple[str | None, list[tuple[float, float, float, float, float, str]]]:
+    """Run scripts/crop.rs --union (with content-addressed caching) and return (union_box, detections)."""
+    cache_file = crop_cache_path(image_path, prompt, keep, pad, threshold)
+    if cache_file.is_file():
+        try:
+            data = json.loads(cache_file.read_text())
+            dets = [tuple(d) for d in data.get("detections", [])]
+            return data.get("union_box"), dets  # type: ignore[return-value]
+        except (OSError, ValueError, TypeError):
+            pass
+
+    crop_script = REPO_ROOT / "scripts" / "crop.rs"
+    out_png = tmp_dir / f"{image_path.stem}_union.png"
+    cmd = [
+        "cargo",
+        "-Zscript",
+        "--offline",
+        str(crop_script),
+        "--union",
+        "--pad",
+        str(pad),
+        "--threshold",
+        str(threshold),
+    ]
+    for label in keep:
+        cmd.extend(["--keep", label])
+    cmd.extend([prompt, str(image_path), str(out_png)])
+    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        print(
+            f"WARNING: crop.rs failed on {image_path} (exit {result.returncode}): {result.stderr.strip()}",
+            file=sys.stderr,
+        )
+        return None, []
+    detections: list[tuple[float, float, float, float, float, str]] = []
+    union_box: str | None = None
+    for line in result.stdout.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) == 6:
+            try:
+                detections.append(
+                    (float(parts[0]), float(parts[1]), float(parts[2]), float(parts[3]), float(parts[4]), parts[5])
+                )
+            except ValueError:
+                pass
+        elif len(parts) == 7 and parts[6] == "union":
+            union_box = f"{parts[1]},{parts[2]},{parts[3]},{parts[4]}"
+
+    try:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        cache_file.write_text(
+            json.dumps({"union_box": union_box, "detections": detections})
+        )
+    except OSError:
+        pass
+    return union_box, detections
+
+
 def build_reference_comparison(
     model: Path,
     ref_path: Path,
@@ -253,6 +346,10 @@ def build_reference_comparison(
     poses: list[str],
     ref_crop: str | None,
     render_crop: str | None,
+    crop_prompt: str | None,
+    crop_keep: list[str],
+    crop_pad: float,
+    crop_threshold: float,
     ref_edge_blur: float,
     ref_normals: Path | None,
     ref_depth: Path | None,
@@ -260,8 +357,9 @@ def build_reference_comparison(
     vision_detect: str | None,
     size: str,
     ortho: bool,
+    ref_lit_only: bool = False,
 ) -> None:
-    """Create a comparison strip: reference, lit, clay, normals, contour overlay, and palette swatches."""
+    """Create a comparison strip: reference, lit (and optionally clay, normals, depth, overlay, palette)."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
         lit_path = tmp_dir / "lit.png"
@@ -288,9 +386,30 @@ def build_reference_comparison(
             common.append("--ortho")
 
         run_glbviewer([*common, "--mode", "lit", "--output", str(lit_path), str(model)])
-        run_glbviewer([*common, "--mode", "clay", "--output", str(clay_path), str(model)])
-        run_glbviewer([*common, "--mode", "view-normals", "--output", str(norm_path), str(model)])
-        run_glbviewer([*common, "--mode", "depth", "--output", str(depth_path), str(model)])
+        if not ref_lit_only:
+            run_glbviewer([*common, "--mode", "clay", "--output", str(clay_path), str(model)])
+            run_glbviewer([*common, "--mode", "view-normals", "--output", str(norm_path), str(model)])
+            run_glbviewer([*common, "--mode", "depth", "--output", str(depth_path), str(model)])
+
+        if crop_prompt:
+            if not ref_crop:
+                found_ref, ref_dets = run_crop_rs(
+                    ref_path, crop_prompt, crop_keep, crop_pad, crop_threshold, tmp_dir
+                )
+                if found_ref:
+                    ref_crop = found_ref
+                    print(f"Auto ref-crop ({len(ref_dets)} dets): {ref_crop}")
+                else:
+                    print(f"WARNING: --crop-prompt found no reference detections on {ref_path}", file=sys.stderr)
+            if not render_crop:
+                found_render, render_dets = run_crop_rs(
+                    lit_path, crop_prompt, crop_keep, crop_pad, crop_threshold, tmp_dir
+                )
+                if found_render:
+                    render_crop = found_render
+                    print(f"Auto render-crop ({len(render_dets)} dets): {render_crop}")
+                else:
+                    print(f"WARNING: --crop-prompt found no render detections on {lit_path}", file=sys.stderr)
 
         ref_img = composite_on_neutral(ImageOps.exif_transpose(Image.open(ref_path)))
         if ref_crop:
@@ -310,37 +429,42 @@ def build_reference_comparison(
             return im
 
         lit_img = load_render(lit_path)
-        clay_img = load_render(clay_path)
-        norm_img = load_render(norm_path)
-        depth_img = normalize_depth_png(depth_path, render_crop)
-        edge_ref = sobel_edges(ref_img, blur_radius=ref_edge_blur)
-        edge_clay = sobel_edges(clay_img, blur_radius=0.0)
-        overlay_img = edge_overlay(ref_img, clay_img, blur_radius=ref_edge_blur)
-        palette_img = palette_comparison_panel(ref_img, lit_img, lit_img.width, lit_img.height)
-
-        rows: list[list[tuple[str, Image.Image]]] = [
-            [("reference", ref_img), ("lit", lit_img), ("clay", clay_img)],
-        ]
-        if ref_depth or ref_normals:
-            if ref_depth:
-                rd_img = load_image_any(ref_depth)
-                if ref_crop and not vision_map:
-                    rd_img = rd_img.crop(parse_box(ref_crop, rd_img.width, rd_img.height))
-                rows.append([("ref depth", rd_img), ("depth", depth_img)])
-            else:
-                rows.append([("depth", depth_img)])
-            if ref_normals:
-                rn_img = load_image_any(ref_normals)
-                if ref_crop and not vision_map:
-                    rn_img = rn_img.crop(parse_box(ref_crop, rn_img.width, rn_img.height))
-                rows.append([("ref normals", rn_img), ("normals", norm_img)])
-            else:
-                rows.append([("normals", norm_img)])
-            rows.append([("ref edges", edge_ref), ("clay edges", edge_clay), ("overlay (ref=cyan, clay=red)", overlay_img)])
-            rows.append([("", palette_img)])
+        if ref_lit_only:
+            rows: list[list[tuple[str, Image.Image]]] = [
+                [("reference", ref_img), ("lit", lit_img)],
+            ]
         else:
-            rows.append([("depth", depth_img), ("normals", norm_img), ("", palette_img)])
-            rows.append([("ref edges", edge_ref), ("clay edges", edge_clay), ("overlay (ref=cyan, clay=red)", overlay_img)])
+            clay_img = load_render(clay_path)
+            norm_img = load_render(norm_path)
+            depth_img = normalize_depth_png(depth_path, render_crop)
+            edge_ref = sobel_edges(ref_img, blur_radius=ref_edge_blur)
+            edge_clay = sobel_edges(clay_img, blur_radius=0.0)
+            overlay_img = edge_overlay(ref_img, clay_img, blur_radius=ref_edge_blur)
+            palette_img = palette_comparison_panel(ref_img, lit_img, lit_img.width, lit_img.height)
+
+            rows = [
+                [("reference", ref_img), ("lit", lit_img), ("clay", clay_img)],
+            ]
+            if ref_depth or ref_normals:
+                if ref_depth:
+                    rd_img = load_image_any(ref_depth)
+                    if ref_crop and not vision_map:
+                        rd_img = rd_img.crop(parse_box(ref_crop, rd_img.width, rd_img.height))
+                    rows.append([("ref depth", rd_img), ("depth", depth_img)])
+                else:
+                    rows.append([("depth", depth_img)])
+                if ref_normals:
+                    rn_img = load_image_any(ref_normals)
+                    if ref_crop and not vision_map:
+                        rn_img = rn_img.crop(parse_box(ref_crop, rn_img.width, rn_img.height))
+                    rows.append([("ref normals", rn_img), ("normals", norm_img)])
+                else:
+                    rows.append([("normals", norm_img)])
+                rows.append([("ref edges", edge_ref), ("clay edges", edge_clay), ("overlay (ref=cyan, clay=red)", overlay_img)])
+                rows.append([("", palette_img)])
+            else:
+                rows.append([("depth", depth_img), ("normals", norm_img), ("", palette_img)])
+                rows.append([("ref edges", edge_ref), ("clay edges", edge_clay), ("overlay (ref=cyan, clay=red)", overlay_img)])
 
         target_h = lit_img.height
         pad = 8
@@ -428,6 +552,28 @@ def main() -> int:
         help="Optional crop box 'x0,y0,x1,y1' (0..1 normalized or pixels) for comparison renders",
     )
     parser.add_argument(
+        "--crop-prompt",
+        help="Run scripts/crop.rs --union on both --ref and lit render for symmetric landmark framing",
+    )
+    parser.add_argument(
+        "--crop-keep",
+        action="append",
+        default=[],
+        help="Repeatable label filter passed as --keep to scripts/crop.rs (with --crop-prompt)",
+    )
+    parser.add_argument(
+        "--crop-pad",
+        type=float,
+        default=0.35,
+        help="Padding fraction passed as --pad to scripts/crop.rs (default: 0.35)",
+    )
+    parser.add_argument(
+        "--crop-threshold",
+        type=float,
+        default=0.15,
+        help="Confidence threshold passed as --threshold to scripts/crop.rs (default: 0.15)",
+    )
+    parser.add_argument(
         "--ref-edge-blur",
         type=float,
         default=2.0,
@@ -451,6 +597,11 @@ def main() -> int:
     parser.add_argument(
         "--vision-detect",
         help="Optional zero-shot detection prompt passed to vision-map.py --detect",
+    )
+    parser.add_argument(
+        "--ref-lit-only",
+        action="store_true",
+        help="Output only the side-by-side reference vs lit panel (skips clay, normals, depth, edges, palette)",
     )
     parser.add_argument(
         "--no-sheet",
@@ -517,6 +668,10 @@ def main() -> int:
             poses=poses,
             ref_crop=args.ref_crop,
             render_crop=args.render_crop,
+            crop_prompt=args.crop_prompt,
+            crop_keep=args.crop_keep,
+            crop_pad=args.crop_pad,
+            crop_threshold=args.crop_threshold,
             ref_edge_blur=args.ref_edge_blur,
             ref_normals=args.ref_normals,
             ref_depth=args.ref_depth,
@@ -524,6 +679,7 @@ def main() -> int:
             vision_detect=args.vision_detect,
             size=args.size,
             ortho=args.ortho,
+            ref_lit_only=args.ref_lit_only,
         )
         print(f"Wrote comparison: {cmp_out}")
     elif args.no_sheet:
