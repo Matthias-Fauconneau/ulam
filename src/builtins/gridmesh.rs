@@ -55,6 +55,9 @@ pub(super) fn register_gridmesh<'t>(env: &mut Environment<'t>) {
 			let mut positions = Vec::new();
 			let mut normals: Vec<[f32; 3]> = Vec::new();
 			let mut has_normal = false;
+			let mut explicit_tangents: Vec<Option<[f32; 3]>> = Vec::new();
+			let mut vertex_grid_coords: Vec<(usize, usize)> = Vec::new();
+			let mut grid_positions: Vec<[f32; 3]> = vec![[0.0; 3]; (res_u + 1) * (res_v + 1)];
 			let mut colors = Vec::new();
 			let mut uvs = Vec::new();
 			let mut biome_weights: Vec<f32> = Vec::new();
@@ -71,6 +74,7 @@ pub(super) fn register_gridmesh<'t>(env: &mut Environment<'t>) {
 				pos: vec3,
 				col: rgb3,
 				normal: Option<vec3>,
+				tangent: Option<vec3>,
 				biome_weight: Option<f32>,
 				alpha: Option<f32>,
 				bump: Option<f32>,
@@ -87,6 +91,7 @@ pub(super) fn register_gridmesh<'t>(env: &mut Environment<'t>) {
 				pos_slots: [usize; 3],
 				col_slots: [usize; 3],
 				norm_slots: Option<[usize; 3]>,
+				tangent_slots: Option<[usize; 3]>,
 				bw_slot: Option<usize>,
 				alpha_slot: Option<usize>,
 				bump_slot: Option<usize>,
@@ -114,6 +119,14 @@ pub(super) fn register_gridmesh<'t>(env: &mut Environment<'t>) {
 						closure.ret_record_float_slot("normal", Some("z")),
 					) {
 						(Some(nx), Some(ny), Some(nz)) => Some([nx, ny, nz]),
+						_ => None,
+					};
+					let tangent_slots = match (
+						closure.ret_record_float_slot("tangent", Some("x")),
+						closure.ret_record_float_slot("tangent", Some("y")),
+						closure.ret_record_float_slot("tangent", Some("z")),
+					) {
+						(Some(tx), Some(ty), Some(tz)) => Some([tx, ty, tz]),
 						_ => None,
 					};
 					let joints_slots = match (
@@ -149,6 +162,7 @@ pub(super) fn register_gridmesh<'t>(env: &mut Environment<'t>) {
 							closure.ret_record_float_slot("color", Some("b"))?,
 						],
 						norm_slots,
+						tangent_slots,
 						bw_slot: closure.ret_record_float_slot("biome_weight", None),
 						alpha_slot: closure.ret_record_float_slot("alpha", None),
 						bump_slot: closure.ret_record_float_slot("bump", None),
@@ -184,6 +198,7 @@ pub(super) fn register_gridmesh<'t>(env: &mut Environment<'t>) {
 						pos: vec3([f(self.pos_slots[0]), f(self.pos_slots[1]), f(self.pos_slots[2])]),
 						col: rgb3([f(self.col_slots[0]), f(self.col_slots[1]), f(self.col_slots[2])]),
 						normal: self.norm_slots.map(|s| vec3([f(s[0]), f(s[1]), f(s[2])])),
+						tangent: self.tangent_slots.map(|s| vec3([f(s[0]), f(s[1]), f(s[2])])),
 						biome_weight: self.bw_slot.map(f),
 						alpha: self.alpha_slot.map(f),
 						bump: self.bump_slot.map(f),
@@ -275,6 +290,7 @@ pub(super) fn register_gridmesh<'t>(env: &mut Environment<'t>) {
 					pos: extract::<vec3>(p, "position", span)?,
 					col: extract::<rgb3>(p, "color", span)?,
 					normal: opt_vec3("normal")?,
+					tangent: opt_vec3("tangent")?,
 					biome_weight: opt_f32("biome_weight")?,
 					alpha: opt_f32("alpha")?,
 					bump: opt_f32("bump")?,
@@ -309,6 +325,7 @@ pub(super) fn register_gridmesh<'t>(env: &mut Environment<'t>) {
 						None => &eval_uv(env, u, v)?,
 					};
 					let vec3(position) = sample.pos;
+					grid_positions[i * (res_v + 1) + j] = position;
 					let rgb3(color) = sample.col;
 					let bw = sample.biome_weight;
 
@@ -328,6 +345,8 @@ pub(super) fn register_gridmesh<'t>(env: &mut Environment<'t>) {
 						None => {
 							let new_id = positions.len() as u32;
 							positions.push(position);
+							vertex_grid_coords.push((i, j));
+							explicit_tangents.push(sample.tangent.as_ref().map(|vec3(t)| *t));
 							if let Some(vec3(n)) = sample.normal {
 								if !has_normal {
 									has_normal = true;
@@ -435,6 +454,77 @@ pub(super) fn register_gridmesh<'t>(env: &mut Environment<'t>) {
 						indices.push([v10, v11, v01]);
 					}
 				}
+			}
+
+			// 3. Compute per-vertex tangents from explicit `tangent` or parametric `dP/du`, orthogonalized against normal
+			let tangent_normals = if has_normal && normals.len() == positions.len() {
+				normals.clone()
+			} else {
+				Surface::compute_smooth_normals(&positions, &indices)
+			};
+			let grid_pos = |gi: usize, gj: usize| -> [f32; 3] { grid_positions[gi * (res_v + 1) + gj] };
+			let sub_vec = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+			let dot_vec = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+			let cross_vec = |a: [f32; 3], b: [f32; 3]| {
+				[
+					a[1] * b[2] - a[2] * b[1],
+					a[2] * b[0] - a[0] * b[2],
+					a[0] * b[1] - a[1] * b[0],
+				]
+			};
+			let mut tangents: Vec<[f32; 4]> = Vec::with_capacity(positions.len());
+			for vertex_index in 0..positions.len() {
+				let (gi, gj) = vertex_grid_coords[vertex_index];
+				let dp_du = if res_u == 0 {
+					[1.0, 0.0, 0.0]
+				} else if gi > 0 && gi < res_u {
+					sub_vec(grid_pos(gi + 1, gj), grid_pos(gi - 1, gj))
+				} else if gi == 0 {
+					sub_vec(grid_pos(1, gj), grid_pos(0, gj))
+				} else {
+					sub_vec(grid_pos(res_u, gj), grid_pos(res_u - 1, gj))
+				};
+				let dp_dv = if res_v == 0 {
+					[0.0, 0.0, 1.0]
+				} else if gj > 0 && gj < res_v {
+					sub_vec(grid_pos(gi, gj + 1), grid_pos(gi, gj - 1))
+				} else if gj == 0 {
+					sub_vec(grid_pos(gi, 1), grid_pos(gi, 0))
+				} else {
+					sub_vec(grid_pos(gi, res_v), grid_pos(gi, res_v - 1))
+				};
+				let unit_normal = tangent_normals[vertex_index];
+				let raw_tangent = explicit_tangents[vertex_index].unwrap_or(dp_du);
+				let proj = dot_vec(unit_normal, raw_tangent);
+				let ortho = [
+					raw_tangent[0] - unit_normal[0] * proj,
+					raw_tangent[1] - unit_normal[1] * proj,
+					raw_tangent[2] - unit_normal[2] * proj,
+				];
+				let ortho_len = dot_vec(ortho, ortho).sqrt();
+				let unit_tangent = if ortho_len > 1e-8 {
+					[ortho[0] / ortho_len, ortho[1] / ortho_len, ortho[2] / ortho_len]
+				} else {
+					let fallback_up = if unit_normal[1].abs() < 0.9 {
+						[0.0, 1.0, 0.0]
+					} else {
+						[1.0, 0.0, 0.0]
+					};
+					let fallback = cross_vec(fallback_up, unit_normal);
+					let fallback_len = dot_vec(fallback, fallback).sqrt().max(1e-8);
+					[
+						fallback[0] / fallback_len,
+						fallback[1] / fallback_len,
+						fallback[2] / fallback_len,
+					]
+				};
+				let bitangent_geo = cross_vec(unit_normal, unit_tangent);
+				let handedness = if dot_vec(bitangent_geo, dp_dv) < 0.0 {
+					-1.0
+				} else {
+					1.0
+				};
+				tangents.push([unit_tangent[0], unit_tangent[1], unit_tangent[2], handedness]);
 			}
 
 			//println!("GridMesh generated: {} vertices, {} triangles", positions.len(), indices.len());
@@ -580,6 +670,7 @@ pub(super) fn register_gridmesh<'t>(env: &mut Environment<'t>) {
 				if has_normal {
 					surf.submeshes[0].normals = normals;
 				}
+				surf.submeshes[0].tangents = tangents;
 				if has_skin {
 					surf.submeshes[0].joints = vert_joints;
 					surf.submeshes[0].weights = vert_weights;
@@ -595,6 +686,7 @@ pub(super) fn register_gridmesh<'t>(env: &mut Environment<'t>) {
 				if has_normal {
 					surf.submeshes[0].normals = normals;
 				}
+				surf.submeshes[0].tangents = tangents;
 				if has_skin {
 					surf.submeshes[0].joints = vert_joints;
 					surf.submeshes[0].weights = vert_weights;

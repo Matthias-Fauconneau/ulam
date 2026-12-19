@@ -97,6 +97,53 @@ pub struct SubMesh {
 	pub instance_transforms: Vec<Mat4>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AoTarget {
+	Vertex,
+	Texture,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SurfaceSample {
+	pub frame: crate::frame::Frame,
+	pub uv: [f32; 2],
+	pub color: [f32; 3],
+}
+
+impl SurfaceSample {
+	pub fn to_value<'t>(&self) -> Value<'t> {
+		let to_vec3 = |p: [f32; 3]| {
+			Value::Record(Rc::new(vec![
+				("x", Value::Float(p[0])),
+				("y", Value::Float(p[1])),
+				("z", Value::Float(p[2])),
+			]))
+		};
+		let to_uv = |uv: [f32; 2]| {
+			Value::Record(Rc::new(vec![
+				("u", Value::Float(uv[0])),
+				("v", Value::Float(uv[1])),
+			]))
+		};
+		let to_color = |c: [f32; 3]| {
+			Value::Record(Rc::new(vec![
+				("r", Value::Float(c[0])),
+				("g", Value::Float(c[1])),
+				("b", Value::Float(c[2])),
+			]))
+		};
+		Value::Record(Rc::new(vec![
+			("position", to_vec3(self.frame.position)),
+			("tangent", to_vec3(self.frame.tangent)),
+			("normal", to_vec3(self.frame.normal)),
+			("binormal", to_vec3(self.frame.binormal)),
+			("scale", to_vec3(self.frame.scale)),
+			("uv", to_uv(self.uv)),
+			("color", to_color(self.color)),
+		]))
+	}
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Surface {
 	pub submeshes: Vec<SubMesh>,
@@ -222,14 +269,24 @@ impl Surface {
 		}
 	}
 
-	/// Area-weighted triangle sampling returning orthonormal surface `Frame`s
-	/// (`tangent` = outward surface normal, matching `snap_to` and `place`).
-	pub fn sample_surface(&self, count: usize, seed: i64, min_spacing: f32) -> Vec<crate::frame::Frame> {
+	/// Area-weighted triangle sampling returning enriched surface samples containing
+	/// all `Frame` fields (`tangent` = outward surface normal, matching `snap_to` and `place`)
+	/// plus barycentrically interpolated `uv` and `color`.
+	pub fn sample_surface<'t, C>(
+		&self,
+		count: usize,
+		seed: i64,
+		min_spacing: f32,
+		context: &mut C,
+		mut density: Option<&mut (dyn FnMut(&mut C, [f32; 3], [f32; 3]) -> Result<'t, f32> + '_)>,
+		mut flow: Option<&mut (dyn FnMut(&mut C, [f32; 3], [f32; 3]) -> Result<'t, [f32; 3]> + '_)>,
+	) -> Result<'t, Vec<SurfaceSample>> {
 		use std::collections::HashMap;
 		if count == 0 {
-			return Vec::new();
+			return Ok(Vec::new());
 		}
 		let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+		let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 		let cross = |a: [f32; 3], b: [f32; 3]| {
 			[
 				a[1] * b[2] - a[2] * b[1],
@@ -237,10 +294,24 @@ impl Surface {
 				a[0] * b[1] - a[1] * b[0],
 			]
 		};
-		let mut tris: Vec<([f32; 3], [f32; 3], [f32; 3], [f32; 3])> = Vec::new();
+		struct SampleTri {
+			a: [f32; 3],
+			b: [f32; 3],
+			c: [f32; 3],
+			normal: [f32; 3],
+			uv0: [f32; 2],
+			uv1: [f32; 2],
+			uv2: [f32; 2],
+			color0: [f32; 3],
+			color1: [f32; 3],
+			color2: [f32; 3],
+		}
+		let mut tris: Vec<SampleTri> = Vec::new();
 		let mut cdf: Vec<f32> = Vec::new();
 		let mut total_area = 0.0f32;
 		for sm in &self.submeshes {
+			let has_uvs = sm.uvs.len() == sm.positions.len();
+			let has_colors = sm.colors.len() == sm.positions.len();
 			for tri in &sm.indices {
 				let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
 				if i0 >= sm.positions.len() || i1 >= sm.positions.len() || i2 >= sm.positions.len() {
@@ -248,18 +319,29 @@ impl Surface {
 				}
 				let (a, b, c) = (sm.positions[i0], sm.positions[i1], sm.positions[i2]);
 				let n = cross(sub(b, a), sub(c, a));
-				let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+				let len = dot(n, n).sqrt();
 				if len <= 1e-10 {
 					continue;
 				}
 				let area = 0.5 * len;
 				total_area += area;
-				tris.push((a, b, c, [n[0] / len, n[1] / len, n[2] / len]));
+				tris.push(SampleTri {
+					a,
+					b,
+					c,
+					normal: [n[0] / len, n[1] / len, n[2] / len],
+					uv0: if has_uvs { sm.uvs[i0] } else { [0.0, 0.0] },
+					uv1: if has_uvs { sm.uvs[i1] } else { [0.0, 0.0] },
+					uv2: if has_uvs { sm.uvs[i2] } else { [0.0, 0.0] },
+					color0: if has_colors { sm.colors[i0] } else { [1.0, 1.0, 1.0] },
+					color1: if has_colors { sm.colors[i1] } else { [1.0, 1.0, 1.0] },
+					color2: if has_colors { sm.colors[i2] } else { [1.0, 1.0, 1.0] },
+				});
 				cdf.push(total_area);
 			}
 		}
 		if tris.is_empty() || total_area <= 0.0 {
-			return Vec::new();
+			return Ok(Vec::new());
 		}
 
 		// Simple deterministic SplitMix64 PRNG.
@@ -274,32 +356,40 @@ impl Surface {
 		let mut next_f32 = || -> f32 { ((next_u64() >> 40) as f32) * (1.0 / ((1u32 << 24) as f32)) };
 
 		let use_spacing = min_spacing > 1e-5;
+		let has_density = density.is_some();
 		let inv_cell = if use_spacing { 1.0 / min_spacing } else { 0.0 };
 		let min_dist_sq = min_spacing * min_spacing;
 		let mut grid: HashMap<(i32, i32, i32), Vec<[f32; 3]>> = HashMap::new();
 		let mut out = Vec::with_capacity(count);
-		let max_attempts = count.saturating_mul(if use_spacing { 24 } else { 1 }).max(count);
+		let attempt_multiplier = if use_spacing || has_density { 32 } else { 1 };
+		let max_attempts = count.saturating_mul(attempt_multiplier).max(count);
 
 		for _ in 0..max_attempts {
 			if out.len() >= count {
 				break;
 			}
 			let target = next_f32() * total_area;
-			let idx = match cdf.binary_search_by(|a| a.total_cmp(&target)) {
+			let idx = match cdf.binary_search_by(|area| area.total_cmp(&target)) {
 				Ok(i) => i.min(tris.len() - 1),
 				Err(i) => i.min(tris.len() - 1),
 			};
-			let (a, b, c, n) = tris[idx];
+			let tri = &tris[idx];
 			let r1 = next_f32().sqrt();
 			let r2 = next_f32();
 			let w0 = 1.0 - r1;
 			let w1 = r1 * (1.0 - r2);
 			let w2 = r1 * r2;
 			let pos = [
-				a[0] * w0 + b[0] * w1 + c[0] * w2,
-				a[1] * w0 + b[1] * w1 + c[1] * w2,
-				a[2] * w0 + b[2] * w1 + c[2] * w2,
+				tri.a[0] * w0 + tri.b[0] * w1 + tri.c[0] * w2,
+				tri.a[1] * w0 + tri.b[1] * w1 + tri.c[1] * w2,
+				tri.a[2] * w0 + tri.b[2] * w1 + tri.c[2] * w2,
 			];
+			if let Some(ref mut density_fn) = density {
+				let keep_probability = density_fn(context, pos, tri.normal)?.clamp(0.0, 1.0);
+				if next_f32() > keep_probability {
+					continue;
+				}
+			}
 			if use_spacing {
 				let cell = (
 					(pos[0] * inv_cell).floor() as i32,
@@ -329,17 +419,79 @@ impl Surface {
 				}
 				grid.entry(cell).or_default().push(pos);
 			}
-			out.push(crate::frame::Frame::from_tangent(pos, n, [1.0, 1.0, 1.0]));
+			let uv = [
+				tri.uv0[0] * w0 + tri.uv1[0] * w1 + tri.uv2[0] * w2,
+				tri.uv0[1] * w0 + tri.uv1[1] * w1 + tri.uv2[1] * w2,
+			];
+			let color = [
+				tri.color0[0] * w0 + tri.color1[0] * w1 + tri.color2[0] * w2,
+				tri.color0[1] * w0 + tri.color1[1] * w1 + tri.color2[1] * w2,
+				tri.color0[2] * w0 + tri.color1[2] * w1 + tri.color2[2] * w2,
+			];
+			let mut frame = crate::frame::Frame::from_tangent(pos, tri.normal, [1.0, 1.0, 1.0]);
+			if let Some(ref mut flow_fn) = flow {
+				let raw_flow = flow_fn(context, pos, tri.normal)?;
+				let normal_dot = dot(raw_flow, tri.normal);
+				let projected = [
+					raw_flow[0] - tri.normal[0] * normal_dot,
+					raw_flow[1] - tri.normal[1] * normal_dot,
+					raw_flow[2] - tri.normal[2] * normal_dot,
+				];
+				let proj_len = dot(projected, projected).sqrt();
+				if proj_len > 1e-6 {
+					let flow_normal = [
+						projected[0] / proj_len,
+						projected[1] / proj_len,
+						projected[2] / proj_len,
+					];
+					let binormal_raw = cross(tri.normal, flow_normal);
+					let binormal_len = dot(binormal_raw, binormal_raw).sqrt().max(1e-8);
+					frame.normal = flow_normal;
+					frame.binormal = [
+						binormal_raw[0] / binormal_len,
+						binormal_raw[1] / binormal_len,
+						binormal_raw[2] / binormal_len,
+					];
+				}
+			}
+			out.push(SurfaceSample { frame, uv, color });
 		}
-		out
+		Ok(out)
 	}
 
-	/// Bakes cosine-weighted hemisphere ambient occlusion against `occluders` into vertex colors
-	/// using a flat AABB BVH (parallelized with `rayon`).
-	pub fn bake_ao(&self, occluders: &Surface, rays: usize, radius: f32, strength: f32) -> Self {
+	/// Populates `SubMesh.instance_transforms` from the supplied `Frame` list without duplicating geometry.
+	pub fn instance(&self, frames: &[crate::frame::Frame]) -> Self {
+		let transforms: Vec<Mat4> = frames.iter().map(|frame| frame.to_mat4()).collect();
+		Self {
+			submeshes: self
+				.submeshes
+				.iter()
+				.map(|sm| {
+					let mut out = sm.clone();
+					out.instance_transforms = transforms.clone();
+					out
+				})
+				.collect(),
+			joints: self.joints.clone(),
+		}
+	}
+
+	/// Unified ambient occlusion baker combining `against` occluders (and optionally `self`)
+	/// into a single BVH and ray-casting pass, targeting either vertex colors or `TextureData.occlusion`.
+	#[allow(clippy::too_many_arguments)]
+	pub fn bake_ao(
+		&self,
+		against: &[&Surface],
+		self_occlude: bool,
+		rays: usize,
+		radius: f32,
+		strength: f32,
+		bias: f32,
+		target: AoTarget,
+	) -> std::result::Result<Self, String> {
 		use rayon::prelude::*;
 		if rays == 0 || radius <= 0.0 || strength <= 0.0 {
-			return self.clone();
+			return Ok(self.clone());
 		}
 
 		#[derive(Clone, Copy)]
@@ -369,40 +521,48 @@ impl Surface {
 		};
 
 		let mut tris = Vec::new();
-		for sm in &occluders.submeshes {
-			for tri in &sm.indices {
-				let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-				if i0 >= sm.positions.len() || i1 >= sm.positions.len() || i2 >= sm.positions.len() {
-					continue;
+		let push_surface_tris = |surface: &Surface, out_tris: &mut Vec<Tri>| {
+			for sm in &surface.submeshes {
+				for tri in &sm.indices {
+					let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+					if i0 >= sm.positions.len() || i1 >= sm.positions.len() || i2 >= sm.positions.len() {
+						continue;
+					}
+					let (a, b, c) = (sm.positions[i0], sm.positions[i1], sm.positions[i2]);
+					let bmin = [
+						a[0].min(b[0]).min(c[0]),
+						a[1].min(b[1]).min(c[1]),
+						a[2].min(b[2]).min(c[2]),
+					];
+					let bmax = [
+						a[0].max(b[0]).max(c[0]),
+						a[1].max(b[1]).max(c[1]),
+						a[2].max(b[2]).max(c[2]),
+					];
+					let center = [
+						(bmin[0] + bmax[0]) * 0.5,
+						(bmin[1] + bmax[1]) * 0.5,
+						(bmin[2] + bmax[2]) * 0.5,
+					];
+					out_tris.push(Tri {
+						a,
+						e1: sub(b, a),
+						e2: sub(c, a),
+						bmin,
+						bmax,
+						center,
+					});
 				}
-				let (a, b, c) = (sm.positions[i0], sm.positions[i1], sm.positions[i2]);
-				let bmin = [
-					a[0].min(b[0]).min(c[0]),
-					a[1].min(b[1]).min(c[1]),
-					a[2].min(b[2]).min(c[2]),
-				];
-				let bmax = [
-					a[0].max(b[0]).max(c[0]),
-					a[1].max(b[1]).max(c[1]),
-					a[2].max(b[2]).max(c[2]),
-				];
-				let center = [
-					(bmin[0] + bmax[0]) * 0.5,
-					(bmin[1] + bmax[1]) * 0.5,
-					(bmin[2] + bmax[2]) * 0.5,
-				];
-				tris.push(Tri {
-					a,
-					e1: sub(b, a),
-					e2: sub(c, a),
-					bmin,
-					bmax,
-					center,
-				});
 			}
+		};
+		if self_occlude {
+			push_surface_tris(self, &mut tris);
+		}
+		for occluder in against {
+			push_surface_tris(occluder, &mut tris);
 		}
 		if tris.is_empty() {
-			return self.clone();
+			return Ok(self.clone());
 		}
 
 		fn build_bvh(tris: &mut [Tri], start: usize, end: usize, nodes: &mut Vec<BvhNode>) -> usize {
@@ -516,107 +676,232 @@ impl Surface {
 			false
 		};
 
-		let bias = (radius * 0.008).max(1e-4);
+		let effective_bias = if bias > 0.0 {
+			bias
+		} else {
+			(radius * 0.008).max(1e-4)
+		};
 		let golden_angle = 2.399_963_2_f32;
-		let submeshes = self
-			.submeshes
-			.iter()
-			.map(|sm| {
-				let mut normals = sm.normals.clone();
-				if normals.len() != sm.positions.len() {
-					normals = vec![[0.0f32, 0.0, 0.0]; sm.positions.len()];
+		let cast_ao_at = |position: [f32; 3], normal: [f32; 3], phase_seed: usize| -> f32 {
+			let n_len = dot(normal, normal).sqrt();
+			let nn = if n_len > 1e-8 {
+				[normal[0] / n_len, normal[1] / n_len, normal[2] / n_len]
+			} else {
+				[0.0, 1.0, 0.0]
+			};
+			let up = if nn[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+			let t1_raw = cross(up, nn);
+			let t1_len = dot(t1_raw, t1_raw).sqrt().max(1e-8);
+			let t1 = [t1_raw[0] / t1_len, t1_raw[1] / t1_len, t1_raw[2] / t1_len];
+			let t2 = cross(nn, t1);
+			let orig = [
+				position[0] + nn[0] * effective_bias,
+				position[1] + nn[1] * effective_bias,
+				position[2] + nn[2] * effective_bias,
+			];
+			let phase = (phase_seed as f32) * 1.618_034;
+			let mut hits = 0u32;
+			for r in 0..rays {
+				let f = (r as f32 + 0.5) / rays as f32;
+				let sin_theta = f.sqrt();
+				let cos_theta = (1.0 - f).max(0.0).sqrt();
+				let phi = (r as f32) * golden_angle + phase;
+				let lx = sin_theta * phi.cos();
+				let ly = sin_theta * phi.sin();
+				let lz = cos_theta;
+				let dir = [
+					t1[0] * lx + t2[0] * ly + nn[0] * lz,
+					t1[1] * lx + t2[1] * ly + nn[1] * lz,
+					t1[2] * lx + t2[2] * ly + nn[2] * lz,
+				];
+				if ray_hits_any(orig, dir, effective_bias * 0.5, radius) {
+					hits += 1;
+				}
+			}
+			let occ = (hits as f32) / (rays as f32);
+			(1.0 - occ * strength).clamp(0.0, 1.0)
+		};
+
+		let mut out_submeshes = Vec::with_capacity(self.submeshes.len());
+		for sm in &self.submeshes {
+			let normals = if sm.normals.len() == sm.positions.len() {
+				sm.normals.clone()
+			} else {
+				Self::compute_smooth_normals(&sm.positions, &sm.indices)
+			};
+
+			match target {
+				AoTarget::Vertex => {
+					let mut colors = if sm.colors.len() == sm.positions.len() {
+						sm.colors.clone()
+					} else {
+						vec![[1.0f32, 1.0, 1.0]; sm.positions.len()]
+					};
+					let positions = sm.positions.as_slice();
+					let normals_slice = normals.as_slice();
+					colors.par_iter_mut().enumerate().for_each(|(vi, col)| {
+						let ao = cast_ao_at(positions[vi], normals_slice[vi], vi);
+						col[0] *= ao;
+						col[1] *= ao;
+						col[2] *= ao;
+					});
+					out_submeshes.push(SubMesh {
+						positions: sm.positions.clone(),
+						normals: sm.normals.clone(),
+						tangents: sm.tangents.clone(),
+						colors,
+						uvs: sm.uvs.clone(),
+						biome_weights: sm.biome_weights.clone(),
+						joints: sm.joints.clone(),
+						weights: sm.weights.clone(),
+						indices: sm.indices.clone(),
+						material: sm.material.clone(),
+						texture: sm.texture.clone(),
+						sdf_info: sm.sdf_info,
+						instance_transforms: sm.instance_transforms.clone(),
+					});
+				},
+				AoTarget::Texture => {
+					if sm.uvs.len() != sm.positions.len() || sm.indices.is_empty() {
+						return Err(
+							"bake_ao with target \"texture\" requires a UV-mapped mesh".to_string(),
+						);
+					}
+					let (width, height) = match &sm.texture {
+						Some(tex) => (tex.width.max(1) as usize, tex.height.max(1) as usize),
+						None => (256, 256),
+					};
+					let texel_count = width * height;
+					let mut samples: Vec<Option<([f32; 3], [f32; 3])>> = vec![None; texel_count];
+
 					for tri in &sm.indices {
 						let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-						if i0 < sm.positions.len() && i1 < sm.positions.len() && i2 < sm.positions.len() {
-							let fn_v = cross(sub(sm.positions[i1], sm.positions[i0]), sub(sm.positions[i2], sm.positions[i0]));
-							for idx in [i0, i1, i2] {
-								normals[idx][0] += fn_v[0];
-								normals[idx][1] += fn_v[1];
-								normals[idx][2] += fn_v[2];
+						if i0 >= sm.positions.len() || i1 >= sm.positions.len() || i2 >= sm.positions.len() {
+							continue;
+						}
+						let uv0 = [sm.uvs[i0][0] * width as f32, sm.uvs[i0][1] * height as f32];
+						let uv1 = [sm.uvs[i1][0] * width as f32, sm.uvs[i1][1] * height as f32];
+						let uv2 = [sm.uvs[i2][0] * width as f32, sm.uvs[i2][1] * height as f32];
+						let min_x = uv0[0].min(uv1[0]).min(uv2[0]).floor().max(0.0) as usize;
+						let max_x = uv0[0].max(uv1[0]).max(uv2[0]).ceil().min((width - 1) as f32) as usize;
+						let min_y = uv0[1].min(uv1[1]).min(uv2[1]).floor().max(0.0) as usize;
+						let max_y = uv0[1].max(uv1[1]).max(uv2[1]).ceil().min((height - 1) as f32) as usize;
+						let denom = (uv1[1] - uv2[1]) * (uv0[0] - uv2[0])
+							+ (uv2[0] - uv1[0]) * (uv0[1] - uv2[1]);
+						if denom.abs() < 1e-8 {
+							continue;
+						}
+						let inv_denom = 1.0 / denom;
+						let (p0, p1, p2) = (sm.positions[i0], sm.positions[i1], sm.positions[i2]);
+						let (n0, n1, n2) = (normals[i0], normals[i1], normals[i2]);
+						for py in min_y..=max_y {
+							let cy = py as f32 + 0.5;
+							for px in min_x..=max_x {
+								let cx = px as f32 + 0.5;
+								let w0 = ((uv1[1] - uv2[1]) * (cx - uv2[0])
+									+ (uv2[0] - uv1[0]) * (cy - uv2[1]))
+									* inv_denom;
+								let w1 = ((uv2[1] - uv0[1]) * (cx - uv2[0])
+									+ (uv0[0] - uv2[0]) * (cy - uv2[1]))
+									* inv_denom;
+								let w2 = 1.0 - w0 - w1;
+								if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
+									let pos = [
+										p0[0] * w0 + p1[0] * w1 + p2[0] * w2,
+										p0[1] * w0 + p1[1] * w1 + p2[1] * w2,
+										p0[2] * w0 + p1[2] * w1 + p2[2] * w2,
+									];
+									let norm = [
+										n0[0] * w0 + n1[0] * w1 + n2[0] * w2,
+										n0[1] * w0 + n1[1] * w1 + n2[1] * w2,
+										n0[2] * w0 + n1[2] * w1 + n2[2] * w2,
+									];
+									samples[py * width + px] = Some((pos, norm));
+								}
 							}
 						}
 					}
-					for n in &mut normals {
-						let len = dot(*n, *n).sqrt();
-						if len > 1e-8 {
-							*n = [n[0] / len, n[1] / len, n[2] / len];
-						} else {
-							*n = [0.0, 1.0, 0.0];
+
+					let mut occlusion: Vec<u8> = samples
+						.par_iter()
+						.enumerate()
+						.map(|(texel_index, sample)| match sample {
+							Some((pos, norm)) => {
+								let ao = cast_ao_at(*pos, *norm, texel_index);
+								(ao * 255.0 + 0.5).clamp(0.0, 255.0) as u8
+							},
+							None => 255,
+						})
+						.collect();
+
+					// 1-pass gutter dilation for unhit UV border texels.
+					let snapshot = occlusion.clone();
+					for py in 0..height {
+						for px in 0..width {
+							let idx = py * width + px;
+							if samples[idx].is_some() {
+								continue;
+							}
+							let mut sum = 0u32;
+							let mut count = 0u32;
+							for (dx, dy) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
+								let nx = px as isize + dx;
+								let ny = py as isize + dy;
+								if nx >= 0 && nx < width as isize && ny >= 0 && ny < height as isize {
+									let n_idx = ny as usize * width + nx as usize;
+									if samples[n_idx].is_some() {
+										sum += snapshot[n_idx] as u32;
+										count += 1;
+									}
+								}
+							}
+							if count > 0 {
+								occlusion[idx] = (sum / count) as u8;
+							}
 						}
 					}
-				}
-				let mut colors = if sm.colors.len() == sm.positions.len() {
-					sm.colors.clone()
-				} else {
-					vec![[1.0f32, 1.0, 1.0]; sm.positions.len()]
-				};
 
-				let positions = sm.positions.as_slice();
-				let normals_slice = normals.as_slice();
-				colors.par_iter_mut().enumerate().for_each(|(vi, col)| {
-					let p = positions[vi];
-					let n = normals_slice[vi];
-					let n_len = dot(n, n).sqrt();
-					let nn = if n_len > 1e-8 {
-						[n[0] / n_len, n[1] / n_len, n[2] / n_len]
-					} else {
-						[0.0, 1.0, 0.0]
+					let new_tex = match &sm.texture {
+						Some(existing) => {
+							let mut cloned = (**existing).clone();
+							cloned.occlusion = Some(occlusion);
+							Rc::new(cloned)
+						},
+						None => Rc::new(TextureData {
+							width: width as u32,
+							height: height as u32,
+							rgb: Vec::new(),
+							alpha: None,
+							normal_rgb: None,
+							metallic_roughness_rgb: None,
+							biome_mask: None,
+							occlusion: Some(occlusion),
+						}),
 					};
-					let up = if nn[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
-					let t1_raw = cross(up, nn);
-					let t1_len = dot(t1_raw, t1_raw).sqrt().max(1e-8);
-					let t1 = [t1_raw[0] / t1_len, t1_raw[1] / t1_len, t1_raw[2] / t1_len];
-					let t2 = cross(nn, t1);
-					let orig = [p[0] + nn[0] * bias, p[1] + nn[1] * bias, p[2] + nn[2] * bias];
 
-					// Rotate hemisphere pattern deterministically per vertex to reduce banding.
-					let phase = (vi as f32) * 1.618_034;
-					let mut hits = 0u32;
-					for r in 0..rays {
-						let f = (r as f32 + 0.5) / rays as f32;
-						let sin_theta = f.sqrt();
-						let cos_theta = (1.0 - f).max(0.0).sqrt();
-						let phi = (r as f32) * golden_angle + phase;
-						let lx = sin_theta * phi.cos();
-						let ly = sin_theta * phi.sin();
-						let lz = cos_theta;
-						let dir = [
-							t1[0] * lx + t2[0] * ly + nn[0] * lz,
-							t1[1] * lx + t2[1] * ly + nn[1] * lz,
-							t1[2] * lx + t2[2] * ly + nn[2] * lz,
-						];
-						if ray_hits_any(orig, dir, bias * 0.5, radius) {
-							hits += 1;
-						}
-					}
-					let occ = (hits as f32) / (rays as f32);
-					let ao = (1.0 - occ * strength).clamp(0.0, 1.0);
-					col[0] *= ao;
-					col[1] *= ao;
-					col[2] *= ao;
-				});
-
-				SubMesh {
-					positions: sm.positions.clone(),
-					normals: sm.normals.clone(),
-					tangents: sm.tangents.clone(),
-					colors,
-					uvs: sm.uvs.clone(),
-					biome_weights: sm.biome_weights.clone(),
-					joints: sm.joints.clone(),
-					weights: sm.weights.clone(),
-					indices: sm.indices.clone(),
-					material: sm.material.clone(),
-					texture: sm.texture.clone(),
-					sdf_info: sm.sdf_info,
-					instance_transforms: sm.instance_transforms.clone(),
-				}
-			})
-			.collect();
-		Self {
-			submeshes,
-			joints: self.joints.clone(),
+					out_submeshes.push(SubMesh {
+						positions: sm.positions.clone(),
+						normals: sm.normals.clone(),
+						tangents: sm.tangents.clone(),
+						colors: sm.colors.clone(),
+						uvs: sm.uvs.clone(),
+						biome_weights: sm.biome_weights.clone(),
+						joints: sm.joints.clone(),
+						weights: sm.weights.clone(),
+						indices: sm.indices.clone(),
+						material: sm.material.clone(),
+						texture: Some(new_tex),
+						sdf_info: sm.sdf_info,
+						instance_transforms: sm.instance_transforms.clone(),
+					});
+				},
+			}
 		}
+
+		Ok(Self {
+			submeshes: out_submeshes,
+			joints: self.joints.clone(),
+		})
 	}
 
 	pub fn with_material(
@@ -866,6 +1151,16 @@ impl Surface {
 							target.normals.extend(Self::compute_smooth_normals(&sm.positions, &sm.indices));
 						} else {
 							target.normals.extend_from_slice(&sm.normals);
+						}
+					}
+					if !target.tangents.is_empty() || !sm.tangents.is_empty() {
+						if target.tangents.is_empty() {
+							target.tangents.resize(target.positions.len(), [1.0, 0.0, 0.0, 1.0]);
+						}
+						if sm.tangents.is_empty() {
+							target.tangents.resize(target.positions.len() + sm.positions.len(), [1.0, 0.0, 0.0, 1.0]);
+						} else {
+							target.tangents.extend_from_slice(&sm.tangents);
 						}
 					}
 					if !target.joints.is_empty() || !sm.joints.is_empty() {

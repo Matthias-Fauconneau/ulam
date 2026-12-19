@@ -1,7 +1,7 @@
 use std::rc::Rc;
 use crate::{
 	eval::{
-		Value, extract, Environment, FromValue, Result,
+		Value, extract, Environment, EvaluatedArg, FromValue, Result,
 		args::get,
 		Span, TypeError,
 		builtins::{register_core_builtins, register_with_named_args as register, Args},
@@ -650,19 +650,123 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				ty: nospan(f32::expected_type()),
 				default: Some(nospan(crate::ast::Expr::Float(0.0))),
 			},
+			Parameter {
+				name: nospan("density"),
+				ty: nospan(Type {
+					kind: TypeKind::Function {
+						parameter_types: vec![nospan(vec3::expected_type()), nospan(vec3::expected_type())],
+						return_type: Box::new(nospan(f32::expected_type())),
+					},
+					alias: None,
+				}),
+				default: Some(nospan(crate::ast::Expr::Bool(false))),
+			},
+			Parameter {
+				name: nospan("flow"),
+				ty: nospan(Type {
+					kind: TypeKind::Function {
+						parameter_types: vec![nospan(vec3::expected_type()), nospan(vec3::expected_type())],
+						return_type: Box::new(nospan(vec3::expected_type())),
+					},
+					alias: None,
+				}),
+				default: Some(nospan(crate::ast::Expr::Bool(false))),
+			},
 		],
-		Type::anonymous(TypeKind::List(Box::new(nospan(Frame::expected_type())))),
-		|_, args: &mut Args| {
+		Type::anonymous(TypeKind::List(Box::new(nospan(Type {
+			kind: TypeKind::Record(vec![
+				("position", nospan(vec3::expected_type())),
+				("tangent", nospan(vec3::expected_type())),
+				("normal", nospan(vec3::expected_type())),
+				("binormal", nospan(vec3::expected_type())),
+				("scale", nospan(vec3::expected_type())),
+				(
+					"uv",
+					nospan(Type::anonymous(TypeKind::Record(vec![
+						("u", nospan(f32::expected_type())),
+						("v", nospan(f32::expected_type())),
+					]))),
+				),
+				("color", nospan(rgb3::expected_type())),
+			]),
+			alias: Some("surface_sample"),
+		})))),
+		|env, args: &mut Args| {
 			let surface = args.get::<Rc<Surface>>("surface")?;
 			let count = args.get_or::<usize>("count", 64)?;
 			let seed = args.get_or::<i64>("seed", 0)?;
 			let min_spacing = args.get_or::<f32>("min_spacing", 0.0)?;
-			let frames = surface
-				.sample_surface(count, seed, min_spacing)
-				.into_iter()
-				.map(|f| f.to_value())
-				.collect();
-			Ok(Value::List(Rc::new(frames)))
+			let density_value = args
+				.named::<Value>("density")?
+				.filter(|val| !matches!(val, Value::Bool(false)));
+			let flow_value = args
+				.named::<Value>("flow")?
+				.filter(|val| !matches!(val, Value::Bool(false)));
+			let span = args.call_span;
+
+			let make_vec3 = |v: [f32; 3]| {
+				Value::Record(Rc::new(vec![
+					("x", Value::Float(v[0])),
+					("y", Value::Float(v[1])),
+					("z", Value::Float(v[2])),
+				]))
+			};
+
+			let mut invoke_density = |env: &mut Environment<'t>, pos: [f32; 3], norm: [f32; 3]| -> Result<'t, f32> {
+				let density_fn = density_value.as_ref().expect("density checked");
+				let result = env.invoke_callable(
+					Spanned::new(density_fn.clone(), span),
+					&[
+						EvaluatedArg {
+							name: None,
+							value: Spanned::new(make_vec3(pos), span),
+							span,
+						},
+						EvaluatedArg {
+							name: None,
+							value: Spanned::new(make_vec3(norm), span),
+							span,
+						},
+					],
+					span,
+				)?;
+				f32::from_value(&result, span)
+			};
+			let mut invoke_flow = |env: &mut Environment<'t>, pos: [f32; 3], norm: [f32; 3]| -> Result<'t, [f32; 3]> {
+				let flow_fn = flow_value.as_ref().expect("flow checked");
+				let result = env.invoke_callable(
+					Spanned::new(flow_fn.clone(), span),
+					&[
+						EvaluatedArg {
+							name: None,
+							value: Spanned::new(make_vec3(pos), span),
+							span,
+						},
+						EvaluatedArg {
+							name: None,
+							value: Spanned::new(make_vec3(norm), span),
+							span,
+						},
+					],
+					span,
+				)?;
+				Ok(vec3::from_value(&result, span)?.0)
+			};
+			let density_arg: Option<&mut dyn FnMut(&mut Environment<'t>, [f32; 3], [f32; 3]) -> Result<'t, f32>> =
+				if density_value.is_some() {
+					Some(&mut invoke_density)
+				} else {
+					None
+				};
+			let flow_arg: Option<&mut dyn FnMut(&mut Environment<'t>, [f32; 3], [f32; 3]) -> Result<'t, [f32; 3]>> =
+				if flow_value.is_some() {
+					Some(&mut invoke_flow)
+				} else {
+					None
+				};
+			let samples = surface.sample_surface(count, seed, min_spacing, env, density_arg, flow_arg)?;
+			let sample_values = samples.into_iter().map(|sample| sample.to_value()).collect();
+			Ok(Value::List(Rc::new(sample_values)))
 		},
 	);
 
@@ -676,6 +780,18 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				default: None,
 			},
 			Parameter {
+				name: nospan("against"),
+				ty: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(
+					Rc::<Surface>::expected_type(),
+				))))),
+				default: Some(nospan(crate::ast::Expr::List(vec![]))),
+			},
+			Parameter {
+				name: nospan("self_occlude"),
+				ty: nospan(bool::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Bool(true))),
+			},
+			Parameter {
 				name: nospan("rays"),
 				ty: nospan(usize::expected_type()),
 				default: Some(nospan(crate::ast::Expr::Integer(16))),
@@ -690,20 +806,63 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				ty: nospan(f32::expected_type()),
 				default: Some(nospan(crate::ast::Expr::Float(1.0))),
 			},
+			Parameter {
+				name: nospan("bias"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.002))),
+			},
+			Parameter {
+				name: nospan("target"),
+				ty: nospan(String::expected_type()),
+				default: Some(nospan(crate::ast::Expr::String("vertex".to_string()))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_, args: &mut Args| {
 			let surface = args.get::<Rc<Surface>>("surface")?;
+			let against_surfaces = args.get_or::<Vec<Rc<Surface>>>("against", Vec::new())?;
+			let self_occlude = args.get_or::<bool>("self_occlude", true)?;
 			let rays = args.get_or::<usize>("rays", 16)?;
 			let radius = args.get_or::<f32>("radius", 0.25)?;
 			let strength = args.get_or::<f32>("strength", 1.0)?;
-			Ok(Value::Surface(Rc::new(surface.bake_ao(&surface, rays, radius, strength))))
+			let bias = args.get_or::<f32>("bias", 0.002)?;
+			let target_str = args.get_or::<String>("target", "vertex".to_string())?;
+			let target = match target_str.as_str() {
+				"vertex" => crate::surface::AoTarget::Vertex,
+				"texture" => crate::surface::AoTarget::Texture,
+				_ => {
+					return Err(TypeError::Mismatch {
+						expected: Spanned::new(
+							Type {
+								kind: TypeKind::String,
+								alias: Some("bake_ao target (\"vertex\" | \"texture\")"),
+							},
+							args.call_span,
+						),
+						actual: Spanned::new(Type::anonymous(TypeKind::String), args.call_span),
+					});
+				},
+			};
+			let against_refs: Vec<&Surface> = against_surfaces.iter().map(|s| s.as_ref()).collect();
+			let baked = surface
+				.bake_ao(&against_refs, self_occlude, rays, radius, strength, bias, target)
+				.map_err(|_| TypeError::Mismatch {
+					expected: Spanned::new(
+						Type {
+							kind: TypeKind::Surface,
+							alias: Some("UV-mapped Surface (required for target=\"texture\")"),
+						},
+						args.call_span,
+					),
+					actual: Spanned::new(Rc::<Surface>::expected_type(), args.call_span),
+				})?;
+			Ok(Value::Surface(Rc::new(baked)))
 		},
 	);
 
 	register(
 		env,
-		"bake_ao_against",
+		"instance",
 		vec![
 			Parameter {
 				name: nospan("surface"),
@@ -711,34 +870,18 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				default: None,
 			},
 			Parameter {
-				name: nospan("occluders"),
-				ty: nospan(Rc::<Surface>::expected_type()),
+				name: nospan("transforms"),
+				ty: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(
+					Frame::expected_type(),
+				))))),
 				default: None,
-			},
-			Parameter {
-				name: nospan("rays"),
-				ty: nospan(usize::expected_type()),
-				default: Some(nospan(crate::ast::Expr::Integer(16))),
-			},
-			Parameter {
-				name: nospan("radius"),
-				ty: nospan(f32::expected_type()),
-				default: Some(nospan(crate::ast::Expr::Float(0.25))),
-			},
-			Parameter {
-				name: nospan("strength"),
-				ty: nospan(f32::expected_type()),
-				default: Some(nospan(crate::ast::Expr::Float(1.0))),
 			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_, args: &mut Args| {
 			let surface = args.get::<Rc<Surface>>("surface")?;
-			let occluders = args.get::<Rc<Surface>>("occluders")?;
-			let rays = args.get_or::<usize>("rays", 16)?;
-			let radius = args.get_or::<f32>("radius", 0.25)?;
-			let strength = args.get_or::<f32>("strength", 1.0)?;
-			Ok(Value::Surface(Rc::new(surface.bake_ao(&occluders, rays, radius, strength))))
+			let transforms = args.get::<Vec<Frame>>("transforms")?;
+			Ok(Value::Surface(Rc::new(surface.instance(&transforms))))
 		},
 	);
 

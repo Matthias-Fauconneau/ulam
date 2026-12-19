@@ -97,6 +97,13 @@ fn norm3(v: Vec3) -> Vec3 {
     scale3(v, inv)
 }
 
+/// Projects `dir` onto the tangent plane orthogonal to `normal` and normalizes it.
+fn project_tangent(dir: Vec3, normal: Vec3) -> Vec3 {
+    unit_normal = norm3(normal);
+    projected = sub3(dir, scale3(unit_normal, dot3(dir, unit_normal)));
+    norm3(projected)
+}
+
 /// Component-wise linear interpolation between `a` and `b` by `t`.
 fn lerp3(a: Vec3, b: Vec3, t: float) -> Vec3 = (
     x: lerp(a.x, b.x, t),
@@ -237,6 +244,25 @@ fn quad_face(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, color: Color) -> Surface {
         y = lerp(lerp(p0.y, p1.y, u), lerp(p3.y, p2.y, u), v);
         z = lerp(lerp(p0.z, p1.z, u), lerp(p3.z, p2.z, u), v);
         (position: v3(x, y, z), color: color)
+    })
+}
+
+/// Flat ribbon surface swept along `curve` with total `width` along each frame's `normal` axis.
+fn ribbon(curve: Spline, width: float, res_u: int, res_v: int, color: Color) -> Surface {
+    half_width = width * 0.5;
+    gridmesh(res_u: res_u, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
+        frame = eval_frame(curve: curve, t: u);
+        offset = scale3(frame.normal, (v - 0.5) * 2.0 * half_width);
+        (position: add3(frame.position, offset), color: color)
+    })
+}
+
+/// Ruled loft surface interpolating linearly between `profile_a(u)` and `profile_b(u)`.
+fn loft(profile_a: fn(float) -> Vec3, profile_b: fn(float) -> Vec3, res_u: int, res_v: int, color: Color) -> Surface {
+    gridmesh(res_u: res_u, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
+        point_a = profile_a(u);
+        point_b = profile_b(u);
+        (position: lerp3(point_a, point_b, v), color: color)
     })
 }
 

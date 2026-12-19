@@ -13,6 +13,16 @@ use chumsky::Parser;
 		Ok(surf.vertex_count())
 	}
 
+	fn eval_surface(src: &str) -> Rc<Surface> {
+		let program = parser().parse(src).into_result().expect("parse");
+		let program = Box::leak(Box::new(program));
+		let mut env = Environment::new_root();
+		register_std_builtins(&mut env);
+		env.load_program(program).expect("load_program");
+		let val = env.invoke_entry("main", program.span, &[]).expect("invoke_entry");
+		Rc::<Surface>::from_value(&val, program.span).expect("from_value")
+	}
+
 	#[test]
 	fn test_sdf_mesh_resolution_variants() {
 		let base = |res_expr: &str| {
@@ -243,4 +253,164 @@ use chumsky::Parser;
 			status.success(),
 			"docs/common_helpers.md is out of date; regenerate with: python3 scripts/gen_common_docs.py"
 		);
+	}
+
+	#[test]
+	fn test_gridmesh_auto_and_explicit_tangents() {
+		let auto_src = r#"
+fn main() -> Surface {
+    gridmesh(
+        res_u: 4,
+        res_v: 4,
+        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+            (position: (x: u, y: 0.0, z: v), color: (r: 1.0, g: 1.0, b: 1.0))
+        }
+    )
+}
+"#;
+		let surf = eval_surface(auto_src);
+		let sm = &surf.submeshes[0];
+		assert_eq!(sm.tangents.len(), sm.positions.len());
+		for t in &sm.tangents {
+			let len = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+			assert!((len - 1.0).abs() < 1e-4);
+			assert!(t[0].abs() > 0.99);
+		}
+
+		let explicit_src = r#"
+fn main() -> Surface {
+    gridmesh(
+        res_u: 2,
+        res_v: 2,
+        eval_point: fn(u: float, v: float) -> (
+            position: (x: float, y: float, z: float),
+            color: (r: float, g: float, b: float),
+            normal: (x: float, y: float, z: float),
+            tangent: (x: float, y: float, z: float),
+        ) {
+            (
+                position: (x: u, y: 0.0, z: v),
+                color: (r: 1.0, g: 1.0, b: 1.0),
+                normal: (x: 0.0, y: 1.0, z: 0.0),
+                tangent: (x: 0.0, y: 0.5, z: 1.0),
+            )
+        }
+    )
+}
+"#;
+		let surf_exp = eval_surface(explicit_src);
+		let sm_exp = &surf_exp.submeshes[0];
+		assert_eq!(sm_exp.tangents.len(), sm_exp.positions.len());
+		for t in &sm_exp.tangents {
+			assert!(t[1].abs() < 1e-4);
+			assert!(t[2].abs() > 0.99);
+		}
+	}
+
+	#[test]
+	fn test_sdf_mesh_tangent_ao_and_box_unwrap() {
+		let src = r#"
+fn main() -> Surface {
+    sdf_mesh(
+        min: (x: -1.0, y: -1.0, z: -1.0),
+        max: (x: 1.0, y: 1.0, z: 1.0),
+        res: 12,
+        eval_sdf: fn(p: (x: float, y: float, z: float)) -> float {
+            sqrt(p.x * p.x + p.y * p.y + p.z * p.z) - 0.6
+        },
+        shade: fn(p: (x: float, y: float, z: float), n: (x: float, y: float, z: float)) -> (
+            color: (r: float, g: float, b: float),
+            tangent: (x: float, y: float, z: float),
+        ) {
+            (color: (r: 1.0, g: 0.8, b: 0.6), tangent: (x: 1.0, y: 0.0, z: 0.0))
+        },
+        ao_steps: 4,
+        ao_radius: 0.12,
+        ao_strength: 0.8,
+        unwrap: "box",
+    )
+}
+"#;
+		let surf = eval_surface(src);
+		let sm = &surf.submeshes[0];
+		assert!(!sm.positions.is_empty());
+		assert_eq!(sm.tangents.len(), sm.positions.len());
+		assert_eq!(sm.uvs.len(), sm.positions.len());
+		for (t, n) in sm.tangents.iter().zip(sm.normals.iter()) {
+			let dot = t[0] * n[0] + t[1] * n[1] + t[2] * n[2];
+			assert!(dot.abs() < 1e-3 || n.iter().all(|c| c.abs() < 1e-6));
+		}
+		for uv in &sm.uvs {
+			assert!(uv[0] >= 0.0 && uv[0] <= 1.0);
+			assert!(uv[1] >= 0.0 && uv[1] <= 1.0);
+		}
+	}
+
+	#[test]
+	fn test_sample_surface_enriched_density_and_flow() {
+		let src = r#"
+fn main() -> Surface {
+    plane = gridmesh(
+        res_u: 4,
+        res_v: 4,
+        tex_res: 4,
+        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+            (position: (x: u, y: 0.0, z: v), color: (r: u, g: v, b: 0.5))
+        }
+    );
+    samples = sample_surface(
+        plane,
+        count: 16,
+        seed: 7,
+        density: fn(p: (x: float, y: float, z: float), n: (x: float, y: float, z: float)) -> float {
+            if p.x > 0.5 { 1.0 } else { 0.0 }
+        },
+        flow: fn(p: (x: float, y: float, z: float), n: (x: float, y: float, z: float)) -> (x: float, y: float, z: float) {
+            (x: 0.0, y: 1.0, z: 1.0)
+        },
+    );
+    instance(plane, samples)
+}
+"#;
+		let surf = eval_surface(src);
+		let sm = &surf.submeshes[0];
+		assert_eq!(sm.instance_transforms.len(), 16);
+	}
+
+	#[test]
+	fn test_unified_bake_ao_vertex_and_texture() {
+		let src = r#"
+fn main() -> Surface {
+    plane = gridmesh(
+        res_u: 4,
+        res_v: 4,
+        tex_res: 16,
+        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+            (position: (x: v, y: 0.0, z: u), color: (r: 1.0, g: 1.0, b: 1.0))
+        }
+    );
+    blocker = gridmesh(
+        res_u: 2,
+        res_v: 2,
+        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+            (position: (x: u, y: 0.1, z: v), color: (r: 1.0, g: 1.0, b: 1.0))
+        }
+    );
+    bake_ao(
+        plane,
+        against: [blocker],
+        self_occlude: false,
+        rays: 8,
+        radius: 0.5,
+        strength: 1.0,
+        bias: 0.002,
+        target: "texture",
+    )
+}
+"#;
+		let surf = eval_surface(src);
+		let tex = surf.submeshes[0].texture.as_ref().expect("texture present");
+		let occ = tex.occlusion.as_ref().expect("occlusion baked");
+		assert_eq!(occ.len(), 16 * 16);
+		assert!(occ.iter().any(|&v| v < 255));
 	}

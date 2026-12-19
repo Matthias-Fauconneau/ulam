@@ -71,6 +71,194 @@ pub extern "C" fn ulam_sdf_capsule_chain(
 	sdf_capsule_chain_core([px, py, pz], slice, r0, r1)
 }
 
+fn orthogonal_tangent_vec4(raw_tangent: [f32; 3], normal: [f32; 3]) -> [f32; 4] {
+	let n_len = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+	let unit_normal = if n_len > 1e-8 {
+		[normal[0] / n_len, normal[1] / n_len, normal[2] / n_len]
+	} else {
+		[0.0, 1.0, 0.0]
+	};
+	let proj = raw_tangent[0] * unit_normal[0]
+		+ raw_tangent[1] * unit_normal[1]
+		+ raw_tangent[2] * unit_normal[2];
+	let ortho = [
+		raw_tangent[0] - unit_normal[0] * proj,
+		raw_tangent[1] - unit_normal[1] * proj,
+		raw_tangent[2] - unit_normal[2] * proj,
+	];
+	let ortho_len = (ortho[0] * ortho[0] + ortho[1] * ortho[1] + ortho[2] * ortho[2]).sqrt();
+	if ortho_len > 1e-8 {
+		[ortho[0] / ortho_len, ortho[1] / ortho_len, ortho[2] / ortho_len, 1.0]
+	} else {
+		let fallback_up = if unit_normal[1].abs() < 0.9 {
+			[0.0, 1.0, 0.0]
+		} else {
+			[1.0, 0.0, 0.0]
+		};
+		let fx = fallback_up[1] * unit_normal[2] - fallback_up[2] * unit_normal[1];
+		let fy = fallback_up[2] * unit_normal[0] - fallback_up[0] * unit_normal[2];
+		let fz = fallback_up[0] * unit_normal[1] - fallback_up[1] * unit_normal[0];
+		let flen = (fx * fx + fy * fy + fz * fz).sqrt().max(1e-8);
+		[fx / flen, fy / flen, fz / flen, 1.0]
+	}
+}
+
+fn sdf_normal_ao(
+	position: [f32; 3],
+	normal: [f32; 3],
+	steps: usize,
+	radius: f32,
+	strength: f32,
+	mut eval_distance: impl FnMut([f32; 3]) -> f32,
+) -> f32 {
+	let n_len = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+	let unit_normal = if n_len > 1e-8 {
+		[normal[0] / n_len, normal[1] / n_len, normal[2] / n_len]
+	} else {
+		[0.0, 1.0, 0.0]
+	};
+	let mut occlusion = 0.0f32;
+	let mut weight = 1.0f32;
+	let mut weight_sum = 0.0f32;
+	for step in 1..=steps {
+		let distance_along_normal = radius * (step as f32 / steps as f32);
+		let sample_position = [
+			position[0] + unit_normal[0] * distance_along_normal,
+			position[1] + unit_normal[1] * distance_along_normal,
+			position[2] + unit_normal[2] * distance_along_normal,
+		];
+		let sdf_distance = eval_distance(sample_position);
+		occlusion += (distance_along_normal - sdf_distance).max(0.0) * weight
+			/ distance_along_normal.max(1e-6);
+		weight_sum += weight;
+		weight *= 0.65;
+	}
+	let normalized = if weight_sum > 0.0 {
+		occlusion / weight_sum
+	} else {
+		0.0
+	};
+	(1.0 - normalized * strength).clamp(0.0, 1.0)
+}
+
+/// Pure-Rust triplanar 6-face packed chart UV unwrap.
+/// Assigns each triangle to a dominant signed axis chart (+X, -X, +Y, -Y, +Z, -Z),
+/// duplicates vertices shared across different charts, and packs charts into a 3×2 atlas.
+#[allow(clippy::too_many_arguments)]
+fn box_uv_unwrap(
+	positions: &mut Vec<[f32; 3]>,
+	normals: &mut Vec<[f32; 3]>,
+	tangents: &mut Vec<[f32; 4]>,
+	colors: &mut Vec<[f32; 3]>,
+	vert_joints: &mut Vec<[u16; 4]>,
+	vert_weights: &mut Vec<[f32; 4]>,
+	part_names: &mut Vec<String>,
+	indices: &mut Vec<[u32; 3]>,
+) -> Vec<[f32; 2]> {
+	use std::collections::HashMap;
+	let mut bmin = [f32::INFINITY; 3];
+	let mut bmax = [f32::NEG_INFINITY; 3];
+	for p in positions.iter() {
+		for axis in 0..3 {
+			bmin[axis] = bmin[axis].min(p[axis]);
+			bmax[axis] = bmax[axis].max(p[axis]);
+		}
+	}
+	let ext = [
+		(bmax[0] - bmin[0]).max(1e-6),
+		(bmax[1] - bmin[1]).max(1e-6),
+		(bmax[2] - bmin[2]).max(1e-6),
+	];
+
+	let project_uv = |pos: [f32; 3], face: usize| -> [f32; 2] {
+		let (local_u, local_v) = match face {
+			0 => (1.0 - (pos[2] - bmin[2]) / ext[2], (pos[1] - bmin[1]) / ext[1]), // +X
+			1 => ((pos[2] - bmin[2]) / ext[2], (pos[1] - bmin[1]) / ext[1]),       // -X
+			2 => ((pos[0] - bmin[0]) / ext[0], 1.0 - (pos[2] - bmin[2]) / ext[2]), // +Y
+			3 => ((pos[0] - bmin[0]) / ext[0], (pos[2] - bmin[2]) / ext[2]),       // -Y
+			4 => ((pos[0] - bmin[0]) / ext[0], (pos[1] - bmin[1]) / ext[1]),       // +Z
+			_ => (1.0 - (pos[0] - bmin[0]) / ext[0], (pos[1] - bmin[1]) / ext[1]), // -Z
+		};
+		let col = (face % 3) as f32;
+		let row = (face / 3) as f32;
+		let cell_w = 1.0 / 3.0;
+		let cell_h = 0.5;
+		let pad = 0.02;
+		[
+			col * cell_w + pad + local_u.clamp(0.0, 1.0) * (cell_w - 2.0 * pad),
+			row * cell_h + pad + local_v.clamp(0.0, 1.0) * (cell_h - 2.0 * pad),
+		]
+	};
+
+	let old_positions = std::mem::take(positions);
+	let old_normals = std::mem::take(normals);
+	let old_tangents = std::mem::take(tangents);
+	let old_colors = std::mem::take(colors);
+	let old_joints = std::mem::take(vert_joints);
+	let old_weights = std::mem::take(vert_weights);
+	let old_parts = std::mem::take(part_names);
+	let old_indices = std::mem::take(indices);
+
+	let mut remap: HashMap<(u32, usize), u32> = HashMap::new();
+	let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(old_positions.len());
+
+	for tri in old_indices {
+		let a = old_positions[tri[0] as usize];
+		let b = old_positions[tri[1] as usize];
+		let c = old_positions[tri[2] as usize];
+		let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+		let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+		let nx = ab[1] * ac[2] - ab[2] * ac[1];
+		let ny = ab[2] * ac[0] - ab[0] * ac[2];
+		let nz = ab[0] * ac[1] - ab[1] * ac[0];
+		let ax = nx.abs();
+		let ay = ny.abs();
+		let az = nz.abs();
+		let face = if ax >= ay && ax >= az {
+			if nx >= 0.0 { 0 } else { 1 }
+		} else if ay >= az {
+			if ny >= 0.0 { 2 } else { 3 }
+		} else if nz >= 0.0 {
+			4
+		} else {
+			5
+		};
+
+		let mut new_tri = [0u32; 3];
+		for corner in 0..3 {
+			let old_index = tri[corner];
+			let key = (old_index, face);
+			new_tri[corner] = if let Some(&new_index) = remap.get(&key) {
+				new_index
+			} else {
+				let new_index = positions.len() as u32;
+				remap.insert(key, new_index);
+				let oi = old_index as usize;
+				let pos = old_positions[oi];
+				positions.push(pos);
+				uvs.push(project_uv(pos, face));
+				if !old_normals.is_empty() {
+					normals.push(old_normals[oi]);
+				}
+				if !old_tangents.is_empty() {
+					tangents.push(old_tangents[oi]);
+				}
+				colors.push(old_colors[oi]);
+				if !old_joints.is_empty() {
+					vert_joints.push(old_joints[oi]);
+					vert_weights.push(old_weights[oi]);
+				}
+				if !old_parts.is_empty() {
+					part_names.push(old_parts[oi].clone());
+				}
+				new_index
+			};
+		}
+		indices.push(new_tri);
+	}
+	uvs
+}
+
 #[derive(Clone, Copy)]
 enum SdfResArg {
 	Isotropic(usize),
@@ -181,6 +369,26 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 				))))),
 				default: Some(nospan(crate::ast::Expr::List(vec![]))),
 			},
+			Parameter {
+				name: nospan("ao_steps"),
+				ty: nospan(usize::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(0))),
+			},
+			Parameter {
+				name: nospan("ao_radius"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.08))),
+			},
+			Parameter {
+				name: nospan("ao_strength"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(1.0))),
+			},
+			Parameter {
+				name: nospan("unwrap"),
+				ty: nospan(String::expected_type()),
+				default: Some(nospan(crate::ast::Expr::String(String::new()))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|env, args: &mut Args| {
@@ -193,7 +401,28 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 			let res_y = args.named::<usize>("res_y")?;
 			let res_z = args.named::<usize>("res_z")?;
 			let refine_vals = args.get_or("refine", Vec::<Value>::new())?;
+			let ao_steps = args.get_or("ao_steps", 0usize)?;
+			let ao_radius = args.get_or("ao_radius", 0.08f32)?;
+			let ao_strength = args.get_or("ao_strength", 1.0f32)?;
+			let unwrap_mode = args.get_or("unwrap", String::new())?;
 			let span = args.call_span;
+
+			let do_box_unwrap = match unwrap_mode.as_str() {
+				"" => false,
+				"box" => true,
+				_ => {
+					return Err(TypeError::Mismatch {
+						expected: Spanned::new(
+							Type {
+								kind: TypeKind::String,
+								alias: Some("unwrap mode (\"\" | \"box\")"),
+							},
+							span,
+						),
+						actual: Spanned::new(Type::anonymous(TypeKind::String), span),
+					});
+				},
+			};
 
 			let mut refine_boxes = Vec::with_capacity(refine_vals.len());
 			let refine_record_ty = Type::anonymous(TypeKind::Record(vec![
@@ -315,6 +544,8 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 			let mut positions = mesh.positions;
 			let mut normals: Vec<[f32; 3]> = Vec::new();
 			let mut has_custom_normals = false;
+			let mut tangents: Vec<[f32; 4]> = Vec::new();
+			let mut has_custom_tangents = false;
 			let mut vert_joints: Vec<[u16; 4]> = Vec::new();
 			let mut vert_weights: Vec<[f32; 4]> = Vec::new();
 			let mut has_skin = false;
@@ -375,6 +606,28 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 							});
 						} else if has_custom_normals {
 							normals.push(norm);
+						}
+						let effective_normal = if has_custom_normals {
+							normals[i]
+						} else {
+							norm
+						};
+						if let Some((_, tangent_override)) = fields.iter().find(|(k, _)| *k == "tangent") {
+							let vec3(raw_tangent) = vec3::from_value(tangent_override, span)?;
+							if !has_custom_tangents {
+								has_custom_tangents = true;
+								for prev_index in 0..i {
+									let prev_normal = if has_custom_normals {
+										normals[prev_index]
+									} else {
+										mesh.normals[prev_index]
+									};
+									tangents.push(orthogonal_tangent_vec4([1.0, 0.0, 0.0], prev_normal));
+								}
+							}
+							tangents.push(orthogonal_tangent_vec4(raw_tangent, effective_normal));
+						} else if has_custom_tangents {
+							tangents.push(orthogonal_tangent_vec4([1.0, 0.0, 0.0], effective_normal));
 						}
 						if let (Some((_, jv)), Some((_, wv))) = (
 							fields.iter().find(|(k, _)| *k == "joints"),
@@ -455,7 +708,109 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 				}
 			}
 
-			let (uvs, texture) = if has_pbr_attrs {
+			if ao_steps > 0 && ao_radius > 0.0 && ao_strength > 0.0 && !positions.is_empty() {
+				if let Some(ref reg) = region_grid {
+					use rayon::prelude::*;
+					let ao_factors: Vec<f32> = (0..positions.len())
+						.into_par_iter()
+						.map(|vi| {
+							let n = if has_custom_normals { normals[vi] } else { mesh.normals[vi] };
+							sdf_normal_ao(positions[vi], n, ao_steps, ao_radius, ao_strength, |p| reg.eval_at(p))
+						})
+						.collect();
+					for (color, ao) in colors.iter_mut().zip(ao_factors.into_iter()) {
+						color[0] *= ao;
+						color[1] *= ao;
+						color[2] *= ao;
+					}
+				} else if let Some(ref compiled) = compiled_sdf
+					&& compiled.input_slots() == 3
+					&& compiled.float_output_slots() == Some(1)
+					&& let (Some(sx), Some(sy), Some(sz)) = (
+						compiled.record_float_field_slot(0, "x"),
+						compiled.record_float_field_slot(0, "y"),
+						compiled.record_float_field_slot(0, "z"),
+					)
+				{
+					use rayon::prelude::*;
+					let ao_factors: Vec<f32> = (0..positions.len())
+						.into_par_iter()
+						.map(|vi| {
+							let n = if has_custom_normals { normals[vi] } else { mesh.normals[vi] };
+							sdf_normal_ao(positions[vi], n, ao_steps, ao_radius, ao_strength, |p| {
+								let mut buf = [0u64; 4];
+								buf[sx] = p[0].to_bits() as u64;
+								buf[sy] = p[1].to_bits() as u64;
+								buf[sz] = p[2].to_bits() as u64;
+								compiled.call_raw(&mut buf);
+								f32::from_bits(buf[0] as u32)
+							})
+						})
+						.collect();
+					for (color, ao) in colors.iter_mut().zip(ao_factors.into_iter()) {
+						color[0] *= ao;
+						color[1] *= ao;
+						color[2] *= ao;
+					}
+				} else {
+					let mut ao_eval_error: Option<TypeError<'t>> = None;
+					for vi in 0..positions.len() {
+						let n = if has_custom_normals { normals[vi] } else { mesh.normals[vi] };
+						let ao = sdf_normal_ao(positions[vi], n, ao_steps, ao_radius, ao_strength, |p| {
+							if ao_eval_error.is_some() {
+								return ao_radius;
+							}
+							let pos_val = Value::Record(Rc::new(vec![
+								("x", Value::Float(p[0])),
+								("y", Value::Float(p[1])),
+								("z", Value::Float(p[2])),
+							]));
+							match env.invoke_callable(
+								Spanned::new(eval_sdf.clone(), span),
+								&[EvaluatedArg {
+									name: None,
+									value: Spanned::new(pos_val, span),
+									span,
+								}],
+								span,
+							) {
+								Ok(val) => match f32::from_value(&val, span) {
+									Ok(d) => d,
+									Err(err) => {
+										ao_eval_error = Some(err);
+										ao_radius
+									},
+								},
+								Err(err) => {
+									ao_eval_error = Some(err);
+									ao_radius
+								},
+							}
+						});
+						if let Some(err) = ao_eval_error {
+							return Err(err);
+						}
+						colors[vi][0] *= ao;
+						colors[vi][1] *= ao;
+						colors[vi][2] *= ao;
+					}
+				}
+			}
+
+			let mut indices = mesh.indices;
+			let (uvs, texture) = if do_box_unwrap {
+				let box_uvs = box_uv_unwrap(
+					&mut positions,
+					&mut normals,
+					&mut tangents,
+					&mut colors,
+					&mut vert_joints,
+					&mut vert_weights,
+					&mut part_names,
+					&mut indices,
+				);
+				(box_uvs, None)
+			} else if has_pbr_attrs {
 				const LUT_SIZE: usize = 32;
 				let mut mr_rgb = Vec::with_capacity(LUT_SIZE * LUT_SIZE * 3);
 				for iy in 0..LUT_SIZE {
@@ -502,7 +857,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 				let mut group_map: HashMap<String, usize> = HashMap::new();
 				let mut group_tris: Vec<Vec<[u32; 3]>> = Vec::new();
 
-				for tri in &mesh.indices {
+				for tri in &indices {
 					let p_name = &part_names[tri[0] as usize];
 					let g_idx = if let Some(&idx) = group_map.get(p_name) {
 						idx
@@ -521,6 +876,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 					let mut vert_remap: HashMap<u32, u32> = HashMap::new();
 					let mut sub_pos = Vec::new();
 					let mut sub_norm = Vec::new();
+					let mut sub_tang = Vec::new();
 					let mut sub_col = Vec::new();
 					let mut sub_uv = Vec::new();
 					let mut sub_joints = Vec::new();
@@ -540,6 +896,9 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 								sub_pos.push(positions[oi]);
 								if !normals.is_empty() {
 									sub_norm.push(normals[oi]);
+								}
+								if !tangents.is_empty() {
+									sub_tang.push(tangents[oi]);
 								}
 								sub_col.push(colors[oi]);
 								if !uvs.is_empty() {
@@ -562,7 +921,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 					out.push(crate::surface::SubMesh {
 						positions: sub_pos,
 						normals: sub_norm,
-						tangents: Vec::new(),
+						tangents: sub_tang,
 						colors: sub_col,
 						uvs: sub_uv,
 						biome_weights: Vec::new(),
@@ -580,13 +939,13 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 				vec![crate::surface::SubMesh {
 					positions,
 					normals,
-					tangents: Vec::new(),
+					tangents,
 					colors,
 					uvs,
 					biome_weights: Vec::new(),
 					joints: vert_joints,
 					weights: vert_weights,
-					indices: mesh.indices,
+					indices,
 					material: crate::surface::PbrMaterial::default(),
 					texture,
 					sdf_info,
