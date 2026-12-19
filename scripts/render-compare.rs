@@ -106,6 +106,9 @@ struct Cli {
     /// Confidence threshold passed as --threshold to scripts/crop.rs
     #[arg(long, default_value_t = 0.15)]
     crop_threshold: f64,
+    /// Pass --cpu to scripts/crop.rs to run inference on CPU instead of CUDA
+    #[arg(long)]
+    crop_cpu: bool,
     /// Skip running crop.rs on the render; reuse the last cached render bbox for this model/view/prompt
     #[arg(long)]
     skip_render_bbox: bool,
@@ -887,6 +890,7 @@ fn run_crop_rs(
     keep: &[String],
     pad: f64,
     threshold: f64,
+    crop_cpu: bool,
     tmp_dir: &Path,
 ) -> (Option<String>, Vec<Detection>) {
     if let Ok(cache_file) = crop_cache_path(image_path, prompt, keep, pad, threshold)
@@ -903,28 +907,34 @@ fn run_crop_rs(
         .unwrap_or("image");
     let out_png = tmp_dir.join(format!("{stem}_union.png"));
 
-    let mut command = Command::new("cargo");
-    command
-        .arg("-Zscript")
-        .arg("--offline")
-        .arg(&crop_script)
-        .arg("--union")
-        .arg("--pad")
-        .arg(pad.to_string())
-        .arg("--threshold")
-        .arg(threshold.to_string());
-    for label in keep {
-        command.arg("--keep").arg(label);
-    }
-    command.arg(prompt).arg(image_path).arg(&out_png);
-    if env::var_os("CARGO_TARGET_DIR").is_none() {
-        command.env(
-            "CARGO_TARGET_DIR",
-            repo_root().join("target").join("render-compare"),
-        );
-    }
+    let invoke_crop = |use_cpu: bool| {
+        let mut command = Command::new("cargo");
+        command
+            .arg("-Zscript")
+            .arg("--offline")
+            .arg(&crop_script)
+            .arg("--union")
+            .arg("--pad")
+            .arg(pad.to_string())
+            .arg("--threshold")
+            .arg(threshold.to_string());
+        if use_cpu {
+            command.arg("--cpu");
+        }
+        for label in keep {
+            command.arg("--keep").arg(label);
+        }
+        command.arg(prompt).arg(image_path).arg(&out_png);
+        if env::var_os("CARGO_TARGET_DIR").is_none() {
+            command.env(
+                "CARGO_TARGET_DIR",
+                repo_root().join("target").join("render-compare"),
+            );
+        }
+        command.output()
+    };
 
-    let output = match command.output() {
+    let mut output = match invoke_crop(crop_cpu) {
         Ok(output) => output,
         Err(error) => {
             eprintln!(
@@ -934,6 +944,25 @@ fn run_crop_rs(
             return (None, Vec::new());
         }
     };
+    if !output.status.success() && !crop_cpu {
+        let stderr_text = String::from_utf8_lossy(&output.stderr);
+        if stderr_text.contains("out of memory") || stderr_text.contains("CUDA failure") {
+            eprintln!(
+                "NOTE: crop.rs CUDA run failed on {}; retrying once with --cpu",
+                image_path.display()
+            );
+            output = match invoke_crop(true) {
+                Ok(output) => output,
+                Err(error) => {
+                    eprintln!(
+                        "WARNING: failed to launch crop.rs (--cpu retry) on {}: {error}",
+                        image_path.display()
+                    );
+                    return (None, Vec::new());
+                }
+            };
+        }
+    }
     if !output.status.success() {
         eprintln!(
             "WARNING: crop.rs failed on {} (exit {}): {}",
@@ -1177,6 +1206,7 @@ fn build_reference_comparison(
                 &cli.crop_keep,
                 cli.crop_pad,
                 cli.crop_threshold,
+                cli.crop_cpu,
                 tmp,
             );
             if let Some(box_str) = found_ref {
@@ -1224,6 +1254,7 @@ fn build_reference_comparison(
                     &cli.crop_keep,
                     cli.crop_pad,
                     cli.crop_threshold,
+                    cli.crop_cpu,
                     tmp,
                 );
                 if let Some(box_str) = found_render {

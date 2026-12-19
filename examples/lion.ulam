@@ -348,6 +348,63 @@ fn lion_body_shade(seed: int, p: Vec3, n: Vec3) -> (
     (color: final_col, roughness: rough, metallic: 0.0, normal: p_norm, tangent: coat_tangent, joints: j_out, weights: w_out)
 }
 
+/// Evaluates the feline skull, muzzle, whisker pads, lower jaw, and eye orbits in world space.
+fn lion_head_sdf(p: Vec3) -> float {
+    ph = to_head_local(p);
+    ph_sym = v3(abs(ph.x), ph.y, ph.z);
+
+    // Feline Skull, Broad Snout, Straight Nasal Bridge, Heavy Brow & Distinct Closed Jaw
+    d_cranium = sdf_ellipsoid(ph, v3(0.0, 1.194, 1.055), v3(0.118, 0.132, 0.168));
+    d_cheeks  = sdf_ellipsoid(ph_sym, v3(0.066, 1.132, 1.098), v3(0.046, 0.052, 0.078));
+    d_zygo    = sdf_capsule(ph_sym, v3(0.044, 1.164, 1.224), v3(0.086, 1.158, 1.142), 0.020);
+    // Smooth broad brow ridge hooding the eyes without pinching the temple
+    d_brow    = sdf_capsule(ph_sym, v3(0.012, 1.214, 1.226), v3(0.072, 1.218, 1.188), 0.022);
+
+    d_head = smin(d_cranium, d_cheeks, 0.044);
+    d_head = smin(d_head, d_zygo, 0.030);
+    d_head = smin(d_head, d_brow, 0.052);
+
+    // Reusable upper-muzzle / whisker-pad / lower-jaw composition with firm closed feline lip seam
+    d_head = muzzle_jaw_sdf(
+        point: ph,
+        head_distance: d_head,
+        muzzle_center: v3(0.0, 1.129, 1.228),
+        muzzle_half_extents: v3(0.040, 0.026, 0.068),
+        muzzle_rounding: 0.018,
+        nasal_bridge_start: v3(0.0, 1.220, 1.134),
+        nasal_bridge_end: v3(0.0, 1.150, 1.292),
+        nasal_bridge_radius_start: 0.046,
+        nasal_bridge_radius_end: 0.032,
+        whisker_pad_center: v3(0.035, 1.114, 1.284),
+        whisker_pad_radii: v3(0.032, 0.026, 0.030),
+        lower_jaw_start: v3(0.0, 1.072, 1.174),
+        lower_jaw_end: v3(0.0, 1.066, 1.280),
+        lower_jaw_radius_start: 0.036,
+        lower_jaw_radius_end: 0.028,
+        philtrum_top: v3(0.0, 1.136, 1.314),
+        philtrum_bottom: v3(0.0, 1.091, 1.311),
+        mouth_center: v3(0.000, 1.091, 1.311),
+        mouth_corner_dip: v3(0.032, 1.086, 1.300),
+        mouth_corner_end: v3(0.062, 1.099, 1.264),
+        muzzle_blend: 0.030,
+        nasal_bridge_blend: 0.024,
+        whisker_pad_blend: 0.015,
+        jaw_blend: 0.008,
+        philtrum_radius: 0.0038,
+        philtrum_smooth: 0.0026,
+        mouth_seam_radius: 0.0025,
+        mouth_seam_smooth: 0.0020,
+        mouth_open_gap: 0.0
+    );
+
+    // Deeper anatomical eye orbit matching the recessed eyeball sphere (forehead furrow handled cleanly by shading)
+    d_socket   = sdf_ellipsoid_rot(ph_sym, v3(0.056, 1.189, 1.212), v3(0.023, 0.0145, 0.022), v3(0.0, -0.22, 0.16));
+    d_canthus  = sdf_capsule(ph_sym, v3(0.036, 1.179, 1.228), v3(0.048, 1.185, 1.219), 0.0045);
+    d_head     = smax(d_head, -min_f(d_socket, d_canthus), 0.011);
+
+    d_head * HEAD_SCALE
+}
+
 fn lion_body_sdf_mesh(seed: int) -> Surface {
     tail_c = lion_tail_spline();
     sdf_mesh(
@@ -363,10 +420,6 @@ fn lion_body_sdf_mesh(seed: int) -> Surface {
             (min: v3(-0.34, -0.02, -1.00), max: v3(0.34, 0.14, -0.58), scale: 3),
         ],
         eval_sdf: fn(p: Vec3) -> float {
-            p_sym = v3(abs(p.x), p.y, p.z);
-            ph = to_head_local(p);
-            ph_sym = v3(abs(ph.x), ph.y, ph.z);
-
             // 1. Torso: high withers, smooth barrel ribcage, gentle flank tuck, muscular rump
             d_withers = sdf_ellipsoid(p, v3(0.0, 0.82, 0.36), v3(0.252, 0.290, 0.36));
             d_chest   = sdf_ellipsoid(p, v3(0.0, 0.66, 0.44), v3(0.205, 0.248, 0.27));
@@ -383,55 +436,7 @@ fn lion_body_sdf_mesh(seed: int) -> Surface {
             d_body = smin(d_torso, d_neck, 0.10);
 
             // 3. Feline Skull, Broad Snout, Straight Nasal Bridge, Heavy Brow & Distinct Closed Jaw
-            d_cranium = sdf_ellipsoid(ph, v3(0.0, 1.194, 1.055), v3(0.118, 0.132, 0.168));
-            d_cheeks  = sdf_ellipsoid(ph_sym, v3(0.066, 1.132, 1.098), v3(0.046, 0.052, 0.078));
-            d_zygo    = sdf_capsule(ph_sym, v3(0.044, 1.164, 1.224), v3(0.086, 1.158, 1.142), 0.020);
-            // Smooth broad brow ridge hooding the eyes without pinching the temple
-            d_brow    = sdf_capsule(ph_sym, v3(0.012, 1.214, 1.226), v3(0.072, 1.218, 1.188), 0.022);
-
-            d_head = smin(d_cranium, d_cheeks, 0.044);
-            d_head = smin(d_head, d_zygo, 0.030);
-            d_head = smin(d_head, d_brow, 0.052);
-
-            // Reusable upper-muzzle / whisker-pad / lower-jaw composition with firm closed feline lip seam
-            d_head = muzzle_jaw_sdf(
-                point: ph,
-                head_distance: d_head,
-                muzzle_center: v3(0.0, 1.129, 1.228),
-                muzzle_half_extents: v3(0.040, 0.026, 0.068),
-                muzzle_rounding: 0.018,
-                nasal_bridge_start: v3(0.0, 1.220, 1.134),
-                nasal_bridge_end: v3(0.0, 1.150, 1.292),
-                nasal_bridge_radius_start: 0.046,
-                nasal_bridge_radius_end: 0.032,
-                whisker_pad_center: v3(0.035, 1.114, 1.284),
-                whisker_pad_radii: v3(0.032, 0.026, 0.030),
-                lower_jaw_start: v3(0.0, 1.072, 1.174),
-                lower_jaw_end: v3(0.0, 1.066, 1.280),
-                lower_jaw_radius_start: 0.036,
-                lower_jaw_radius_end: 0.028,
-                philtrum_top: v3(0.0, 1.136, 1.314),
-                philtrum_bottom: v3(0.0, 1.091, 1.311),
-                mouth_center: v3(0.000, 1.091, 1.311),
-                mouth_corner_dip: v3(0.032, 1.086, 1.300),
-                mouth_corner_end: v3(0.062, 1.099, 1.264),
-                muzzle_blend: 0.030,
-                nasal_bridge_blend: 0.024,
-                whisker_pad_blend: 0.015,
-                jaw_blend: 0.008,
-                philtrum_radius: 0.0038,
-                philtrum_smooth: 0.0026,
-                mouth_seam_radius: 0.0025,
-                mouth_seam_smooth: 0.0020,
-                mouth_open_gap: 0.0
-            );
-
-            // Deeper anatomical eye orbit matching the recessed eyeball sphere (forehead furrow handled cleanly by shading)
-            d_socket   = sdf_ellipsoid_rot(ph_sym, v3(0.056, 1.189, 1.212), v3(0.023, 0.0145, 0.022), v3(0.0, -0.22, 0.16));
-            d_canthus  = sdf_capsule(ph_sym, v3(0.036, 1.179, 1.228), v3(0.048, 1.185, 1.219), 0.0045);
-            d_head     = smax(d_head, -min_f(d_socket, d_canthus), 0.011);
-
-            d_body = smin(d_body, d_head * HEAD_SCALE, 0.06);
+            d_body = smin(d_body, lion_head_sdf(p), 0.06);
 
             // 4. Muscular Forelegs & Hindlegs (C1-blended at shoulders & hips)
             d_fl_r = lion_foreleg_sdf(p,  1.0,  0.05);
@@ -1052,7 +1057,19 @@ fn make_body_coat_texture(seed: int) -> Texture {
 
 // --- Main Assembly ---
 
-fn main(seed: int) -> Surface {
+fn main(seed: int, dump_slices: bool = false) -> Surface {
+    if dump_slices {
+        eye_world_y = HEAD_ANCHOR.y + HEAD_SHIFT.y + (1.189 - HEAD_ANCHOR.y) * HEAD_SCALE;
+        dump_head_slices(
+            eval_sdf: lion_head_sdf,
+            bounds_min: v3(-0.22, 0.96, 0.84),
+            bounds_max: v3(0.22, 1.36, 1.34),
+            eye_height: eye_world_y
+        )
+    } else {
+        []
+    };
+
     collar = lion_mane_collar(seed);
     mane_collar_mat = material(
         collar,
