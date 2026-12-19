@@ -1,5 +1,5 @@
 ---
-name: ulam-sculpt-inspect
+name: visual-inspect
 description: >-
   3D sculpting and visual inspection workflow for `.ulam` models. Use whenever
   authoring, refining, or matching `.ulam` geometry against a reference image
@@ -17,10 +17,11 @@ Never evaluate 3D geometry from a single lit front render. Smooth shading, textu
 - A single 3/4 photo leaves depth along the view axis ambiguous.
 
 ## 2. Multi-Mode Contact Sheets (`lit` + `normals` + `clay`)
-Run `scripts/inspect_model.py` after each meaningful geometry change:
+Run `scripts/audit-glb.py` for instant static GLB checks (`alphaMode`, `alphaCutoff`, `TEXCOORD_0`, bound textures — exits non-zero on missing UVs) and `scripts/render-compare.py` after each meaningful geometry change:
 
 ```bash
-python3 scripts/inspect_model.py examples/<name>.glb \
+python3 scripts/audit-glb.py examples/<name>.glb
+python3 scripts/render-compare.py examples/<name>.glb \
   -o /tmp/<name>_sheet.png \
   --views "front;25,10;right"
 ```
@@ -41,10 +42,10 @@ python3 scripts/inspect_model.py examples/<name>.glb \
 align-glb examples/<name>.glb <ref_image> [--pose-joints <j1,j2>] -o /tmp/<name>_aligned.png
 ```
 
-  Replay the cached `.pose` directly in `scripts/inspect_model.py` via `--pose-file` (which sets `--ref-view`, `--fov`, and `--pose`) without re-running `align-glb` unless the reference or major proportions change:
+  Replay the cached `.pose` directly in `scripts/render-compare.py` via `--pose-file` (which sets `--ref-view`, `--fov`, and `--pose`) without re-running `align-glb` unless the reference or major proportions change:
 
 ```bash
-python3 scripts/inspect_model.py examples/<name>.glb \
+python3 scripts/render-compare.py examples/<name>.glb \
   -o /tmp/<name>_detail.png \
   --views "front;25,10;right" \
   --pose-file examples/<name>.pose \
@@ -52,5 +53,9 @@ python3 scripts/inspect_model.py examples/<name>.glb \
   --ref-crop <x0,y0,x1,y1> --render-crop <x0,y0,x1,y1>
 ```
 
-- `scripts/inspect_model.py` pre-smooths the reference (`--ref-edge-blur`, default `2.0`) before computing Sobel edges so `ref edges` highlights macro contours instead of surface texture noise.
+- `scripts/render-compare.py` pre-smooths the reference (`--ref-edge-blur`, default `2.0`) before computing Sobel edges so `ref edges` highlights macro contours instead of surface texture noise.
+- Use `--no-sheet` when iterating on a single `--ref` comparison to skip rendering the full multi-view contact sheet.
+- Use `--prev <old.png>` to report before/after pixel diff (`mean_abs`, `changed%`, `<name>_diff.png`) and flag near-zero changes.
+- **Never rationalize an invisible change**: If a texture, alpha mask, material, or shader edit does not produce an obvious visual difference, run `scripts/audit-glb.py` and render a tight close-up before attributing it to resolution, distance, or antialiasing.
+- Reference comparisons include an **`overlay (ref=cyan, clay=red)`** contour panel (highlights proportion/silhouette mismatches immediately) and a **`palette`** panel (dark-to-light foreground luminance quantiles for `reference` vs. `lit`).
 - Pass `--vision-map` (with `BypassSandbox: true`, since `scripts/vision-map.py` uses `/opt/ml-venv/bin/python` and `/var/cache/huggingface` offline) to generate `DepthPro` `ref depth` and `ref normals` panels on the cropped `--ref` (or pass precomputed `.png`/`.exr` maps via `--ref-depth` / `--ref-normals`). Always crop tightly with `--ref-crop` or `--vision-detect` so background depth does not compress the subject's depth range.

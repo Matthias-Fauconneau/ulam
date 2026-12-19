@@ -7,3 +7,8 @@
 - **Builtins & geometry**: `src/builtins.rs` (`material(..., name: string)`, `gridmesh`, `combine`, `snap_to`, `blend_seam`, etc.), `src/surface.rs` (`PbrMaterial`, `SubMesh`, `Surface`)
 - **Static analysis & stripping**: `src/analysis.rs` (`find_used_items`, `strip_program`, `find_unused_locals`, `find_unresolved_idents` for `--strip` / `--check`)
 - **glTF 2.0 export & CLI**: `src/glb.rs` (`export_surface_glb`, `export_surface_glb_with_metadata`), `src/main.rs` (`--highlight`, `--metadata`, `--check`, `--strip`)
+
+# Renderer (`glbviewer/`)
+- **Stack**: **Vulkano + WGSL** (compiled to SPIR-V via `glbviewer-shaders`), not `wgpu`.
+- **Extensions & instancing**: `glbviewer/src/model.rs` parses `EXT_mesh_gpu_instancing` (including optional `_NORMAL_0` `VEC3` `FLOAT`) and material extensions (`KHR_materials_sheen`, `KHR_materials_anisotropy`) directly from the GLB JSON chunk; GPU instancing is expanded on the CPU in `collect_primitives`.
+- **Shaders**: `glbviewer/shaders/mesh.wgsl` gates sheen (Charlie + Ashikhmin + wrap/backlit scattering) and anisotropic GGX strictly to `Lit` mode (`mode == 0u`), leaving `clay`, `normals`, `view-normals`, `depth`, and other debug modes unaffected.

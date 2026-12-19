@@ -549,10 +549,11 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let height = args.get_or::<usize>("height", 128)?.max(1) as u32;
 			let eval_fn = args.get::<Value>("eval")?;
 			let total = (width as usize) * (height as usize);
-			let mut rgb = vec![0u8; total * 3];
+			let mut rgb = vec![255u8; total * 3];
 			let mut alpha_buf = vec![255u8; total];
 			let mut normal_buf = vec![128u8; total * 3];
 			let mut mr_buf = vec![0u8; total * 3];
+			let mut has_color = false;
 			let mut has_alpha = false;
 			let mut has_normal = false;
 			let mut has_mr = false;
@@ -605,10 +606,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						rgb[idx * 3] = to_srgb_u8(c[0]);
 						rgb[idx * 3 + 1] = to_srgb_u8(c[1]);
 						rgb[idx * 3 + 2] = to_srgb_u8(c[2]);
-					} else {
-						rgb[idx * 3] = 255;
-						rgb[idx * 3 + 1] = 255;
-						rgb[idx * 3 + 2] = 255;
+						has_color = true;
 					}
 					if let Some(a_val) = crate::eval::args::get(fields, "alpha") {
 						let a = f32::from_value(a_val, args.call_span)?.clamp(0.0, 1.0);
@@ -617,10 +615,15 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					}
 					if let Some(n_val) = crate::eval::args::get(fields, "normal") {
 						let vec3(n) = vec3::from_value(n_val, args.call_span)?;
-						let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-8);
-						normal_buf[idx * 3] = ((n[0] / len * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
-						normal_buf[idx * 3 + 1] = ((n[1] / len * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
-						normal_buf[idx * 3 + 2] = ((n[2] / len * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+						let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+						let unit = if len > 1e-8 {
+							[n[0] / len, n[1] / len, n[2] / len]
+						} else {
+							[0.0, 0.0, 1.0]
+						};
+						normal_buf[idx * 3] = ((unit[0] * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+						normal_buf[idx * 3 + 1] = ((unit[1] * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+						normal_buf[idx * 3 + 2] = ((unit[2] * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
 						has_normal = true;
 					}
 					if let Some(r_val) = crate::eval::args::get(fields, "roughness") {
@@ -639,7 +642,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			Ok(Value::Texture(Rc::new(crate::surface::TextureData {
 				width,
 				height,
-				rgb,
+				rgb: has_color.then_some(rgb),
 				alpha: has_alpha.then_some(alpha_buf),
 				normal_rgb: has_normal.then_some(normal_buf),
 				metallic_roughness_rgb: has_mr.then_some(mr_buf),
@@ -930,6 +933,13 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				default: Some(nospan(crate::ast::Expr::List(Vec::new()))),
 			},
 			Parameter {
+				name: nospan("normals"),
+				ty: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(
+					vec3::expected_type(),
+				))))),
+				default: Some(nospan(crate::ast::Expr::List(Vec::new()))),
+			},
+			Parameter {
 				name: nospan("joints"),
 				ty: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(
 					Type::anonymous(TypeKind::Record(vec![
@@ -970,6 +980,22 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					),
 					actual: Spanned::new(
 						Type::anonymous(TypeKind::List(Box::new(nospan(rgb3::expected_type())))),
+						args.call_span,
+					),
+				});
+			}
+			let raw_normals = args.get_or::<Vec<vec3>>("normals", Vec::new())?;
+			if !raw_normals.is_empty() && raw_normals.len() != transforms.len() {
+				return Err(TypeError::Mismatch {
+					expected: Spanned::new(
+						Type {
+							kind: TypeKind::List(Box::new(nospan(vec3::expected_type()))),
+							alias: Some("normals list matching transforms length"),
+						},
+						args.call_span,
+					),
+					actual: Spanned::new(
+						Type::anonymous(TypeKind::List(Box::new(nospan(vec3::expected_type())))),
 						args.call_span,
 					),
 				});
@@ -1043,10 +1069,18 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				}
 			}
 			let colors: Vec<[f32; 3]> = raw_colors.into_iter().map(|rgb3(c)| c).collect();
+			let normals: Vec<[f32; 3]> = raw_normals.into_iter().map(|vec3(n)| n).collect();
 			let opt_colors = if colors.is_empty() { None } else { Some(colors.as_slice()) };
+			let opt_normals = if normals.is_empty() { None } else { Some(normals.as_slice()) };
 			let opt_joints = if joints_out.is_empty() { None } else { Some(joints_out.as_slice()) };
 			let opt_weights = if weights_out.is_empty() { None } else { Some(weights_out.as_slice()) };
-			Ok(Value::Surface(Rc::new(surface.instance(&transforms, opt_colors, opt_joints, opt_weights))))
+			Ok(Value::Surface(Rc::new(surface.instance(
+				&transforms,
+				opt_colors,
+				opt_normals,
+				opt_joints,
+				opt_weights,
+			))))
 		},
 	);
 
@@ -1194,6 +1228,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					sdf_info: None,
 					instance_transforms: sm.instance_transforms.clone(),
 					instance_colors: sm.instance_colors.clone(),
+					instance_normals: sm.instance_normals.clone(),
 					instance_joints: sm.instance_joints.clone(),
 					instance_weights: sm.instance_weights.clone(),
 				});

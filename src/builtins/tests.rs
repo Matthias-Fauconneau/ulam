@@ -467,3 +467,149 @@ fn main() -> Surface {
 		assert_eq!(sm.tangents.len(), sm.positions.len());
 		assert!(sm.texture.is_some());
 	}
+
+	#[test]
+	fn test_instance_normals_and_transfer_normals() {
+		let src = r#"
+fn main() -> Surface {
+    base = gridmesh(
+        res_u: 4,
+        res_v: 4,
+        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float), normal: (x: float, y: float, z: float)) {
+            (
+                position: (x: u, y: 0.0, z: v),
+                color: (r: 1.0, g: 1.0, b: 1.0),
+                normal: (x: 0.0, y: 1.0, z: 0.0),
+            )
+        }
+    );
+    card = gridmesh(
+        res_u: 2,
+        res_v: 2,
+        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+            (position: (x: u * 0.1, y: v * 0.1, z: 0.0), color: (r: 1.0, g: 0.5, b: 0.2))
+        }
+    );
+    frames = sample_surface(base, count: 2, seed: 7);
+    explicit = instance(
+        card,
+        transforms: frames,
+        normals: [(x: 3.0, y: 0.0, z: 4.0), (x: 3.0, y: 0.0, z: 4.0)],
+    );
+    transfer_normals(explicit, base, 1.0)
+}
+"#;
+		let explicit_src = r#"
+fn main() -> Surface {
+    base = gridmesh(
+        res_u: 4,
+        res_v: 4,
+        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float), normal: (x: float, y: float, z: float)) {
+            (
+                position: (x: u, y: 0.0, z: v),
+                color: (r: 1.0, g: 1.0, b: 1.0),
+                normal: (x: 0.0, y: 1.0, z: 0.0),
+            )
+        }
+    );
+    card = gridmesh(
+        res_u: 2,
+        res_v: 2,
+        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+            (position: (x: u * 0.1, y: v * 0.1, z: 0.0), color: (r: 1.0, g: 0.5, b: 0.2))
+        }
+    );
+    frames = sample_surface(base, count: 2, seed: 7);
+    instance(
+        card,
+        transforms: frames,
+        normals: [(x: 3.0, y: 0.0, z: 4.0), (x: 3.0, y: 0.0, z: 4.0)],
+    )
+}
+"#;
+		let explicit_surf = eval_surface(explicit_src);
+		let esm = &explicit_surf.submeshes[0];
+		assert_eq!(esm.instance_normals.len(), esm.instance_transforms.len());
+		assert!(!esm.instance_normals.is_empty());
+		assert!((esm.instance_normals[0][0] - 0.6).abs() < 1e-4);
+		assert!(esm.instance_normals[0][1].abs() < 1e-4);
+		assert!((esm.instance_normals[0][2] - 0.8).abs() < 1e-4);
+
+		let transferred_surf = eval_surface(src);
+		let tsm = &transferred_surf.submeshes[0];
+		assert_eq!(tsm.instance_normals.len(), tsm.instance_transforms.len());
+		for n in &tsm.instance_normals {
+			assert!(n[0].abs() < 1e-4, "expected +Y normal, got {n:?}");
+			assert!((n[1] - 1.0).abs() < 1e-4, "expected +Y normal, got {n:?}");
+			assert!(n[2].abs() < 1e-4, "expected +Y normal, got {n:?}");
+		}
+	}
+
+	#[test]
+	fn test_texture_pbr_channels_and_with_texture_merge() {
+		let src = r#"
+fn main() -> Surface {
+    base = gridmesh(
+        res_u: 2,
+        res_v: 2,
+        tex_res: 4,
+        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+            (position: (x: u, y: 0.0, z: v), color: (r: 0.8, g: 0.6, b: 0.4))
+        }
+    );
+    occluded = bake_ao(base, rays: 4, radius: 0.5, target: "texture");
+    pbr_tex = texture(
+        width: 4,
+        height: 4,
+        eval: fn(u: float, v: float) -> (normal: (x: float, y: float, z: float), roughness: float, metallic: float) {
+            n = if u < 0.5 { (x: 0.0, y: 0.0, z: 0.0) } else { (x: 0.0, y: 0.0, z: 1.0) };
+            (
+                normal: n,
+                roughness: 0.75,
+                metallic: 0.25,
+            )
+        }
+    );
+    with_texture(occluded, pbr_tex)
+}
+"#;
+		let base_rgb_before = {
+			let base_only = eval_surface(
+				r#"
+fn main() -> Surface {
+    gridmesh(
+        res_u: 2,
+        res_v: 2,
+        tex_res: 4,
+        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+            (position: (x: u, y: 0.0, z: v), color: (r: 0.8, g: 0.6, b: 0.4))
+        }
+    )
+}
+"#,
+			);
+			base_only.submeshes[0]
+				.texture
+				.as_ref()
+				.unwrap()
+				.rgb
+				.clone()
+				.expect("base rgb channel")
+		};
+		let surf = eval_surface(src);
+		let tex = surf.submeshes[0].texture.as_ref().expect("merged texture");
+		assert_eq!(tex.width, 4);
+		assert_eq!(tex.height, 4);
+		assert_eq!(
+			tex.rgb.as_deref(),
+			Some(base_rgb_before.as_slice()),
+			"omitting color in texture() should preserve existing rgb on merge"
+		);
+		let nrm = tex.normal_rgb.as_ref().expect("normal_rgb channel");
+		assert_eq!(&nrm[0..3], &[128, 128, 255]);
+		let mr = tex.metallic_roughness_rgb.as_ref().expect("metallic_roughness_rgb channel");
+		assert_eq!(mr[0], 0);
+		assert_eq!(mr[1], 191);
+		assert_eq!(mr[2], 64);
+		assert!(tex.occlusion.is_some(), "existing occlusion channel should be preserved on merge");
+	}

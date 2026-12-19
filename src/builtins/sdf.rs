@@ -935,7 +935,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 					let tex = Rc::new(crate::surface::TextureData {
 						width: LUT_SIZE as u32,
 						height: LUT_SIZE as u32,
-						rgb: Vec::new(),
+						rgb: None,
 						alpha: None,
 						normal_rgb: None,
 						metallic_roughness_rgb: Some(mr_rgb),
@@ -1035,6 +1035,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 						sdf_info,
 						instance_transforms: Vec::new(),
 						instance_colors: Vec::new(),
+						instance_normals: Vec::new(),
 						instance_joints: Vec::new(),
 						instance_weights: Vec::new(),
 					});
@@ -1056,6 +1057,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 					sdf_info,
 					instance_transforms: Vec::new(),
 					instance_colors: Vec::new(),
+					instance_normals: Vec::new(),
 					instance_joints: Vec::new(),
 					instance_weights: Vec::new(),
 				}]

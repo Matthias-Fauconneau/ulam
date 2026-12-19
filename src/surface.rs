@@ -49,8 +49,8 @@ impl Default for PbrMaterial {
 pub struct TextureData {
 	pub width: u32,
 	pub height: u32,
-	/// Row-major sRGB bytes (width * height * 3)
-	pub rgb: Vec<u8>,
+	/// Optional row-major sRGB bytes (width * height * 3)
+	pub rgb: Option<Vec<u8>>,
 	/// Optional row-major linear alpha channel (width * height * 1)
 	pub alpha: Option<Vec<u8>>,
 	/// Optional row-major tangent-space normal map RGB8 bytes (width * height * 3)
@@ -97,6 +97,8 @@ pub struct SubMesh {
 	pub instance_transforms: Vec<Mat4>,
 	/// Optional per-instance linear-RGB color multipliers (aligned with `instance_transforms`)
 	pub instance_colors: Vec<[f32; 3]>,
+	/// Optional per-instance unit normal overrides in object space (aligned with `instance_transforms`)
+	pub instance_normals: Vec<[f32; 3]>,
 	/// Optional per-instance skinning joint indices (aligned with `instance_transforms`)
 	pub instance_joints: Vec<[u16; 4]>,
 	/// Optional per-instance skinning joint weights (aligned with `instance_transforms`)
@@ -220,6 +222,7 @@ impl Surface {
 				sdf_info: None,
 				instance_transforms: Vec::new(),
 				instance_colors: Vec::new(),
+				instance_normals: Vec::new(),
 				instance_joints: Vec::new(),
 				instance_weights: Vec::new(),
 			}],
@@ -249,6 +252,7 @@ impl Surface {
 				sdf_info: None,
 				instance_transforms: Vec::new(),
 				instance_colors: Vec::new(),
+				instance_normals: Vec::new(),
 				instance_joints: Vec::new(),
 				instance_weights: Vec::new(),
 			}],
@@ -256,28 +260,65 @@ impl Surface {
 		}
 	}
 
+	/// Attaches `texture` to every submesh. When a submesh already has a texture with the same
+	/// dimensions, any `Some(...)` optional channels from `texture` override the existing ones
+	/// while channels left as `None` (such as `occlusion` baked by `bake_ao`) are preserved.
+	/// When there is no existing texture or the dimensions differ, the texture is replaced.
 	pub fn with_texture(&self, texture: Rc<TextureData>) -> Self {
 		Self {
 			submeshes: self
 				.submeshes
 				.iter()
-				.map(|sm| SubMesh {
-					positions: sm.positions.clone(),
-					normals: sm.normals.clone(),
-					tangents: sm.tangents.clone(),
-					colors: sm.colors.clone(),
-					uvs: sm.uvs.clone(),
-					biome_weights: sm.biome_weights.clone(),
-					joints: sm.joints.clone(),
-					weights: sm.weights.clone(),
-					indices: sm.indices.clone(),
-					material: sm.material.clone(),
-					texture: Some(Rc::clone(&texture)),
-					sdf_info: sm.sdf_info,
-					instance_transforms: sm.instance_transforms.clone(),
-					instance_colors: sm.instance_colors.clone(),
-					instance_joints: sm.instance_joints.clone(),
-					instance_weights: sm.instance_weights.clone(),
+				.map(|sm| {
+					let merged_texture = match &sm.texture {
+						Some(existing)
+							if existing.width == texture.width
+								&& existing.height == texture.height =>
+						{
+							Rc::new(TextureData {
+								width: texture.width,
+								height: texture.height,
+								rgb: texture.rgb.clone().or_else(|| existing.rgb.clone()),
+								alpha: texture.alpha.clone().or_else(|| existing.alpha.clone()),
+								normal_rgb: texture
+									.normal_rgb
+									.clone()
+									.or_else(|| existing.normal_rgb.clone()),
+								metallic_roughness_rgb: texture
+									.metallic_roughness_rgb
+									.clone()
+									.or_else(|| existing.metallic_roughness_rgb.clone()),
+								biome_mask: texture
+									.biome_mask
+									.clone()
+									.or_else(|| existing.biome_mask.clone()),
+								occlusion: texture
+									.occlusion
+									.clone()
+									.or_else(|| existing.occlusion.clone()),
+							})
+						},
+						_ => Rc::clone(&texture),
+					};
+					SubMesh {
+						positions: sm.positions.clone(),
+						normals: sm.normals.clone(),
+						tangents: sm.tangents.clone(),
+						colors: sm.colors.clone(),
+						uvs: sm.uvs.clone(),
+						biome_weights: sm.biome_weights.clone(),
+						joints: sm.joints.clone(),
+						weights: sm.weights.clone(),
+						indices: sm.indices.clone(),
+						material: sm.material.clone(),
+						texture: Some(merged_texture),
+						sdf_info: sm.sdf_info,
+						instance_transforms: sm.instance_transforms.clone(),
+						instance_colors: sm.instance_colors.clone(),
+						instance_normals: sm.instance_normals.clone(),
+						instance_joints: sm.instance_joints.clone(),
+						instance_weights: sm.instance_weights.clone(),
+					}
 				})
 				.collect(),
 			joints: self.joints.clone(),
@@ -474,17 +515,32 @@ impl Surface {
 		Ok(out)
 	}
 
-	/// Populates `SubMesh.instance_transforms` (and optional `instance_colors`, `instance_joints`,
-	/// `instance_weights`) from the supplied `Frame` list without duplicating geometry.
+	/// Populates `SubMesh.instance_transforms` (and optional `instance_colors`, `instance_normals`,
+	/// `instance_joints`, `instance_weights`) from the supplied `Frame` list without duplicating geometry.
 	pub fn instance(
 		&self,
 		frames: &[crate::frame::Frame],
 		colors: Option<&[[f32; 3]]>,
+		normals: Option<&[[f32; 3]]>,
 		joints: Option<&[[u16; 4]]>,
 		weights: Option<&[[f32; 4]]>,
 	) -> Self {
 		let transforms: Vec<Mat4> = frames.iter().map(|frame| frame.to_mat4()).collect();
 		let instance_colors: Vec<[f32; 3]> = colors.map(|c| c.to_vec()).unwrap_or_default();
+		let instance_normals: Vec<[f32; 3]> = normals
+			.map(|ns| {
+				ns.iter()
+					.map(|&n| {
+						let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+						if len > 1e-8 {
+							[n[0] / len, n[1] / len, n[2] / len]
+						} else {
+							[0.0, 1.0, 0.0]
+						}
+					})
+					.collect()
+			})
+			.unwrap_or_default();
 		let instance_joints: Vec<[u16; 4]> = joints.map(|j| j.to_vec()).unwrap_or_default();
 		let instance_weights: Vec<[f32; 4]> = weights.map(|w| w.to_vec()).unwrap_or_default();
 		Self {
@@ -495,6 +551,7 @@ impl Surface {
 					let mut out = sm.clone();
 					out.instance_transforms = transforms.clone();
 					out.instance_colors = instance_colors.clone();
+					out.instance_normals = instance_normals.clone();
 					out.instance_joints = instance_joints.clone();
 					out.instance_weights = instance_weights.clone();
 					out
@@ -624,6 +681,7 @@ impl Surface {
 				sdf_info: None,
 				instance_transforms: sm.instance_transforms.clone(),
 				instance_colors: sm.instance_colors.clone(),
+				instance_normals: sm.instance_normals.clone(),
 				instance_joints: sm.instance_joints.clone(),
 				instance_weights: sm.instance_weights.clone(),
 			});
@@ -666,7 +724,8 @@ impl Surface {
 			bmin: [f32; 3],
 			bmax: [f32; 3],
 			left_or_start: usize,
-			count: usize, // 0 => internal node (children: left_or_start, left_or_start + 1)
+			right: usize,
+			count: usize, // 0 => internal node (children: left_or_start, right)
 		}
 
 		let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -740,6 +799,7 @@ impl Surface {
 					bmin,
 					bmax,
 					left_or_start: start,
+					right: 0,
 					count,
 				});
 				return node_idx;
@@ -760,12 +820,13 @@ impl Surface {
 				bmin,
 				bmax,
 				left_or_start: 0,
+				right: 0,
 				count: 0,
 			});
 			let left = build_bvh(tris, start, mid, nodes);
 			let right = build_bvh(tris, mid, end, nodes);
-			debug_assert_eq!(right, left + 1);
 			nodes[node_idx].left_or_start = left;
+			nodes[node_idx].right = right;
 			node_idx
 		}
 
@@ -828,7 +889,7 @@ impl Surface {
 					}
 				} else if sp + 2 <= stack.len() {
 					stack[sp] = node.left_or_start;
-					stack[sp + 1] = node.left_or_start + 1;
+					stack[sp + 1] = node.right;
 					sp += 2;
 				}
 			}
@@ -919,6 +980,7 @@ impl Surface {
 						sdf_info: sm.sdf_info,
 						instance_transforms: sm.instance_transforms.clone(),
 					instance_colors: sm.instance_colors.clone(),
+					instance_normals: sm.instance_normals.clone(),
 					instance_joints: sm.instance_joints.clone(),
 					instance_weights: sm.instance_weights.clone(),
 					});
@@ -1032,7 +1094,7 @@ impl Surface {
 						None => Rc::new(TextureData {
 							width: width as u32,
 							height: height as u32,
-							rgb: Vec::new(),
+							rgb: None,
 							alpha: None,
 							normal_rgb: None,
 							metallic_roughness_rgb: None,
@@ -1056,6 +1118,7 @@ impl Surface {
 						sdf_info: sm.sdf_info,
 						instance_transforms: sm.instance_transforms.clone(),
 					instance_colors: sm.instance_colors.clone(),
+					instance_normals: sm.instance_normals.clone(),
 					instance_joints: sm.instance_joints.clone(),
 					instance_weights: sm.instance_weights.clone(),
 					});
@@ -1146,6 +1209,7 @@ impl Surface {
 					sdf_info: sm.sdf_info,
 					instance_transforms: sm.instance_transforms.clone(),
 					instance_colors: sm.instance_colors.clone(),
+					instance_normals: sm.instance_normals.clone(),
 					instance_joints: sm.instance_joints.clone(),
 					instance_weights: sm.instance_weights.clone(),
 				})
@@ -1295,6 +1359,7 @@ impl Surface {
 					sdf_info: sm.sdf_info,
 					instance_transforms: sm.instance_transforms.clone(),
 					instance_colors: sm.instance_colors.clone(),
+					instance_normals: sm.instance_normals.clone(),
 					instance_joints: sm.instance_joints.clone(),
 					instance_weights: sm.instance_weights.clone(),
 				})
@@ -1324,19 +1389,55 @@ impl Surface {
 				if sm.positions.is_empty() && sm.indices.is_empty() {
 					continue;
 				}
-				let key = (
-					sm.material.name.as_deref(),
-					sm.material.roughness.to_bits(),
-					sm.material.metallic.to_bits(),
-				);
+				fn opt_f32_bits(v: Option<f32>) -> Option<u32> {
+					v.map(f32::to_bits)
+				}
+				fn opt_rgb_bits(v: Option<[f32; 3]>) -> Option<[u32; 3]> {
+					v.map(|c| [c[0].to_bits(), c[1].to_bits(), c[2].to_bits()])
+				}
+				fn alpha_mode_key(m: Option<AlphaMode>) -> u8 {
+					match m {
+						None => 0u8,
+						Some(AlphaMode::Opaque) => 1u8,
+						Some(AlphaMode::Mask) => 2u8,
+						Some(AlphaMode::Blend) => 3u8,
+					}
+				}
+				fn mat_key(mat: &PbrMaterial) -> (
+					Option<&str>,
+					u32,
+					u32,
+					u8,
+					Option<u32>,
+					Option<[u32; 3]>,
+					Option<u32>,
+					Option<u32>,
+					Option<u32>,
+					Option<u32>,
+					Option<u32>,
+				) {
+					(
+						mat.name.as_deref(),
+						mat.roughness.to_bits(),
+						mat.metallic.to_bits(),
+						alpha_mode_key(mat.alpha_mode),
+						opt_f32_bits(mat.alpha_cutoff),
+						opt_rgb_bits(mat.sheen_color),
+						opt_f32_bits(mat.sheen_roughness),
+						opt_f32_bits(mat.anisotropy_strength),
+						opt_f32_bits(mat.anisotropy_rotation),
+						opt_f32_bits(mat.clearcoat),
+						opt_f32_bits(mat.clearcoat_roughness),
+					)
+				}
+				let key = mat_key(&sm.material);
 				let same_tex = |a: &Option<Rc<TextureData>>, b: &Option<Rc<TextureData>>| match (a, b) {
 					(None, None) => true,
 					(Some(ra), Some(rb)) => Rc::ptr_eq(ra, rb),
 					_ => false,
 				};
 				if let Some(target) = grouped.iter_mut().find(|g| {
-					(g.material.name.as_deref(), g.material.roughness.to_bits(), g.material.metallic.to_bits()) == key
-						&& same_tex(&g.texture, &sm.texture)
+					mat_key(&g.material) == key && same_tex(&g.texture, &sm.texture)
 				}) {
 					let base_offset = target.positions.len() as u32;
 					if !target.biome_weights.is_empty() || !sm.biome_weights.is_empty() {
@@ -1659,114 +1760,137 @@ impl Surface {
 			})
 			.collect();
 
+		let closest_smooth_normal = |p: [f32; 3], fallback: [f32; 3]| -> [f32; 3] {
+			let mut best_dist_sq = f32::INFINITY;
+			let mut best_normal = fallback;
+
+			for (bsm_idx, bsm) in base.submeshes.iter().enumerate() {
+				let bnorms = &base_normals[bsm_idx];
+				for tri in &bsm.indices {
+					let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+					if i0 >= bsm.positions.len() || i1 >= bsm.positions.len() || i2 >= bsm.positions.len() {
+						continue;
+					}
+					let (a, b, c) = (bsm.positions[i0], bsm.positions[i1], bsm.positions[i2]);
+					// Quick AABB lower bound reject
+					let dx = if p[0] < a[0].min(b[0]).min(c[0]) {
+						a[0].min(b[0]).min(c[0]) - p[0]
+					} else if p[0] > a[0].max(b[0]).max(c[0]) {
+						p[0] - a[0].max(b[0]).max(c[0])
+					} else {
+						0.0
+					};
+					if dx * dx >= best_dist_sq {
+						continue;
+					}
+					let dy = if p[1] < a[1].min(b[1]).min(c[1]) {
+						a[1].min(b[1]).min(c[1]) - p[1]
+					} else if p[1] > a[1].max(b[1]).max(c[1]) {
+						p[1] - a[1].max(b[1]).max(c[1])
+					} else {
+						0.0
+					};
+					if dx * dx + dy * dy >= best_dist_sq {
+						continue;
+					}
+
+					let ab = sub(b, a);
+					let ac = sub(c, a);
+					let ap = sub(p, a);
+					let d1 = dot(ab, ap);
+					let d2 = dot(ac, ap);
+					let (q, b0, b1, b2) = if d1 <= 0.0 && d2 <= 0.0 {
+						(a, 1.0, 0.0, 0.0)
+					} else {
+						let bp = sub(p, b);
+						let d3 = dot(ab, bp);
+						let d4 = dot(ac, bp);
+						if d3 >= 0.0 && d4 <= d3 {
+							(b, 0.0, 1.0, 0.0)
+						} else {
+							let vc = d1 * d4 - d3 * d2;
+							if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+								let v = d1 / (d1 - d3);
+								(add(a, mul(ab, v)), 1.0 - v, v, 0.0)
+							} else {
+								let cp = sub(p, c);
+								let d5 = dot(ab, cp);
+								let d6 = dot(ac, cp);
+								if d6 >= 0.0 && d5 <= d6 {
+									(c, 0.0, 0.0, 1.0)
+								} else {
+									let vb = d5 * d2 - d1 * d6;
+									if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+										let u = d2 / (d2 - d6);
+										(add(a, mul(ac, u)), 1.0 - u, 0.0, u)
+									} else {
+										let va = d3 * d6 - d5 * d4;
+										if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+											let u = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+											(add(b, mul(sub(c, b), u)), 0.0, 1.0 - u, u)
+										} else {
+											let denom = 1.0 / (va + vb + vc);
+											let v = vb * denom;
+											let u = vc * denom;
+											(add(a, add(mul(ab, v), mul(ac, u))), 1.0 - v - u, v, u)
+										}
+									}
+								}
+							}
+						}
+					};
+
+					let delta = sub(q, p);
+					let dist_sq = dot(delta, delta);
+					if dist_sq < best_dist_sq {
+						best_dist_sq = dist_sq;
+						let na = bnorms[i0];
+						let nb = bnorms[i1];
+						let nc = bnorms[i2];
+						best_normal = norm(add(mul(na, b0), add(mul(nb, b1), mul(nc, b2))));
+					}
+				}
+			}
+
+			best_normal
+		};
+
 		let new_submeshes = self
 			.submeshes
 			.iter()
 			.map(|sm| {
 				let mut out = sm.clone();
-				let mut out_normals = if sm.normals.len() == sm.positions.len() {
-					sm.normals.clone()
+				if !sm.instance_transforms.is_empty() {
+					let has_existing = sm.instance_normals.len() == sm.instance_transforms.len();
+					let mut out_inst_normals = Vec::with_capacity(sm.instance_transforms.len());
+					for (idx, transform) in sm.instance_transforms.iter().enumerate() {
+						let m = &transform.0;
+						// `Mat4` is row-major: translation is column 3, `Frame.tangent` (outward normal) is column 1.
+						let p = [m[3], m[7], m[11]];
+						let cur = if has_existing {
+							norm(sm.instance_normals[idx])
+						} else {
+							norm([m[1], m[5], m[9]])
+						};
+						let best_normal = closest_smooth_normal(p, cur);
+						out_inst_normals.push(norm(add(mul(cur, 1.0 - w), mul(best_normal, w))));
+					}
+					out.instance_normals = out_inst_normals;
 				} else {
-					Self::compute_smooth_normals(&sm.positions, &sm.indices)
-				};
+					let mut out_normals = if sm.normals.len() == sm.positions.len() {
+						sm.normals.clone()
+					} else {
+						Self::compute_smooth_normals(&sm.positions, &sm.indices)
+					};
 
-				for (vi, p) in sm.positions.iter().copied().enumerate() {
-					let mut best_dist_sq = f32::INFINITY;
-					let mut best_normal = out_normals[vi];
-
-					for (bsm_idx, bsm) in base.submeshes.iter().enumerate() {
-						let bnorms = &base_normals[bsm_idx];
-						for tri in &bsm.indices {
-							let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-							if i0 >= bsm.positions.len() || i1 >= bsm.positions.len() || i2 >= bsm.positions.len() {
-								continue;
-							}
-							let (a, b, c) = (bsm.positions[i0], bsm.positions[i1], bsm.positions[i2]);
-							// Quick AABB lower bound reject
-							let dx = if p[0] < a[0].min(b[0]).min(c[0]) {
-								a[0].min(b[0]).min(c[0]) - p[0]
-							} else if p[0] > a[0].max(b[0]).max(c[0]) {
-								p[0] - a[0].max(b[0]).max(c[0])
-							} else {
-								0.0
-							};
-							if dx * dx >= best_dist_sq {
-								continue;
-							}
-							let dy = if p[1] < a[1].min(b[1]).min(c[1]) {
-								a[1].min(b[1]).min(c[1]) - p[1]
-							} else if p[1] > a[1].max(b[1]).max(c[1]) {
-								p[1] - a[1].max(b[1]).max(c[1])
-							} else {
-								0.0
-							};
-							if dx * dx + dy * dy >= best_dist_sq {
-								continue;
-							}
-
-							let ab = sub(b, a);
-							let ac = sub(c, a);
-							let ap = sub(p, a);
-							let d1 = dot(ab, ap);
-							let d2 = dot(ac, ap);
-							let (q, b0, b1, b2) = if d1 <= 0.0 && d2 <= 0.0 {
-								(a, 1.0, 0.0, 0.0)
-							} else {
-								let bp = sub(p, b);
-								let d3 = dot(ab, bp);
-								let d4 = dot(ac, bp);
-								if d3 >= 0.0 && d4 <= d3 {
-									(b, 0.0, 1.0, 0.0)
-								} else {
-									let vc = d1 * d4 - d3 * d2;
-									if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-										let v = d1 / (d1 - d3);
-										(add(a, mul(ab, v)), 1.0 - v, v, 0.0)
-									} else {
-										let cp = sub(p, c);
-										let d5 = dot(ab, cp);
-										let d6 = dot(ac, cp);
-										if d6 >= 0.0 && d5 <= d6 {
-											(c, 0.0, 0.0, 1.0)
-										} else {
-											let vb = d5 * d2 - d1 * d6;
-											if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-												let u = d2 / (d2 - d6);
-												(add(a, mul(ac, u)), 1.0 - u, 0.0, u)
-											} else {
-												let va = d3 * d6 - d5 * d4;
-												if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-													let u = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-													(add(b, mul(sub(c, b), u)), 0.0, 1.0 - u, u)
-												} else {
-													let denom = 1.0 / (va + vb + vc);
-													let v = vb * denom;
-													let u = vc * denom;
-													(add(a, add(mul(ab, v), mul(ac, u))), 1.0 - v - u, v, u)
-												}
-											}
-										}
-									}
-								}
-							};
-
-							let delta = sub(q, p);
-							let dist_sq = dot(delta, delta);
-							if dist_sq < best_dist_sq {
-								best_dist_sq = dist_sq;
-								let na = bnorms[i0];
-								let nb = bnorms[i1];
-								let nc = bnorms[i2];
-								best_normal = norm(add(mul(na, b0), add(mul(nb, b1), mul(nc, b2))));
-							}
-						}
+					for (vi, p) in sm.positions.iter().copied().enumerate() {
+						let cur = out_normals[vi];
+						let best_normal = closest_smooth_normal(p, cur);
+						out_normals[vi] = norm(add(mul(cur, 1.0 - w), mul(best_normal, w)));
 					}
 
-					let cur = out_normals[vi];
-					out_normals[vi] = norm(add(mul(cur, 1.0 - w), mul(best_normal, w)));
+					out.normals = out_normals;
 				}
-
-				out.normals = out_normals;
 				out
 			})
 			.collect();

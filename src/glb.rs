@@ -301,6 +301,7 @@ pub fn export_glb<P: AsRef<Path>>(path: P, mesh: &MeshData) -> io::Result<()> {
         sdf_info: None,
         instance_transforms: Vec::new(),
         instance_colors: Vec::new(),
+        instance_normals: Vec::new(),
         instance_joints: Vec::new(),
         instance_weights: Vec::new(),
     };
@@ -332,6 +333,7 @@ pub fn export_surface_glb_with_metadata<P: AsRef<Path>>(
             sdf_info: None,
             instance_transforms: Vec::new(),
             instance_colors: Vec::new(),
+            instance_normals: Vec::new(),
             instance_joints: Vec::new(),
             instance_weights: Vec::new(),
         };
@@ -403,6 +405,7 @@ fn export_submeshes_glb<P: AsRef<Path>>(
     let mut instanced_submeshes: Vec<(
         String,
         &[crate::mat4::Mat4],
+        &[[f32; 3]],
         &[[f32; 3]],
         &[[u16; 4]],
         &[[f32; 4]],
@@ -599,6 +602,17 @@ fn export_submeshes_glb<P: AsRef<Path>>(
                 sm.uvs.len()
             ));
             attr_fields.push(format!(r#""TEXCOORD_0":{}"#, uv_acc));
+        } else if sm.texture.is_some()
+            || matches!(
+                sm.material.alpha_mode,
+                Some(AlphaMode::Mask) | Some(AlphaMode::Blend)
+            )
+        {
+            let label = sm.material.name.as_deref().unwrap_or("<unnamed>");
+            eprintln!(
+                "warning: submesh '{}' has texture or alpha_mode {:?} but no TEXCOORD_0 (UVs); shader will sample (0, 0)",
+                label, sm.material.alpha_mode
+            );
         }
 
         // Optional Vertex Colors
@@ -713,20 +727,41 @@ fn export_submeshes_glb<P: AsRef<Path>>(
                     normal: None,
                     occ: None,
                 };
-                if !tex.rgb.is_empty() {
-                    let base_png = if let Some(ref alpha) = tex.alpha {
+                match (&tex.rgb, &tex.alpha) {
+                    (Some(rgb), Some(alpha)) => {
                         entry.has_alpha = true;
-                        encode_png_rgba_bytes(&tex.rgb, alpha, tex.width, tex.height)?
-                    } else {
-                        encode_png_rgb_bytes(&tex.rgb, tex.width, tex.height)?
-                    };
-                    entry.base = Some(embed_png_texture(
-                        &base_png,
-                        &mut bin_data,
-                        &mut buffer_views_json,
-                        &mut images_json,
-                        &mut textures_json,
-                    ));
+                        let base_png = encode_png_rgba_bytes(rgb, alpha, tex.width, tex.height)?;
+                        entry.base = Some(embed_png_texture(
+                            &base_png,
+                            &mut bin_data,
+                            &mut buffer_views_json,
+                            &mut images_json,
+                            &mut textures_json,
+                        ));
+                    },
+                    (Some(rgb), None) => {
+                        let base_png = encode_png_rgb_bytes(rgb, tex.width, tex.height)?;
+                        entry.base = Some(embed_png_texture(
+                            &base_png,
+                            &mut bin_data,
+                            &mut buffer_views_json,
+                            &mut images_json,
+                            &mut textures_json,
+                        ));
+                    },
+                    (None, Some(alpha)) => {
+                        entry.has_alpha = true;
+                        let white = vec![255u8; (tex.width as usize) * (tex.height as usize) * 3];
+                        let base_png = encode_png_rgba_bytes(&white, alpha, tex.width, tex.height)?;
+                        entry.base = Some(embed_png_texture(
+                            &base_png,
+                            &mut bin_data,
+                            &mut buffer_views_json,
+                            &mut images_json,
+                            &mut textures_json,
+                        ));
+                    },
+                    (None, None) => {},
                 }
                 if let Some(ref mr_rgb) = tex.metallic_roughness_rgb {
                     let mr_png = encode_png_rgb_bytes(mr_rgb, tex.width, tex.height)?;
@@ -901,6 +936,7 @@ fn export_submeshes_glb<P: AsRef<Path>>(
                 primitive_json,
                 sm.instance_transforms.as_slice(),
                 sm.instance_colors.as_slice(),
+                sm.instance_normals.as_slice(),
                 sm.instance_joints.as_slice(),
                 sm.instance_weights.as_slice(),
             ));
@@ -1007,16 +1043,17 @@ fn export_submeshes_glb<P: AsRef<Path>>(
     }
 
     // Emit instanced submeshes once each:
-    // - with any per-instance attribute (`colors`, `joints`, `weights`), emit a single node using `EXT_mesh_gpu_instancing`
+    // - with any per-instance attribute (`colors`, `normals`, `joints`, `weights`), emit a single node using `EXT_mesh_gpu_instancing`
     // - otherwise, emit one node per transform matrix referencing the shared mesh.
     let mut uses_gpu_instancing_ext = false;
-    for (primitive_json, transforms, inst_colors, inst_joints, inst_weights) in instanced_submeshes {
+    for (primitive_json, transforms, inst_colors, inst_normals, inst_joints, inst_weights) in instanced_submeshes {
         let inst_mesh_idx = meshes_json.len();
         meshes_json.push(format!(r#"{{"primitives":[{}]}}"#, primitive_json));
         let has_colors = inst_colors.len() == transforms.len() && !inst_colors.is_empty();
+        let has_normals = inst_normals.len() == transforms.len() && !inst_normals.is_empty();
         let has_joints = inst_joints.len() == transforms.len() && !inst_joints.is_empty();
         let has_weights = inst_weights.len() == transforms.len() && !inst_weights.is_empty();
-        if has_colors || has_joints || has_weights {
+        if has_colors || has_normals || has_joints || has_weights {
             uses_gpu_instancing_ext = true;
             let count = transforms.len();
             let mut translations = Vec::with_capacity(count);
@@ -1114,6 +1151,10 @@ fn export_submeshes_glb<P: AsRef<Path>>(
             if has_colors {
                 let col_acc = append_vec3_acc(&mut bin_data, &mut buffer_views_json, &mut accessors_json, inst_colors);
                 ext_attrs.push(format!(r#""_COLOR_0":{}"#, col_acc));
+            }
+            if has_normals {
+                let norm_acc = append_vec3_acc(&mut bin_data, &mut buffer_views_json, &mut accessors_json, inst_normals);
+                ext_attrs.push(format!(r#""_NORMAL_0":{}"#, norm_acc));
             }
             if has_joints {
                 let j_acc = append_u16_vec4_acc(&mut bin_data, &mut buffer_views_json, &mut accessors_json, inst_joints);
@@ -1335,7 +1376,7 @@ mod tests {
         let tex = Rc::new(TextureData {
             width: 2,
             height: 2,
-            rgb: vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255],
+            rgb: Some(vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255]),
             alpha: None,
             normal_rgb: None,
             metallic_roughness_rgb: None,
@@ -1366,7 +1407,7 @@ mod tests {
         let tex = Rc::new(TextureData {
             width: 2,
             height: 2,
-            rgb: vec![[200, 150, 100]; 4].into_iter().flatten().collect(),
+            rgb: Some(vec![[200, 150, 100]; 4].into_iter().flatten().collect()),
             alpha: Some(vec![255, 0, 255, 0]),
             normal_rgb: Some(vec![[128, 128, 255]; 4].into_iter().flatten().collect()),
             metallic_roughness_rgb: Some(vec![[0, 200, 0]; 4].into_iter().flatten().collect()),
@@ -1464,7 +1505,7 @@ mod tests {
         let tex = Rc::new(TextureData {
             width: 2,
             height: 2,
-            rgb: vec![200, 150, 100, 200, 150, 100, 200, 150, 100, 200, 150, 100],
+            rgb: Some(vec![200, 150, 100, 200, 150, 100, 200, 150, 100, 200, 150, 100]),
             alpha: None,
             normal_rgb: None,
             metallic_roughness_rgb: None,
@@ -1487,6 +1528,7 @@ mod tests {
                 sdf_info: None,
                 instance_transforms: Vec::new(),
                 instance_colors: Vec::new(),
+                instance_normals: Vec::new(),
                 instance_joints: Vec::new(),
                 instance_weights: Vec::new(),
             }],
@@ -1559,6 +1601,7 @@ mod tests {
             sdf_info: None,
             instance_transforms: Vec::new(),
             instance_colors: Vec::new(),
+            instance_normals: Vec::new(),
             instance_joints: Vec::new(),
             instance_weights: Vec::new(),
         };
@@ -1601,10 +1644,11 @@ mod tests {
         assert!(json_str.contains(r#""matrix":[1,0,0,0,0,1,0,0,0,0,1,0,7,8,9,1]"#));
         assert_eq!(json_str.matches(r#""mesh":0"#).count(), 3);
 
-        // With per-instance colors, exports `EXT_mesh_gpu_instancing` with `_COLOR_0`.
+        // With per-instance colors and normals, exports `EXT_mesh_gpu_instancing` with `_COLOR_0` and `_NORMAL_0`.
         let path_gpu = std::env::temp_dir().join("test_gpu_instancing_colors.glb");
         let mut gpu_submesh = instanced_submesh;
         gpu_submesh.instance_colors = vec![[1.0, 0.2, 0.1], [0.2, 1.0, 0.3], [0.1, 0.3, 1.0]];
+        gpu_submesh.instance_normals = vec![[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
         export_surface_glb(
             &path_gpu,
             &Surface {
@@ -1621,6 +1665,7 @@ mod tests {
         assert!(gpu_json.contains(r#""ROTATION""#));
         assert!(gpu_json.contains(r#""SCALE""#));
         assert!(gpu_json.contains(r#""_COLOR_0""#));
+        assert!(gpu_json.contains(r#""_NORMAL_0""#));
         assert!(gpu_json.contains(r#""extensionsUsed":["EXT_mesh_gpu_instancing"]"#));
 
         let _ = fs::remove_file(&path_single);

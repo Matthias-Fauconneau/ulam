@@ -155,127 +155,65 @@ def run_glbviewer(args_list: list[str]) -> None:
         raise RuntimeError(f"glbviewer failed ({res.returncode}): {' '.join(cmd)}\n{res.stderr}")
 
 
-def foreground_bbox_mask(arr: np.ndarray, threshold: float, size: int = 96) -> tuple[np.ndarray, np.ndarray]:
-    """Extract tight foreground mask and normalized values resized to (size, size)."""
-    fg = arr > threshold
-    ys, xs = np.where(fg)
-    if ys.size == 0:
-        empty = np.zeros((size, size), dtype=np.float32)
-        return empty > 0.5, empty
-    y0, y1 = int(ys.min()), int(ys.max()) + 1
-    x0, x1 = int(xs.min()), int(xs.max()) + 1
-    crop_m = Image.fromarray((fg[y0:y1, x0:x1].astype(np.uint8)) * 255, mode="L").resize(
-        (size, size), Image.Resampling.NEAREST
-    )
-    crop_v = Image.fromarray(
-        (np.clip(arr[y0:y1, x0:x1], 0.0, 1.0) * 255.0).astype(np.uint8), mode="L"
-    ).resize((size, size), Image.Resampling.BILINEAR)
-    return np.asarray(crop_m) > 127, np.asarray(crop_v, dtype=np.float32) / 255.0
+def edge_overlay(ref_img: Image.Image, clay_img: Image.Image, blur_radius: float = 2.0) -> Image.Image:
+    """Overlay reference macro edges (cyan) and rendered clay edges (red) on dimmed reference."""
+    w, h = clay_img.size
+    ref_resized = ref_img.resize((w, h), Image.Resampling.LANCZOS)
+    ref_edge = 1.0 - (np.asarray(sobel_edges(ref_resized, blur_radius=blur_radius).convert("L"), dtype=np.float32) / 255.0)
+    clay_edge = 1.0 - (np.asarray(sobel_edges(clay_img, blur_radius=0.0).convert("L"), dtype=np.float32) / 255.0)
+
+    base = np.asarray(ref_resized, dtype=np.float32) * 0.42 + 255.0 * 0.58
+    # Tint reference contour cyan (0, 210, 235) and clay contour red (235, 45, 45)
+    out = base.copy()
+    ref_w = np.clip(ref_edge * 1.4, 0.0, 1.0)[..., None]
+    clay_w = np.clip(clay_edge * 1.4, 0.0, 1.0)[..., None]
+    out = out * (1.0 - ref_w) + np.array([0.0, 210.0, 235.0], dtype=np.float32) * ref_w
+    out = out * (1.0 - clay_w) + np.array([235.0, 45.0, 45.0], dtype=np.float32) * clay_w
+    return Image.fromarray(np.clip(out, 0.0, 255.0).astype(np.uint8), mode="RGB")
 
 
-def score_depth_alignment(ref_mask: np.ndarray, ref_vals: np.ndarray, ren_arr: np.ndarray) -> float:
-    """Score foreground IoU + depth correlation between reference and rendered depth."""
-    ren_mask, ren_vals = foreground_bbox_mask(ren_arr, threshold=0.0)
-    inter = float(np.logical_and(ref_mask, ren_mask).sum())
-    union = float(np.logical_or(ref_mask, ren_mask).sum())
-    iou = inter / max(union, 1.0)
-    both = np.logical_and(ref_mask, ren_mask)
-    if int(both.sum()) < 16:
-        return iou
-    rv = ref_vals[both]
-    mv = ren_vals[both]
-    if rv.std() < 1e-4 or mv.std() < 1e-4:
-        return iou
-    corr = float(np.corrcoef(rv, mv)[0, 1])
-    if np.isnan(corr):
-        corr = 0.0
-    return iou * 0.65 + max(0.0, corr) * 0.35
+def foreground_palette_bar(img: Image.Image, width: int, height: int, bins: int = 5) -> Image.Image:
+    """Render a horizontal swatch strip of foreground luminance-quantile RGB colors."""
+    arr = np.asarray(img.convert("RGB"), dtype=np.float32)
+    # Exclude near-white background pixels introduced by compositing transparency
+    fg_mask = np.any(arr < 248.0, axis=-1)
+    pixels = arr[fg_mask]
+    bar = Image.new("RGB", (width, height), (210, 210, 210))
+    draw = ImageDraw.Draw(bar)
+    if pixels.shape[0] < bins:
+        return bar
+    lum = 0.2126 * pixels[:, 0] + 0.7152 * pixels[:, 1] + 0.0722 * pixels[:, 2]
+    edges = np.quantile(lum, np.linspace(0.0, 1.0, bins + 1))
+    slot_w = width / bins
+    for i in range(bins):
+        lo = edges[i]
+        hi = edges[i + 1]
+        if i == bins - 1:
+            sel = (lum >= lo) & (lum <= hi)
+        else:
+            sel = (lum >= lo) & (lum < hi)
+        rgb = pixels[sel].mean(axis=0) if np.any(sel) else pixels.mean(axis=0)
+        color = tuple(int(np.clip(round(c), 0, 255)) for c in rgb)
+        x0 = round(i * slot_w)
+        x1 = round((i + 1) * slot_w)
+        draw.rectangle([x0, 0, x1, height], fill=color)
+    return bar
 
 
-def auto_align_view_or_pose(
-    model: Path,
-    ref_depth_path: Path | None,
-    ref_img: Image.Image,
-    init_view: str,
-    zoom: str | None,
-    target: str | None,
-    part: str | None,
-    frame_part: str | None,
-    hide_part: str | None,
-    poses: list[str],
-    pose_joint: str | None,
-    ortho: bool,
-    tmp_dir: Path,
-) -> tuple[str, list[str]]:
-    """Coarse-to-fine search over (yaw, pitch) using fast depth renders vs. reference mask."""
-    if ref_depth_path is not None:
-        ref_arr = np.asarray(load_image_any(ref_depth_path).convert("L"), dtype=np.float32) / 255.0
-        ref_mask, ref_vals = foreground_bbox_mask(ref_arr, threshold=0.06)
-    else:
-        gray = np.asarray(ref_img.convert("L"), dtype=np.float32) / 255.0
-        ref_mask, ref_vals = foreground_bbox_mask(1.0 - np.abs(gray - gray.mean()), threshold=0.05)
-
-    def parse_yp(spec: str) -> tuple[float, float]:
-        if spec == "front":
-            return 0.0, 0.0
-        if spec == "right":
-            return 90.0, 0.0
-        if spec == "left":
-            return -90.0, 0.0
-        if spec == "back":
-            return 180.0, 0.0
-        parts = [float(x.strip()) for x in spec.split(",")]
-        return parts[0], (parts[1] if len(parts) > 1 else 0.0)
-
-    base_yaw, base_pitch = parse_yp(init_view) if pose_joint is None else (0.0, 0.0)
-    probe_path = tmp_dir / "align_probe.png"
-
-    def eval_yp(yaw: float, pitch: float) -> float:
-        cur_view = init_view if pose_joint else f"{yaw:.1f},{pitch:.1f}"
-        cur_poses = [*poses, f"{pose_joint}={yaw:.1f},{pitch:.1f}"] if pose_joint else poses
-        cmd = ["--view", cur_view, "--size", "160x160", "--mode", "depth", "-f", "--output", str(probe_path)]
-        if zoom:
-            cmd.extend(["--zoom", zoom])
-        if target:
-            cmd.extend(["--target", target])
-        if part:
-            cmd.extend(["--part", part])
-        if frame_part:
-            cmd.extend(["--frame-part", frame_part])
-        if hide_part:
-            cmd.extend(["--hide-part", hide_part])
-        for p in cur_poses:
-            cmd.extend(["--pose", p])
-        if ortho:
-            cmd.append("--ortho")
-        cmd.append(str(model))
-        run_glbviewer(cmd)
-        ren_arr = np.asarray(Image.open(probe_path), dtype=np.float32)
-        return score_depth_alignment(ref_mask, ref_vals, ren_arr)
-
-    best_yaw, best_pitch = base_yaw, base_pitch
-    best_score = -1.0
-    for dy in (-32.0, -16.0, 0.0, 16.0, 32.0):
-        for dp in (-12.0, 0.0, 12.0):
-            s = eval_yp(base_yaw + dy, base_pitch + dp)
-            if s > best_score:
-                best_score, best_yaw, best_pitch = s, base_yaw + dy, base_pitch + dp
-    for step in (8.0, 4.0):
-        cy, cp = best_yaw, best_pitch
-        for dy in (-step, 0.0, step):
-            for dp in (-step, 0.0, step):
-                if dy == 0.0 and dp == 0.0:
-                    continue
-                s = eval_yp(cy + dy, cp + dp)
-                if s > best_score:
-                    best_score, best_yaw, best_pitch = s, cy + dy, cp + dp
-
-    if pose_joint:
-        aligned_poses = [*poses, f"{pose_joint}={best_yaw:.1f},{best_pitch:.1f}"]
-        print(f"Auto-aligned pose {pose_joint}={best_yaw:.1f},{best_pitch:.1f} (score={best_score:.3f})")
-        return init_view, aligned_poses
-    print(f"Auto-aligned view {best_yaw:.1f},{best_pitch:.1f} (score={best_score:.3f})")
-    return f"{best_yaw:.1f},{best_pitch:.1f}", poses
+def palette_comparison_panel(ref_img: Image.Image, lit_img: Image.Image, width: int, height: int) -> Image.Image:
+    """Stack reference (top) and rendered lit (bottom) foreground color swatch bars."""
+    panel = Image.new("RGB", (width, height), (24, 24, 24))
+    label_h = 20
+    half_h = max(1, (height - label_h * 2) // 2)
+    ref_bar = foreground_palette_bar(ref_img, width, half_h)
+    lit_bar = foreground_palette_bar(lit_img, width, height - label_h * 2 - half_h)
+    draw = ImageDraw.Draw(panel)
+    panel.paste(ref_bar, (0, label_h))
+    draw.text((6, 4), "ref palette (dark -> light)", fill=(245, 245, 245))
+    y_lit = label_h + half_h
+    panel.paste(lit_bar, (0, y_lit + label_h))
+    draw.text((6, y_lit + 4), "lit palette (dark -> light)", fill=(245, 245, 245))
+    return panel
 
 
 def load_pose_file(path: Path) -> tuple[str | None, str | None, list[str]]:
@@ -320,12 +258,10 @@ def build_reference_comparison(
     ref_depth: Path | None,
     vision_map: bool,
     vision_detect: str | None,
-    auto_align: bool,
-    auto_pose_joint: str | None,
     size: str,
     ortho: bool,
 ) -> None:
-    """Create a comparison strip: reference, lit, clay, normals, and macro-edge contours."""
+    """Create a comparison strip: reference, lit, clay, normals, contour overlay, and palette swatches."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
         lit_path = tmp_dir / "lit.png"
@@ -367,25 +303,6 @@ def build_reference_comparison(
             ref_depth = ref_depth or gen_depth
             ref_normals = ref_normals or gen_normals
 
-        if auto_align:
-            view, poses = auto_align_view_or_pose(
-                model=model,
-                ref_depth_path=ref_depth,
-                ref_img=ref_img,
-                init_view=view,
-                zoom=zoom,
-                target=target,
-                part=part,
-                frame_part=frame_part,
-                hide_part=hide_part,
-                poses=poses,
-                pose_joint=auto_pose_joint,
-                ortho=ortho,
-                tmp_dir=tmp_dir,
-            )
-
-        common = ["--view", view, "--size", scaled_render_size(size, render_crop), "-f"]
-
         def load_render(path: Path) -> Image.Image:
             im = composite_on_neutral(Image.open(path))
             if render_crop:
@@ -398,27 +315,32 @@ def build_reference_comparison(
         depth_img = normalize_depth_png(depth_path, render_crop)
         edge_ref = sobel_edges(ref_img, blur_radius=ref_edge_blur)
         edge_clay = sobel_edges(clay_img, blur_radius=0.0)
+        overlay_img = edge_overlay(ref_img, clay_img, blur_radius=ref_edge_blur)
+        palette_img = palette_comparison_panel(ref_img, lit_img, lit_img.width, lit_img.height)
 
         rows: list[list[tuple[str, Image.Image]]] = [
             [("reference", ref_img), ("lit", lit_img), ("clay", clay_img)],
         ]
-        if ref_depth:
-            rd_img = load_image_any(ref_depth)
-            if ref_crop and not vision_map:
-                rd_img = rd_img.crop(parse_box(ref_crop, rd_img.width, rd_img.height))
-            rows.append([("ref depth", rd_img), ("depth", depth_img)])
+        if ref_depth or ref_normals:
+            if ref_depth:
+                rd_img = load_image_any(ref_depth)
+                if ref_crop and not vision_map:
+                    rd_img = rd_img.crop(parse_box(ref_crop, rd_img.width, rd_img.height))
+                rows.append([("ref depth", rd_img), ("depth", depth_img)])
+            else:
+                rows.append([("depth", depth_img)])
+            if ref_normals:
+                rn_img = load_image_any(ref_normals)
+                if ref_crop and not vision_map:
+                    rn_img = rn_img.crop(parse_box(ref_crop, rn_img.width, rn_img.height))
+                rows.append([("ref normals", rn_img), ("normals", norm_img)])
+            else:
+                rows.append([("normals", norm_img)])
+            rows.append([("ref edges", edge_ref), ("clay edges", edge_clay), ("overlay (ref=cyan, clay=red)", overlay_img)])
+            rows.append([("", palette_img)])
         else:
-            rows.append([("depth", depth_img)])
-
-        if ref_normals:
-            rn_img = load_image_any(ref_normals)
-            if ref_crop and not vision_map:
-                rn_img = rn_img.crop(parse_box(ref_crop, rn_img.width, rn_img.height))
-            rows.append([("ref normals", rn_img), ("normals", norm_img)])
-        else:
-            rows.append([("normals", norm_img)])
-
-        rows.append([("ref edges", edge_ref), ("clay edges", edge_clay)])
+            rows.append([("depth", depth_img), ("normals", norm_img), ("", palette_img)])
+            rows.append([("ref edges", edge_ref), ("clay edges", edge_clay), ("overlay (ref=cyan, clay=red)", overlay_img)])
 
         target_h = lit_img.height
         pad = 8
@@ -428,7 +350,7 @@ def build_reference_comparison(
             for label, im in row:
                 scaled_w = max(1, round(im.width * (target_h / im.height)))
                 resized = im.resize((scaled_w, target_h), Image.Resampling.LANCZOS)
-                rendered_row.append(add_label(resized, label))
+                rendered_row.append(add_label(resized, label) if label else resized)
             rendered_rows.append(rendered_row)
 
         total_w = max(sum(p.width for p in r) + pad * (len(r) + 1) for r in rendered_rows)
@@ -442,6 +364,32 @@ def build_reference_comparison(
                 x += panel.width + pad
             y += target_h + pad
         canvas.save(out_path)
+
+
+def compare_previous_image(prev_path: Path, curr_path: Path) -> None:
+    """Compute pixel diff against a previous render and warn when the change is negligible."""
+    if not prev_path.is_file():
+        print(f"WARNING: --prev file not found: {prev_path}", file=sys.stderr)
+        return
+    prev_img = composite_on_neutral(Image.open(prev_path))
+    curr_img = composite_on_neutral(Image.open(curr_path))
+    if prev_img.size != curr_img.size:
+        prev_img = prev_img.resize(curr_img.size, Image.Resampling.LANCZOS)
+    pa = np.asarray(prev_img, dtype=np.float32)
+    ca = np.asarray(curr_img, dtype=np.float32)
+    diff = np.abs(ca - pa)
+    mean_diff = float(diff.mean())
+    changed_pct = float((diff.max(axis=-1) > 4.0).mean() * 100.0)
+    print(f"Diff vs {prev_path}: mean_abs={mean_diff:.2f}/255, changed={changed_pct:.2f}%")
+    if changed_pct < 1.0:
+        print(
+            f"WARNING: only {changed_pct:.2f}% of pixels changed vs {prev_path} — verify the edit actually took effect!",
+            file=sys.stderr,
+        )
+    diff_vis = np.clip(diff * 4.0, 0.0, 255.0).astype(np.uint8)
+    diff_out = curr_path.with_name(f"{curr_path.stem}_diff{curr_path.suffix}")
+    Image.fromarray(diff_vis, mode="RGB").save(diff_out)
+    print(f"Wrote diff: {diff_out}")
 
 
 def main() -> int:
@@ -505,13 +453,14 @@ def main() -> int:
         help="Optional zero-shot detection prompt passed to vision-map.py --detect",
     )
     parser.add_argument(
-        "--auto-align",
+        "--no-sheet",
         action="store_true",
-        help="Coarse-to-fine search over view (or --auto-pose-joint) to match reference silhouette/depth",
+        help="Skip rendering the multi-view contact sheet (useful when only generating --ref comparison)",
     )
     parser.add_argument(
-        "--auto-pose-joint",
-        help="Joint name to optimize during --auto-align (e.g. 'head') instead of camera view",
+        "--prev",
+        type=Path,
+        help="Previous render image for before/after pixel diff and near-zero-change warning",
     )
     args = parser.parse_args()
 
@@ -520,39 +469,40 @@ def main() -> int:
     ref_view = args.ref_view or pf_view or "25,10"
     poses = [*pf_poses, *args.pose]
 
-    views = [v.strip() for v in args.views.split(";") if v.strip()]
-    modes = [m.strip() for m in args.modes.split(",") if m.strip()]
+    if not args.no_sheet:
+        views = [v.strip() for v in args.views.split(";") if v.strip()]
+        modes = [m.strip() for m in args.modes.split(",") if m.strip()]
 
-    cmd = ["--sheet", "--size", args.size, "-f", "--output", str(args.output)]
-    for m in modes:
-        cmd.extend(["--mode", m])
-    for v in views:
-        cmd.extend(["--view", v])
-    if fov:
-        cmd.extend(["--fov", fov])
-    if args.zoom:
-        cmd.extend(["--zoom", args.zoom])
-    if args.target:
-        cmd.extend(["--target", args.target])
-    if args.part:
-        cmd.extend(["--part", args.part])
-    if args.frame_part:
-        cmd.extend(["--frame-part", args.frame_part])
-    if args.hide_part:
-        cmd.extend(["--hide-part", args.hide_part])
-    for p in poses:
-        cmd.extend(["--pose", p])
-    if args.ortho:
-        cmd.append("--ortho")
-    if args.wireframe:
-        cmd.append("--wireframe")
-    cmd.append(str(args.model))
+        cmd = ["--sheet", "--size", args.size, "-f", "--output", str(args.output)]
+        for m in modes:
+            cmd.extend(["--mode", m])
+        for v in views:
+            cmd.extend(["--view", v])
+        if fov:
+            cmd.extend(["--fov", fov])
+        if args.zoom:
+            cmd.extend(["--zoom", args.zoom])
+        if args.target:
+            cmd.extend(["--target", args.target])
+        if args.part:
+            cmd.extend(["--part", args.part])
+        if args.frame_part:
+            cmd.extend(["--frame-part", args.frame_part])
+        if args.hide_part:
+            cmd.extend(["--hide-part", args.hide_part])
+        for p in poses:
+            cmd.extend(["--pose", p])
+        if args.ortho:
+            cmd.append("--ortho")
+        if args.wireframe:
+            cmd.append("--wireframe")
+        cmd.append(str(args.model))
 
-    run_glbviewer(cmd)
-    print(f"Wrote sheet: {args.output}")
+        run_glbviewer(cmd)
+        print(f"Wrote sheet: {args.output}")
 
     if args.ref:
-        cmp_out = args.output.with_name(f"{args.output.stem}_compare{args.output.suffix}")
+        cmp_out = args.output if args.no_sheet else args.output.with_name(f"{args.output.stem}_compare{args.output.suffix}")
         build_reference_comparison(
             model=args.model,
             ref_path=args.ref,
@@ -572,12 +522,16 @@ def main() -> int:
             ref_depth=args.ref_depth,
             vision_map=args.vision_map,
             vision_detect=args.vision_detect,
-            auto_align=args.auto_align,
-            auto_pose_joint=args.auto_pose_joint,
             size=args.size,
             ortho=args.ortho,
         )
         print(f"Wrote comparison: {cmp_out}")
+    elif args.no_sheet:
+        print("Error: --no-sheet requires --ref", file=sys.stderr)
+        return 2
+
+    if args.prev:
+        compare_previous_image(args.prev, args.output)
 
     return 0
 

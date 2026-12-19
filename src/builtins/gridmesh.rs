@@ -373,6 +373,7 @@ pub(super) fn register_gridmesh<'t>(env: &mut Environment<'t>) {
 								vert_joints.push([0, 0, 0, 0]);
 								vert_weights.push([1.0, 0.0, 0.0, 0.0]);
 							}
+							uvs.push([u, v]);
 							if tex_res == 0 {
 								colors.push(color);
 								if let Some(w) = bw {
@@ -384,8 +385,6 @@ pub(super) fn register_gridmesh<'t>(env: &mut Environment<'t>) {
 								} else if has_biome_weight {
 									biome_weights.push(0.0);
 								}
-							} else {
-								uvs.push([u, v]);
 							}
 							if row_anchor.is_none() {
 								row_anchor = Some((new_id, position));
@@ -659,7 +658,7 @@ pub(super) fn register_gridmesh<'t>(env: &mut Environment<'t>) {
 				let tex = Rc::new(TextureData {
 					width: w,
 					height: h,
-					rgb,
+					rgb: Some(rgb),
 					alpha: if has_alpha { Some(alpha_buf) } else { None },
 					normal_rgb,
 					metallic_roughness_rgb: if has_mr { Some(mr_buf) } else { None },
@@ -683,6 +682,7 @@ pub(super) fn register_gridmesh<'t>(env: &mut Environment<'t>) {
 					biome_weights,
 					indices,
 				);
+				surf.submeshes[0].uvs = uvs;
 				if has_normal {
 					surf.submeshes[0].normals = normals;
 				}
