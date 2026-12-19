@@ -301,7 +301,9 @@ def run_crop_rs(
     for label in keep:
         cmd.extend(["--keep", label])
     cmd.extend([prompt, str(image_path), str(out_png)])
-    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    env = os.environ.copy()
+    env.setdefault("CARGO_TARGET_DIR", str(REPO_ROOT / "target" / "crop"))
+    result = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         print(
             f"WARNING: crop.rs failed on {image_path} (exit {result.returncode}): {result.stderr.strip()}",
@@ -466,14 +468,17 @@ def build_reference_comparison(
                 rows.append([("depth", depth_img), ("normals", norm_img), ("", palette_img)])
                 rows.append([("ref edges", edge_ref), ("clay edges", edge_clay), ("overlay (ref=cyan, clay=red)", overlay_img)])
 
-        target_h = lit_img.height
+        target_h = min(ref_img.height, lit_img.height) if ref_lit_only else lit_img.height
         pad = 8
         rendered_rows: list[list[Image.Image]] = []
         for row in rows:
             rendered_row: list[Image.Image] = []
             for label, im in row:
-                scaled_w = max(1, round(im.width * (target_h / im.height)))
-                resized = im.resize((scaled_w, target_h), Image.Resampling.LANCZOS)
+                if im.height == target_h:
+                    resized = im
+                else:
+                    scaled_w = max(1, round(im.width * (target_h / im.height)))
+                    resized = im.resize((scaled_w, target_h), Image.Resampling.LANCZOS)
                 rendered_row.append(add_label(resized, label) if label else resized)
             rendered_rows.append(rendered_row)
 

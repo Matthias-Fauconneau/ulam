@@ -2,12 +2,12 @@
 ---
 package= { edition= "2024"}
 [dependencies]
-clap= { version= '*', features= ["derive"] }
-half= '*'
-image= '*'
-ndarray= '*'
-ort= { version= "2.0.0-rc.15", features = ["download-binaries", "cuda", "half"] }
-tokenizers = '*'
+clap = { version = "4", features = ["derive"] }
+half = "2"
+image = "0.25"
+ndarray = "0.17"
+ort = { version = "2.0.0-rc.15", features = ["download-binaries", "cuda", "half"] }
+tokenizers = "0.21"
 ---
 
 use clap::Parser;
