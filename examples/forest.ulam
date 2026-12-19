@@ -8,9 +8,9 @@ fn ground_frame(px: float, py: float, pz: float, yaw: float, scl: float) -> Fram
     s = sin(yaw);
     (
         position: (x: px, y: py, z: pz),
-        tangent: (x: 0.0, y: 1.0, z: 0.0),
-        normal: (x: c, y: 0.0, z: s),
-        binormal: (x: -s, y: 0.0, z: c),
+        up: (x: 0.0, y: 1.0, z: 0.0),
+        right: (x: c, y: 0.0, z: s),
+        forward: (x: -s, y: 0.0, z: c),
         scale: (x: scl, y: scl, z: scl),
     )
 }
@@ -69,8 +69,8 @@ fn bark_tube(curve: Spline, r0: float, r1: float, res_u: int, res_v: int, color:
         theta = v * 2.0 * pi;
         r = lerp(r0, r1, u) * (1.0 + 0.12 * (1.0 - u) * (1.0 - u));
         offset = add3(
-            scale3(f.normal, cos(theta) * r),
-            scale3(f.binormal, sin(theta) * r),
+            scale3(f.right, cos(theta) * r),
+            scale3(f.forward, sin(theta) * r),
         );
         shade = lerp(0.72, 1.0, smoothstep(0.0, 0.4, u));
         (

@@ -8,18 +8,18 @@ fn upright_frame(curve: Spline, t: float) -> Frame {
     f = eval_frame(curve, t);
     world_up = (x: 0.0, y: 1.0, z: 0.0);
     // Fallback if tangent is nearly vertical
-    ref_up = if abs(dot3(f.tangent, world_up)) > 0.95 {
+    ref_up = if abs(dot3(f.up, world_up)) > 0.95 {
         (x: 0.0, y: 0.0, z: 1.0)
     } else {
         world_up
     };
-    side = norm3(cross3(f.tangent, ref_up));
-    up = norm3(cross3(side, f.tangent));
+    side = norm3(cross3(f.up, ref_up));
+    up = norm3(cross3(side, f.up));
     (
         position: f.position,
-        tangent: f.tangent,
-        normal: side,
-        binormal: up,
+        up: f.up,
+        right: side,
+        forward: up,
         scale: (x: 1.0, y: 1.0, z: 1.0),
     )
 }
@@ -221,7 +221,7 @@ fn crab_limb_tube(
 
         pos = add3(
             f.position,
-            add3(scale3(f.normal, lx), scale3(f.binormal, lz)),
+            add3(scale3(f.right, lx), scale3(f.forward, lz)),
         );
         color = col_fn(u, sin(theta));
         (position: pos, color: color)

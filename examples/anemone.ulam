@@ -150,8 +150,8 @@ fn tentacle(
         r = thickness * (1.0 - u) * bulb;
 
         offset = add3(
-            scale3(f.normal, cos(theta) * r),
-            scale3(f.binormal, sin(theta) * r),
+            scale3(f.right, cos(theta) * r),
+            scale3(f.forward, sin(theta) * r),
         );
 
         // Subtle translucent banding along shaft -> magenta/coral -> bioluminescent cyan-aqua tip

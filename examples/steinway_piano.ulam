@@ -246,9 +246,9 @@ fn main(seed: int) -> Surface {
     y_harp = 1.48;
     harp_frame = (
         position: v3(0.0, y_harp, 0.0),
-        tangent:  v3(0.0, 1.0, 0.0),
-        normal:   v3(1.0, 0.0, 0.0),
-        binormal: v3(0.0, 0.0, 1.0),
+        up:  v3(0.0, 1.0, 0.0),
+        right:   v3(1.0, 0.0, 0.0),
+        forward: v3(0.0, 0.0, 1.0),
         scale:    v3(1.0, 1.0, 1.0),
     );
     harp = combine([harp_plate(), pins_and_strings()]) |> place(on: harp_frame);

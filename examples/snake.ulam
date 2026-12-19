@@ -8,13 +8,13 @@
 fn upright_frame(curve: Spline, t: float) -> Frame {
     f = eval_frame(curve, t);
     world_up = (x: 0.0, y: 1.0, z: 0.0);
-    side = norm3(cross3(f.tangent, world_up));
-    up = norm3(cross3(side, f.tangent));
+    side = norm3(cross3(f.up, world_up));
+    up = norm3(cross3(side, f.up));
     (
         position: f.position,
-        tangent: f.tangent,
-        normal: side,
-        binormal: up,
+        up: f.up,
+        right: side,
+        forward: up,
         scale: (x: 1.0, y: 1.0, z: 1.0),
     )
 }
@@ -71,7 +71,7 @@ fn snake_body(curve: Spline, seed: int) -> Surface {
 
         pos = add3(
             f.position,
-            add3(scale3(f.normal, local_x), scale3(f.binormal, local_y)),
+            add3(scale3(f.right, local_x), scale3(f.forward, local_y)),
         );
 
         // --- Coloration: Emerald-Olive Dorsal Saddles + Cream Belly Scutes ---
@@ -146,8 +146,8 @@ fn tongue_prong(side: float) -> Surface {
         theta = v * 2.0 * pi;
         r = 0.022 * (1.0 - 0.85 * u);
         offset = add3(
-            scale3(f.normal, cos(theta) * r),
-            scale3(f.binormal, sin(theta) * r),
+            scale3(f.right, cos(theta) * r),
+            scale3(f.forward, sin(theta) * r),
         );
         (
             position: add3(f.position, offset),
@@ -172,32 +172,32 @@ fn main(seed: int) -> Surface {
     eye_l = place(model: eye, on: (
         position: add3(
             head_f.position,
-            add3(scale3(head_f.normal, -0.22), scale3(head_f.binormal, 0.08)),
+            add3(scale3(head_f.right, -0.22), scale3(head_f.forward, 0.08)),
         ),
-        tangent: head_f.tangent,
-        normal: head_f.normal,
-        binormal: head_f.binormal,
+        up: head_f.up,
+        right: head_f.right,
+        forward: head_f.forward,
         scale: (x: 1.0, y: 1.0, z: 1.0),
     ));
 
     eye_r = place(model: eye, on: (
         position: add3(
             head_f.position,
-            add3(scale3(head_f.normal, 0.22), scale3(head_f.binormal, 0.08)),
+            add3(scale3(head_f.right, 0.22), scale3(head_f.forward, 0.08)),
         ),
-        tangent: head_f.tangent,
-        normal: head_f.normal,
-        binormal: head_f.binormal,
+        up: head_f.up,
+        right: head_f.right,
+        forward: head_f.forward,
         scale: (x: 1.0, y: 1.0, z: 1.0),
     ));
 
     // Place forked tongue emerging from snout tip
     snout_f = upright_frame(curve, 0.992);
     tongue_f = (
-        position: add3(snout_f.position, scale3(snout_f.binormal, -0.02)),
-        tangent: snout_f.tangent,
-        normal: snout_f.normal,
-        binormal: snout_f.binormal,
+        position: add3(snout_f.position, scale3(snout_f.forward, -0.02)),
+        up: snout_f.up,
+        right: snout_f.right,
+        forward: snout_f.forward,
         scale: (x: 1.0, y: 1.0, z: 1.0),
     );
     tongue_l = place(model: tongue_prong(side: -1.0), on: tongue_f);

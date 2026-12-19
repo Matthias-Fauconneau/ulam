@@ -125,7 +125,7 @@ fn beta_strand(
 
     gridmesh(res_u: 56, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
-        tang = f.tangent;
+        tang = f.up;
 
         // Stabilized normal with gentle twist along strand
         base_n = norm3(sub3(n0, scale3(tang, dot3(n0, tang))));
@@ -187,7 +187,7 @@ fn loop_tube(
     r_dir = norm3(ref_dir);
     gridmesh(res_u: res_u, res_v: 14, eval_point: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
-        tang = f.tangent;
+        tang = f.up;
         n_vec = norm3(cross3(tang, r_dir));
         b_vec = norm3(cross3(tang, n_vec));
         theta = v * 2.0 * pi;

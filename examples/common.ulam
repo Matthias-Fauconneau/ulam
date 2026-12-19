@@ -12,9 +12,9 @@ type Vertex = (position: Vec3, color: Color);
 /// Orthonormal coordinate frame with per-axis scale, as returned by `eval_frame` and consumed by `place`.
 type Frame  = (
     position: Vec3,
-    tangent: Vec3,
-    normal: Vec3,
-    binormal: Vec3,
+    up: Vec3,
+    right: Vec3,
+    forward: Vec3,
     scale: Vec3,
 );
 
@@ -149,17 +149,17 @@ fn lerp_color(a: Color, b: Color, t: float) -> Color = (
 
 // --- Frame & Surface Transform Helpers ---
 
-/// Rotates `f.normal` and `f.binormal` around `f.tangent` by `angle` radians.
+/// Rotates `f.right` and `f.forward` around `f.up` by `angle` radians.
 fn twist_frame(f: Frame, angle: float) -> Frame {
     c = cos(angle);
     s = sin(angle);
-    new_n = add3(scale3(f.normal, c), scale3(f.binormal, s));
-    new_b = norm3(cross3(f.tangent, new_n));
+    new_n = add3(scale3(f.right, c), scale3(f.forward, s));
+    new_b = norm3(cross3(f.up, new_n));
     (
         position: f.position,
-        tangent: f.tangent,
-        normal: new_n,
-        binormal: new_b,
+        up: f.up,
+        right: new_n,
+        forward: new_b,
         scale: f.scale,
     )
 }
@@ -172,9 +172,9 @@ fn rotate_x(s: Surface, angle: float) -> Surface {
     n = (x: 1.0, y: 0.0, z: 0.0);
     place(model: s, on: (
         position: (x: 0.0, y: 0.0, z: 0.0),
-        tangent: t,
-        normal: n,
-        binormal: cross3(n, t),
+        up: t,
+        right: n,
+        forward: cross3(n, t),
         scale: (x: 1.0, y: 1.0, z: 1.0),
     ))
 }
@@ -187,9 +187,9 @@ fn rotate_y(s: Surface, angle: float) -> Surface {
     n = (x: c, y: 0.0, z: -sn);
     place(model: s, on: (
         position: (x: 0.0, y: 0.0, z: 0.0),
-        tangent: t,
-        normal: n,
-        binormal: cross3(n, t),
+        up: t,
+        right: n,
+        forward: cross3(n, t),
         scale: (x: 1.0, y: 1.0, z: 1.0),
     ))
 }
@@ -202,9 +202,9 @@ fn rotate_z(s: Surface, angle: float) -> Surface {
     t = (x: -sn, y: c, z: 0.0);
     place(model: s, on: (
         position: (x: 0.0, y: 0.0, z: 0.0),
-        tangent: t,
-        normal: n,
-        binormal: cross3(n, t),
+        up: t,
+        right: n,
+        forward: cross3(n, t),
         scale: (x: 1.0, y: 1.0, z: 1.0),
     ))
 }
@@ -217,9 +217,9 @@ fn yaw_frame(pos: Vec3, yaw: float, scale_val: float = 1.0) -> Frame {
     n = (x: c, y: 0.0, z: -sn);
     (
         position: pos,
-        tangent: t,
-        normal: n,
-        binormal: cross3(n, t),
+        up: t,
+        right: n,
+        forward: cross3(n, t),
         scale: (x: scale_val, y: scale_val, z: scale_val),
     )
 }
@@ -247,12 +247,12 @@ fn quad_face(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, color: Color) -> Surface {
     })
 }
 
-/// Flat ribbon surface swept along `curve` with total `width` along each frame's `normal` axis.
+/// Flat ribbon surface swept along `curve` with total `width` along each frame's `right` axis.
 fn ribbon(curve: Spline, width: float, res_u: int, res_v: int, color: Color) -> Surface {
     half_width = width * 0.5;
     gridmesh(res_u: res_u, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
         frame = eval_frame(curve: curve, t: u);
-        offset = scale3(frame.normal, (v - 0.5) * 2.0 * half_width);
+        offset = scale3(frame.right, (v - 0.5) * 2.0 * half_width);
         (position: add3(frame.position, offset), color: color)
     })
 }

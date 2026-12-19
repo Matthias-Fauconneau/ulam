@@ -10,7 +10,7 @@ Defined in [`examples/common.ulam`](../examples/common.ulam) (`#!/usr/bin/env -S
 - [`Vec3`](../examples/common.ulam#L7) `= (x: float, y: float, z: float)` — 3D Cartesian vector or point.
 - [`Color`](../examples/common.ulam#L9) `= (r: float, g: float, b: float)` — Linear RGB color with channels typically in [0.0, 1.0].
 - [`Vertex`](../examples/common.ulam#L11) `= (position: Vec3, color: Color)` — Mesh vertex expected by `gridmesh` generators.
-- [`Frame`](../examples/common.ulam#L13-L19) `= (position: Vec3, tangent: Vec3, normal: Vec3, binormal: Vec3, scale: Vec3)` — Orthonormal coordinate frame with per-axis scale, as returned by `eval_frame` and consumed by `place`.
+- [`Frame`](../examples/common.ulam#L13-L19) `= (position: Vec3, up: Vec3, right: Vec3, forward: Vec3, scale: Vec3)` — Orthonormal coordinate frame with per-axis scale, as returned by `eval_frame` and consumed by `place`.
 - [`pi`](../examples/common.ulam#L22) `: float` — Archimedes' constant (pi).
 
 ## Scalar Math Helpers
@@ -42,7 +42,7 @@ Defined in [`examples/common.ulam`](../examples/common.ulam) (`#!/usr/bin/env -S
 - [`lerp_color`](../examples/common.ulam#L144)`(a: Color, b: Color, t: float) -> Color` — Channel-wise linear interpolation between colors `a` and `b` by `t`.
 
 ## Frame & Surface Transform Helpers
-- [`twist_frame`](../examples/common.ulam#L153-L165)`(f: Frame, angle: float) -> Frame` — Rotates `f.normal` and `f.binormal` around `f.tangent` by `angle` radians.
+- [`twist_frame`](../examples/common.ulam#L153-L165)`(f: Frame, angle: float) -> Frame` — Rotates `f.right` and `f.forward` around `f.up` by `angle` radians.
 - [`rotate_x`](../examples/common.ulam#L168-L180)`(s: Surface, angle: float) -> Surface` — Rotates surface `s` around the X axis by `angle` radians.
 - [`rotate_y`](../examples/common.ulam#L183-L195)`(s: Surface, angle: float) -> Surface` — Rotates surface `s` around the Y axis by `angle` radians.
 - [`rotate_z`](../examples/common.ulam#L198-L210)`(s: Surface, angle: float) -> Surface` — Rotates surface `s` around the Z axis by `angle` radians.
@@ -52,7 +52,7 @@ Defined in [`examples/common.ulam`](../examples/common.ulam) (`#!/usr/bin/env -S
 
 ## Mesh Primitives
 - [`quad_face`](../examples/common.ulam#L241-L248)`(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, color: Color) -> Surface` — Bilinear quad surface from four corner points `p0`, `p1`, `p2`, `p3`.
-- [`ribbon`](../examples/common.ulam#L251-L258)`(curve: Spline, width: float, res_u: int, res_v: int, color: Color) -> Surface` — Flat ribbon surface swept along `curve` with total `width` along each frame's `normal` axis.
+- [`ribbon`](../examples/common.ulam#L251-L258)`(curve: Spline, width: float, res_u: int, res_v: int, color: Color) -> Surface` — Flat ribbon surface swept along `curve` with total `width` along each frame's `right` axis.
 - [`loft`](../examples/common.ulam#L261-L267)`(profile_a: fn(float) -> Vec3, profile_b: fn(float) -> Vec3, res_u: int, res_v: int, color: Color) -> Surface` — Ruled loft surface interpolating linearly between `profile_a(u)` and `profile_b(u)`.
 - [`box_mesh`](../examples/common.ulam#L270-L287)`(x0: float, x1: float, y0: float, y1: float, z0: float, z1: float, color: Color) -> Surface` — Axis-aligned closed box spanning `[x0, x1] × [y0, y1] × [z0, z1]`.
 - [`cyl`](../examples/common.ulam#L291-L306)`(p0: Vec3, p1: Vec3, u_axis: Vec3, v_axis: Vec3, r0: float, r1: float, res_u: int, color: Color) -> Surface` — Tapered, capped cylinder from `p0` (radius `r0`) to `p1` (radius `r1`) in the radial plane spanned by `u_axis` and `v_axis` with `res_u` radial segments.

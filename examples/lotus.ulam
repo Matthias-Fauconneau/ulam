@@ -23,9 +23,9 @@ fn radial_frame(pos: Vec3, theta: float, tilt: float, s: float) -> Frame {
 
     (
         position: pos,
-        tangent: tangent,
-        normal: normal,
-        binormal: binormal,
+        up: tangent,
+        right: normal,
+        forward: binormal,
         scale: (x: s, y: s, z: s),
     )
 }
@@ -80,9 +80,9 @@ fn stem_surface(curve: Spline, base_r: float = 0.24, tip_r: float = 0.16) -> Sur
         oz = sin(theta) * r;
 
         pos = (
-            x: f.position.x + f.normal.x * ox + f.binormal.x * oz,
-            y: f.position.y + f.normal.y * ox + f.binormal.y * oz,
-            z: f.position.z + f.normal.z * ox + f.binormal.z * oz,
+            x: f.position.x + f.right.x * ox + f.forward.x * oz,
+            y: f.position.y + f.right.y * ox + f.forward.y * oz,
+            z: f.position.z + f.right.z * ox + f.forward.z * oz,
         );
 
         c = mix_color(

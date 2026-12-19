@@ -21,8 +21,8 @@ fn swept_tube(curve: Spline, radius: float, res_u: int, color: Color) -> Surface
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
         offset = add3(
-            scale3(f.normal, cos(theta) * radius),
-            scale3(f.binormal, sin(theta) * radius),
+            scale3(f.right, cos(theta) * radius),
+            scale3(f.forward, sin(theta) * radius),
         );
         (position: add3(f.position, offset), color: color)
     })

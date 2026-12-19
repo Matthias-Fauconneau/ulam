@@ -19,8 +19,8 @@ fn swept_taper(curve: Spline, r0: float, r1: float, res_u: int, color: Color) ->
         theta = v * 2.0 * pi;
         r = lerp(r0, r1, u);
         offset = add3(
-            scale3(f.normal, cos(theta) * r),
-            scale3(f.binormal, sin(theta) * r),
+            scale3(f.right, cos(theta) * r),
+            scale3(f.forward, sin(theta) * r),
         );
         (position: add3(f.position, offset), color: color)
     })

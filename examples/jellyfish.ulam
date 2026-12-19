@@ -138,8 +138,8 @@ fn trailing_tentacle(angle: float, r_start: float, y_start: float, length: float
         theta = v * 2.0 * pi;
         r = 0.036 * (1.0 - 0.85 * u);
         offset = add3(
-            scale3(f.normal, cos(theta) * r),
-            scale3(f.binormal, sin(theta) * r),
+            scale3(f.right, cos(theta) * r),
+            scale3(f.forward, sin(theta) * r),
         );
 
         // Glowing cyan-violet-magenta gradient with subtle nematocyst beads

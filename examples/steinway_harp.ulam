@@ -58,8 +58,8 @@ fn swept_strut(curve: Spline, rx: float, ry: float, res_u: int, color: Color) ->
         // Taper slightly in the middle, flare subtly at ends
         flare = 1.0 + 0.12 * (1.0 - sin(u * pi));
         offset = add3(
-            scale3(f.normal, cos(theta) * rx * flare),
-            scale3(f.binormal, sin(theta) * ry * flare),
+            scale3(f.right, cos(theta) * rx * flare),
+            scale3(f.forward, sin(theta) * ry * flare),
         );
         (position: add3(f.position, offset), color: color)
     })

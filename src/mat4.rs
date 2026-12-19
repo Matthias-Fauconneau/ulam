@@ -30,20 +30,20 @@ impl Mat4 {
 		Self([c, -s, 0., 0., s, c, 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.])
 	}
 
-	/// Origin + local basis (normal as X, tangent as Y, binormal as Z)
-	#[allow(unused)] pub fn from_frame(origin: [f32; 3], normal: [f32; 3], tangent: [f32; 3], binormal: [f32; 3]) -> Self {
+	/// Origin + local basis (right as X, up as Y, forward as Z)
+	#[allow(unused)] pub fn from_frame(origin: [f32; 3], right: [f32; 3], up: [f32; 3], forward: [f32; 3]) -> Self {
 		Self([
-			normal[0],
-			tangent[0],
-			binormal[0],
+			right[0],
+			up[0],
+			forward[0],
 			origin[0],
-			normal[1],
-			tangent[1],
-			binormal[1],
+			right[1],
+			up[1],
+			forward[1],
 			origin[1],
-			normal[2],
-			tangent[2],
-			binormal[2],
+			right[2],
+			up[2],
+			forward[2],
 			origin[2],
 			0.,
 			0.,

@@ -9,9 +9,9 @@ fn ground_frame(px: float, py: float, pz: float, yaw: float, scl: float) -> Fram
     s = sin(yaw);
     (
         position: (x: px, y: py, z: pz),
-        tangent: (x: 0.0, y: 1.0, z: 0.0),
-        normal: (x: c, y: 0.0, z: s),
-        binormal: (x: -s, y: 0.0, z: c),
+        up: (x: 0.0, y: 1.0, z: 0.0),
+        right: (x: c, y: 0.0, z: s),
+        forward: (x: -s, y: 0.0, z: c),
         scale: (x: scl, y: scl, z: scl),
     )
 }
@@ -138,8 +138,8 @@ fn bark_tube(curve: Spline, r0: float, r1: float, res_u: int, res_v: int) -> Sur
         radius = lerp(r0, r1, u) * flare;
 
         offset = add3(
-            scale3(f.normal, cos(theta) * radius),
-            scale3(f.binormal, sin(theta) * radius),
+            scale3(f.right, cos(theta) * radius),
+            scale3(f.forward, sin(theta) * radius),
         );
 
         tone = lerp(0.42, 0.54, u);
@@ -194,9 +194,9 @@ fn terminal_cluster(leaf: Surface, seed: int, depth: int, id: int) -> Surface {
         n = (x: cos(ang), y: 0.0, z: -sin(ang));
         f = (
             position: (x: 0.0, y: y_off, z: 0.0),
-            tangent: t,
-            normal: n,
-            binormal: cross3(t, n),
+            up: t,
+            right: n,
+            forward: cross3(t, n),
             scale: (x: scl, y: scl, z: scl),
         );
         pair = leaf_pair(leaf, seed, depth, id * 7 + i, pitch: 0.50 + s * 0.25);
@@ -325,8 +325,8 @@ fn pneumatophore_field(seed: int, count: int, apothem: float) -> Surface {
                 theta = v * 2.0 * pi;
                 rad = lerp(0.032, 0.013, u) * smoothstep(1.0, 0.85, u);
                 offset = add3(
-                    scale3(f.normal, cos(theta) * rad),
-                    scale3(f.binormal, sin(theta) * rad),
+                    scale3(f.right, cos(theta) * rad),
+                    scale3(f.forward, sin(theta) * rad),
                 );
                 (
                     position: add3(f.position, offset),

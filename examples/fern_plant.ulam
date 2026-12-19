@@ -85,8 +85,8 @@ fn build_fiddlehead(
         theta = v * 2.0 * pi;
         radius = (0.14 * scl) * (1.0 - 0.78 * u) * (1.0 + 0.18 * exp(-12.0 * u));
         offset = add3(
-            scale3(f.normal, cos(theta) * radius),
-            scale3(f.binormal, sin(theta) * radius),
+            scale3(f.right, cos(theta) * radius),
+            scale3(f.forward, sin(theta) * radius),
         );
         coil_mix = smoothstep(0.15, 0.65, u);
         (
@@ -134,8 +134,8 @@ fn rachis_tube(curve: Spline, base_radius: float, green_tint: float) -> Surface 
         radius = base_radius * (1.0 - 0.88 * u) * (1.0 + 0.18 * exp(-16.0 * u));
 
         offset = add3(
-            scale3(f.normal, cos(theta) * radius),
-            scale3(f.binormal, sin(theta) * radius),
+            scale3(f.right, cos(theta) * radius),
+            scale3(f.forward, sin(theta) * radius),
         );
 
         green_mix = smoothstep(0.04, 0.38, u);
@@ -209,11 +209,11 @@ fn lateral_frame(
     scl: float
 ) -> Frame {
     out_dir = add3(
-        add3(scale3(f.normal, side), scale3(f.tangent, sweep_fwd)),
-        scale3(f.binormal, lift),
+        add3(scale3(f.right, side), scale3(f.up, sweep_fwd)),
+        scale3(f.forward, lift),
     );
     new_tangent = norm3(out_dir);
-    raw_binormal = norm3(cross3(f.tangent, new_tangent));
+    raw_binormal = norm3(cross3(f.up, new_tangent));
     raw_normal = norm3(cross3(new_tangent, raw_binormal));
 
     c = cos(roll);
@@ -223,9 +223,9 @@ fn lateral_frame(
 
     (
         position: f.position,
-        tangent: new_tangent,
-        normal: new_normal,
-        binormal: new_binormal,
+        up: new_tangent,
+        right: new_normal,
+        forward: new_binormal,
         scale: v3(scl, scl, scl),
     )
 }

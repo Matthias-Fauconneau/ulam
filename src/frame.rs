@@ -7,10 +7,10 @@ use super::{builtins::vec3, mat4::Mat4};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Frame {
 	pub position: [f32; 3],
-	pub tangent: [f32; 3],  // +Y local axis
-	pub normal: [f32; 3],   // +X local axis
-	pub binormal: [f32; 3], // +Z local axis (derived: tangent x normal)
-	pub scale: [f32; 3],    // [sx, sy, sz]
+	pub right: [f32; 3],   // +X local axis
+	pub up: [f32; 3],      // +Y local axis
+	pub forward: [f32; 3], // +Z local axis (derived: up x right)
+	pub scale: [f32; 3],   // [sx, sy, sz]
 }
 
 impl<'t> FromValue<'t> for Frame {
@@ -21,15 +21,15 @@ impl<'t> FromValue<'t> for Frame {
 					inner: vec3::expected_type(),
 					span: Span::<usize>::default(),
 				}),
-				("tangent", Spanned {
+				("right", Spanned {
 					inner: vec3::expected_type(),
 					span: Span::<usize>::default(),
 				}),
-				("normal", Spanned {
+				("up", Spanned {
 					inner: vec3::expected_type(),
 					span: Span::<usize>::default(),
 				}),
-				("binormal", Spanned {
+				("forward", Spanned {
 					inner: vec3::expected_type(),
 					span: Span::<usize>::default(),
 				}),
@@ -45,9 +45,9 @@ impl<'t> FromValue<'t> for Frame {
 		match val {
 			Value::Record(fields) => Ok(Self {
 				position: extract::<vec3>(fields, "position", span)?.0,
-				tangent: extract::<vec3>(fields, "tangent", span)?.0,
-				normal: extract::<vec3>(fields, "normal", span)?.0,
-				binormal: extract::<vec3>(fields, "binormal", span)?.0,
+				right: extract::<vec3>(fields, "right", span)?.0,
+				up: extract::<vec3>(fields, "up", span)?.0,
+				forward: extract::<vec3>(fields, "forward", span)?.0,
 				scale: extract::<vec3>(fields, "scale", span)?.0,
 			}),
 			other => Err(TypeError::Mismatch {
@@ -72,9 +72,9 @@ impl Frame {
 		};
 		Value::Record(std::rc::Rc::new(vec![
 			("position", to_vec3(self.position)),
-			("tangent", to_vec3(self.tangent)),
-			("normal", to_vec3(self.normal)),
-			("binormal", to_vec3(self.binormal)),
+			("right", to_vec3(self.right)),
+			("up", to_vec3(self.up)),
+			("forward", to_vec3(self.forward)),
 			("scale", to_vec3(self.scale)),
 		]))
 	}
@@ -100,28 +100,28 @@ impl Frame {
 
 		Self {
 			position,
-			tangent,
-			normal,
-			binormal,
+			right: normal,
+			up: tangent,
+			forward: binormal,
 			scale,
 		}
 	}
 
 	/// Converts the geometric frame into an affine transform mapping (0,0,0) -> position
 	pub fn to_mat4(&self) -> Mat4 {
-		let (p, t, n, b, s) = (self.position, self.tangent, self.normal, self.binormal, self.scale);
+		let (p, r, u, f, s) = (self.position, self.right, self.up, self.forward, self.scale);
 		Mat4([
-			n[0] * s[0],
-			t[0] * s[1],
-			b[0] * s[2],
+			r[0] * s[0],
+			u[0] * s[1],
+			f[0] * s[2],
 			p[0],
-			n[1] * s[0],
-			t[1] * s[1],
-			b[1] * s[2],
+			r[1] * s[0],
+			u[1] * s[1],
+			f[1] * s[2],
 			p[1],
-			n[2] * s[0],
-			t[2] * s[1],
-			b[2] * s[2],
+			r[2] * s[0],
+			u[2] * s[1],
+			f[2] * s[2],
 			p[2],
 			0.,
 			0.,

@@ -172,8 +172,8 @@ fn pelvic_filament(side: float) -> Surface {
         r = lerp(0.036, 0.003, pow(u, 0.65)) * smoothstep(1.0, 0.94, u);
         flatten = lerp(1.6, 1.0, smoothstep(0.0, 0.35, u));
         offset = add3(
-            scale3(f.normal, cos(theta) * r),
-            scale3(f.binormal, sin(theta) * r * flatten),
+            scale3(f.right, cos(theta) * r),
+            scale3(f.forward, sin(theta) * r * flatten),
         );
         (
             position: add3(f.position, offset),
@@ -227,9 +227,9 @@ fn eye_sphere(radius: float) -> Surface {
 fn place_at(px: float, py: float, pz: float) -> Frame {
     (
         position: v3(px, py, pz),
-        tangent: v3(0.0, 1.0, 0.0),
-        normal: v3(1.0, 0.0, 0.0),
-        binormal: v3(0.0, 0.0, 1.0),
+        up: v3(0.0, 1.0, 0.0),
+        right: v3(1.0, 0.0, 0.0),
+        forward: v3(0.0, 0.0, 1.0),
         scale: v3(1.0, 1.0, 1.0),
     )
 }

@@ -28,8 +28,8 @@ fn beech_bark_tube(
         radius = lerp(r0, r1, u) * flare * flute;
 
         offset = add3(
-            scale3(f.normal, cos(theta) * radius),
-            scale3(f.binormal, sin(theta) * radius),
+            scale3(f.right, cos(theta) * radius),
+            scale3(f.forward, sin(theta) * radius),
         );
 
         // Smooth silvery-grey bark with subtle horizontal lenticel bands
@@ -121,9 +121,9 @@ fn leaf_spray(leaf_inner: Surface, leaf_outer: Surface, seed: int, depth: int, i
 
         lf = (
             position: f.position,
-            tangent: f.tangent,
-            normal: f.normal,
-            binormal: f.binormal,
+            up: f.up,
+            right: f.right,
+            forward: f.forward,
             scale: (x: scl, y: scl, z: scl),
         );
         chosen_leaf = if t > 0.52 { leaf_outer } else { leaf_inner };
@@ -269,9 +269,9 @@ fn fallen_copper_leaves(leaf_copper: Surface, seed: int, count: int) -> Surface 
         pos = (x: cos(ang) * r_dist, y: 0.015, z: sin(ang) * r_dist);
         f = (
             position: pos,
-            tangent: (x: cos(yaw), y: 0.06, z: sin(yaw)),
-            normal: (x: -sin(yaw), y: 0.0, z: cos(yaw)),
-            binormal: (x: 0.0, y: 1.0, z: 0.0),
+            up: (x: cos(yaw), y: 0.06, z: sin(yaw)),
+            right: (x: -sin(yaw), y: 0.0, z: cos(yaw)),
+            forward: (x: 0.0, y: 1.0, z: 0.0),
             scale: (x: scl, y: scl, z: scl),
         );
         place(model: leaf_copper, on: f)

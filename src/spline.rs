@@ -157,7 +157,7 @@ impl Spline {
 		let steps = ((self.0.len().saturating_sub(1)) * 16).clamp(32, 128);
 		let (mut p0, mut t0) = self.eval(0.0);
 		let initial = Frame::from_tangent(p0, t0, [1.0, 1.0, 1.0]);
-		let mut r0 = initial.normal;
+		let mut r0 = initial.right;
 
 		let double_reflect = |p_a: [f32; 3], t_a: [f32; 3], r_a: [f32; 3], p_b: [f32; 3], t_b: [f32; 3]| -> [f32; 3] {
 			let v1 = [p_b[0] - p_a[0], p_b[1] - p_a[1], p_b[2] - p_a[2]];
@@ -210,9 +210,9 @@ impl Spline {
 				];
 				return Frame {
 					position: pt,
-					tangent: tt,
-					normal: rt,
-					binormal,
+					right: rt,
+					up: tt,
+					forward: binormal,
 					scale: [1.0, 1.0, 1.0],
 				};
 			}
@@ -229,9 +229,9 @@ impl Spline {
 		];
 		Frame {
 			position: p0,
-			tangent: t0,
-			normal: r0,
-			binormal,
+			right: r0,
+			up: t0,
+			forward: binormal,
 			scale: [1.0, 1.0, 1.0],
 		}
 	}
