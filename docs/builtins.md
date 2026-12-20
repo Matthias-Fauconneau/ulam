@@ -59,6 +59,14 @@ fn sample_surface(surface: Surface, count: int = 64, seed: int = 0, min_spacing:
 /// Writes a channel (`"rgba"`, `"rgb"`, `"color"`, `"alpha"`, `"normal"`, `"roughness"`,
 /// `"metallic"`, or `"occlusion"`) of a procedural `Texture` to a PNG file and returns `path`.
 fn save_texture(texture: Texture, path: string, channel: string = "rgba") -> string
+/// Evaluates `eval(p)` only when the sphere distance `length(p - center) - radius`
+/// is at most `margin`; otherwise returns that conservative lower-bound distance directly.
+/// Useful for skipping heavy SDF subtrees (limbs, paws, facial details) far from `p`.
+fn sdf_bounded(p: vec3, center: vec3, radius: float, eval: fn(vec3) -> float, margin: float = 0.08) -> float
+/// Evaluates `eval(p)` only when the signed distance from `p` to the axis-aligned box
+/// `[min_corner, max_corner]` is at most `margin`; otherwise returns that conservative
+/// lower-bound distance directly.
+fn sdf_bounded_box(p: vec3, min_corner: vec3, max_corner: vec3, eval: fn(vec3) -> float, margin: float = 0.08) -> float
 fn sdf_mesh(min: vec3, max: vec3, res: int | (x, y, z) = 64, eval_sdf: fn(vec3) -> float, shade: fn(vec3, vec3) -> rgb3, res_x: int = 0, res_y: int = 0, res_z: int = 0, refine: [(min: vec3, max: vec3, scale: int)] = [], ao_steps: int = 0, ao_radius: float = 0.08, ao_strength: float = 1.0, unwrap: string = "") -> Surface
 /// Evaluates `eval_sdf` on a `res × res` 2D cross-section plane (`"yz"` at `x = offset`,
 /// `"xz"` at `y = offset`, or `"xy"` at `z = offset`), saves a color-coded PNG with iso-distance

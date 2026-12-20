@@ -72,6 +72,32 @@ pub extern "C" fn ulam_sdf_capsule_chain(
 	sdf_capsule_chain_core([px, py, pz], pts_slice, radii_slice)
 }
 
+/// Evaluates the exact signed distance from `p` to the axis-aligned box `[min_c, max_c]`.
+/// Handles swapped corners cleanly: negative inside, `0` on the surface, Euclidean outside.
+pub(crate) fn aabb_signed_distance(p: [f32; 3], min_c: [f32; 3], max_c: [f32; 3]) -> f32 {
+	let lo_x = min_c[0].min(max_c[0]);
+	let lo_y = min_c[1].min(max_c[1]);
+	let lo_z = min_c[2].min(max_c[2]);
+	let hi_x = min_c[0].max(max_c[0]);
+	let hi_y = min_c[1].max(max_c[1]);
+	let hi_z = min_c[2].max(max_c[2]);
+	let cx = 0.5 * (lo_x + hi_x);
+	let cy = 0.5 * (lo_y + hi_y);
+	let cz = 0.5 * (lo_z + hi_z);
+	let hx = 0.5 * (hi_x - lo_x);
+	let hy = 0.5 * (hi_y - lo_y);
+	let hz = 0.5 * (hi_z - lo_z);
+	let qx = (p[0] - cx).abs() - hx;
+	let qy = (p[1] - cy).abs() - hy;
+	let qz = (p[2] - cz).abs() - hz;
+	let ox = qx.max(0.0);
+	let oy = qy.max(0.0);
+	let oz = qz.max(0.0);
+	let outside = (ox * ox + oy * oy + oz * oz).sqrt();
+	let inside = qx.max(qy.max(qz)).min(0.0);
+	outside + inside
+}
+
 fn orthogonal_tangent_vec4(raw_tangent: [f32; 3], normal: [f32; 3]) -> [f32; 4] {
 	let n_len = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
 	let unit_normal = if n_len > 1e-8 {
@@ -1291,6 +1317,147 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 				radii.push(f32::from_value(&r_val, span)?);
 			}
 			Ok(Value::Float(sdf_capsule_chain_core(p, &pts, &radii)))
+		},
+	);
+
+	/// Evaluates `eval(p)` only when the sphere distance `length(p - center) - radius`
+	/// is at most `margin`; otherwise returns that conservative lower-bound distance directly.
+	/// Useful for skipping heavy SDF subtrees (limbs, paws, facial details) far from `p`.
+	register(
+		env,
+		"sdf_bounded",
+		vec![
+			Parameter {
+				name: nospan("p"),
+				ty: nospan(vec3::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("center"),
+				ty: nospan(vec3::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("radius"),
+				ty: nospan(f32::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("eval"),
+				ty: nospan(Type {
+					kind: TypeKind::Function {
+						parameter_types: vec![nospan(vec3::expected_type())],
+						return_type: Box::new(nospan(f32::expected_type())),
+					},
+					alias: None,
+				}),
+				default: None,
+			},
+			Parameter {
+				name: nospan("margin"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.08))),
+			},
+		],
+		f32::expected_type(),
+		|env, args: &mut Args| {
+			let vec3(p) = args.get::<vec3>("p")?;
+			let vec3(center) = args.get::<vec3>("center")?;
+			let radius = args.get::<f32>("radius")?;
+			let eval_fn = args.get::<Value>("eval")?;
+			let margin = args.get_or("margin", 0.08f32)?;
+			let dx = p[0] - center[0];
+			let dy = p[1] - center[1];
+			let dz = p[2] - center[2];
+			let d_bound = (dx * dx + dy * dy + dz * dz).sqrt() - radius;
+			if d_bound > margin {
+				return Ok(Value::Float(d_bound));
+			}
+			let span = args.call_span;
+			let p_val = Value::Record(Rc::new(vec![
+				("x", Value::Float(p[0])),
+				("y", Value::Float(p[1])),
+				("z", Value::Float(p[2])),
+			]));
+			let out = env.invoke_callable(
+				Spanned::new(eval_fn, span),
+				&[EvaluatedArg {
+					name: None,
+					value: Spanned::new(p_val, span),
+					span,
+				}],
+				span,
+			)?;
+			Ok(Value::Float(f32::from_value(&out, span)?))
+		},
+	);
+
+	/// Evaluates `eval(p)` only when the signed distance from `p` to the axis-aligned box
+	/// `[min_corner, max_corner]` is at most `margin`; otherwise returns that conservative
+	/// lower-bound distance directly.
+	register(
+		env,
+		"sdf_bounded_box",
+		vec![
+			Parameter {
+				name: nospan("p"),
+				ty: nospan(vec3::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("min_corner"),
+				ty: nospan(vec3::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("max_corner"),
+				ty: nospan(vec3::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("eval"),
+				ty: nospan(Type {
+					kind: TypeKind::Function {
+						parameter_types: vec![nospan(vec3::expected_type())],
+						return_type: Box::new(nospan(f32::expected_type())),
+					},
+					alias: None,
+				}),
+				default: None,
+			},
+			Parameter {
+				name: nospan("margin"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.08))),
+			},
+		],
+		f32::expected_type(),
+		|env, args: &mut Args| {
+			let vec3(p) = args.get::<vec3>("p")?;
+			let vec3(min_c) = args.get::<vec3>("min_corner")?;
+			let vec3(max_c) = args.get::<vec3>("max_corner")?;
+			let eval_fn = args.get::<Value>("eval")?;
+			let margin = args.get_or("margin", 0.08f32)?;
+			let d_bound = aabb_signed_distance(p, min_c, max_c);
+			if d_bound > margin {
+				return Ok(Value::Float(d_bound));
+			}
+			let span = args.call_span;
+			let p_val = Value::Record(Rc::new(vec![
+				("x", Value::Float(p[0])),
+				("y", Value::Float(p[1])),
+				("z", Value::Float(p[2])),
+			]));
+			let out = env.invoke_callable(
+				Spanned::new(eval_fn, span),
+				&[EvaluatedArg {
+					name: None,
+					value: Spanned::new(p_val, span),
+					span,
+				}],
+				span,
+			)?;
+			Ok(Value::Float(f32::from_value(&out, span)?))
 		},
 	);
 

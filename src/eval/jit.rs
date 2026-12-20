@@ -354,6 +354,7 @@ impl<'t> Walker<'t> {
 			},
 			Expr::Call { callee, args } => {
 				let is_sdf_spline = matches!(&callee.inner, Expr::Ident("sdf_spline"));
+				let is_sdf_bounded = matches!(&callee.inner, Expr::Ident("sdf_bounded" | "sdf_bounded_box"));
 				match &callee.inner {
 					Expr::Ident(name) => {
 						if bound.contains(name) {
@@ -374,10 +375,13 @@ impl<'t> Walker<'t> {
 					let is_radius_arg = is_sdf_spline
 						&& (matches!(arg.name.as_ref().map(|n| n.inner), Some("radius"))
 							|| (arg.name.is_none() && pos_idx == 2));
+					let is_eval_arg = is_sdf_bounded
+						&& (matches!(arg.name.as_ref().map(|n| n.inner), Some("eval"))
+							|| (arg.name.is_none() && pos_idx == 3));
 					if arg.name.is_none() {
 						pos_idx += 1;
 					}
-					if is_radius_arg {
+					if is_radius_arg || is_eval_arg {
 						match &arg.expr.inner {
 							Expr::Closure { parameters, body, .. } if parameters.len() == 1 => {
 								let mut inner_bound = bound.clone();
@@ -550,7 +554,9 @@ pub(crate) fn collect_fn_inner<'t>(
 	};
 	let callees: Vec<&'t str> = walker.callees.iter().copied().collect();
 	for callee_name in callees {
-		if SCALAR_BUILTINS.contains(&callee_name) || matches!(callee_name, "worley" | "noise" | "sdf_spline") {
+		if SCALAR_BUILTINS.contains(&callee_name)
+			|| matches!(callee_name, "worley" | "noise" | "sdf_spline" | "sdf_bounded" | "sdf_bounded_box")
+		{
 			continue;
 		}
 		if collect_fn(callee_name, captured, stack, infos).is_none() {
@@ -925,6 +931,45 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 			let arity = ty.flat_arity();
 			frames[0].insert(param_name, (ty.clone(), flat_values[offset..offset + arity].to_vec()));
 			offset += arity;
+		}
+
+		// Automatic conservative AABB early-out guard for pure union/intersection SDF functions.
+		if info.ret == JType::Float {
+			if let Some((p_name, px, py, pz)) = first_vec3_param(&info.params, &frames[0]) {
+				let mut local_consts = HashMap::new();
+				let mut local_aabbs = HashMap::new();
+				if let Some((aabb, count)) = extract_sdf_aabb(&info.body, p_name, &info.globals, &mut local_consts, &mut local_aabbs) {
+					if count >= 2 {
+						let (lo, hi) = aabb;
+						let lo_vals = [
+							self.fb.ins().f32const(lo[0]),
+							self.fb.ins().f32const(lo[1]),
+							self.fb.ins().f32const(lo[2]),
+						];
+						let hi_vals = [
+							self.fb.ins().f32const(hi[0]),
+							self.fb.ins().f32const(hi[1]),
+							self.fb.ins().f32const(hi[2]),
+						];
+						let d_box = self.emit_aabb_distance([px, py, pz], lo_vals, hi_vals);
+						let margin = self.fb.ins().f32const(0.08);
+						let outside = self.fb.ins().fcmp(FloatCC::GreaterThan, d_box, margin);
+						let fast_bb = self.fb.create_block();
+						let slow_bb = self.fb.create_block();
+						self.fb.ins().brif(outside, fast_bb, &[], slow_bb, &[]);
+
+						self.fb.switch_to_block(fast_bb);
+						let addr = self.fb.ins().iadd_imm_s(rets_ptr, 0);
+						self.fb.ins().store(MemFlagsData::new(), d_box, addr, 0);
+						let zero = self.fb.ins().iconst(ct::I64, 0);
+						self.fb.ins().return_(&[zero]);
+						self.seal_once(fast_bb);
+
+						self.fb.switch_to_block(slow_bb);
+						self.seal_once(slow_bb);
+					}
+				}
+			}
 		}
 
 		let (ret_ty, ret_vals) = self.gen_expr(&info.body, &mut frames, info, module)?;
@@ -1352,6 +1397,8 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 			"worley" => self.gen_worley(args, frames, info, module),
 			"noise" => self.gen_noise(args, frames, info, module),
 			"sdf_spline" => self.gen_sdf_spline(args, frames, info, module),
+			"sdf_bounded" => self.gen_sdf_bounded(args, frames, info, module),
+			"sdf_bounded_box" => self.gen_sdf_bounded_box(args, frames, info, module),
 			_ => {
 				if trace_jit_enabled() {
 					eprintln!("[jit-bail] unknown callee {callee_name}");
@@ -1607,6 +1654,200 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 		let func_ref = self.import("ulam_sdf_capsule_chain", &sig, module)?;
 		let call_inst = self.fb.ins().call(func_ref, &[px, py, pz, ptr_val, radii_ptr, len_val]);
 		Some((JType::Float, vec![self.fb.inst_results(call_inst)[0]]))
+	}
+
+	fn extract_vec3_vals(&self, ty: &JType<'t>, vals: &[CVal]) -> Option<[CVal; 3]> {
+		let JType::Record(fields) = ty else {
+			return None;
+		};
+		let pick = |target: &str| -> Option<CVal> {
+			let mut offset = 0usize;
+			for (fname, fty) in fields {
+				if *fname == target && *fty == JType::Float {
+					return Some(vals[offset]);
+				}
+				offset += fty.flat_arity();
+			}
+			None
+		};
+		Some([pick("x")?, pick("y")?, pick("z")?])
+	}
+
+	fn emit_aabb_distance(&mut self, p: [CVal; 3], min_c: [CVal; 3], max_c: [CVal; 3]) -> CVal {
+		let zero = self.fb.ins().f32const(0.0);
+		let half = self.fb.ins().f32const(0.5);
+		let mut q = [zero; 3];
+		for axis in 0..3 {
+			let lo = self.fb.ins().fmin(min_c[axis], max_c[axis]);
+			let hi = self.fb.ins().fmax(min_c[axis], max_c[axis]);
+			let sum = self.fb.ins().fadd(lo, hi);
+			let center = self.fb.ins().fmul(half, sum);
+			let diff = self.fb.ins().fsub(hi, lo);
+			let ext = self.fb.ins().fmul(half, diff);
+			let rel = self.fb.ins().fsub(p[axis], center);
+			let abs_rel = self.fb.ins().fabs(rel);
+			q[axis] = self.fb.ins().fsub(abs_rel, ext);
+		}
+		let ox = self.fb.ins().fmax(q[0], zero);
+		let oy = self.fb.ins().fmax(q[1], zero);
+		let oz = self.fb.ins().fmax(q[2], zero);
+		let ox2 = self.fb.ins().fmul(ox, ox);
+		let oy2 = self.fb.ins().fmul(oy, oy);
+		let oz2 = self.fb.ins().fmul(oz, oz);
+		let sum_xy = self.fb.ins().fadd(ox2, oy2);
+		let sum_xyz = self.fb.ins().fadd(sum_xy, oz2);
+		let outside = self.fb.ins().sqrt(sum_xyz);
+		let max_yz = self.fb.ins().fmax(q[1], q[2]);
+		let max_xyz = self.fb.ins().fmax(q[0], max_yz);
+		let inside = self.fb.ins().fmin(max_xyz, zero);
+		self.fb.ins().fadd(outside, inside)
+	}
+
+	fn emit_guarded_eval(
+		&mut self,
+		d_bound: CVal,
+		margin: CVal,
+		p_arg: &CallArg<'t>,
+		p_ty: JType<'t>,
+		p_vals: Vec<CVal>,
+		eval_arg: &CallArg<'t>,
+		frames: &mut Locals<'t>,
+		info: &FnInfo<'t>,
+		module: &mut JITModule,
+	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		let outside = self.fb.ins().fcmp(FloatCC::GreaterThan, d_bound, margin);
+		let then_bb = self.fb.create_block();
+		let else_bb = self.fb.create_block();
+		let merge_bb = self.fb.create_block();
+		self.fb.ins().brif(outside, then_bb, &[], else_bb, &[]);
+
+		let out_var = self.fb.declare_var(ct::F32);
+		self.fb.switch_to_block(then_bb);
+		self.fb.def_var(out_var, d_bound);
+		self.fb.ins().jump(merge_bb, &[]);
+		self.seal_once(then_bb);
+
+		let snapshot: Locals<'t> = frames.clone();
+		self.fb.switch_to_block(else_bb);
+		let eval_val = match &eval_arg.expr.inner {
+			Expr::Closure { parameters, body, .. } if parameters.len() == 1 => {
+				let mut child_scope = HashMap::new();
+				child_scope.insert(parameters[0].name.inner, (p_ty, p_vals));
+				frames.push(child_scope);
+				let res = self.gen_expr(body, frames, info, module);
+				frames.pop();
+				let (r_ty, r_vals) = res?;
+				self.to_float(&r_ty, &r_vals)?
+			},
+			Expr::Ident(fn_name) => {
+				let callee_expr = Spanned::new(Expr::Ident(fn_name), eval_arg.expr.span);
+				let (r_ty, r_vals) = self.gen_call(&callee_expr, std::slice::from_ref(p_arg), frames, info, module)?;
+				self.to_float(&r_ty, &r_vals)?
+			},
+			_ => return None,
+		};
+		self.fb.def_var(out_var, eval_val);
+		self.fb.ins().jump(merge_bb, &[]);
+		self.seal_once(else_bb);
+
+		*frames = snapshot;
+		self.fb.switch_to_block(merge_bb);
+		let merged = self.fb.use_var(out_var);
+		self.seal_once(merge_bb);
+		Some((JType::Float, vec![merged]))
+	}
+
+	fn gen_sdf_bounded(
+		&mut self,
+		args: &[CallArg<'t>],
+		frames: &mut Locals<'t>,
+		info: &FnInfo<'t>,
+		module: &mut JITModule,
+	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		let mut by_name: HashMap<&'t str, &CallArg<'t>> = HashMap::new();
+		let mut positional: Vec<&CallArg<'t>> = Vec::new();
+		for arg in args {
+			match &arg.name {
+				Some(name) => {
+					by_name.insert(name.inner, arg);
+				},
+				None => positional.push(arg),
+			}
+		}
+		let pick = |idx: usize, param_name: &'t str| by_name.get(param_name).copied().or_else(|| positional.get(idx).copied());
+		let p_arg = pick(0, "p")?;
+		let center_arg = pick(1, "center")?;
+		let radius_arg = pick(2, "radius")?;
+		let eval_arg = pick(3, "eval")?;
+		let margin_arg = pick(4, "margin");
+
+		let (p_ty, p_vals) = self.gen_expr(&p_arg.expr, frames, info, module)?;
+		let [px, py, pz] = self.extract_vec3_vals(&p_ty, &p_vals)?;
+		let (c_ty, c_vals) = self.gen_expr(&center_arg.expr, frames, info, module)?;
+		let [cx, cy, cz] = self.extract_vec3_vals(&c_ty, &c_vals)?;
+		let (r_ty, r_vals) = self.gen_expr(&radius_arg.expr, frames, info, module)?;
+		let radius = self.to_float(&r_ty, &r_vals)?;
+		let margin = match margin_arg {
+			Some(arg) => {
+				let (m_ty, m_vals) = self.gen_expr(&arg.expr, frames, info, module)?;
+				self.to_float(&m_ty, &m_vals)?
+			},
+			None => self.fb.ins().f32const(0.08),
+		};
+
+		let dx = self.fb.ins().fsub(px, cx);
+		let dy = self.fb.ins().fsub(py, cy);
+		let dz = self.fb.ins().fsub(pz, cz);
+		let dx2 = self.fb.ins().fmul(dx, dx);
+		let dy2 = self.fb.ins().fmul(dy, dy);
+		let dz2 = self.fb.ins().fmul(dz, dz);
+		let d_xy = self.fb.ins().fadd(dx2, dy2);
+		let d_xyz = self.fb.ins().fadd(d_xy, dz2);
+		let dist = self.fb.ins().sqrt(d_xyz);
+		let d_bound = self.fb.ins().fsub(dist, radius);
+		self.emit_guarded_eval(d_bound, margin, p_arg, p_ty, p_vals, eval_arg, frames, info, module)
+	}
+
+	fn gen_sdf_bounded_box(
+		&mut self,
+		args: &[CallArg<'t>],
+		frames: &mut Locals<'t>,
+		info: &FnInfo<'t>,
+		module: &mut JITModule,
+	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		let mut by_name: HashMap<&'t str, &CallArg<'t>> = HashMap::new();
+		let mut positional: Vec<&CallArg<'t>> = Vec::new();
+		for arg in args {
+			match &arg.name {
+				Some(name) => {
+					by_name.insert(name.inner, arg);
+				},
+				None => positional.push(arg),
+			}
+		}
+		let pick = |idx: usize, param_name: &'t str| by_name.get(param_name).copied().or_else(|| positional.get(idx).copied());
+		let p_arg = pick(0, "p")?;
+		let min_arg = pick(1, "min_corner")?;
+		let max_arg = pick(2, "max_corner")?;
+		let eval_arg = pick(3, "eval")?;
+		let margin_arg = pick(4, "margin");
+
+		let (p_ty, p_vals) = self.gen_expr(&p_arg.expr, frames, info, module)?;
+		let p_vec = self.extract_vec3_vals(&p_ty, &p_vals)?;
+		let (min_ty, min_vals) = self.gen_expr(&min_arg.expr, frames, info, module)?;
+		let min_vec = self.extract_vec3_vals(&min_ty, &min_vals)?;
+		let (max_ty, max_vals) = self.gen_expr(&max_arg.expr, frames, info, module)?;
+		let max_vec = self.extract_vec3_vals(&max_ty, &max_vals)?;
+		let margin = match margin_arg {
+			Some(arg) => {
+				let (m_ty, m_vals) = self.gen_expr(&arg.expr, frames, info, module)?;
+				self.to_float(&m_ty, &m_vals)?
+			},
+			None => self.fb.ins().f32const(0.08),
+		};
+
+		let d_bound = self.emit_aabb_distance(p_vec, min_vec, max_vec);
+		self.emit_guarded_eval(d_bound, margin, p_arg, p_ty, p_vals, eval_arg, frames, info, module)
 	}
 
 	fn gen_worley(
@@ -2162,6 +2403,261 @@ pub fn compile_closure<'t>(callee: &Value<'t>) -> Option<CompiledClosure> {
 	Some(CompiledClosure { _keepalive: compiled })
 }
 
+// ---------------------------------------------------------------------------
+// Automatic conservative AABB analysis for pure union/intersection SDF functions
+
+type Aabb3 = ([f32; 3], [f32; 3]);
+
+#[derive(Clone, Copy)]
+enum ConstVal {
+	Float(f32),
+	Vec3([f32; 3]),
+}
+
+fn first_vec3_param<'t>(
+	params: &[(&'t str, JType<'t>)],
+	frame0: &HashMap<&'t str, (JType<'t>, Vec<CVal>)>,
+) -> Option<(&'t str, CVal, CVal, CVal)> {
+	let (name, ty) = params.first()?;
+	let JType::Record(fields) = ty else {
+		return None;
+	};
+	let (_, vals) = frame0.get(name)?;
+	let pick = |target: &str| -> Option<CVal> {
+		let mut offset = 0usize;
+		for (fname, fty) in fields {
+			if *fname == target && *fty == JType::Float {
+				return Some(vals[offset]);
+			}
+			offset += fty.flat_arity();
+		}
+		None
+	};
+	Some((*name, pick("x")?, pick("y")?, pick("z")?))
+}
+
+fn aabb_union(a: Aabb3, b: Aabb3) -> Aabb3 {
+	(
+		[a.0[0].min(b.0[0]), a.0[1].min(b.0[1]), a.0[2].min(b.0[2])],
+		[a.1[0].max(b.1[0]), a.1[1].max(b.1[1]), a.1[2].max(b.1[2])],
+	)
+}
+
+fn aabb_expand(a: Aabb3, amount: f32) -> Aabb3 {
+	let e = amount.max(0.0);
+	(
+		[a.0[0] - e, a.0[1] - e, a.0[2] - e],
+		[a.1[0] + e, a.1[1] + e, a.1[2] + e],
+	)
+}
+
+fn lookup_const_global<'t>(
+	name: &str,
+	globals: &HashMap<&'t str, (JType<'t>, Vec<SVal>)>,
+) -> Option<ConstVal> {
+	let (ty, vals) = globals.get(name)?;
+	match ty {
+		JType::Float => match vals.first()? {
+			SVal::F(v) => Some(ConstVal::Float(*v)),
+			_ => None,
+		},
+		JType::Int => match vals.first()? {
+			SVal::I(v) => Some(ConstVal::Float(*v as f32)),
+			_ => None,
+		},
+		JType::Record(fields) => {
+			let pick = |target: &str| -> Option<f32> {
+				let mut offset = 0usize;
+				for (fname, fty) in fields {
+					if *fname == target && *fty == JType::Float {
+						if let SVal::F(v) = vals[offset] {
+							return Some(v);
+						}
+					}
+					offset += fty.flat_arity();
+				}
+				None
+			};
+			Some(ConstVal::Vec3([pick("x")?, pick("y")?, pick("z")?]))
+		},
+		_ => None,
+	}
+}
+
+fn extract_const_val<'t>(
+	expr: &Spanned<Expr<'t>>,
+	globals: &HashMap<&'t str, (JType<'t>, Vec<SVal>)>,
+	locals: &HashMap<&'t str, ConstVal>,
+) -> Option<ConstVal> {
+	match &expr.inner {
+		Expr::Float(v) => Some(ConstVal::Float(*v)),
+		Expr::Integer(v) => Some(ConstVal::Float(*v as f32)),
+		Expr::Ident(name) => locals.get(name).copied().or_else(|| lookup_const_global(name, globals)),
+		Expr::Unary { op: UnaryOp::Neg, operand } => match extract_const_val(operand, globals, locals)? {
+			ConstVal::Float(v) => Some(ConstVal::Float(-v)),
+			ConstVal::Vec3(v) => Some(ConstVal::Vec3([-v[0], -v[1], -v[2]])),
+		},
+		Expr::Binary { op, lhs, rhs } => {
+			let l = extract_const_float(lhs, globals, locals)?;
+			let r = extract_const_float(rhs, globals, locals)?;
+			let v = match op {
+				BinaryOp::Add => l + r,
+				BinaryOp::Sub => l - r,
+				BinaryOp::Mul => l * r,
+				BinaryOp::Div if r != 0.0 => l / r,
+				_ => return None,
+			};
+			Some(ConstVal::Float(v))
+		},
+		Expr::Call { callee, args } if matches!(&callee.inner, Expr::Ident("v3")) && args.len() == 3 => {
+			let x = extract_const_float(&args[0].expr, globals, locals)?;
+			let y = extract_const_float(&args[1].expr, globals, locals)?;
+			let z = extract_const_float(&args[2].expr, globals, locals)?;
+			Some(ConstVal::Vec3([x, y, z]))
+		},
+		Expr::Record(fields) => {
+			let find = |target: &str| -> Option<f32> {
+				let (_, e) = fields.iter().find(|(k, _)| *k == target)?;
+				extract_const_float(e, globals, locals)
+			};
+			Some(ConstVal::Vec3([find("x")?, find("y")?, find("z")?]))
+		},
+		_ => None,
+	}
+}
+
+fn extract_const_float<'t>(
+	expr: &Spanned<Expr<'t>>,
+	globals: &HashMap<&'t str, (JType<'t>, Vec<SVal>)>,
+	locals: &HashMap<&'t str, ConstVal>,
+) -> Option<f32> {
+	match extract_const_val(expr, globals, locals)? {
+		ConstVal::Float(v) if v.is_finite() => Some(v),
+		_ => None,
+	}
+}
+
+fn extract_const_vec3<'t>(
+	expr: &Spanned<Expr<'t>>,
+	globals: &HashMap<&'t str, (JType<'t>, Vec<SVal>)>,
+	locals: &HashMap<&'t str, ConstVal>,
+) -> Option<[f32; 3]> {
+	match extract_const_val(expr, globals, locals)? {
+		ConstVal::Vec3(v) if v[0].is_finite() && v[1].is_finite() && v[2].is_finite() => Some(v),
+		_ => None,
+	}
+}
+
+fn is_param_ident(expr: &Spanned<Expr<'_>>, p_name: &str) -> bool {
+	matches!(&expr.inner, Expr::Ident(name) if *name == p_name)
+}
+
+fn extract_sdf_aabb<'t>(
+	expr: &Spanned<Expr<'t>>,
+	p_name: &str,
+	globals: &HashMap<&'t str, (JType<'t>, Vec<SVal>)>,
+	local_consts: &mut HashMap<&'t str, ConstVal>,
+	local_aabbs: &mut HashMap<&'t str, (Aabb3, usize)>,
+) -> Option<(Aabb3, usize)> {
+	match &expr.inner {
+		Expr::Ident(name) => local_aabbs.get(name).copied(),
+		Expr::Block(block) => {
+			let saved_consts = local_consts.clone();
+			let saved_aabbs = local_aabbs.clone();
+			for stmt in &block.statements {
+				if let Statement::Binding { name, expr: rhs } = stmt {
+					if let Some(cv) = extract_const_val(rhs, globals, local_consts) {
+						local_consts.insert(*name, cv);
+					}
+					if let Some(ab) = extract_sdf_aabb(rhs, p_name, globals, local_consts, local_aabbs) {
+						local_aabbs.insert(*name, ab);
+					} else {
+						local_aabbs.remove(*name);
+					}
+				}
+			}
+			let out = extract_sdf_aabb(&block.tail_expression, p_name, globals, local_consts, local_aabbs);
+			*local_consts = saved_consts;
+			*local_aabbs = saved_aabbs;
+			out
+		},
+		Expr::Call { callee, args } => {
+			let Expr::Ident(name) = &callee.inner else {
+				return None;
+			};
+			if args.iter().any(|a| a.name.is_some()) {
+				return None;
+			}
+			match (*name, args.len()) {
+				("sdf_sphere", 3) if is_param_ident(&args[0].expr, p_name) => {
+					let c = extract_const_vec3(&args[1].expr, globals, local_consts)?;
+					let r = extract_const_float(&args[2].expr, globals, local_consts)?.max(0.0);
+					Some((( [c[0] - r, c[1] - r, c[2] - r], [c[0] + r, c[1] + r, c[2] + r] ), 1))
+				},
+				("sdf_ellipsoid", 3) if is_param_ident(&args[0].expr, p_name) => {
+					let c = extract_const_vec3(&args[1].expr, globals, local_consts)?;
+					let rad = extract_const_vec3(&args[2].expr, globals, local_consts)?;
+					let rx = rad[0].abs();
+					let ry = rad[1].abs();
+					let rz = rad[2].abs();
+					Some((([c[0] - rx, c[1] - ry, c[2] - rz], [c[0] + rx, c[1] + ry, c[2] + rz]), 1))
+				},
+				("sdf_box", 3) if is_param_ident(&args[0].expr, p_name) => {
+					let c = extract_const_vec3(&args[1].expr, globals, local_consts)?;
+					let half = extract_const_vec3(&args[2].expr, globals, local_consts)?;
+					let hx = half[0].abs();
+					let hy = half[1].abs();
+					let hz = half[2].abs();
+					Some((([c[0] - hx, c[1] - hy, c[2] - hz], [c[0] + hx, c[1] + hy, c[2] + hz]), 1))
+				},
+				("sdf_capsule", 4) if is_param_ident(&args[0].expr, p_name) => {
+					let a = extract_const_vec3(&args[1].expr, globals, local_consts)?;
+					let b = extract_const_vec3(&args[2].expr, globals, local_consts)?;
+					let r = extract_const_float(&args[3].expr, globals, local_consts)?.max(0.0);
+					Some((
+						(
+							[a[0].min(b[0]) - r, a[1].min(b[1]) - r, a[2].min(b[2]) - r],
+							[a[0].max(b[0]) + r, a[1].max(b[1]) + r, a[2].max(b[2]) + r],
+						),
+						1,
+					))
+				},
+				("sdf_tapered_capsule", 5) if is_param_ident(&args[0].expr, p_name) => {
+					let a = extract_const_vec3(&args[1].expr, globals, local_consts)?;
+					let b = extract_const_vec3(&args[2].expr, globals, local_consts)?;
+					let r0 = extract_const_float(&args[3].expr, globals, local_consts)?;
+					let r1 = extract_const_float(&args[4].expr, globals, local_consts)?;
+					let r = r0.max(r1).max(0.0);
+					Some((
+						(
+							[a[0].min(b[0]) - r, a[1].min(b[1]) - r, a[2].min(b[2]) - r],
+							[a[0].max(b[0]) + r, a[1].max(b[1]) + r, a[2].max(b[2]) + r],
+						),
+						1,
+					))
+				},
+				("min_f" | "min", 2) => {
+					let (ab, ca) = extract_sdf_aabb(&args[0].expr, p_name, globals, local_consts, local_aabbs)?;
+					let (bb, cb) = extract_sdf_aabb(&args[1].expr, p_name, globals, local_consts, local_aabbs)?;
+					Some((aabb_union(ab, bb), ca + cb))
+				},
+				("smin", 3) => {
+					let (ab, ca) = extract_sdf_aabb(&args[0].expr, p_name, globals, local_consts, local_aabbs)?;
+					let (bb, cb) = extract_sdf_aabb(&args[1].expr, p_name, globals, local_consts, local_aabbs)?;
+					let k = extract_const_float(&args[2].expr, globals, local_consts)?;
+					Some((aabb_expand(aabb_union(ab, bb), k), ca + cb))
+				},
+				("max_f" | "max", 2) => {
+					extract_sdf_aabb(&args[0].expr, p_name, globals, local_consts, local_aabbs)
+						.or_else(|| extract_sdf_aabb(&args[1].expr, p_name, globals, local_consts, local_aabbs))
+				},
+				_ => None,
+			}
+		},
+		_ => None,
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -2257,5 +2753,122 @@ mod tests {
 		let program = program.expect("program");
 		let (jit, interp) = eval_closure_pair(&program, "make_fn", p);
 		assert!((jit - interp).abs() < 1e-6, "jit={jit} interp={interp}");
+	}
+
+	#[test]
+	fn test_jit_sdf_bounded() {
+		let src = r#"
+			fn make_fn() -> fn((x: float, y: float, z: float)) -> float {
+				fn(p: (x: float, y: float, z: float)) -> float {
+					sdf_bounded(
+						p,
+						(x: 1.0, y: 0.0, z: 0.0),
+						0.5,
+						fn(q: (x: float, y: float, z: float)) -> float {
+							dx = q.x - 1.0;
+							sqrt(dx * dx + q.y * q.y + q.z * q.z) - 0.25
+						},
+						0.1
+					)
+				}
+			}
+		"#;
+		let (program, errors) = parser().parse(src).into_output_errors();
+		assert!(errors.is_empty(), "parse errors: {:?}", errors);
+		let program = program.expect("program");
+		for px in [1.1f32, 2.5f32, -0.5f32] {
+			let p = Value::Record(Rc::new(vec![
+				("x", Value::Float(px)),
+				("y", Value::Float(0.0)),
+				("z", Value::Float(0.0)),
+			]));
+			let (jit, interp) = eval_closure_pair(&program, "make_fn", p);
+			assert!((jit - interp).abs() < 1e-5, "px={px} jit={jit} interp={interp}");
+		}
+	}
+
+	#[test]
+	fn test_jit_sdf_bounded_box() {
+		let src = r#"
+			fn make_fn() -> fn((x: float, y: float, z: float)) -> float {
+				fn(p: (x: float, y: float, z: float)) -> float {
+					sdf_bounded_box(
+						p,
+						(x: -0.5, y: 0.0, z: -0.5),
+						(x: 0.5, y: 0.4, z: 0.5),
+						fn(q: (x: float, y: float, z: float)) -> float {
+							sqrt(q.x * q.x + q.y * q.y + q.z * q.z) - 0.2
+						},
+						0.08
+					)
+				}
+			}
+		"#;
+		let (program, errors) = parser().parse(src).into_output_errors();
+		assert!(errors.is_empty(), "parse errors: {:?}", errors);
+		let program = program.expect("program");
+		for (px, py, pz) in [(0.1f32, 0.1f32, 0.0f32), (2.0f32, 0.2f32, 0.0f32), (0.0f32, -1.0f32, 0.0f32)] {
+			let p = Value::Record(Rc::new(vec![
+				("x", Value::Float(px)),
+				("y", Value::Float(py)),
+				("z", Value::Float(pz)),
+			]));
+			let (jit, interp) = eval_closure_pair(&program, "make_fn", p);
+			assert!((jit - interp).abs() < 1e-5, "p=({px},{py},{pz}) jit={jit} interp={interp}");
+		}
+	}
+
+	#[test]
+	fn test_jit_auto_aabb_guard_union_smin_max() {
+		let src = r#"
+			fn min_f(a: float, b: float) -> float = if a < b { a } else { b };
+			fn max_f(a: float, b: float) -> float = if a > b { a } else { b };
+			fn smin(a: float, b: float, k: float) -> float {
+				h = if k > 0.0 {
+					t = 0.5 + 0.5 * (b - a) / k;
+					if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+				} else { 0.0 };
+				b * (1.0 - h) + a * h - k * h * (1.0 - h)
+			}
+			fn v3(x: float, y: float, z: float) -> (x: float, y: float, z: float) = (x: x, y: y, z: z);
+			fn sdf_ellipsoid(p: (x: float, y: float, z: float), c: (x: float, y: float, z: float), r: (x: float, y: float, z: float)) -> float {
+				dx = (p.x - c.x) / r.x;
+				dy = (p.y - c.y) / r.y;
+				dz = (p.z - c.z) / r.z;
+				(sqrt(dx * dx + dy * dy + dz * dz) - 1.0) * min_f(r.x, min_f(r.y, r.z))
+			}
+			fn sdf_sphere(p: (x: float, y: float, z: float), c: (x: float, y: float, z: float), r: float) -> float {
+				dx = p.x - c.x;
+				dy = p.y - c.y;
+				dz = p.z - c.z;
+				sqrt(dx * dx + dy * dy + dz * dz) - r
+			}
+			fn make_fn() -> fn((x: float, y: float, z: float)) -> float {
+				fn(p: (x: float, y: float, z: float)) -> float {
+					a = sdf_ellipsoid(p, v3(0.0, 0.2, 0.0), v3(0.2, 0.2, 0.2));
+					b = sdf_sphere(p, v3(0.3, 0.2, 0.0), 0.15);
+					max_f(smin(a, b, 0.05), -p.y)
+				}
+			}
+		"#;
+		let (program, errors) = parser().parse(src).into_output_errors();
+		assert!(errors.is_empty(), "parse errors: {:?}", errors);
+		let program = program.expect("program");
+		// Near point: inside guard (exact match). Far point: guard triggers conservative lower bound <= true distance.
+		let near = Value::Record(Rc::new(vec![
+			("x", Value::Float(0.15)),
+			("y", Value::Float(0.2)),
+			("z", Value::Float(0.0)),
+		]));
+		let (jit_near, interp_near) = eval_closure_pair(&program, "make_fn", near);
+		assert!((jit_near - interp_near).abs() < 1e-5, "near jit={jit_near} interp={interp_near}");
+
+		let far = Value::Record(Rc::new(vec![
+			("x", Value::Float(2.0)),
+			("y", Value::Float(2.0)),
+			("z", Value::Float(0.0)),
+		]));
+		let (jit_far, interp_far) = eval_closure_pair(&program, "make_fn", far);
+		assert!(jit_far > 0.0 && jit_far <= interp_far + 1e-4, "far jit={jit_far} interp={interp_far}");
 	}
 }
