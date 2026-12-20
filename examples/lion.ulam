@@ -116,19 +116,18 @@ fn mane_depth_field(p: Vec3) -> (depth: float, crown_tip: float, cheek_warmth: f
     pz_local = p.z - HEAD_SHIFT.z;
     py_local = p.y - HEAD_SHIFT.y;
     ax = abs(p.x);
-    // Keep the warm golden face ruff broad across forehead, cheeks & chin;
-    // transition cleanly to dark mahogany/charcoal mantle behind the ears.
-    cape_z = smoothstep(0.98, 0.62, pz_local);
-    is_crown = smoothstep(1.22, 1.36, py_local) * smoothstep(1.06, 0.80, pz_local);
-    // Cohesive dark brisket/chest bib wrapping solidly over the entire lower chest
-    is_chest = smoothstep(0.92, 0.64, py_local) * smoothstep(1.10, 0.56, pz_local);
-    // Natural buff-gold cheek ruff framing both sides of the face & upper forehead
-    cheek_warmth = smoothstep(0.84, 1.08, pz_local)
-        * smoothstep(0.88, 1.04, py_local)
-        * (1.0 - smoothstep(1.28, 1.42, py_local))
-        * smoothstep(0.02, 0.16, ax);
-    depth = clamp(max_f(cape_z * 0.98, is_chest * 0.96), 0.0, 1.0);
-    crown_tip = clamp(max_f(is_crown * 1.0, is_chest * 0.94), 0.0, 1.0);
+    // Broad, smooth gradient from golden face ruff -> warm amber -> dark mantle behind the ears.
+    cape_z = smoothstep(1.06, 0.48, pz_local);
+    is_crown = smoothstep(1.26, 1.42, py_local) * smoothstep(1.04, 0.76, pz_local);
+    // Smooth dark brisket/chest bib transition
+    is_chest = smoothstep(0.92, 0.56, py_local) * smoothstep(1.10, 0.50, pz_local);
+    // Keep cheek warmth strictly on the lateral face ruff so lower chest cards never flip cream!
+    cheek_warmth = smoothstep(0.96, 1.14, pz_local)
+        * smoothstep(0.98, 1.12, py_local)
+        * (1.0 - smoothstep(1.28, 1.44, py_local))
+        * smoothstep(0.04, 0.18, ax);
+    depth = clamp(max_f(cape_z * 0.96, is_chest * 0.92), 0.0, 1.0);
+    crown_tip = clamp(max_f(is_crown * 0.92, is_chest * 0.88), 0.0, 1.0);
     (depth: depth, crown_tip: crown_tip, cheek_warmth: cheek_warmth)
 }
 
@@ -143,13 +142,13 @@ fn mane_color(
     // Smooth gradient: golden-cream cheek ruff -> warm amber crown -> deep chestnut -> near-black mantle & brisket
     n1 = noise(seed + 7, p.x * 4.8, p.y * 4.8, p.z * 4.8);
     n2 = noise(seed + 17, p.x * 11.0, p.y * 11.0, p.z * 11.0);
-    cheek_col = rgb(0.60 + n1 * 0.060 + n2 * 0.022, 0.39 + n1 * 0.038 + n2 * 0.016, 0.165 + n1 * 0.020);
-    amber_col = rgb(0.46 + n1 * 0.055 + n2 * 0.022, 0.215 + n1 * 0.028 + n2 * 0.012, 0.055 + n1 * 0.010);
+    cheek_col = rgb(0.58 + n1 * 0.055 + n2 * 0.020, 0.37 + n1 * 0.036 + n2 * 0.015, 0.155 + n1 * 0.018);
+    amber_col = rgb(0.42 + n1 * 0.050 + n2 * 0.020, 0.205 + n1 * 0.026 + n2 * 0.011, 0.058 + n1 * 0.010);
     inner_col = lerp_color(amber_col, cheek_col, clamp(cheek_warmth, 0.0, 1.0));
-    mid_col   = rgb(0.082 + n1 * 0.020, 0.028 + n1 * 0.008, 0.007 + n1 * 0.003);
-    outer_col = rgb(0.008 + n1 * 0.003, 0.005 + n1 * 0.002, 0.0035 + n1 * 0.0015);
-    c1 = lerp_color(inner_col, mid_col, smoothstep(0.16, 0.48, depth_t));
-    c2 = lerp_color(c1, outer_col, smoothstep(0.38, 0.72, depth_t));
+    mid_col   = rgb(0.115 + n1 * 0.024, 0.044 + n1 * 0.010, 0.012 + n1 * 0.004);
+    outer_col = rgb(0.014 + n1 * 0.004, 0.008 + n1 * 0.002, 0.005 + n1 * 0.002);
+    c1 = lerp_color(inner_col, mid_col, smoothstep(0.18, 0.62, depth_t));
+    c2 = lerp_color(c1, outer_col, smoothstep(0.45, 0.88, depth_t));
     c3 = lerp_color(c2, outer_col, clamp(crown_tip, 0.0, 1.0));
     // Soft hair strand modulation without high-contrast zebra banding
     strand_boost = clamp(strand, -0.18, 0.18);
@@ -629,25 +628,29 @@ fn mane_hybrid_cards(seed: int, collar: Surface) -> Surface {
     tex_gold = make_mane_card_texture_gold(seed);
     tex_crest = make_mane_card_texture_crest(seed);
 
-    // Lightweight SDF envelope matching the mane collar so cards drape cleanly outside without clipping
+    // SDF envelope tightly bounding the actual mane collar (including the forward chest brisket!)
     collar_collider = fn(p: Vec3) -> float {
         ax = abs(p.x);
         sym_p = v3(ax, p.y, p.z);
         face_c = sdf_ellipsoid(p, v3(0.0, 1.14, 0.96), v3(0.145, 0.142, 0.165));
-        cheek_c = sdf_ellipsoid_rot(sym_p, v3(0.155, 1.12, 0.88), v3(0.13, 0.17, 0.14), v3(0.08, -0.22, -0.16));
-        cape_c = sdf_ellipsoid_rot(p, v3(0.0, 0.99, 0.62), v3(0.245, 0.295, 0.285), v3(0.18, 0.0, 0.0));
+        cheek_c = sdf_ellipsoid_rot(sym_p, v3(0.155, 1.12, 0.88), v3(0.135, 0.175, 0.145), v3(0.08, -0.22, -0.16));
+        cape_c = sdf_ellipsoid_rot(p, v3(0.0, 0.99, 0.62), v3(0.255, 0.305, 0.295), v3(0.18, 0.0, 0.0));
+        // Snug brisket ellipsoid avoids giant SDF push jumps that cause kinked hanging strips
+        brisket_c = sdf_ellipsoid(p, v3(0.0, 0.78, 0.72), v3(0.195, 0.205, 0.200));
         ear_l = sdf_ellipsoid(p, v3(-0.140, 1.242, 0.928), v3(0.052, 0.056, 0.036));
         ear_r = sdf_ellipsoid(p, v3(0.140, 1.242, 0.928), v3(0.052, 0.056, 0.036));
-        smin(smin(face_c, cheek_c, 0.07), smin(cape_c, min_f(ear_l, ear_r), 0.03), 0.09)
+        body_c = smin(smin(face_c, cheek_c, 0.07), smin(cape_c, brisket_c, 0.09), 0.09);
+        smin(body_c, min_f(ear_l, ear_r), 0.03)
     };
 
     // --- Layer C: Staggered shingled golden face-ruff rings ---
     ring_cards = range(0, 3) |>> fn(r: int) -> Surface {
         ring_t = r / 2.0;
-        count = 26 + r * 6;
-        z_ring = lerp(1.025, 0.875, ring_t);
-        r_scale = lerp(0.138, 0.195, ring_t);
-        card_len = lerp(0.18, 0.27, ring_t);
+        count = 28 + r * 6;
+        // Pull inner ring forward slightly so soft golden hair cradles the cheek & jaw edge
+        z_ring = lerp(1.065, 0.895, ring_t);
+        r_scale = lerp(0.126, 0.195, ring_t);
+        card_len = lerp(0.19, 0.29, ring_t);
         card_w = lerp(0.105, 0.145, ring_t);
         phase = r * 0.5;
 
@@ -669,24 +672,26 @@ fn mane_hybrid_cards(seed: int, collar: Surface) -> Surface {
                 steps: 7,
                 step_size: (card_len * (0.45 + 0.55 * ear_scale)) / 7.0,
                 collider: collar_collider,
-                clearance: 0.010 + ring_t * 0.006,
+                clearance: 0.012 + ring_t * 0.008,
                 stiffness: 0.28
             );
-            n_out = norm3(v3(ct, st, 0.35));
-            mf = mane_depth_field(origin);
-            col_root = mane_color(seed, origin, mf.depth, 0.0, mf.crown_tip, mf.cheek_warmth);
+            n_out = norm3(v3(ct, st, 0.42));
             jitter_w = (0.86 + 0.22 * rand(seed, r, i, 1)) * (0.35 + 0.65 * ear_scale);
             sweep_ribbon(
                 c,
                 res_u: 3,
                 res_v: 7,
-                width: card_w * jitter_w * 0.82,
-                width_fn: fn(v: float) -> float { card_w * jitter_w * 0.82 * (0.98 + 0.22 * v - 0.18 * v * v) },
+                width: card_w * jitter_w * 0.84,
+                width_fn: fn(v: float) -> float { card_w * jitter_w * 0.84 * (0.98 + 0.22 * v - 0.18 * v * v) },
                 camber: 0.012,
                 root_normal: n_out,
+                // Per-vertex world-space color sampling prevents patchwork alternating light/dark cards!
                 color: fn(u: float, v: float) -> Color {
-                    bright = lerp(0.84, 1.08, v);
-                    rgb(clamp(col_root.r * bright, 0.003, 0.92), clamp(col_root.g * bright, 0.002, 0.66), clamp(col_root.b * bright, 0.002, 0.34))
+                    p_v = eval_frame(c, v).position;
+                    mf_v = mane_depth_field(p_v);
+                    c_v = mane_color(seed, p_v, mf_v.depth, 0.0, mf_v.crown_tip, mf_v.cheek_warmth);
+                    bright = lerp(0.86, 1.08, v);
+                    rgb(clamp(c_v.r * bright, 0.003, 0.92), clamp(c_v.g * bright, 0.002, 0.66), clamp(c_v.b * bright, 0.002, 0.34))
                 }
             )
         };
@@ -709,9 +714,9 @@ fn mane_hybrid_cards(seed: int, collar: Surface) -> Surface {
     // --- Layer B: Dense Poisson-sampled flow-field advected cards across ruff, cape & bib ---
     samples = sample_surface(
         collar,
-        count: 620,
+        count: 680,
         seed: seed + 17,
-        min_spacing: 0.024,
+        min_spacing: 0.022,
         density: fn(p: Vec3, n: Vec3) -> float {
             ear_l = len3(sub3(p, v3(-0.140, 1.242, 0.928)));
             ear_r = len3(sub3(p, v3(0.140, 1.242, 0.928)));
@@ -727,20 +732,18 @@ fn mane_hybrid_cards(seed: int, collar: Surface) -> Surface {
         origin = smp.position;
         dir = mane_card_flow(origin, 0.0, seed);
         len_var = lerp(0.20, 0.34, rand(seed, i, 12, 0));
-        w_var = lerp(0.052, 0.092, rand(seed, i, 13, 0));
+        w_var = lerp(0.056, 0.096, rand(seed, i, 13, 0));
         tw_amp = (rand(seed, i, 14, 0) - 0.5) * 0.34;
         c = advect_curve(
-            origin: add3(origin, scale3(smp.up, 0.005)),
+            origin: add3(origin, scale3(smp.up, 0.008)),
             direction: dir,
             field: fn(p: Vec3, t: float) -> Vec3 { mane_card_flow(p, t, seed) },
             steps: 8,
             step_size: len_var / 8.0,
             collider: collar_collider,
-            clearance: 0.016,
-            stiffness: 0.24
+            clearance: 0.010,
+            stiffness: 0.28
         );
-        mf = mane_depth_field(origin);
-        col_base = mane_color(seed, origin, clamp(mf.depth, 0.0, 1.0), 0.0, mf.crown_tip, mf.cheek_warmth);
         sweep_ribbon(
             c,
             res_u: 3,
@@ -750,9 +753,13 @@ fn mane_hybrid_cards(seed: int, collar: Surface) -> Surface {
             camber: 0.012,
             twist: fn(v: float) -> float { tw_amp * v * v },
             root_normal: smp.up,
+            // Per-vertex world-space color sampling yields smooth continuous golden -> dark mantle transitions
             color: fn(u: float, v: float) -> Color {
-                warm = lerp(0.80, 1.18, v);
-                rgb(clamp(col_base.r * warm, 0.003, 0.92), clamp(col_base.g * warm, 0.002, 0.66), clamp(col_base.b * warm, 0.002, 0.34))
+                p_v = eval_frame(c, v).position;
+                mf_v = mane_depth_field(p_v);
+                c_v = mane_color(seed, p_v, clamp(mf_v.depth, 0.0, 1.0), 0.0, mf_v.crown_tip, mf_v.cheek_warmth);
+                warm = lerp(0.84, 1.12, v);
+                rgb(clamp(c_v.r * warm, 0.003, 0.92), clamp(c_v.g * warm, 0.002, 0.66), clamp(c_v.b * warm, 0.002, 0.34))
             }
         )
     };
@@ -770,52 +777,59 @@ fn mane_hybrid_cards(seed: int, collar: Surface) -> Surface {
         );
     ruff_feathers_n = transfer_normals(ruff_feathers, collar, weight: 0.80);
 
-    // --- Layer A: Guide-curve dark crown-crest locks ---
-    guides = range(0, 15) |>> fn(g: int) -> Spline {
-        u = (g / 14.0) * 2.0 - 1.0;
-        origin = v3(u * 0.160, 1.375 - 0.068 * u * u, 0.920 - 0.036 * abs(u));
-        dir = norm3(v3(u * 0.32, 0.90, -0.34));
+    // --- Layer A: Staggered guide-curve crown-crest locks blending smoothly from warm root -> dark tip ---
+    guides = range(0, 17) |>> fn(g: int) -> Spline {
+        u = (g / 16.0) * 2.0 - 1.0;
+        z_jit = (rand(seed, g, 31, 0) - 0.5) * 0.085;
+        y_jit = (rand(seed, g, 32, 0) - 0.5) * 0.025;
+        origin = v3(u * 0.165, 1.365 - 0.068 * u * u + y_jit, 0.910 - 0.036 * abs(u) + z_jit);
+        dir = norm3(v3(u * 0.34, 0.88, -0.36));
         advect_curve(
             origin: origin,
             direction: dir,
             field: fn(p: Vec3, t: float) -> Vec3 {
-                lift = lerp(1.16, 0.06, smoothstep(0.0, 0.85, t));
-                back = -lerp(0.24, 1.14, t);
-                curl = noise(seed + 71, p.x * 6.5, p.y * 6.5, t * 2.0) * 0.20;
-                norm3(v3(u * 0.34 + curl, lift, back))
+                lift = lerp(1.12, 0.04, smoothstep(0.0, 0.85, t));
+                back = -lerp(0.28, 1.18, t);
+                curl = noise(seed + 71, p.x * 6.5, p.y * 6.5, t * 2.0) * 0.22;
+                norm3(v3(u * 0.36 + curl, lift, back))
             },
             steps: 9,
-            step_size: 0.030,
+            step_size: 0.028,
             collider: collar_collider,
-            clearance: 0.018,
+            clearance: 0.020,
             stiffness: 0.20
         )
     };
     crest_locks = range(0, len(guides)) |>> fn(g: int) -> Surface {
         guide = guides[g];
         children = range(0, 5) |>> fn(k: int) -> Surface {
-            spread_x = ((k / 4.0) - 0.5) * 0.044 + (rand(seed, g, k, 21) - 0.5) * 0.014;
-            spread_z = (rand(seed, g, k, 22) - 0.5) * 0.038;
-            len_s = 0.88 + 0.34 * rand(seed, g, k, 23);
-            w_card = 0.060 + 0.026 * rand(seed, g, k, 24);
+            spread_x = ((k / 4.0) - 0.5) * 0.048 + (rand(seed, g, k, 21) - 0.5) * 0.016;
+            spread_z = (rand(seed, g, k, 22) - 0.5) * 0.046;
+            len_s = 0.84 + 0.36 * rand(seed, g, k, 23);
+            w_card = 0.056 + 0.028 * rand(seed, g, k, 24);
             pts = range(0, 8) |>> fn(s_idx: int) -> Vec3 {
                 t = s_idx / 7.0;
                 gf = eval_frame(guide, min_f(t * len_s, 1.0));
-                fan = lerp(0.55, 1.38, t);
+                fan = lerp(0.55, 1.42, t);
                 add3(gf.position, v3(spread_x * fan, 0.0, spread_z * fan))
             };
+            child_curve = spline(pts);
             tw = (rand(seed, g, k, 25) - 0.5) * 0.48;
             sweep_ribbon(
-                spline(pts),
+                child_curve,
                 res_u: 3,
                 res_v: 8,
                 width: w_card,
-                width_fn: fn(v: float) -> float { w_card * (1.0 - 0.22 * v) },
+                width_fn: fn(v: float) -> float { w_card * (1.0 - 0.24 * v) },
                 camber: 0.009,
                 twist: fn(v: float) -> float { tw * v },
                 root_normal: v3(0.0, 0.3, 1.0),
                 color: fn(u: float, v: float) -> Color {
-                    lerp_color(rgb(0.045, 0.020, 0.010), rgb(0.008, 0.006, 0.005), smoothstep(0.08, 0.78, v))
+                    p_v = eval_frame(child_curve, v).position;
+                    mf_v = mane_depth_field(p_v);
+                    root_c = mane_color(seed, p_v, clamp(mf_v.depth, 0.0, 1.0), 0.0, mf_v.crown_tip * 0.5, mf_v.cheek_warmth);
+                    tip_c = rgb(0.012, 0.008, 0.006);
+                    lerp_color(root_c, tip_c, smoothstep(0.18, 0.88, v))
                 }
             )
         };
