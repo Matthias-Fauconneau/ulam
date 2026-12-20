@@ -348,6 +348,7 @@ pub fn export_surface_glb_with_metadata<P: AsRef<Path>>(
             name: None,
             joints: surface.joints.clone(),
             poses: Vec::new(),
+            bind_transform: crate::mat4::Mat4::identity(),
         };
         export_submeshes_glb_with_skins(path, &surface.submeshes, &[skin], metadata)
     } else {
@@ -376,7 +377,15 @@ fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-fn compute_joint_pose_rotation(poses: &[crate::surface::JointPoseOverride], joint_name: &str) -> Option<[f32; 4]> {
+fn quat_conj(q: [f32; 4]) -> [f32; 4] {
+    [-q[0], -q[1], -q[2], q[3]]
+}
+
+fn compute_joint_pose_rotation(
+    poses: &[crate::surface::JointPoseOverride],
+    joint_name: &str,
+    bind_rotation: [f32; 4],
+) -> Option<[f32; 4]> {
     let target = joint_name.to_ascii_lowercase();
     let mut acc: Option<[f32; 4]> = None;
     for pose in poses {
@@ -388,7 +397,10 @@ fn compute_joint_pose_rotation(poses: &[crate::surface::JointPoseOverride], join
             });
         }
     }
-    acc
+    acc.map(|q_local| {
+        // Conjugate frog-local pose rotation into world-aligned joint space: R * q_local * R^-1.
+        quat_mul(quat_mul(bind_rotation, q_local), quat_conj(bind_rotation))
+    })
 }
 
 /// Decomposes a row-major `Mat4` into glTF `(translation, rotation_quat_xyzw, scale)`.
@@ -456,6 +468,7 @@ fn export_submeshes_glb<P: AsRef<Path>>(
             name: None,
             joints: joints.to_vec(),
             poses: Vec::new(),
+            bind_transform: crate::mat4::Mat4::identity(),
         };
         export_submeshes_glb_with_skins(path, submeshes, &[skin], metadata)
     }
@@ -1099,6 +1112,7 @@ fn export_submeshes_glb_with_skins<P: AsRef<Path>>(
             skin.joints.len()
         ));
 
+        let (_, bind_rotation, _) = decompose_mat4_trs(&skin.bind_transform.0);
         let joint_node_base = nodes_json.len();
         let mut joint_node_indices = Vec::with_capacity(skin.joints.len());
         for (ji, j) in skin.joints.iter().enumerate() {
@@ -1116,7 +1130,7 @@ fn export_submeshes_glb_with_skins<P: AsRef<Path>>(
                 r#""translation":[{},{},{}]"#,
                 local_t[0], local_t[1], local_t[2]
             ));
-            if let Some(rot) = compute_joint_pose_rotation(&skin.poses, &j.name) {
+            if let Some(rot) = compute_joint_pose_rotation(&skin.poses, &j.name, bind_rotation) {
                 j_fields.push(format!(
                     r#""rotation":[{},{},{},{}]"#,
                     rot[0], rot[1], rot[2], rot[3]

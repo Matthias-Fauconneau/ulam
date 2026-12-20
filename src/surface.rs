@@ -95,6 +95,9 @@ pub struct SkinDef {
 	pub name: Option<String>,
 	pub joints: Vec<JointDef>,
 	pub poses: Vec<JointPoseOverride>,
+	/// Cumulative placement transform applied to this skin after binding, used to
+	/// conjugate local-space joint pose rotations into world-aligned joint space.
+	pub bind_transform: Mat4,
 }
 
 /// Lightweight placement reference emitted when evaluating an `@asset` function
@@ -2004,6 +2007,7 @@ impl Surface {
 						})
 						.collect(),
 					poses: skin.poses.clone(),
+					bind_transform: mat.mul(&skin.bind_transform),
 				})
 				.collect(),
 			placements: self
@@ -2035,6 +2039,7 @@ impl Surface {
 					name: None,
 					joints: s.joints.clone(),
 					poses: Vec::new(),
+					bind_transform: Mat4::identity(),
 				});
 				true
 			} else {
@@ -2839,6 +2844,7 @@ impl Surface {
 				name: None,
 				joints: joints.to_vec(),
 				poses: Vec::new(),
+				bind_transform: Mat4::identity(),
 			}],
 			placements: self.placements.clone(),
 		}
@@ -2856,6 +2862,7 @@ impl Surface {
 				name: None,
 				joints: self.joints.clone(),
 				poses: Vec::new(),
+				bind_transform: Mat4::identity(),
 			}]
 		} else {
 			Vec::new()
@@ -2883,6 +2890,7 @@ impl Surface {
 				name: Some(name.to_string()),
 				joints: out.joints.clone(),
 				poses: Vec::new(),
+				bind_transform: Mat4::identity(),
 			});
 			for sm in &mut out.submeshes {
 				if !sm.joints.is_empty() && sm.skin_index.is_none() {

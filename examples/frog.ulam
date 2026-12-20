@@ -16,14 +16,14 @@ let FROG_JOINTS = [
     (name: "r_elbow",    parent:  8, position: (x: -0.22, y: 0.10, z:  0.20), radius: 0.07),
     (name: "r_hand",     parent:  9, position: (x: -0.17, y: 0.02, z:  0.28), radius: 0.08),
     // Hind legs (folded Z-shape in neutral sitting bind pose)
-    (name: "l_hip",      parent:  1, position: (x:  0.12, y: 0.14, z: -0.16), radius: 0.12),
-    (name: "l_knee",     parent: 11, position: (x:  0.28, y: 0.17, z:  0.02), radius: 0.10),
-    (name: "l_ankle",    parent: 12, position: (x:  0.21, y: 0.05, z: -0.20), radius: 0.08),
-    (name: "l_foot",     parent: 13, position: (x:  0.25, y: 0.02, z:  0.01), radius: 0.09),
-    (name: "r_hip",      parent:  1, position: (x: -0.12, y: 0.14, z: -0.16), radius: 0.12),
-    (name: "r_knee",     parent: 15, position: (x: -0.28, y: 0.17, z:  0.02), radius: 0.10),
-    (name: "r_ankle",    parent: 16, position: (x: -0.21, y: 0.05, z: -0.20), radius: 0.08),
-    (name: "r_foot",     parent: 17, position: (x: -0.25, y: 0.02, z:  0.01), radius: 0.09),
+    (name: "l_hip",      parent:  1, position: (x:  0.12, y: 0.14, z: -0.16), radius: 0.09),
+    (name: "l_knee",     parent: 11, position: (x:  0.28, y: 0.17, z:  0.02), radius: 0.075),
+    (name: "l_ankle",    parent: 12, position: (x:  0.21, y: 0.05, z: -0.20), radius: 0.065),
+    (name: "l_foot",     parent: 13, position: (x:  0.26, y: 0.016, z:  0.065), radius: 0.095),
+    (name: "r_hip",      parent:  1, position: (x: -0.12, y: 0.14, z: -0.16), radius: 0.09),
+    (name: "r_knee",     parent: 15, position: (x: -0.28, y: 0.17, z:  0.02), radius: 0.075),
+    (name: "r_ankle",    parent: 16, position: (x: -0.21, y: 0.05, z: -0.20), radius: 0.065),
+    (name: "r_foot",     parent: 17, position: (x: -0.26, y: 0.016, z:  0.065), radius: 0.095),
 ];
 
 fn mix_rgb(a: Color, b: Color, t: float) -> Color {
@@ -218,7 +218,7 @@ fn build_frog(species: string, scale: float = 1.0) -> Surface {
     eye_r = frog_eyeball(v3(-0.120, 0.336, 0.242), 0.058, species);
 
     assembled = combine([body, eye_l, eye_r]);
-    rigged = skin(assembled, FROG_JOINTS);
+    rigged = skin(assembled, FROG_JOINTS, sharpness: 6.5);
     if scale == 1.0 {
         rigged
     } else {
