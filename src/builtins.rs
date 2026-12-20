@@ -380,6 +380,8 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
+	/// Blends each vertex normal (by `weight`) and/or vertex color (by `color_weight`) toward
+	/// the closest interpolated smooth attributes on `base` in a single nearest-triangle pass.
 	register(
 		env,
 		"transfer_normals",
@@ -399,13 +401,21 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				ty: nospan(Type::anonymous(TypeKind::Float)),
 				default: Some(nospan(crate::Expr::Float(1.0))),
 			},
+			Parameter {
+				name: nospan("color_weight"),
+				ty: nospan(Type::anonymous(TypeKind::Float)),
+				default: Some(nospan(crate::Expr::Float(0.0))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_, args: &mut Args| {
 			let surface = args.get::<Rc<Surface>>("surface")?;
 			let base = args.get::<Rc<Surface>>("base")?;
 			let weight = args.get_or::<f32>("weight", 1.0)?;
-			Ok(Value::Surface(Rc::new(surface.transfer_normals(&base, weight))))
+			let color_weight = args.get_or::<f32>("color_weight", 0.0)?;
+			Ok(Value::Surface(Rc::new(
+				surface.transfer_attributes(&base, weight, color_weight),
+			)))
 		},
 	);
 

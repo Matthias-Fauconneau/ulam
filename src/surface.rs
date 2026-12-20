@@ -2259,8 +2259,15 @@ impl Surface {
 
 	/// Blends each vertex normal of `self` toward the closest interpolated smooth normal on `base`.
 	pub fn transfer_normals(&self, base: &Surface, weight: f32) -> Self {
-		let w = weight.clamp(0.0, 1.0);
-		if w <= 0.0 || base.submeshes.is_empty() {
+		self.transfer_attributes(base, weight, 0.0)
+	}
+
+	/// Blends each vertex normal and/or vertex color of `self` toward the closest interpolated
+	/// attributes on `base` using a single nearest-triangle projection pass.
+	pub fn transfer_attributes(&self, base: &Surface, normal_weight: f32, color_weight: f32) -> Self {
+		let nw = normal_weight.clamp(0.0, 1.0);
+		let cw = color_weight.clamp(0.0, 1.0);
+		if (nw <= 0.0 && cw <= 0.0) || base.submeshes.is_empty() {
 			return self.clone();
 		}
 
@@ -2285,12 +2292,14 @@ impl Surface {
 			})
 			.collect();
 
-		let closest_smooth_normal = |p: [f32; 3], fallback: [f32; 3]| -> [f32; 3] {
+		let closest_attrs = |p: [f32; 3], fallback_n: [f32; 3], fallback_c: [f32; 3]| -> ([f32; 3], [f32; 3]) {
 			let mut best_dist_sq = f32::INFINITY;
-			let mut best_normal = fallback;
+			let mut best_normal = fallback_n;
+			let mut best_color = fallback_c;
 
 			for (bsm_idx, bsm) in base.submeshes.iter().enumerate() {
 				let bnorms = &base_normals[bsm_idx];
+				let has_colors = bsm.colors.len() == bsm.positions.len();
 				for tri in &bsm.indices {
 					let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
 					if i0 >= bsm.positions.len() || i1 >= bsm.positions.len() || i2 >= bsm.positions.len() {
@@ -2373,11 +2382,17 @@ impl Surface {
 						let nb = bnorms[i1];
 						let nc = bnorms[i2];
 						best_normal = norm(add(mul(na, b0), add(mul(nb, b1), mul(nc, b2))));
+						if has_colors {
+							let ca = bsm.colors[i0];
+							let cb = bsm.colors[i1];
+							let cc = bsm.colors[i2];
+							best_color = add(mul(ca, b0), add(mul(cb, b1), mul(cc, b2)));
+						}
 					}
 				}
 			}
 
-			best_normal
+			(best_normal, best_color)
 		};
 
 		let new_submeshes = self
@@ -2386,35 +2401,72 @@ impl Surface {
 			.map(|sm| {
 				let mut out = sm.clone();
 				if !sm.instance_transforms.is_empty() {
-					let has_existing = sm.instance_normals.len() == sm.instance_transforms.len();
-					let mut out_inst_normals = Vec::with_capacity(sm.instance_transforms.len());
+					let has_existing_n = sm.instance_normals.len() == sm.instance_transforms.len();
+					let has_existing_c = sm.instance_colors.len() == sm.instance_transforms.len();
+					let mut out_inst_normals = if nw > 0.0 {
+						Vec::with_capacity(sm.instance_transforms.len())
+					} else {
+						sm.instance_normals.clone()
+					};
+					let mut out_inst_colors = if cw > 0.0 {
+						Vec::with_capacity(sm.instance_transforms.len())
+					} else {
+						sm.instance_colors.clone()
+					};
 					for (idx, transform) in sm.instance_transforms.iter().enumerate() {
 						let m = &transform.0;
 						// `Mat4` is row-major: translation is column 3, `Frame.tangent` (outward normal) is column 1.
 						let p = [m[3], m[7], m[11]];
-						let cur = if has_existing {
+						let cur_n = if has_existing_n {
 							norm(sm.instance_normals[idx])
 						} else {
 							norm([m[1], m[5], m[9]])
 						};
-						let best_normal = closest_smooth_normal(p, cur);
-						out_inst_normals.push(norm(add(mul(cur, 1.0 - w), mul(best_normal, w))));
+						let cur_c = if has_existing_c {
+							sm.instance_colors[idx]
+						} else {
+							[1.0, 1.0, 1.0]
+						};
+						let (best_normal, best_color) = closest_attrs(p, cur_n, cur_c);
+						if nw > 0.0 {
+							out_inst_normals.push(norm(add(mul(cur_n, 1.0 - nw), mul(best_normal, nw))));
+						}
+						if cw > 0.0 {
+							out_inst_colors.push(add(mul(cur_c, 1.0 - cw), mul(best_color, cw)));
+						}
 					}
 					out.instance_normals = out_inst_normals;
+					out.instance_colors = out_inst_colors;
 				} else {
 					let mut out_normals = if sm.normals.len() == sm.positions.len() {
 						sm.normals.clone()
 					} else {
 						Self::compute_smooth_normals(&sm.positions, &sm.indices)
 					};
+					let mut out_colors = if sm.colors.len() == sm.positions.len() {
+						sm.colors.clone()
+					} else {
+						vec![[1.0, 1.0, 1.0]; sm.positions.len()]
+					};
 
 					for (vi, p) in sm.positions.iter().copied().enumerate() {
-						let cur = out_normals[vi];
-						let best_normal = closest_smooth_normal(p, cur);
-						out_normals[vi] = norm(add(mul(cur, 1.0 - w), mul(best_normal, w)));
+						let cur_n = out_normals[vi];
+						let cur_c = out_colors[vi];
+						let (best_normal, best_color) = closest_attrs(p, cur_n, cur_c);
+						if nw > 0.0 {
+							out_normals[vi] = norm(add(mul(cur_n, 1.0 - nw), mul(best_normal, nw)));
+						}
+						if cw > 0.0 {
+							out_colors[vi] = add(mul(cur_c, 1.0 - cw), mul(best_color, cw));
+						}
 					}
 
-					out.normals = out_normals;
+					if nw > 0.0 {
+						out.normals = out_normals;
+					}
+					if cw > 0.0 {
+						out.colors = out_colors;
+					}
 				}
 				out
 			})

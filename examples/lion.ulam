@@ -439,7 +439,9 @@ fn lion_body_sdf_mesh(seed: int) -> Surface {
 /// Shared parametric point on the lion mane collar volume, reused by the solid undercoat
 /// core and every concentric `Mask` + `alpha_to_coverage` fur shell layer.
 fn mane_collar_point(seed: int, u: float, v: float, shell_t: float) -> (pos: Vec3, valley: float, ear_nest: float, n_fine: float) {
-    theta = u * 2.0 * pi;
+    // Reversed u orientation ensures gridmesh outward normals (+cos θ, +sin θ) point OUTSIDE
+    // so `transfer_normals(..., collar)` copies outward volume normals instead of inverted -N!
+    theta = (1.0 - u) * 2.0 * pi;
     ct = cos(theta);
     st = sin(theta); // +1 = top crest, -1 = chest bib
 
@@ -520,36 +522,39 @@ fn lion_mane_collar(seed: int) -> Surface {
     })
 }
 
-/// Procedural flat 2D hair-card textures (u = across width, v = root -> tip)
-/// Domain-warped organic multi-scale hair clumps + fine tapering wisps (no comb teeth, no square tops).
+/// Procedural flat 2D hair-card textures (u = across width, v = root -> tip).
+/// High-frequency wispy multi-strand alpha masks with subtle local shimmer (macro color comes
+/// from `transfer_normals(..., collar, color_weight: ...)` so overlapping cards always agree).
 fn make_mane_card_texture_gold(seed: int) -> Texture {
     texture(width: 256, height: 256, eval: fn(u: float, v: float) -> (color: Color, alpha: float, normal: Vec3, roughness: float) {
-        pinch = lerp(1.0, 0.36, pow(v, 1.15));
+        pinch = lerp(1.0, 0.42, pow(v, 1.10));
         ux = (u - 0.5) / max_f(pinch, 0.14) + 0.5;
-        env_x = if ux < 0.0 || ux > 1.0 { 0.0 } else { smoothstep(0.50, 0.12, abs(ux - 0.5)) };
-        root_soft = smoothstep(0.0, 0.10, v);
+        env_x = if ux < 0.0 || ux > 1.0 { 0.0 } else { smoothstep(0.50, 0.14, abs(ux - 0.5)) };
+        root_soft = smoothstep(0.0, 0.12, v);
 
-        warp = noise(seed + 499, ux * 3.2, v * 1.8, 0.0) * 0.10 * (0.2 + 0.8 * v);
+        warp = noise(seed + 499, ux * 3.6, v * 2.0, 0.0) * 0.09 * (0.2 + 0.8 * v);
         wx = ux + warp;
-        clump_macro = clamp(0.55 + 0.55 * noise(seed + 503, wx * 8.5, v * 1.1, 0.0), 0.0, 1.0);
-        clump_mid   = clamp(0.52 + 0.58 * noise(seed + 521, wx * 22.0, v * 1.5, 0.0), 0.0, 1.0);
-        strand_fine = clamp(0.50 + 0.62 * noise(seed + 547, wx * 48.0, v * 2.0, 0.0), 0.0, 1.0);
+        clump_macro = clamp(0.52 + 0.55 * noise(seed + 503, wx * 12.0, v * 1.4, 0.0), 0.0, 1.0);
+        clump_mid   = clamp(0.50 + 0.62 * noise(seed + 521, wx * 30.0, v * 1.8, 0.0), 0.0, 1.0);
+        strand_fine = clamp(0.48 + 0.68 * noise(seed + 547, wx * 68.0, v * 2.4, 0.0), 0.0, 1.0);
 
-        body_len = lerp(0.58, 0.98, clump_macro * 0.55 + clump_mid * 0.45);
-        wisp_len = lerp(0.68, 1.00, clump_mid * 0.40 + strand_fine * 0.60);
-        body_mask = smoothstep(body_len, body_len * 0.25, v) * (0.62 + 0.38 * clump_mid);
-        wisp_mask = smoothstep(wisp_len, wisp_len * 0.18, v) * smoothstep(0.28, 0.72, strand_fine);
-        density = clamp(max_f(body_mask * 0.98, wisp_mask * 0.96), 0.0, 1.0);
+        // Lighter, airier wispy strand silhouette instead of a broad solid feather body
+        body_len = lerp(0.42, 0.90, clump_macro * 0.50 + clump_mid * 0.50);
+        wisp_len = lerp(0.58, 1.00, clump_mid * 0.35 + strand_fine * 0.65);
+        body_mask = smoothstep(body_len, body_len * 0.24, v) * smoothstep(0.24, 0.72, clump_mid);
+        wisp_mask = smoothstep(wisp_len, wisp_len * 0.18, v) * smoothstep(0.32, 0.74, strand_fine);
+        density = clamp(max_f(body_mask * 0.90, wisp_mask * 0.96), 0.0, 1.0);
 
         alpha_raw = density * env_x * root_soft;
-        tone = 0.62 + 0.38 * (clump_mid * 0.35 + strand_fine * 0.65);
-        tip_lift = lerp(0.74, 1.12, smoothstep(0.08, 0.90, v));
+        // Subtle local strand brightness variation (0.78..1.08) preserves transferred macro hue
+        tone = 0.78 + 0.30 * (clump_mid * 0.32 + strand_fine * 0.68);
+        tip_lift = lerp(0.88, 1.06, smoothstep(0.08, 0.90, v));
         col = rgb(
             clamp(tone * tip_lift, 0.0, 1.0),
-            clamp(tone * lerp(0.68, 1.04, v), 0.0, 1.0),
-            clamp(tone * lerp(0.54, 0.92, v), 0.0, 1.0)
+            clamp(tone * lerp(0.86, 1.04, v), 0.0, 1.0),
+            clamp(tone * lerp(0.82, 1.00, v), 0.0, 1.0)
         );
-        nx = noise(seed + 563, wx * 42.0, v * 2.4, 0.0) * 0.48;
+        nx = noise(seed + 563, wx * 54.0, v * 2.6, 0.0) * 0.48;
         n_ts = norm3(v3(nx, 0.06 * (1.0 - v), 1.0));
         rough = clamp(0.86 - 0.18 * smoothstep(0.2, 0.9, v), 0.60, 0.92);
         (color: col, alpha: clamp(alpha_raw, 0.0, 1.0), normal: n_ts, roughness: rough)
@@ -558,30 +563,30 @@ fn make_mane_card_texture_gold(seed: int) -> Texture {
 
 fn make_mane_card_texture_crest(seed: int) -> Texture {
     texture(width: 256, height: 256, eval: fn(u: float, v: float) -> (color: Color, alpha: float, normal: Vec3, roughness: float) {
-        pinch = lerp(1.0, 0.20, pow(v, 0.95));
+        pinch = lerp(1.0, 0.24, pow(v, 0.92));
         ux = (u - 0.5) / max_f(pinch, 0.08) + 0.5;
-        env_x = if ux < 0.0 || ux > 1.0 { 0.0 } else { smoothstep(0.50, 0.12, abs(ux - 0.5)) };
-        root_soft = smoothstep(0.0, 0.09, v);
+        env_x = if ux < 0.0 || ux > 1.0 { 0.0 } else { smoothstep(0.50, 0.14, abs(ux - 0.5)) };
+        root_soft = smoothstep(0.0, 0.10, v);
 
-        warp = noise(seed + 601, ux * 3.8, v * 2.0, 0.0) * 0.12 * (0.2 + 0.8 * v);
+        warp = noise(seed + 601, ux * 4.0, v * 2.2, 0.0) * 0.11 * (0.2 + 0.8 * v);
         wx = ux + warp;
-        clump_macro = clamp(0.55 + 0.55 * noise(seed + 613, wx * 9.5, v * 1.2, 0.0), 0.0, 1.0);
-        strand_fine = clamp(0.50 + 0.62 * noise(seed + 619, wx * 40.0, v * 2.2, 0.0), 0.0, 1.0);
+        clump_macro = clamp(0.52 + 0.58 * noise(seed + 613, wx * 13.0, v * 1.4, 0.0), 0.0, 1.0);
+        strand_fine = clamp(0.48 + 0.68 * noise(seed + 619, wx * 58.0, v * 2.5, 0.0), 0.0, 1.0);
 
         center_bias = 1.0 - abs(u * 2.0 - 1.0) * 0.36;
-        tip_len = clamp(lerp(0.56, 0.99, clump_macro * 0.50 + strand_fine * 0.50) * center_bias + 0.12, 0.34, 0.99);
-        body_mask = smoothstep(tip_len, tip_len * 0.22, v) * (0.62 + 0.38 * clump_macro);
-        wisp_mask = smoothstep(tip_len + 0.04, tip_len * 0.16, v) * smoothstep(0.28, 0.72, strand_fine);
-        alpha_raw = clamp(max_f(body_mask, wisp_mask), 0.0, 1.0) * env_x * root_soft;
+        tip_len = clamp(lerp(0.52, 0.99, clump_macro * 0.45 + strand_fine * 0.55) * center_bias + 0.12, 0.30, 0.99);
+        body_mask = smoothstep(tip_len, tip_len * 0.24, v) * smoothstep(0.24, 0.72, clump_macro);
+        wisp_mask = smoothstep(tip_len + 0.04, tip_len * 0.18, v) * smoothstep(0.32, 0.74, strand_fine);
+        alpha_raw = clamp(max_f(body_mask * 0.88, wisp_mask * 0.96), 0.0, 1.0) * env_x * root_soft;
 
-        tone = 0.60 + 0.40 * strand_fine;
-        tip_lift = lerp(0.70, 1.18, smoothstep(0.08, 0.92, v));
+        tone = 0.76 + 0.30 * strand_fine;
+        tip_lift = lerp(0.86, 1.08, smoothstep(0.08, 0.92, v));
         col = rgb(
             clamp(tone * tip_lift, 0.0, 1.0),
-            clamp(tone * tip_lift * 0.95, 0.0, 1.0),
-            clamp(tone * tip_lift * 0.90, 0.0, 1.0)
+            clamp(tone * tip_lift * 0.98, 0.0, 1.0),
+            clamp(tone * tip_lift * 0.96, 0.0, 1.0)
         );
-        nx = noise(seed + 631, wx * 38.0, v * 2.6, 0.0) * 0.50;
+        nx = noise(seed + 631, wx * 48.0, v * 2.8, 0.0) * 0.50;
         n_ts = norm3(v3(nx, 0.05, 1.0));
         rough = clamp(0.82 - 0.18 * v, 0.56, 0.88);
         (color: col, alpha: clamp(alpha_raw, 0.0, 1.0), normal: n_ts, roughness: rough)
@@ -679,19 +684,16 @@ fn mane_hybrid_cards(seed: int, collar: Surface) -> Surface {
             jitter_w = (0.86 + 0.22 * rand(seed, r, i, 1)) * (0.35 + 0.65 * ear_scale);
             sweep_ribbon(
                 c,
-                res_u: 3,
+                res_u: 4,
                 res_v: 7,
                 width: card_w * jitter_w * 0.84,
                 width_fn: fn(v: float) -> float { card_w * jitter_w * 0.84 * (0.98 + 0.22 * v - 0.18 * v * v) },
                 camber: 0.012,
                 root_normal: n_out,
-                // Per-vertex world-space color sampling prevents patchwork alternating light/dark cards!
+                // Subtle root-to-tip sheen; macro hue/value transferred directly from `collar` per vertex!
                 color: fn(u: float, v: float) -> Color {
-                    p_v = eval_frame(c, v).position;
-                    mf_v = mane_depth_field(p_v);
-                    c_v = mane_color(seed, p_v, mf_v.depth, 0.0, mf_v.crown_tip, mf_v.cheek_warmth);
-                    bright = lerp(0.86, 1.08, v);
-                    rgb(clamp(c_v.r * bright, 0.003, 0.92), clamp(c_v.g * bright, 0.002, 0.66), clamp(c_v.b * bright, 0.002, 0.34))
+                    bright = lerp(0.90, 1.06, v);
+                    rgb(bright, bright, bright)
                 }
             )
         };
@@ -709,7 +711,7 @@ fn mane_hybrid_cards(seed: int, collar: Surface) -> Surface {
             sheen_roughness: 0.58,
             anisotropy_strength: 0.48
         );
-    ruff_base_n = transfer_normals(ruff_base, collar, weight: 0.84);
+    ruff_base_n = transfer_normals(ruff_base, collar, weight: 0.86, color_weight: 0.96);
 
     // --- Layer B: Dense Poisson-sampled flow-field advected cards across ruff, cape & bib ---
     samples = sample_surface(
@@ -746,20 +748,16 @@ fn mane_hybrid_cards(seed: int, collar: Surface) -> Surface {
         );
         sweep_ribbon(
             c,
-            res_u: 3,
+            res_u: 4,
             res_v: 8,
             width: w_var,
             width_fn: fn(v: float) -> float { w_var * (0.94 + 0.24 * sin(v * pi * 0.72)) },
             camber: 0.012,
             twist: fn(v: float) -> float { tw_amp * v * v },
             root_normal: smp.up,
-            // Per-vertex world-space color sampling yields smooth continuous golden -> dark mantle transitions
             color: fn(u: float, v: float) -> Color {
-                p_v = eval_frame(c, v).position;
-                mf_v = mane_depth_field(p_v);
-                c_v = mane_color(seed, p_v, clamp(mf_v.depth, 0.0, 1.0), 0.0, mf_v.crown_tip, mf_v.cheek_warmth);
-                warm = lerp(0.84, 1.12, v);
-                rgb(clamp(c_v.r * warm, 0.003, 0.92), clamp(c_v.g * warm, 0.002, 0.66), clamp(c_v.b * warm, 0.002, 0.34))
+                warm = lerp(0.90, 1.08, v);
+                rgb(warm, warm, warm)
             }
         )
     };
@@ -775,7 +773,7 @@ fn mane_hybrid_cards(seed: int, collar: Surface) -> Surface {
             sheen_roughness: 0.56,
             anisotropy_strength: 0.52
         );
-    ruff_feathers_n = transfer_normals(ruff_feathers, collar, weight: 0.80);
+    ruff_feathers_n = transfer_normals(ruff_feathers, collar, weight: 0.86, color_weight: 0.94);
 
     // --- Layer A: Staggered guide-curve crown-crest locks blending smoothly from warm root -> dark tip ---
     guides = range(0, 17) |>> fn(g: int) -> Spline {
@@ -817,7 +815,7 @@ fn mane_hybrid_cards(seed: int, collar: Surface) -> Surface {
             tw = (rand(seed, g, k, 25) - 0.5) * 0.48;
             sweep_ribbon(
                 child_curve,
-                res_u: 3,
+                res_u: 4,
                 res_v: 8,
                 width: w_card,
                 width_fn: fn(v: float) -> float { w_card * (1.0 - 0.24 * v) },
@@ -825,11 +823,9 @@ fn mane_hybrid_cards(seed: int, collar: Surface) -> Surface {
                 twist: fn(v: float) -> float { tw * v },
                 root_normal: v3(0.0, 0.3, 1.0),
                 color: fn(u: float, v: float) -> Color {
-                    p_v = eval_frame(child_curve, v).position;
-                    mf_v = mane_depth_field(p_v);
-                    root_c = mane_color(seed, p_v, clamp(mf_v.depth, 0.0, 1.0), 0.0, mf_v.crown_tip * 0.5, mf_v.cheek_warmth);
-                    tip_c = rgb(0.012, 0.008, 0.006);
-                    lerp_color(root_c, tip_c, smoothstep(0.18, 0.88, v))
+                    // Gently darken toward tips; base color transferred from `collar`
+                    tip_fade = lerp(1.0, 0.28, smoothstep(0.25, 0.95, v));
+                    rgb(tip_fade, tip_fade, tip_fade)
                 }
             )
         };
@@ -847,7 +843,7 @@ fn mane_hybrid_cards(seed: int, collar: Surface) -> Surface {
             sheen_roughness: 0.50,
             anisotropy_strength: 0.55
         );
-    crest_n = transfer_normals(crest, collar, weight: 0.72);
+    crest_n = transfer_normals(crest, collar, weight: 0.78, color_weight: 0.85);
 
     combine([ruff_base_n, ruff_feathers_n, crest_n])
 }
