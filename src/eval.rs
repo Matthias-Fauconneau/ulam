@@ -9,11 +9,15 @@ pub mod jit {
 		pub fn input_slots(&self) -> usize { unreachable!() }
 		pub fn float_output_slots(&self) -> Option<usize> { unreachable!() }
 		pub fn param_float_slot(&self, _: &str) -> Option<usize> { unreachable!() }
+		pub fn record_float_field_slot(&self, _: usize, _: &str) -> Option<usize> { unreachable!() }
 		pub fn ret_record_float_slot(&self, _: &str, _: Option<&str>) -> Option<usize> { unreachable!() }
 		pub fn ret_record_int_slot(&self, _: &str, _: Option<&str>) -> Option<usize> { unreachable!() }
 		pub fn call_raw(&self, _: &mut [u64]) { unreachable!() }
 		pub fn call_f32(&self, _: &[f32]) -> f32 { unreachable!() }
 		pub fn call_buf(&self, _: &[f32], _: &mut [f32]) { unreachable!() }
+	}
+	pub fn compile_closure_checked<'t>(_: &super::Value<'t>) -> Result<CompiledClosure, String> {
+		Err("JIT disabled (built without `full` feature)".to_string())
 	}
 	pub fn compile_closure<'t>(_: &super::Value<'t>) -> Option<CompiledClosure> { None }
 	pub fn disabled() -> bool { true }
