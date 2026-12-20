@@ -98,6 +98,9 @@ pub struct JointIkTarget {
 	pub target: [f32; 3],
 	/// Object-space guide point controlling which way the middle joint bends.
 	pub pole: [f32; 3],
+	/// Optional object-space point to aim the end-effector's first child joint toward
+	/// (e.g. aiming `l_foot` flat forward-and-out on the ground after solving `l_ankle`).
+	pub aim: Option<[f32; 3]>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -3375,12 +3378,56 @@ mod extrude_shells_tests {
 				joint: "ankle".to_string(),
 				target,
 				pole,
+				aim: None,
 			},
 		);
 		assert_eq!(overrides.len(), 2);
 		let (fk_pos, _) = eval_fk_joints(&joints, &overrides);
 		let err = vec3_len(vec3_sub(fk_pos[2], target));
 		assert!(err < 1e-3, "IK end-effector error too large: {err} (got {:?})", fk_pos[2]);
+	}
+
+	#[test]
+	fn two_bone_ik_frog_trace_exact_fk_positions() {
+		let joints = vec![
+			JointDef { name: "root".into(), parent: -1, position: [0.00, 0.17, 0.00], radius: 0.12 },
+			JointDef { name: "pelvis".into(), parent: 0, position: [0.00, 0.165, -0.15], radius: 0.14 },
+			JointDef { name: "spine".into(), parent: 1, position: [0.00, 0.19, 0.04], radius: 0.14 },
+			JointDef { name: "head".into(), parent: 2, position: [0.00, 0.22, 0.20], radius: 0.24 },
+			JointDef { name: "l_shoulder".into(), parent: 2, position: [0.135, 0.185, 0.13], radius: 0.085 },
+			JointDef { name: "l_elbow".into(), parent: 4, position: [0.265, 0.140, 0.16], radius: 0.075 },
+			JointDef { name: "l_hand".into(), parent: 5, position: [0.325, 0.095, 0.27], radius: 0.145 },
+			JointDef { name: "l_hip".into(), parent: 1, position: [0.115, 0.160, -0.15], radius: 0.105 },
+			JointDef { name: "l_knee".into(), parent: 7, position: [0.285, 0.145, -0.25], radius: 0.090 },
+			JointDef { name: "l_ankle".into(), parent: 8, position: [0.235, 0.095, -0.45], radius: 0.080 },
+			JointDef { name: "l_foot".into(), parent: 9, position: [0.325, 0.060, -0.58], radius: 0.185 },
+		];
+		let mut poses = vec![
+			JointPoseOverride { joint: "spine".into(), yaw_deg: 0.0, pitch_deg: -10.0, roll_deg: 0.0 },
+			JointPoseOverride { joint: "head".into(), yaw_deg: 12.0, pitch_deg: 4.0, roll_deg: 0.0 },
+		];
+		let hand_target = [0.17, 0.028, 0.24];
+		let hand_pole = [0.38, 0.18, 0.14];
+		let ankle_target = [0.19, 0.042, -0.22];
+		let ankle_pole = [0.44, 0.25, 0.04];
+		let foot_aim = [0.26, 0.028, -0.06];
+		let o1 = solve_two_bone_ik(&joints, &poses, &JointIkTarget { joint: "l_hand".into(), target: hand_target, pole: hand_pole, aim: None });
+		poses.extend(o1);
+		let o2 = solve_two_bone_ik(&joints, &poses, &JointIkTarget { joint: "l_ankle".into(), target: ankle_target, pole: ankle_pole, aim: Some(foot_aim) });
+		poses.extend(o2);
+		let (fk_pos, _) = eval_fk_joints(&joints, &poses);
+		for (j, p) in joints.iter().zip(fk_pos.iter()) {
+			eprintln!("  {:<12} -> ({:.4}, {:.4}, {:.4})", j.name, p[0], p[1], p[2]);
+		}
+		let hand_err = vec3_len(vec3_sub(fk_pos[6], hand_target));
+		let ankle_err = vec3_len(vec3_sub(fk_pos[9], ankle_target));
+		let aim_dir_want = vec3_norm(vec3_sub(foot_aim, ankle_target));
+		let aim_dir_got = vec3_norm(vec3_sub(fk_pos[10], fk_pos[9]));
+		let aim_dot = vec3_dot(aim_dir_want, aim_dir_got);
+		eprintln!("hand_err={hand_err:.6}  ankle_err={ankle_err:.6}  aim_dot={aim_dot:.6}  l_foot_y={:.4}", fk_pos[10][1]);
+		assert!(hand_err < 1e-3, "hand_err={hand_err}");
+		assert!(ankle_err < 1e-3, "ankle_err={ankle_err}");
+		assert!(aim_dot > 0.999, "aim_dot={aim_dot}");
 	}
 }
 
@@ -3603,22 +3650,28 @@ pub fn solve_two_bone_ik(
 	let d1_old = vec3_norm(bone1);
 	let d1_new = vec3_norm(vec3_sub(p_mid_new, p_root));
 	let dq_root_world = quat_from_to(d1_old, d1_new);
-	let q_root_parent = if joints[root_idx].parent >= 0 && (joints[root_idx].parent as usize) < joints.len() {
-		world_rot[joints[root_idx].parent as usize]
-	} else {
-		[0.0, 0.0, 0.0, 1.0]
-	};
-	let dq_root_local = quat_mul_xyzw(quat_conj_xyzw(q_root_parent), quat_mul_xyzw(dq_root_world, q_root_parent));
+	// `eval_fk_joints` right-multiplies pose overrides onto `local_rot[i]`, so the
+	// local delta that produces `dq_root_world * world_rot[root]` is:
+	//   conj(world_rot[root]) * dq_root_world * world_rot[root]
+	let q_root_old = world_rot[root_idx];
+	let dq_root_local = quat_norm_xyzw(quat_mul_xyzw(
+		quat_conj_xyzw(q_root_old),
+		quat_mul_xyzw(dq_root_world, q_root_old),
+	));
 
 	let d2_after_root = quat_rotate_vec3(dq_root_world, vec3_norm(bone2));
 	let d2_new = vec3_norm(vec3_sub(p_end_new, p_mid_new));
 	let dq_mid_world = quat_from_to(d2_after_root, d2_new);
-	let q_mid_parent_new = quat_norm_xyzw(quat_mul_xyzw(dq_root_world, world_rot[root_idx]));
-	let dq_mid_local = quat_mul_xyzw(quat_conj_xyzw(q_mid_parent_new), quat_mul_xyzw(dq_mid_world, q_mid_parent_new));
+	// After applying `dq_root_world`, `mid` sits at `dq_root_world * world_rot[mid]`.
+	let q_mid_after_root = quat_norm_xyzw(quat_mul_xyzw(dq_root_world, world_rot[mid_idx]));
+	let dq_mid_local = quat_norm_xyzw(quat_mul_xyzw(
+		quat_conj_xyzw(q_mid_after_root),
+		quat_mul_xyzw(dq_mid_world, q_mid_after_root),
+	));
 
 	let (ry, rp, rr) = yxz_deg_from_quat(dq_root_local);
 	let (my, mp, mr) = yxz_deg_from_quat(dq_mid_local);
-	vec![
+	let mut out = vec![
 		JointPoseOverride {
 			joint: joints[root_idx].name.clone(),
 			yaw_deg: ry,
@@ -3631,5 +3684,32 @@ pub fn solve_two_bone_ik(
 			pitch_deg: mp,
 			roll_deg: mr,
 		},
-	]
+	];
+
+	if let Some(aim_target) = ik_target.aim {
+		if let Some(child_idx) = joints.iter().position(|j| j.parent == end_idx as i32) {
+			let mut next_poses = poses.to_vec();
+			next_poses.extend(out.iter().cloned());
+			let (pos_after, rot_after) = eval_fk_joints(joints, &next_poses);
+			let child_vec = vec3_sub(pos_after[child_idx], pos_after[end_idx]);
+			let aim_vec = vec3_sub(aim_target, pos_after[end_idx]);
+			if vec3_len(child_vec) > 1e-5 && vec3_len(aim_vec) > 1e-5 {
+				let dq_end_world = quat_from_to(vec3_norm(child_vec), vec3_norm(aim_vec));
+				let q_end_old = rot_after[end_idx];
+				let dq_end_local = quat_norm_xyzw(quat_mul_xyzw(
+					quat_conj_xyzw(q_end_old),
+					quat_mul_xyzw(dq_end_world, q_end_old),
+				));
+				let (ey, ep, er) = yxz_deg_from_quat(dq_end_local);
+				out.push(JointPoseOverride {
+					joint: joints[end_idx].name.clone(),
+					yaw_deg: ey,
+					pitch_deg: ep,
+					roll_deg: er,
+				});
+			}
+		}
+	}
+
+	out
 }

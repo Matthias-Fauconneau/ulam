@@ -838,11 +838,12 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
-	/// Solves analytical 2-bone inverse kinematics for each `(joint, target, pole)` entry on
-	/// `surface`'s skeleton, appending intrinsic YXZ joint pose overrides that compose cleanly
+	/// Solves analytical 2-bone inverse kinematics for each `(joint, target, pole[, aim])` entry
+	/// on `surface`'s skeleton, appending intrinsic YXZ joint pose overrides that compose cleanly
 	/// with `pose(...)` and `place(...)`. `joint` is the end-effector (e.g. `"l_hand"` or
-	/// `"l_ankle"`), `target` is the desired object-space position, and `pole` is an object-space
-	/// point guiding the bend direction of the middle joint (elbow or knee).
+	/// `"l_ankle"`), `target` is the desired object-space position, `pole` guides the bend
+	/// direction of the middle joint (elbow or knee), and optional `aim` aims the end-effector's
+	/// first child joint (e.g. leveling `l_foot` flat on the ground).
 	register(
 		env,
 		"ik",
@@ -879,10 +880,16 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				let joint = extract::<String>(fields, "joint", args.call_span)?;
 				let target = extract::<vec3>(fields, "target", args.call_span)?.0;
 				let pole = extract::<vec3>(fields, "pole", args.call_span)?.0;
+				let aim = fields
+					.iter()
+					.find(|(k, _)| *k == "aim")
+					.map(|(_, v)| vec3::from_value(v, args.call_span).map(|w| w.0))
+					.transpose()?;
 				targets.push(crate::surface::JointIkTarget {
 					joint,
 					target,
 					pole,
+					aim,
 				});
 			}
 			Ok(Value::Surface(Rc::new(surface.with_ik(&targets))))

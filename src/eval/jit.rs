@@ -2470,11 +2470,13 @@ pub fn compile_closure_checked<'t>(callee: &Value<'t>) -> Result<CompiledClosure
 			}
 		}
 		let compiled = compile_entry("<jit-closure>", &parameters, &return_type, body.clone(), &captured, body_key);
-		if cache.len() >= 4096 {
-			cache.clear();
+		if let Some(c) = compiled.clone() {
+			if cache.len() >= 4096 {
+				cache.clear();
+			}
+			let owned_body: Rc<Spanned<Expr<'static>>> = unsafe { std::mem::transmute(body.clone()) };
+			cache.insert(body_key, Some((owned_body, c)));
 		}
-		let owned_body: Rc<Spanned<Expr<'static>>> = unsafe { std::mem::transmute(body.clone()) };
-		cache.insert(body_key, compiled.clone().map(|c| (owned_body, c)));
 		compiled
 	});
 	match compiled {
