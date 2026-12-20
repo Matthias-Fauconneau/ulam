@@ -353,6 +353,7 @@ impl<'t> Walker<'t> {
 				}
 			},
 			Expr::Call { callee, args } => {
+				let is_sdf_spline = matches!(&callee.inner, Expr::Ident("sdf_spline"));
 				match &callee.inner {
 					Expr::Ident(name) => {
 						if bound.contains(name) {
@@ -368,7 +369,29 @@ impl<'t> Walker<'t> {
 						self.walk_expr(callee, bound);
 					},
 				}
+				let mut pos_idx = 0usize;
 				for arg in args {
+					let is_radius_arg = is_sdf_spline
+						&& (matches!(arg.name.as_ref().map(|n| n.inner), Some("radius"))
+							|| (arg.name.is_none() && pos_idx == 2));
+					if arg.name.is_none() {
+						pos_idx += 1;
+					}
+					if is_radius_arg {
+						match &arg.expr.inner {
+							Expr::Closure { parameters, body, .. } if parameters.len() == 1 => {
+								let mut inner_bound = bound.clone();
+								inner_bound.insert(parameters[0].name.inner);
+								self.walk_expr(body, &mut inner_bound);
+								continue;
+							},
+							Expr::Ident(fn_name) if !bound.contains(fn_name) => {
+								self.callees.insert(fn_name);
+								continue;
+							},
+							_ => {},
+						}
+					}
 					self.walk_expr(&arg.expr, bound);
 				}
 			},
@@ -1497,9 +1520,8 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 		let pick = |idx: usize, param_name: &'t str| by_name.get(param_name).copied().or_else(|| positional.get(idx).copied());
 		let p_arg = pick(0, "p")?;
 		let curve_arg = pick(1, "curve")?;
-		let r0_arg = pick(2, "r0")?;
-		let r1_arg = pick(3, "r1")?;
-		let seg_arg = pick(4, "segments");
+		let radius_arg = pick(2, "radius")?;
+		let seg_arg = pick(3, "segments");
 
 		let Expr::Ident(curve_name) = &curve_arg.expr.inner else {
 			return None;
@@ -1530,10 +1552,6 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 		let px = field_val("x")?;
 		let py = field_val("y")?;
 		let pz = field_val("z")?;
-		let (r0_ty, r0_vals) = self.gen_expr(&r0_arg.expr, frames, info, module)?;
-		let r0 = self.to_float(&r0_ty, &r0_vals)?;
-		let (r1_ty, r1_vals) = self.gen_expr(&r1_arg.expr, frames, info, module)?;
-		let r1 = self.to_float(&r1_ty, &r1_vals)?;
 
 		let pts: Box<[[f32; 3]]> = (0..=segments)
 			.map(|i| spline.eval(i as f32 / segments as f32).0)
@@ -1541,6 +1559,40 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 		let pts_ptr = pts.as_ptr() as i64;
 		let pts_len = pts.len() as i64;
 		self.spline_buffers.push(pts);
+
+		let slot = self.fb.create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
+			cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+			((segments + 1) * std::mem::size_of::<f32>()) as u32,
+			2,
+		));
+		for i in 0..=segments {
+			let t = i as f32 / segments as f32;
+			let r_val = match &radius_arg.expr.inner {
+				Expr::Closure { parameters, body, .. } if parameters.len() == 1 => {
+					let param_name = parameters[0].name.inner;
+					let t_val = self.fb.ins().f32const(t);
+					let mut child_scope = HashMap::new();
+					child_scope.insert(param_name, (JType::Float, vec![t_val]));
+					frames.push(child_scope);
+					let res = self.gen_expr(body, frames, info, module);
+					frames.pop();
+					let (r_ty, r_vals) = res?;
+					self.to_float(&r_ty, &r_vals)?
+				},
+				Expr::Ident(fn_name) => {
+					let callee_expr = Spanned::new(Expr::Ident(fn_name), radius_arg.expr.span);
+					let t_arg = CallArg {
+						name: None,
+						expr: Spanned::new(Expr::Float(t), radius_arg.expr.span),
+					};
+					let (r_ty, r_vals) = self.gen_call(&callee_expr, &[t_arg], frames, info, module)?;
+					self.to_float(&r_ty, &r_vals)?
+				},
+				_ => return None,
+			};
+			self.fb.ins().stack_store(self.module_ptr_ty, r_val, slot, (i * std::mem::size_of::<f32>()) as i32);
+		}
+		let radii_ptr = self.fb.ins().stack_addr(self.module_ptr_ty, slot, 0);
 
 		let ptr_val = self.fb.ins().iconst(self.module_ptr_ty, pts_ptr);
 		let len_val = self.fb.ins().iconst(self.module_ptr_ty, pts_len);
@@ -1550,11 +1602,10 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 		sig.params.push(AbiParam::new(ct::F32));
 		sig.params.push(AbiParam::new(self.module_ptr_ty));
 		sig.params.push(AbiParam::new(self.module_ptr_ty));
-		sig.params.push(AbiParam::new(ct::F32));
-		sig.params.push(AbiParam::new(ct::F32));
+		sig.params.push(AbiParam::new(self.module_ptr_ty));
 		sig.returns.push(AbiParam::new(ct::F32));
 		let func_ref = self.import("ulam_sdf_capsule_chain", &sig, module)?;
-		let call_inst = self.fb.ins().call(func_ref, &[px, py, pz, ptr_val, len_val, r0, r1]);
+		let call_inst = self.fb.ins().call(func_ref, &[px, py, pz, ptr_val, radii_ptr, len_val]);
 		Some((JType::Float, vec![self.fb.inst_results(call_inst)[0]]))
 	}
 
@@ -2192,7 +2243,7 @@ mod tests {
 					(x: 0.0, y: 1.0, z: -0.6),
 				]);
 				fn(p: (x: float, y: float, z: float)) -> float {
-					sdf_spline(p, c, 0.2, 0.05, 6)
+					sdf_spline(p, c, fn(t: float) -> float { 0.2 - 0.15 * t + 0.04 * sin(t * 3.14159) }, 6)
 				}
 			}
 		"#;

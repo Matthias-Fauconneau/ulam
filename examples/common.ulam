@@ -385,3 +385,30 @@ fn sdf_tapered_capsule(p: Vec3, a: Vec3, b: Vec3, r0: float, r1: float) -> float
     h = clamp(dot3(pa, ba) / denom, 0.0, 1.0);
     len3(sub3(pa, scale3(ba, h))) - lerp(r0, r1, h)
 }
+
+/// Shells a signed distance field into a finite-thickness wall (`abs(distance) - thickness`).
+fn sdf_onion(distance: float, thickness: float) -> float = abs(distance) - thickness;
+
+/// Rounds edges of a signed distance field outward by `radius` (`distance - radius`).
+fn sdf_round(distance: float, radius: float) -> float = distance - radius;
+
+/// Smooth boolean subtraction carving `cutter_distance` out of `base_distance` with `blend_radius`.
+fn sdf_smooth_subtract(base_distance: float, cutter_distance: float, blend_radius: float) -> float =
+    smax(base_distance, -cutter_distance, blend_radius);
+
+/// Exact SDF for a capped torus arc in the local XY plane centered around `+Y` with span `2 * half_angle`.
+fn sdf_capped_torus_local(position: Vec3, major_radius: float, minor_radius: float, half_angle: float) -> float {
+    sin_angle = sin(half_angle);
+    cos_angle = cos(half_angle);
+    abs_x = abs(position.x);
+    projected = if cos_angle * abs_x > sin_angle * position.y {
+        abs_x * sin_angle + position.y * cos_angle
+    } else {
+        len3(v3(abs_x, position.y, 0.0))
+    };
+    sqrt(max_f(0.0, dot3(position, position) + major_radius * major_radius - 2.0 * major_radius * projected)) - minor_radius
+}
+
+/// Exact SDF for an oriented capped torus arc centered at `center` with Euler angles `angles` (X -> Y -> Z).
+fn sdf_capped_torus_rot(position: Vec3, center: Vec3, major_radius: float, minor_radius: float, half_angle: float, angles: Vec3) -> float =
+    sdf_capped_torus_local(inv_rot3_euler(sub3(position, center), angles), major_radius, minor_radius, half_angle);

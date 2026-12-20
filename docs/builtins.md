@@ -26,6 +26,14 @@ fn cos(x: float) -> float
 fn eval_frame(curve: Spline, t: float) -> frame
 fn eval_tangent_frame(curve: Spline, t: float) -> frame
 fn exp(x: float) -> float
+/// Extrudes `layers` concentric shell copies of `surface` along vertex normals up to `thickness`
+/// (or per-vertex height from `thickness_map(position, normal)`), ramping alpha cutoff from
+/// `cutoff_start` to `cutoff_end` and vertex AO multiplier from `ao_start` to `ao_end`.
+/// `deform(position, normal, uv, layer_t, local_t)` returns a record with optional `position`,
+/// `normal`, and `color` overrides. Triangles whose local height is reached or at/below
+/// `prune_threshold` are culled per layer and unreferenced vertices are compacted.
+/// Call `material(...)` before `extrude_shells(...)` so per-layer `name_prefix`, `alpha_mode`,
+/// and `alpha_cutoff` settings are preserved.
 fn extrude_shells(surface: Surface, layers: int = 8, thickness: float = 0.02, cutoff_start: float = -1.0, cutoff_end: float = -1.0, alpha_mode: string = "", ao_start: float = 1.0, ao_end: float = 1.0, normal_transfer: float = 0.0, bias: vec3 = (x: 0.0, y: 0.0, z: 0.0), flip_winding: bool = false, name_prefix: string = "shell", prune_threshold: float = 0.0, thickness_map: fn(vec3, vec3) -> float = false, deform: fn(vec3, vec3, (u: float, v: float), float, float) -> () = false) -> Surface
 fn floor(x: float) -> float
 fn fract(x: float) -> float
@@ -35,6 +43,10 @@ fn int(x: int) -> int
 fn len(list: [any]) -> int
 fn ln(x: float) -> float
 fn material(surface: Surface, roughness: float = 0.6, metallic: float = 0.0, name: string = "", alpha_cutoff: float = -1.0, alpha_mode: string = "", sheen_color: rgb3 = (r: -1.0, g: -1.0, b: -1.0), sheen_roughness: float = -1.0, anisotropy_strength: float = -1.0, anisotropy_rotation: float = 0.0, clearcoat: float = -1.0, clearcoat_roughness: float = -1.0) -> Surface
+/// Mirrors `surface` across the plane orthogonal to `axis` (`"x"`, `"y"`, or `"z"`),
+/// negating positions, normals, and tangents along that axis, negating tangent handedness,
+/// and flipping triangle winding to preserve outward-facing normals.
+fn mirror(surface: Surface, axis: string = "x") -> Surface
 fn noise(seed: int, x: float, y: float, z: float = 0.0) -> float
 /// Places `model` using `on` frame axes: `right` -> `+X`, `up` -> `+Y`, `forward` -> `+Z`.
 fn place(model: Surface, on: frame) -> Surface
@@ -52,7 +64,9 @@ fn sdf_mesh(min: vec3, max: vec3, res: int | (x, y, z) = 64, eval_sdf: fn(vec3) 
 /// `"xz"` at `y = offset`, or `"xy"` at `z = offset`), saves a color-coded PNG with iso-distance
 /// contours and a crisp zero-isosurface highlight, and returns the written file path.
 fn sdf_slice(eval_sdf: fn(vec3) -> float, plane: string, offset: float, min: vec3, max: vec3, res: int = 256, path: string = "slice.png") -> string
-fn sdf_spline(p: vec3, curve: Spline, r0: float, r1: float, segments: int = 8) -> float
+/// Evaluates the signed distance from `p` to a tubular `curve` sampled into `segments`
+/// tapered capsule segments, with radius `radius(t)` evaluated along `t` in `[0, 1]`.
+fn sdf_spline(p: vec3, curve: Spline, radius: fn(float) -> float, segments: int = 8) -> float
 fn simplify(surface: Surface, target_ratio: float = 0.5, target_tris: int = 0, max_error: float = 0.01, lock_border: bool = false) -> Surface
 fn sin(x: float) -> float
 fn skin(surface: Surface, joints: [(name: string, parent: int, position: vec3, radius: float)], sharpness: float = 4.0) -> Surface
@@ -62,6 +76,10 @@ fn spline(points: [vec3]) -> Spline
 /// preserving original smooth welded normals, tangents, colors, UVs, and skin weights across seams.
 fn split_by_region(surface: Surface, region: fn(vec3) -> string) -> Surface
 fn sqrt(x: float) -> float
+/// Sweeps a closed 2D cross-section `profile(u, v)` returning `(x: float, y: float)` along
+/// `curve` using twist-free parallel-transport (RMF) frames. `u` wraps `[0, 1]` around the
+/// closed loop and `v` runs `[0, 1]` from root to tip.
+fn sweep_profile(curve: Spline, profile: any, resolution_u: int = 12, resolution_v: int = 12, twist: any = false, root_normal: vec3 = (x: 0.0, y: 0.0, z: 0.0), color: any = false, cap_ends: bool = true) -> Surface
 /// Sweeps a twist-free parallel-transport (RMF) ribbon mesh along `curve` with flat card UVs
 /// (`u` in `[0, 1]` across width, `v` in `[0, 1]` root-to-tip), optional transverse `camber`
 /// cupping, optional `width_fn(v)` taper, optional `twist(v)` roll in radians, and optional

@@ -15,24 +15,25 @@ use crate::{
 use super::{vec3, rgb3};
 use crate::{spline::Spline, surface::Surface};
 
-fn sdf_capsule_chain_core(p: [f32; 3], pts: &[[f32; 3]], r0: f32, r1: f32) -> f32 {
-	if pts.is_empty() {
+/// Evaluates minimum signed distance from `p` to a piecewise-linear capsule chain
+/// defined by `pts[0..len]` and per-point `radii[0..len]`.
+pub(crate) fn sdf_capsule_chain_core(p: [f32; 3], pts: &[[f32; 3]], radii: &[f32]) -> f32 {
+	if pts.is_empty() || radii.len() != pts.len() {
 		return f32::INFINITY;
 	}
 	if pts.len() == 1 {
 		let dx = p[0] - pts[0][0];
 		let dy = p[1] - pts[0][1];
 		let dz = p[2] - pts[0][2];
-		return (dx * dx + dy * dy + dz * dz).sqrt() - r0;
+		return (dx * dx + dy * dy + dz * dz).sqrt() - radii[0];
 	}
 	let segs = pts.len() - 1;
-	let inv_segs = 1.0 / segs as f32;
 	let mut best = f32::INFINITY;
 	for i in 0..segs {
 		let a = pts[i];
 		let b = pts[i + 1];
-		let ra = r0 + (r1 - r0) * (i as f32 * inv_segs);
-		let rb = r0 + (r1 - r0) * ((i + 1) as f32 * inv_segs);
+		let ra = radii[i];
+		let rb = radii[i + 1];
 		let pax = p[0] - a[0];
 		let pay = p[1] - a[1];
 		let paz = p[2] - a[2];
@@ -53,22 +54,22 @@ fn sdf_capsule_chain_core(p: [f32; 3], pts: &[[f32; 3]], r0: f32, r1: f32) -> f3
 }
 
 /// C ABI entry for JIT-compiled `sdf_spline`: evaluates minimum distance to a
-/// pre-sampled capsule chain `pts[0..len]` with linearly tapered radius `r0..r1`.
+/// pre-sampled capsule chain `pts[0..len]` with per-point `radii[0..len]`.
 #[unsafe(no_mangle)]
 pub extern "C" fn ulam_sdf_capsule_chain(
 	px: f32,
 	py: f32,
 	pz: f32,
 	pts: *const [f32; 3],
+	radii: *const f32,
 	len: usize,
-	r0: f32,
-	r1: f32,
 ) -> f32 {
-	if pts.is_null() || len == 0 {
+	if pts.is_null() || radii.is_null() || len == 0 {
 		return f32::INFINITY;
 	}
-	let slice = unsafe { std::slice::from_raw_parts(pts, len) };
-	sdf_capsule_chain_core([px, py, pz], slice, r0, r1)
+	let pts_slice = unsafe { std::slice::from_raw_parts(pts, len) };
+	let radii_slice = unsafe { std::slice::from_raw_parts(radii, len) };
+	sdf_capsule_chain_core([px, py, pz], pts_slice, radii_slice)
 }
 
 fn orthogonal_tangent_vec4(raw_tangent: [f32; 3], normal: [f32; 3]) -> [f32; 4] {
@@ -1233,6 +1234,8 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
+	/// Evaluates the signed distance from `p` to a tubular `curve` sampled into `segments`
+	/// tapered capsule segments, with radius `radius(t)` evaluated along `t` in `[0, 1]`.
 	register(
 		env,
 		"sdf_spline",
@@ -1248,13 +1251,14 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 				default: None,
 			},
 			Parameter {
-				name: nospan("r0"),
-				ty: nospan(f32::expected_type()),
-				default: None,
-			},
-			Parameter {
-				name: nospan("r1"),
-				ty: nospan(f32::expected_type()),
+				name: nospan("radius"),
+				ty: nospan(Type {
+					kind: TypeKind::Function {
+						parameter_types: vec![nospan(f32::expected_type())],
+						return_type: Box::new(nospan(f32::expected_type())),
+					},
+					alias: None,
+				}),
 				default: None,
 			},
 			Parameter {
@@ -1264,16 +1268,29 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 			},
 		],
 		f32::expected_type(),
-		|_, args: &mut Args| {
+		|env, args: &mut Args| {
 			let vec3(p) = args.get::<vec3>("p")?;
 			let curve = args.get::<Rc<Spline>>("curve")?;
-			let r0 = args.get::<f32>("r0")?;
-			let r1 = args.get::<f32>("r1")?;
+			let radius_fn = args.get::<Value>("radius")?;
 			let segments = args.get_or("segments", 8usize)?.clamp(1, 128);
-			let pts: Vec<[f32; 3]> = (0..=segments)
-				.map(|i| curve.eval(i as f32 / segments as f32).0)
-				.collect();
-			Ok(Value::Float(sdf_capsule_chain_core(p, &pts, r0, r1)))
+			let span = args.call_span;
+			let mut pts = Vec::with_capacity(segments + 1);
+			let mut radii = Vec::with_capacity(segments + 1);
+			for i in 0..=segments {
+				let t = i as f32 / segments as f32;
+				pts.push(curve.eval(t).0);
+				let r_val = env.invoke_callable(
+					Spanned::new(radius_fn.clone(), span),
+					&[EvaluatedArg {
+						name: None,
+						value: Spanned::new(Value::Float(t), span),
+						span,
+					}],
+					span,
+				)?;
+				radii.push(f32::from_value(&r_val, span)?);
+			}
+			Ok(Value::Float(sdf_capsule_chain_core(p, &pts, &radii)))
 		},
 	);
 

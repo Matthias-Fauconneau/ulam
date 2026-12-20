@@ -440,36 +440,6 @@ fn collect_free_idents_block<'t>(block: &Block<'t>, bound: &mut HashSet<&'t str>
 	collect_free_idents(&block.tail_expression, &mut local, out);
 }
 
-fn spline_aabb(spline: &Spline) -> ([f32; 3], [f32; 3]) {
-	let mut min = [f32::INFINITY; 3];
-	let mut max = [f32::NEG_INFINITY; 3];
-	for p in &spline.0 {
-		for k in 0..3 {
-			min[k] = min[k].min(p[k]);
-			max[k] = max[k].max(p[k]);
-		}
-	}
-	(min, max)
-}
-
-fn box_to_aabb_dist_bounds(bmin: [f32; 3], bmax: [f32; 3], amin: [f32; 3], amax: [f32; 3]) -> (f32, f32) {
-	let mut dmin_sq = 0.0f32;
-	let mut dmax_sq = 0.0f32;
-	for k in 0..3 {
-		let gap = if bmax[k] < amin[k] {
-			amin[k] - bmax[k]
-		} else if amax[k] < bmin[k] {
-			bmin[k] - amax[k]
-		} else {
-			0.0
-		};
-		dmin_sq += gap * gap;
-		let far = (bmax[k] - amin[k]).abs().max((amax[k] - bmin[k]).abs());
-		dmax_sq += far * far;
-	}
-	(dmin_sq.sqrt(), dmax_sq.sqrt())
-}
-
 struct Pruner<'a, 't> {
 	infos: &'a HashMap<String, FnInfo<'t>>,
 	spline_globals: &'a mut HashMap<&'t str, Rc<Spline>>,
@@ -1014,34 +984,10 @@ impl<'a, 't> Pruner<'a, 't> {
 			"worley" => {
 				return (AVal::Float(Aff::from_interval(0.0, 2.0)), rebuild_call(arg_exprs));
 			},
-			"sdf_spline" if arg_vals.len() == 5 => {
-				if let (Some(AVal::Record(p_fields)), Expr::Ident(sp_name)) =
-					(arg_vals.first(), &arg_exprs[1].expr.inner)
-				{
+			"sdf_spline" if arg_vals.len() >= 3 && arg_vals.len() <= 4 => {
+				if let (_, Expr::Ident(sp_name)) = (arg_vals.first(), &arg_exprs[1].expr.inner) {
 					if let Some(spline) = info.spline_globals.get(sp_name) {
 						self.spline_globals.insert(sp_name, spline.clone());
-						let get_f = |k: &str| p_fields.iter().find(|(n, _)| *n == k).and_then(|(_, v)| v.to_float_aff());
-						if let (Some(px), Some(py), Some(pz), Some(r0), Some(r1)) = (
-							get_f("x"),
-							get_f("y"),
-							get_f("z"),
-							arg_vals[2].to_float_aff(),
-							arg_vals[3].to_float_aff(),
-						) {
-							let (amin, amax) = spline_aabb(spline);
-							let (dmin, dmax) = box_to_aabb_dist_bounds(
-								[px.lo(), py.lo(), pz.lo()],
-								[px.hi(), py.hi(), pz.hi()],
-								amin,
-								amax,
-							);
-							let rmax = r0.hi().abs().max(r1.hi().abs()).max(r0.lo().abs()).max(r1.lo().abs());
-							let rmin = r0.lo().min(r1.lo());
-							return (
-								AVal::Float(Aff::from_interval(dmin - rmax, dmax - rmin)),
-								rebuild_call(arg_exprs),
-							);
-						}
 					}
 				}
 				return (AVal::Float(Aff::UNBOUNDED), rebuild_call(arg_exprs));
