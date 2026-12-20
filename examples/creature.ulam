@@ -81,6 +81,49 @@ fn muzzle_jaw_sdf(
     smax(combined, -mouth_parting_distance, mouth_seam_smooth)
 }
 
+/// Computes a unit surface normal of `eval_sdf` at `point` using central finite differences.
+fn sdf_normal(point: Vec3, eval_sdf: fn(Vec3) -> float, epsilon: float = 0.001) -> Vec3 {
+    dx = eval_sdf(v3(point.x + epsilon, point.y, point.z)) - eval_sdf(v3(point.x - epsilon, point.y, point.z));
+    dy = eval_sdf(v3(point.x, point.y + epsilon, point.z)) - eval_sdf(v3(point.x, point.y - epsilon, point.z));
+    dz = eval_sdf(v3(point.x, point.y, point.z + epsilon)) - eval_sdf(v3(point.x, point.y, point.z - epsilon));
+    norm3(v3(dx, dy, dz))
+}
+
+fn raymarch_sdf_step(
+    eval_sdf: fn(Vec3) -> float,
+    origin: Vec3,
+    direction: Vec3,
+    traveled: float,
+    remaining_steps: int,
+    max_distance: float,
+    hit_epsilon: float
+) -> (position: Vec3, normal: Vec3, hit: bool) {
+    current = add3(origin, scale3(direction, traveled));
+    signed_distance = eval_sdf(current);
+    if abs(signed_distance) <= hit_epsilon {
+        (position: current, normal: sdf_normal(current, eval_sdf), hit: true)
+    } else if remaining_steps <= 0 || traveled >= max_distance {
+        (position: current, normal: sdf_normal(current, eval_sdf), hit: false)
+    } else {
+        next_distance = traveled + max_f(abs(signed_distance) * 0.85, hit_epsilon * 0.5);
+        raymarch_sdf_step(eval_sdf, origin, direction, next_distance, remaining_steps - 1, max_distance, hit_epsilon)
+    }
+}
+
+/// Sphere-traces from `origin` along `direction` until hitting the zero-isosurface of `eval_sdf`,
+/// returning the surface `position`, outward `normal`, and whether the ray converged (`hit`).
+fn snap_to_sdf(
+    origin: Vec3,
+    direction: Vec3,
+    eval_sdf: fn(Vec3) -> float,
+    max_steps: int = 48,
+    max_distance: float = 0.6,
+    hit_epsilon: float = 0.0005
+) -> (position: Vec3, normal: Vec3, hit: bool) {
+    unit_direction = norm3(direction);
+    raymarch_sdf_step(eval_sdf, origin, unit_direction, 0.0, max_steps, max_distance, hit_epsilon)
+}
+
 /// Writes diagnostic SDF cross-section PNGs for a creature head: a `"yz"` midline profile
 /// (`x = 0.0`) and an `"xz"` eye-level horizontal slice (`y = eye_height`).
 fn dump_head_slices(

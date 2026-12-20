@@ -1,5 +1,6 @@
 - **Structural search & symbol lookup**: Use `sg` (`ast-grep`) for structural Rust searches or batch AST rewrites, and `editors/tree-sitter-ulam/ulam-sym.fish <symbol>...` for `.ulam` symbol bodies when helpful.
 - **Document and commit after features**: Always update relevant documentation (e.g. `examples/AGENTS.md` for language/builtin gotchas or `README.md`) and commit your changes after implementing and verifying features.
+- **Document builtins and regenerate `docs/builtins.md`**: Whenever adding or changing a builtin in `src/builtins.rs`, add or update its `///` doc comment directly above `register(...)` (extracted by `ulam --builtins`) and regenerate `docs/builtins.md`.
 
 # Compiler File Map
 - **Parser & AST** (`chumsky` direct-from-source, no separate lexer): `src/ast.rs` (`TypeKind`, `Expr`), `src/parser.rs`

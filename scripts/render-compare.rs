@@ -1,17 +1,17 @@
 #!/usr/bin/env -S cargo -Zscript
 ---
-package = { edition = "2024" }
+package= { edition= "2024" }
 
 [dependencies]
-ab_glyph = "0.2.33"
-clap = { version = "4.6.10", features = ["derive"] }
-hex = "0.4.3"
-image = "0.25.10"
-serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
-sha2 = "0.10.9"
-shlex = "1.3.0"
-tempfile = "3.27.0"
+ab_glyph= '*'
+clap= { version= '*', features= ["derive"] }
+hex= '*'
+image= { version= '*', default-features= false, features= ["png", "jpeg"] }
+serde= { version = '*', features= ["derive"] }
+serde_json = '*'
+sha2 = '*'
+shlex = '*'
+tempfile = '*'
 ---
 
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont, point};
