@@ -19,6 +19,9 @@ fn extract_builtin_docs(source: &str) -> HashMap<String, Vec<String>> {
 			awaiting_name = false;
 			continue;
 		}
+		if !pending.is_empty() && trimmed.starts_with("#[") {
+			continue;
+		}
 		if !pending.is_empty() && (trimmed.starts_with("register(") || trimmed.starts_with("register_")) {
 			awaiting_name = true;
 			continue;
