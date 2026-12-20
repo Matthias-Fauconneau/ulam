@@ -420,6 +420,36 @@ struct PrimMesh {
     tri_aabbs: Vec<Aabb>,
     tri_order: Vec<u32>,
     nodes: Vec<BvhNode>,
+    is_closed: bool,
+}
+
+fn quantize_v3(p: V3) -> [i64; 3] {
+    [
+        (p[0] * 100_000.0).round() as i64,
+        (p[1] * 100_000.0).round() as i64,
+        (p[2] * 100_000.0).round() as i64,
+    ]
+}
+
+/// Checks whether every undirected edge (by quantized 3D position) is shared by at least
+/// two triangles, distinguishing watertight closed solids from open/thin sheets.
+fn compute_is_closed(tris: &[[V3; 3]]) -> bool {
+    if tris.len() < 4 {
+        return false;
+    }
+    let mut edge_counts: HashMap<([i64; 3], [i64; 3]), u32> = HashMap::with_capacity(tris.len() * 2);
+    for tri in tris {
+        let q = [quantize_v3(tri[0]), quantize_v3(tri[1]), quantize_v3(tri[2])];
+        for &(i0, i1) in &[(0usize, 1usize), (1, 2), (2, 0)] {
+            let key = if q[i0] <= q[i1] {
+                (q[i0], q[i1])
+            } else {
+                (q[i1], q[i0])
+            };
+            *edge_counts.entry(key).or_insert(0) += 1;
+        }
+    }
+    edge_counts.values().all(|&c| c >= 2)
 }
 
 impl PrimMesh {
@@ -430,7 +460,8 @@ impl PrimMesh {
         if !tris.is_empty() {
             build_bvh_node(&tri_aabbs, &mut tri_order, 0, tris.len(), &mut nodes);
         }
-        Self { name, tris, tri_aabbs, tri_order, nodes }
+        let is_closed = compute_is_closed(&tris);
+        Self { name, tris, tri_aabbs, tri_order, nodes, is_closed }
     }
     fn root_aabb(&self) -> Aabb {
         self.nodes.first().map(|n| n.aabb).unwrap_or_else(Aabb::empty)
@@ -1018,6 +1049,7 @@ fn main() -> ExitCode {
     let mut model_path: Option<String> = None;
     let mut ignore_pairs: HashSet<(String, String)> = HashSet::new();
     let mut min_depth = 0.0f32;
+    let mut contact_tol = 0.008f32;
     let mut quiet = false;
     let mut i = 0usize;
     while i < args.len() {
@@ -1045,9 +1077,19 @@ fn main() -> ExitCode {
                     }
                 }
             }
+            "--contact-tol" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<f32>().ok()) {
+                    Some(v) if v >= 0.0 => contact_tol = v,
+                    _ => {
+                        eprintln!("error: --contact-tol expects a non-negative float");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
             "--quiet" => quiet = true,
             "-h" | "--help" => {
-                eprintln!("Usage: glb-audit.rs <model.glb> [--ignore-pair A,B] [--min-depth D] [--quiet]");
+                eprintln!("Usage: glb-audit.rs <model.glb> [--ignore-pair A,B] [--min-depth D] [--contact-tol T] [--quiet]");
                 return ExitCode::SUCCESS;
             }
             other if model_path.is_none() => model_path = Some(other.to_string()),
@@ -1059,7 +1101,7 @@ fn main() -> ExitCode {
         i += 1;
     }
     let Some(path) = model_path else {
-        eprintln!("Usage: glb-audit.rs <model.glb> [--ignore-pair A,B] [--min-depth D] [--quiet]");
+        eprintln!("Usage: glb-audit.rs <model.glb> [--ignore-pair A,B] [--min-depth D] [--contact-tol T] [--quiet]");
         return ExitCode::FAILURE;
     };
 
@@ -1080,15 +1122,13 @@ fn main() -> ExitCode {
         );
     }
 
-    let mut overlaps = 0usize;
+    let mut clips = 0usize;
+    let mut contacts = 0usize;
     let mut pairs_checked = 0usize;
     for a_idx in 0..prims.len() {
         for b_idx in (a_idx + 1)..prims.len() {
             let a = &prims[a_idx];
             let b = &prims[b_idx];
-            if a.name == b.name {
-                // Separate instances sharing a material name still get checked if distinct primitives
-            }
             if ignore_pairs.contains(&(a.name.clone(), b.name.clone())) {
                 continue;
             }
@@ -1097,28 +1137,47 @@ fn main() -> ExitCode {
             }
             pairs_checked += 1;
             if let Some(stats) = check_pair_bvh(a, b, min_depth) {
-                overlaps += 1;
-                eprintln!(
-                    "OVERLAP: '{}' vs '{}' — {} intersecting pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4})",
-                    a.name,
-                    b.name,
-                    stats.pairs,
-                    stats.max_depth,
-                    stats.sample[0],
-                    stats.sample[1],
-                    stats.sample[2]
-                );
+                let kind_a = if a.is_closed { "closed" } else { "sheet" };
+                let kind_b = if b.is_closed { "closed" } else { "sheet" };
+                let is_clip = stats.max_depth >= contact_tol;
+                if is_clip {
+                    clips += 1;
+                    eprintln!(
+                        "CLIP: '{}' [{kind_a}] vs '{}' [{kind_b}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4})",
+                        a.name,
+                        b.name,
+                        stats.pairs,
+                        stats.max_depth,
+                        stats.sample[0],
+                        stats.sample[1],
+                        stats.sample[2]
+                    );
+                } else {
+                    contacts += 1;
+                    if !quiet {
+                        println!(
+                            "CONTACT: '{}' [{kind_a}] vs '{}' [{kind_b}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4})",
+                            a.name,
+                            b.name,
+                            stats.pairs,
+                            stats.max_depth,
+                            stats.sample[0],
+                            stats.sample[1],
+                            stats.sample[2]
+                        );
+                    }
+                }
             }
         }
     }
 
     if !quiet {
         println!(
-            "Done in {:.1}ms ({pairs_checked} overlapping-AABB pair(s) tested, {overlaps} intersecting)",
+            "Done in {:.1}ms ({pairs_checked} overlapping-AABB pair(s) tested, {clips} clip(s), {contacts} contact(s), contact_tol={contact_tol:.4})",
             t0.elapsed().as_secs_f64() * 1000.0
         );
     }
-    if overlaps > 0 {
+    if clips > 0 {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

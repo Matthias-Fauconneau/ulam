@@ -1941,24 +1941,39 @@ impl Surface {
 		let mut best_pt = target;
 		let mut best_normal = [0.0, 1.0, 0.0];
 
+		let mut test_tri = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {
+			let q = closest_on_tri(target, a, b, c);
+			let d = sub(q, target);
+			let dist_sq = dot(d, d);
+			if dist_sq < best_dist_sq {
+				best_dist_sq = dist_sq;
+				best_pt = q;
+				let n = cross(sub(b, a), sub(c, a));
+				let len = dot(n, n).sqrt();
+				if len > 1e-8 {
+					best_normal = mul(n, 1.0 / len);
+				}
+			}
+		};
+
+		let mut had_triangles = false;
 		for sm in &self.submeshes {
 			for tri in &sm.indices {
 				let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
 				if i0 >= sm.positions.len() || i1 >= sm.positions.len() || i2 >= sm.positions.len() {
 					continue;
 				}
-				let (a, b, c) = (sm.positions[i0], sm.positions[i1], sm.positions[i2]);
-				let q = closest_on_tri(target, a, b, c);
-				let d = sub(q, target);
-				let dist_sq = dot(d, d);
-				if dist_sq < best_dist_sq {
-					best_dist_sq = dist_sq;
-					best_pt = q;
-					let n = cross(sub(b, a), sub(c, a));
-					let len = dot(n, n).sqrt();
-					if len > 1e-8 {
-						best_normal = mul(n, 1.0 / len);
-					}
+				had_triangles = true;
+				test_tri(sm.positions[i0], sm.positions[i1], sm.positions[i2]);
+			}
+		}
+
+		// In scene-resolver mode (`@asset`), `submeshes` is empty; fall back to reading
+		// triangles from the exported placement GLB(s) so `snap_to` works identically.
+		if !had_triangles && !self.placements.is_empty() {
+			for placement in &self.placements {
+				for [a, b, c] in load_placement_glb_triangles(&placement.path, &placement.transform) {
+					test_tri(a, b, c);
 				}
 			}
 		}
@@ -3727,4 +3742,145 @@ pub fn solve_two_bone_ik(
 	}
 
 	out
+}
+
+/// Minimal zero-dependency GLB triangle loader used by `Surface::snap_to` when a surface
+/// is an `@asset` placement handle (empty `submeshes` in `glbviewer` scene mode).
+fn load_placement_glb_triangles(path: &std::path::Path, transform: &Mat4) -> Vec<[[f32; 3]; 3]> {
+	let Ok(data) = std::fs::read(path) else {
+		return Vec::new();
+	};
+	let u32_le = |off: usize| -> Option<u32> {
+		let s = data.get(off..off + 4)?;
+		Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+	};
+	if data.len() < 12 || u32_le(0) != Some(0x46546C67) || u32_le(4) != Some(2) {
+		return Vec::new();
+	}
+	let mut off = 12usize;
+	let mut json_slice: Option<&str> = None;
+	let mut bin: &[u8] = &[];
+	while off + 8 <= data.len() {
+		let len = u32_le(off).unwrap_or(0) as usize;
+		let kind = u32_le(off + 4).unwrap_or(0);
+		off += 8;
+		let end = (off + len).min(data.len());
+		if kind == 0x4E4F534A {
+			json_slice = std::str::from_utf8(&data[off..end]).ok();
+		} else if kind == 0x004E4942 {
+			bin = &data[off..end];
+		}
+		off = end;
+	}
+	let Some(json) = json_slice else {
+		return Vec::new();
+	};
+	// Extract the first mesh primitive's POSITION and optional indices accessors directly.
+	let find_usize = |hay: &str, key: &str| -> Option<usize> {
+		let idx = hay.find(key)?;
+		let rest = hay[idx + key.len()..].trim_start();
+		let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+		digits.parse().ok()
+	};
+	let Some(pos_acc) = find_usize(json, "\"POSITION\":") else {
+		return Vec::new();
+	};
+	let indices_acc = json
+		.find("\"primitives\"")
+		.and_then(|i| find_usize(&json[i..], "\"indices\":"));
+	let Some(acc_start) = json.find("\"accessors\":[") else {
+		return Vec::new();
+	};
+	let Some(bv_start) = json.find("\"bufferViews\":[") else {
+		return Vec::new();
+	};
+	let split_objects = |s: &str| -> Vec<String> {
+		let mut out = Vec::new();
+		let mut depth = 0i32;
+		let mut obj_start = None;
+		for (i, ch) in s.char_indices() {
+			match ch {
+				'{' => {
+					if depth == 0 {
+						obj_start = Some(i);
+					}
+					depth += 1;
+				},
+				'}' => {
+					depth -= 1;
+					if depth == 0 {
+						if let Some(st) = obj_start {
+							out.push(s[st..=i].to_string());
+						}
+						obj_start = None;
+					}
+				},
+				']' if depth == 0 => break,
+				_ => {},
+			}
+		}
+		out
+	};
+	let accessors = split_objects(&json[acc_start + "\"accessors\":[".len()..]);
+	let buffer_views = split_objects(&json[bv_start + "\"bufferViews\":[".len()..]);
+	let read_acc_span = |acc_idx: usize| -> Option<(usize, usize, usize, usize)> {
+		let acc = accessors.get(acc_idx)?;
+		let bv_idx = find_usize(acc, "\"bufferView\":")?;
+		let bv = buffer_views.get(bv_idx)?;
+		let count = find_usize(acc, "\"count\":")?;
+		let comp_ty = find_usize(acc, "\"componentType\":").unwrap_or(5126);
+		let base = find_usize(bv, "\"byteOffset\":").unwrap_or(0)
+			+ find_usize(acc, "\"byteOffset\":").unwrap_or(0);
+		let stride = find_usize(bv, "\"byteStride\":").unwrap_or(0);
+		Some((base, count, comp_ty, stride))
+	};
+	let Some((p_base, p_count, _, p_stride_raw)) = read_acc_span(pos_acc) else {
+		return Vec::new();
+	};
+	let p_stride = if p_stride_raw == 0 { 12 } else { p_stride_raw };
+	let f32_le = |o: usize| -> Option<f32> {
+		let s = bin.get(o..o + 4)?;
+		Some(f32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+	};
+	let mut positions = Vec::with_capacity(p_count);
+	for i in 0..p_count {
+		let o = p_base + i * p_stride;
+		let (Some(x), Some(y), Some(z)) = (f32_le(o), f32_le(o + 4), f32_le(o + 8)) else {
+			return Vec::new();
+		};
+		positions.push(transform.transform_point([x, y, z]));
+	}
+	let indices: Vec<usize> = match indices_acc.and_then(read_acc_span) {
+		Some((i_base, i_count, comp_ty, _)) => {
+			let mut out = Vec::with_capacity(i_count);
+			match comp_ty {
+				5123 => {
+					for i in 0..i_count {
+						let o = i_base + i * 2;
+						if let Some(s) = bin.get(o..o + 2) {
+							out.push(u16::from_le_bytes([s[0], s[1]]) as usize);
+						}
+					}
+				},
+				5125 => {
+					for i in 0..i_count {
+						let o = i_base + i * 4;
+						if let Some(s) = bin.get(o..o + 4) {
+							out.push(u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize);
+						}
+					}
+				},
+				_ => return Vec::new(),
+			}
+			out
+		},
+		None => (0..positions.len()).collect(),
+	};
+	let mut tris = Vec::with_capacity(indices.len() / 3);
+	for chunk in indices.chunks_exact(3) {
+		if chunk[0] < positions.len() && chunk[1] < positions.len() && chunk[2] < positions.len() {
+			tris.push([positions[chunk[0]], positions[chunk[1]], positions[chunk[2]]]);
+		}
+	}
+	tris
 }

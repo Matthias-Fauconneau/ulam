@@ -133,20 +133,23 @@ fn main() -> Surface {
     lotus_a = pond_lotus(scale: 0.16) |> place(on: yaw_frame(v3( 2.02, 0.072,  1.12),  0.3, 1.0));
     lotus_b = pond_lotus(scale: 0.16) |> place(on: yaw_frame(v3(-1.82, 0.040, -0.80),  1.7, 1.0));
 
-    // 1. European green tree frog (Laubfrosch) — perched with 2-bone IK + foot aim/up on left front pad
+    // 1. European green tree frog (Laubfrosch) — snapped directly onto pad_green
+    green_anchor = snap_to(pad_green, v3(-1.32, 0.05, 0.62)).position;
     green_frog = frog_asset(species: "green_tree", scale: 1.05)
         |> perched_frog_pose(head_yaw: 12.0)
-        |> place(on: yaw_frame(v3(-1.32, 0.086, 0.62), 0.75, 1.0));
+        |> place(on: yaw_frame(green_anchor, 0.75, 1.0));
 
-    // 2. Common pond frog (Grasfrosch / Teichfrosch) — perched with 2-bone IK + foot aim/up on right front pad (layer 1)
+    // 2. Common pond frog (Grasfrosch / Teichfrosch) — snapped directly onto pad_pond
+    pond_anchor = snap_to(pad_pond, v3(1.36, 0.08, 0.68)).position;
     pond_frog = frog_asset(species: "common_pond", scale: 1.15)
         |> perched_frog_pose(head_yaw: -14.0)
-        |> place(on: yaw_frame(v3(1.36, 0.120, 0.68), -1.40, 1.0));
+        |> place(on: yaw_frame(pond_anchor, -1.40, 1.0));
 
-    // 3. Poison dart frog (Dendrobates) — perched with 2-bone IK + foot aim on back-right pad
+    // 3. Poison dart frog (Dendrobates) — snapped directly onto pad_dart
+    dart_anchor = snap_to(pad_dart, v3(1.45, 0.05, -1.08)).position;
     dart_frog = frog_asset(species: "poison_dart", scale: 0.88)
         |> perched_frog_pose(head_yaw: -18.0)
-        |> place(on: yaw_frame(v3(1.45, 0.052, -1.08), -2.45, 1.0));
+        |> place(on: yaw_frame(dart_anchor, -2.45, 1.0));
 
     // 4. Red-eyed tree frog — the ONLY leaping frog, arcing cleanly from pad_launch to pad_landing.
     //    Because the rest pose is already semi-extended, leaping needs only gentle joint rotations.
