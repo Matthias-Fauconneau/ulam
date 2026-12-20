@@ -295,7 +295,239 @@ def check_primitive_geometry(
                 )
 
 
-def audit_glb(model_path: Path, quiet: bool = False, strict: bool = False) -> int:
+def _segment_intersects_triangle(
+    p0: tuple[float, float, float],
+    p1: tuple[float, float, float],
+    v0: tuple[float, float, float],
+    v1: tuple[float, float, float],
+    v2: tuple[float, float, float],
+    epsilon: float = 1e-5,
+) -> tuple[float, float, float] | None:
+    """Return intersection point if open segment (p0, p1) strictly pierces triangle (v0, v1, v2)."""
+    dx, dy, dz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+    e1x, e1y, e1z = v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]
+    e2x, e2y, e2z = v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]
+
+    hx = dy * e2z - dz * e2y
+    hy = dz * e2x - dx * e2z
+    hz = dx * e2y - dy * e2x
+    det = e1x * hx + e1y * hy + e1z * hz
+    if -1e-12 < det < 1e-12:
+        return None
+    inv_det = 1.0 / det
+
+    sx, sy, sz = p0[0] - v0[0], p0[1] - v0[1], p0[2] - v0[2]
+    u = (sx * hx + sy * hy + sz * hz) * inv_det
+    if u < epsilon or u > 1.0 - epsilon:
+        return None
+
+    qx = sy * e1z - sz * e1y
+    qy = sz * e1x - sx * e1z
+    qz = sx * e1y - sy * e1x
+    v = (dx * qx + dy * qy + dz * qz) * inv_det
+    if v < epsilon or u + v > 1.0 - epsilon:
+        return None
+
+    t = (e2x * qx + e2y * qy + e2z * qz) * inv_det
+    if t <= epsilon or t >= 1.0 - epsilon:
+        return None
+    return (p0[0] + dx * t, p0[1] + dy * t, p0[2] + dz * t)
+
+
+def _triangle_aabb(
+    v0: tuple[float, float, float],
+    v1: tuple[float, float, float],
+    v2: tuple[float, float, float],
+) -> tuple[float, float, float, float, float, float]:
+    return (
+        min(v0[0], v1[0], v2[0]),
+        min(v0[1], v1[1], v2[1]),
+        min(v0[2], v1[2], v2[2]),
+        max(v0[0], v1[0], v2[0]),
+        max(v0[1], v1[1], v2[1]),
+        max(v0[2], v1[2], v2[2]),
+    )
+
+
+def _aabbs_overlap(
+    a: tuple[float, float, float, float, float, float],
+    b: tuple[float, float, float, float, float, float],
+) -> bool:
+    return (
+        a[0] <= b[3] and a[3] >= b[0]
+        and a[1] <= b[4] and a[4] >= b[1]
+        and a[2] <= b[5] and a[5] >= b[2]
+    )
+
+
+def check_primitive_overlaps(
+    overlap_pairs: list[tuple[str, str]],
+    triangles_by_name: dict[str, list[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float], tuple[float, float, float, float, float, float]]]],
+    hard_errors: list[str],
+    info_messages: list[str],
+) -> None:
+    """Check named primitive pairs for intersecting triangles (edge-piercing test)."""
+    for name_a, name_b in overlap_pairs:
+        tris_a = triangles_by_name.get(name_a)
+        tris_b = triangles_by_name.get(name_b)
+        if not tris_a or not tris_b:
+            missing = [n for n, t in ((name_a, tris_a), (name_b, tris_b)) if not t]
+            hard_errors.append(
+                f"WARNING: --check-overlap {name_a},{name_b} could not find geometry for: {', '.join(missing)}"
+            )
+            continue
+
+        # Coarse AABB rejection before pairwise triangle tests
+        min_ax = min(t[3][0] for t in tris_a)
+        min_ay = min(t[3][1] for t in tris_a)
+        min_az = min(t[3][2] for t in tris_a)
+        max_ax = max(t[3][3] for t in tris_a)
+        max_ay = max(t[3][4] for t in tris_a)
+        max_az = max(t[3][5] for t in tris_a)
+        box_a = (min_ax, min_ay, min_az, max_ax, max_ay, max_az)
+
+        min_bx = min(t[3][0] for t in tris_b)
+        min_by = min(t[3][1] for t in tris_b)
+        min_bz = min(t[3][2] for t in tris_b)
+        max_bx = max(t[3][3] for t in tris_b)
+        max_by = max(t[3][4] for t in tris_b)
+        max_bz = max(t[3][5] for t in tris_b)
+        box_b = (min_bx, min_by, min_bz, max_bx, max_by, max_bz)
+
+        hits = 0
+        sample_hit: tuple[float, float, float] | None = None
+        if _aabbs_overlap(box_a, box_b):
+            filtered_a = [t for t in tris_a if _aabbs_overlap(t[3], box_b)]
+            filtered_b = [t for t in tris_b if _aabbs_overlap(t[3], box_a)]
+            for a0, a1, a2, ba in filtered_a:
+                for b0, b1, b2, bb in filtered_b:
+                    if not _aabbs_overlap(ba, bb):
+                        continue
+                    hit = (
+                        _segment_intersects_triangle(a0, a1, b0, b1, b2)
+                        or _segment_intersects_triangle(a1, a2, b0, b1, b2)
+                        or _segment_intersects_triangle(a2, a0, b0, b1, b2)
+                        or _segment_intersects_triangle(b0, b1, a0, a1, a2)
+                        or _segment_intersects_triangle(b1, b2, a0, a1, a2)
+                        or _segment_intersects_triangle(b2, b0, a0, a1, a2)
+                    )
+                    if hit is not None:
+                        hits += 1
+                        if sample_hit is None:
+                            sample_hit = hit
+
+        if hits > 0:
+            sx, sy, sz = sample_hit if sample_hit is not None else (0.0, 0.0, 0.0)
+            hard_errors.append(
+                f"WARNING: overlap detected between '{name_a}' and '{name_b}': "
+                f"{hits} intersecting triangle pair(s) (sample at {sx:.4f}, {sy:.4f}, {sz:.4f})"
+            )
+        else:
+            info_messages.append(
+                f"Info: no triangle overlap between '{name_a}' and '{name_b}'"
+            )
+
+
+def _weight_total_variation(weights_a: dict[int, float], weights_b: dict[int, float]) -> float:
+    """Total-variation distance in [0, 1] between two normalized joint weight maps."""
+    keys = set(weights_a) | set(weights_b)
+    return 0.5 * sum(abs(weights_a.get(k, 0.0) - weights_b.get(k, 0.0)) for k in keys)
+
+
+def _format_joint(joint_index: int, joint_names: list[str]) -> str:
+    if 0 <= joint_index < len(joint_names) and joint_names[joint_index]:
+        return f"{joint_names[joint_index]}({joint_index})"
+    return str(joint_index)
+
+
+def check_skin_binding_consistency(
+    skinned_samples: list[tuple[str, tuple[float, float, float], dict[int, float], int]],
+    joint_names: list[str],
+    soft_warnings: list[str],
+    cell_size: float = 0.025,
+    tv_threshold: float = 0.70,
+) -> None:
+    """Flag spatially close vertices whose skinning bindings disagree radically."""
+    if not skinned_samples or cell_size <= 0.0:
+        return
+    inv_cell = 1.0 / cell_size
+    # Deduplicate per (cell, primitive, dominant_joint) so even 500k-vertex models audit quickly.
+    cells: dict[tuple[int, int, int], dict[tuple[str, int], tuple[tuple[float, float, float], dict[int, float]]]] = {}
+    for prim_name, pos, weights, dominant_joint in skinned_samples:
+        key = (
+            math.floor(pos[0] * inv_cell),
+            math.floor(pos[1] * inv_cell),
+            math.floor(pos[2] * inv_cell),
+        )
+        bucket = cells.setdefault(key, {})
+        entry_key = (prim_name, dominant_joint)
+        if entry_key not in bucket:
+            bucket[entry_key] = (pos, weights)
+
+    max_dist_sq = cell_size * cell_size
+    # Aggregate by unordered (prim_a, joint_a, prim_b, joint_b) pair.
+    mismatches: dict[tuple[tuple[str, int], tuple[str, int]], tuple[int, float, float, tuple[float, float, float]]] = {}
+    for bucket in cells.values():
+        if len(bucket) < 2:
+            continue
+        items = list(bucket.items())
+        for idx_a in range(len(items)):
+            (prim_a, joint_a), (pos_a, weights_a) = items[idx_a]
+            for idx_b in range(idx_a + 1, len(items)):
+                (prim_b, joint_b), (pos_b, weights_b) = items[idx_b]
+                if joint_a == joint_b:
+                    continue
+                dx = pos_a[0] - pos_b[0]
+                dy = pos_a[1] - pos_b[1]
+                dz = pos_a[2] - pos_b[2]
+                dist_sq = dx * dx + dy * dy + dz * dz
+                if dist_sq > max_dist_sq:
+                    continue
+                tv = _weight_total_variation(weights_a, weights_b)
+                if tv < tv_threshold:
+                    continue
+                pair_a = (prim_a, joint_a)
+                pair_b = (prim_b, joint_b)
+                pair_key = (pair_a, pair_b) if pair_a <= pair_b else (pair_b, pair_a)
+                dist = math.sqrt(dist_sq)
+                prev = mismatches.get(pair_key)
+                if prev is None:
+                    mid = (
+                        0.5 * (pos_a[0] + pos_b[0]),
+                        0.5 * (pos_a[1] + pos_b[1]),
+                        0.5 * (pos_a[2] + pos_b[2]),
+                    )
+                    mismatches[pair_key] = (1, dist, tv, mid)
+                else:
+                    count, min_dist, max_tv, mid = prev
+                    if dist < min_dist:
+                        mid = (
+                            0.5 * (pos_a[0] + pos_b[0]),
+                            0.5 * (pos_a[1] + pos_b[1]),
+                            0.5 * (pos_a[2] + pos_b[2]),
+                        )
+                        min_dist = dist
+                    mismatches[pair_key] = (count + 1, min_dist, max(max_tv, tv), mid)
+
+    for ((prim_a, joint_a), (prim_b, joint_b)), (count, min_dist, max_tv, mid) in sorted(
+        mismatches.items(), key=lambda item: -item[1][0]
+    ):
+        ja = _format_joint(joint_a, joint_names)
+        jb = _format_joint(joint_b, joint_names)
+        soft_warnings.append(
+            f"WARNING: skin binding mismatch: '{prim_a}' [{ja}] vs '{prim_b}' [{jb}]"
+            f" ({count} close cell(s), min_dist={min_dist:.4f}, tv={max_tv:.2f},"
+            f" sample at {mid[0]:.3f}, {mid[1]:.3f}, {mid[2]:.3f})"
+        )
+
+
+def audit_glb(
+    model_path: Path,
+    quiet: bool = False,
+    strict: bool = False,
+    overlap_pairs: list[tuple[str, str]] | None = None,
+    skin_radius: float = 0.025,
+) -> int:
     """Inspect a GLB file; return 1 on hard errors (or soft warnings when strict=True)."""
     if not model_path.is_file():
         print(f"Error: file not found: {model_path}", file=sys.stderr)
@@ -315,6 +547,8 @@ def audit_glb(model_path: Path, quiet: bool = False, strict: bool = False) -> in
 
     materials = gltf.get("materials", [])
     meshes = gltf.get("meshes", [])
+    nodes = gltf.get("nodes", [])
+    skins = gltf.get("skins", [])
     textures = gltf.get("textures", [])
     images = gltf.get("images", [])
     accessors = gltf.get("accessors", [])
@@ -326,10 +560,41 @@ def audit_glb(model_path: Path, quiet: bool = False, strict: bool = False) -> in
     info_messages: list[str] = []
     unused_uv_primitives: list[str] = []
 
+    has_skins = bool(skins)
+    mesh_skin_joint_counts: dict[int, int] = {}
+    joint_names: list[str] = []
+    if has_skins:
+        primary_joints = skins[0].get("joints", [])
+        for j_node_idx in primary_joints:
+            if isinstance(j_node_idx, int) and 0 <= j_node_idx < len(nodes):
+                joint_names.append(nodes[j_node_idx].get("name", f"joint_{j_node_idx}"))
+            else:
+                joint_names.append("")
+        for node_index, node in enumerate(nodes):
+            mesh_index = node.get("mesh")
+            if not isinstance(mesh_index, int):
+                continue
+            skin_index = node.get("skin")
+            node_name = node.get("name", f"node{node_index}")
+            if not isinstance(skin_index, int) or not (0 <= skin_index < len(skins)):
+                hard_errors.append(
+                    f"WARNING: mesh node '{node_name}' (mesh {mesh_index}) is NOT bound to a valid skin"
+                )
+            else:
+                joints = skins[skin_index].get("joints", [])
+                mesh_skin_joint_counts[mesh_index] = len(joints)
+
+    skinned_samples: list[tuple[str, tuple[float, float, float], dict[int, float], int]] = []
+
     if not quiet:
-        print(f"GLB audit: {model_path} ({len(materials)} materials, {len(meshes)} meshes)")
+        skin_summary = f", {len(skins)} skins" if has_skins else ""
+        print(f"GLB audit: {model_path} ({len(materials)} materials, {len(meshes)} meshes{skin_summary})")
 
     checked_material_indices: set[int] = set()
+    requested_overlap_names: set[str] = {
+        name for pair in (overlap_pairs or []) for name in pair
+    }
+    triangles_by_name: dict[str, list] = {}
 
     for mesh_index, mesh in enumerate(meshes):
         for primitive_index, primitive in enumerate(mesh.get("primitives", [])):
@@ -337,6 +602,8 @@ def audit_glb(model_path: Path, quiet: bool = False, strict: bool = False) -> in
             has_texcoord = "TEXCOORD_0" in attributes
             has_normal = "NORMAL" in attributes
             has_tangent = "TANGENT" in attributes
+            has_joints = "JOINTS_0" in attributes
+            has_weights = "WEIGHTS_0" in attributes
             material_index = primitive.get("material")
             has_valid_material = isinstance(material_index, int) and 0 <= material_index < len(materials)
             material = materials[material_index] if has_valid_material else {}
@@ -375,11 +642,86 @@ def audit_glb(model_path: Path, quiet: bool = False, strict: bool = False) -> in
             if not quiet:
                 cutoff_text = f" cutoff={alpha_cutoff:.3f}" if isinstance(alpha_cutoff, (int, float)) else ""
                 textures_text = ",".join(texture_descriptions) if texture_descriptions else "none"
+                skin_text = ""
+                if has_skins:
+                    skin_text = f" skin={'yes' if (has_joints and has_weights) else 'NO'}"
                 print(
                     f"  - {name}: alpha={alpha_mode}{cutoff_text}"
-                    f" uv={'yes' if has_texcoord else 'NO'}"
+                    f" uv={'yes' if has_texcoord else 'NO'}{skin_text}"
                     f" textures=[{textures_text}]"
                 )
+
+            if has_skins:
+                if not has_joints or not has_weights:
+                    missing = [
+                        attr for attr, present in (("JOINTS_0", has_joints), ("WEIGHTS_0", has_weights)) if not present
+                    ]
+                    hard_errors.append(
+                        f"WARNING: primitive '{name}' is unskinned (missing {', '.join(missing)})"
+                    )
+                else:
+                    joint_rows = read_accessor(attributes.get("JOINTS_0"), accessors, buffer_views, binary_chunk)
+                    weight_rows = read_accessor(attributes.get("WEIGHTS_0"), accessors, buffer_views, binary_chunk)
+                    positions = read_accessor(attributes.get("POSITION"), accessors, buffer_views, binary_chunk)
+                    expected_count = len(positions) if positions is not None else None
+                    max_joints = mesh_skin_joint_counts.get(mesh_index)
+                    if joint_rows is None or weight_rows is None:
+                        hard_errors.append(
+                            f"WARNING: primitive '{name}' has unreadable JOINTS_0/WEIGHTS_0 accessors"
+                        )
+                    elif expected_count is not None and (
+                        len(joint_rows) != expected_count or len(weight_rows) != expected_count
+                    ):
+                        hard_errors.append(
+                            f"WARNING: primitive '{name}' JOINTS_0/WEIGHTS_0 count mismatch"
+                            f" (joints={len(joint_rows)}, weights={len(weight_rows)}, positions={expected_count})"
+                        )
+                    else:
+                        zero_weight_verts = 0
+                        bad_sum_verts = 0
+                        oob_joint_verts = 0
+                        used_joints: set[int] = set()
+                        for v_idx, (jrow, wrow) in enumerate(zip(joint_rows, weight_rows)):
+                            weight_sum = sum(wrow)
+                            if weight_sum <= 1e-6:
+                                zero_weight_verts += 1
+                            elif abs(weight_sum - 1.0) > 0.02:
+                                bad_sum_verts += 1
+                            weight_map: dict[int, float] = {}
+                            dom_joint = 0
+                            dom_weight = -1.0
+                            for j_idx, w_val in zip(jrow, wrow):
+                                if w_val > 1e-6:
+                                    ji = int(j_idx)
+                                    used_joints.add(ji)
+                                    weight_map[ji] = weight_map.get(ji, 0.0) + w_val
+                                    if weight_map[ji] > dom_weight:
+                                        dom_weight = weight_map[ji]
+                                        dom_joint = ji
+                                    if max_joints is not None and not (0 <= j_idx < max_joints):
+                                        oob_joint_verts += 1
+                            if positions is not None and weight_map and weight_sum > 1e-6:
+                                inv_sum = 1.0 / weight_sum
+                                norm_map = {k: v * inv_sum for k, v in weight_map.items()}
+                                skinned_samples.append((name, positions[v_idx], norm_map, dom_joint))
+                        if zero_weight_verts > 0:
+                            hard_errors.append(
+                                f"WARNING: primitive '{name}' has {zero_weight_verts} unskinned vertex/vertices (weight sum = 0)"
+                            )
+                        if bad_sum_verts > 0:
+                            soft_warnings.append(
+                                f"WARNING: primitive '{name}' has {bad_sum_verts} vertex/vertices with weight sum != 1.0"
+                            )
+                        if oob_joint_verts > 0:
+                            hard_errors.append(
+                                f"WARNING: primitive '{name}' has {oob_joint_verts} out-of-range joint reference(s)"
+                                f" (skin has {max_joints} joints)"
+                            )
+                        if not quiet and used_joints:
+                            joints_str = ",".join(str(j) for j in sorted(used_joints))
+                            info_messages.append(
+                                f"Info: primitive '{name}' skinned to joint(s) [{joints_str}]"
+                            )
 
             if not has_texcoord and (slot_labels or alpha_mode in ("MASK", "BLEND")):
                 hard_errors.append(
@@ -422,6 +764,29 @@ def audit_glb(model_path: Path, quiet: bool = False, strict: bool = False) -> in
                 info_messages,
             )
 
+            if name in requested_overlap_names and primitive.get("mode", 4) == 4:
+                raw_indices = read_accessor(primitive.get("indices"), accessors, buffer_views, binary_chunk)
+                positions = read_accessor(attributes.get("POSITION"), accessors, buffer_views, binary_chunk)
+                if raw_indices and positions and len(raw_indices) >= 3 and len(raw_indices) % 3 == 0:
+                    indices = [entry[0] for entry in raw_indices]
+                    bucket = triangles_by_name.setdefault(name, [])
+                    for tri_offset in range(0, len(indices), 3):
+                        a0 = positions[indices[tri_offset]]
+                        a1 = positions[indices[tri_offset + 1]]
+                        a2 = positions[indices[tri_offset + 2]]
+                        bucket.append((a0, a1, a2, _triangle_aabb(a0, a1, a2)))
+
+    if has_skins and skinned_samples:
+        check_skin_binding_consistency(
+            skinned_samples,
+            joint_names,
+            soft_warnings,
+            cell_size=skin_radius,
+        )
+
+    if overlap_pairs:
+        check_primitive_overlaps(overlap_pairs, triangles_by_name, hard_errors, info_messages)
+
     if unused_uv_primitives:
         names_preview = ", ".join(unused_uv_primitives)
         if strict:
@@ -460,8 +825,34 @@ def main() -> int:
         action="store_true",
         help="Exit non-zero on soft warnings (missing TANGENT/NORMAL, texture dimension mismatch, unused TEXCOORD_0)",
     )
+    parser.add_argument(
+        "--check-overlap",
+        action="append",
+        default=[],
+        metavar="PART_A,PART_B",
+        help="Check two named primitives for intersecting triangles (repeatable; exits non-zero on overlap)",
+    )
+    parser.add_argument(
+        "--skin-radius",
+        type=float,
+        default=0.025,
+        metavar="DIST",
+        help="Cell radius for detecting radically different skin bindings on nearby vertices (default: 0.025)",
+    )
     args = parser.parse_args()
-    return audit_glb(args.model, quiet=args.quiet, strict=args.strict)
+    overlap_pairs: list[tuple[str, str]] = []
+    for raw_pair in args.check_overlap:
+        parts = [part.strip() for part in raw_pair.split(",")]
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            parser.error(f"--check-overlap expects PART_A,PART_B, got: {raw_pair!r}")
+        overlap_pairs.append((parts[0], parts[1]))
+    return audit_glb(
+        args.model,
+        quiet=args.quiet,
+        strict=args.strict,
+        overlap_pairs=overlap_pairs,
+        skin_radius=args.skin_radius,
+    )
 
 
 if __name__ == "__main__":

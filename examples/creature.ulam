@@ -124,6 +124,158 @@ fn snap_to_sdf(
     raymarch_sdf_step(eval_sdf, origin, unit_direction, 0.0, max_steps, max_distance, hit_epsilon)
 }
 
+/// Builds a concentric, non-intersecting predator eye in spherical coordinates around `eye_center`.
+///
+/// Every optical layer sits at a strictly increasing radius around `globe_radius`:
+///   sclera (`globe_radius`) < iris (`+ layer_gap`) < pupil (`+ 2 * layer_gap`) < eyelids (`>= + lid_clearance`).
+/// Because the eyelids sweep in `(azimuth, elevation, radius)` space, they cannot clip the iris, pupil, or sclera.
+fn predator_eye(
+    seed: int,
+    eye_center: Vec3,
+    eye_angles: Vec3,
+    side: float,
+    globe_radius: float,
+    joint: int = 0,
+    layer_gap: float = 0.00035,
+    iris_angle: float = 0.88,
+    pupil_angle: float = 0.30,
+    pupil_aspect_x: float = 1.0,
+    pupil_aspect_y: float = 1.0,
+    iris_outer_color: Color = (r: 0.42, g: 0.19, b: 0.028),
+    iris_inner_color: Color = (r: 0.72, g: 0.39, b: 0.068),
+    limbal_color: Color = (r: 0.014, g: 0.007, b: 0.003),
+    sclera_color: Color = (r: 0.012, g: 0.007, b: 0.004),
+    pupil_color: Color = (r: 0.002, g: 0.002, b: 0.002),
+    upper_lid_skin_color: Color = (r: 0.24, g: 0.15, b: 0.075),
+    lower_lid_skin_color: Color = (r: 0.56, g: 0.44, b: 0.29),
+    lid_rim_color: Color = (r: 0.008, g: 0.005, b: 0.003),
+    lid_clearance: float = 0.0007,
+    lid_thickness: float = 0.0032,
+    lid_half_width_angle: float = 1.02,
+    upper_arch_angle: float = 0.22,
+    lower_arch_angle: float = 0.36,
+    upper_height_angle: float = 0.34,
+    lower_height_angle: float = 0.20,
+    upper_lid_shadow: float = 0.62
+) -> Surface {
+    to_eye_world = fn(local: Vec3) -> Vec3 { add3(eye_center, rot3_euler(local, eye_angles)) };
+    iris_radius = globe_radius + layer_gap;
+    pupil_radius = iris_radius + layer_gap;
+    lid_inner_radius = pupil_radius + lid_clearance;
+
+    sclera_mesh = gridmesh(res_u: 22, res_v: 14, eval_point: fn(u: float, v: float) -> Vertex {
+        theta = u * 2.0 * pi;
+        phi = (v - 0.5) * pi;
+        cp = cos(phi);
+        local = v3(cp * cos(theta) * globe_radius, sin(phi) * globe_radius, cp * sin(theta) * globe_radius);
+        (position: to_eye_world(local), color: sclera_color, joint: joint)
+    });
+    sclera = material(
+        sclera_mesh,
+        roughness: 0.14,
+        metallic: 0.0,
+        name: "eye_sclera"
+    );
+
+    iris_mesh = gridmesh(res_u: 28, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+        azimuth = (1.0 - u) * 2.0 * pi;
+        polar = v * iris_angle;
+        sp = sin(polar);
+        ca = cos(azimuth);
+        sa = sin(azimuth);
+        local = v3(iris_radius * sp * ca, iris_radius * sp * sa, iris_radius * cos(polar));
+
+        fiber_coarse = noise(seed + 811, ca * 12.0, sa * 12.0, v * 3.5);
+        fiber_fine = noise(seed + 823, ca * 24.0, sa * 24.0, v * 6.0);
+        inner_glow = smoothstep(0.72, 0.18, v);
+        base_amber = lerp_color(iris_outer_color, iris_inner_color, inner_glow);
+        fiber_mod = 1.0 + clamp(fiber_coarse * 0.24 + fiber_fine * 0.15, -0.30, 0.30);
+        fibered = rgb(
+            clamp(base_amber.r * fiber_mod, 0.02, 0.88),
+            clamp(base_amber.g * fiber_mod, 0.01, 0.60),
+            clamp(base_amber.b * fiber_mod, 0.004, 0.18)
+        );
+        limbal = smoothstep(0.74, 0.98, v);
+        with_limbal = lerp_color(fibered, limbal_color, limbal * 0.96);
+        lid_shadow = smoothstep(0.10, 0.78, v * sa) * upper_lid_shadow;
+        final_c = lerp_color(with_limbal, limbal_color, lid_shadow);
+        (position: to_eye_world(local), color: final_c, joint: joint)
+    });
+    iris = material(
+        iris_mesh,
+        roughness: 0.04,
+        metallic: 0.0,
+        name: "eye_iris",
+        clearcoat: 0.94,
+        clearcoat_roughness: 0.025
+    );
+
+    pupil_mesh = gridmesh(res_u: 22, res_v: 8, eval_point: fn(u: float, v: float) -> Vertex {
+        azimuth = (1.0 - u) * 2.0 * pi;
+        dx = v * cos(azimuth) * pupil_aspect_x;
+        dy = v * sin(azimuth) * pupil_aspect_y;
+        polar = sqrt(dx * dx + dy * dy) * pupil_angle;
+        sp = sin(polar);
+        dir_len = max_f(sqrt(dx * dx + dy * dy), 0.00001);
+        local = v3(
+            pupil_radius * sp * (dx / dir_len),
+            pupil_radius * sp * (dy / dir_len),
+            pupil_radius * cos(polar)
+        );
+        (position: to_eye_world(local), color: pupil_color, joint: joint)
+    });
+    pupil = material(
+        pupil_mesh,
+        roughness: 0.02,
+        metallic: 0.0,
+        name: "eye_pupil"
+    );
+
+    make_lid = fn(is_upper: bool) -> Surface {
+        sign_y = if is_upper { 1.0 } else { -1.0 };
+        arch_angle = if is_upper { upper_arch_angle } else { lower_arch_angle };
+        height_angle = if is_upper { upper_height_angle } else { lower_height_angle };
+        arch_power = if is_upper { 0.72 } else { 0.92 };
+        skin_color = if is_upper { upper_lid_skin_color } else { lower_lid_skin_color };
+        gridmesh(res_u: 28, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+            t = (u - 0.5) * 2.0; // -1 to +1 across eye width
+            medial_t = t * side; // -1 medial (toward nose), +1 lateral (toward temple)
+            profile = sqrt(max_f(0.0, 1.0 - t * t));
+            ang = v * 2.0 * pi;
+
+            azimuth_x = t * lid_half_width_angle;
+            // Subtle medial hood on upper lid and slight inner tear-duct dip on lower lid
+            hood_bias = if is_upper { -0.045 + 0.045 * medial_t } else { -0.03 * (1.0 - medial_t) * 0.5 };
+            rim_elevation = sign_y * (arch_angle * pow(profile, arch_power)) + hood_bias;
+
+            // Cross-section strictly outside `lid_inner_radius` and sweeping away from the opening
+            skirt_t = 0.5 + 0.5 * cos(ang); // 0 at eye rim, 1 at outer lid skirt
+            radial_t = 0.5 + 0.5 * sin(ang); // 0 at inner wall, 1 at outer wall
+            thickness_scale = 0.32 + 0.68 * profile;
+            elevation = rim_elevation + sign_y * skirt_t * height_angle * thickness_scale;
+            radius = lid_inner_radius + radial_t * lid_thickness * thickness_scale;
+
+            ce = cos(elevation);
+            local = v3(
+                radius * ce * sin(azimuth_x),
+                radius * sin(elevation),
+                radius * ce * cos(azimuth_x)
+            );
+            // Dark mucosal margin tight along the eye opening, fading into furred lid skin
+            rim_mask = smoothstep(0.45, 0.06, skirt_t);
+            c = lerp_color(skin_color, lid_rim_color, rim_mask);
+            (position: to_eye_world(local), color: c, joint: joint)
+        })
+    };
+    eyelids = material(
+        combine([make_lid(true), make_lid(false)]),
+        roughness: 0.38,
+        metallic: 0.0,
+        name: "eye_lids"
+    );
+    combine([sclera, iris, pupil, eyelids])
+}
+
 /// Writes diagnostic SDF cross-section PNGs for a creature head: a `"yz"` midline profile
 /// (`x = 0.0`) and an `"xz"` eye-level horizontal slice (`y = eye_height`).
 fn dump_head_slices(
