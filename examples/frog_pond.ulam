@@ -101,8 +101,8 @@ fn leap_frame(pos: Vec3, yaw: float, pitch: float, scale_val: float = 1.0) -> Fr
 }
 
 /// Helper that poses a frog into a grounded perched sit using FK for spine/head
-/// and analytical 2-bone IK + foot aim for all four limbs so hands and webbed feet
-/// rest cleanly flat on the lily pad with zero pad or water penetration.
+/// and analytical 2-bone IK with `aim` + `up` roll alignment for BOTH front hands
+/// and hind feet so palms, fingers, and webbed feet lie flat on the snapped pad (`y = 0`).
 fn perched_frog_pose(surface: Surface, head_yaw: float) -> Surface {
     surface
         |> pose([
@@ -110,12 +110,13 @@ fn perched_frog_pose(surface: Surface, head_yaw: float) -> Surface {
             (joint: "head",  yaw: head_yaw, pitch: 4.0),
         ])
         |> ik([
-            // Front hands planted flat on the pad, elbows pointing outward and back
-            (joint: "l_hand",  target: v3( 0.17, 0.042,  0.24), pole: v3( 0.38, 0.18,  0.14)),
-            (joint: "r_hand",  target: v3(-0.17, 0.042,  0.24), pole: v3(-0.38, 0.18,  0.14)),
-            // Hind ankles tucked beside the rump with webbed feet aimed and rolled flat forward-and-out
-            (joint: "l_ankle", target: v3( 0.19, 0.056, -0.22), pole: v3( 0.44, 0.25,  0.04), aim: v3( 0.26, 0.050, -0.06), up: v3(0.0, 1.0, 0.0)),
-            (joint: "r_ankle", target: v3(-0.19, 0.056, -0.22), pole: v3(-0.44, 0.25,  0.04), aim: v3(-0.26, 0.050, -0.06), up: v3(0.0, 1.0, 0.0)),
+            // Front hands planted flat on the snapped pad surface (local y = 0.014 palm center),
+            // fingers aimed straight forward-and-out with dorsal side facing +Y.
+            (joint: "l_hand",  target: v3( 0.17, 0.014,  0.24), pole: v3( 0.38, 0.18,  0.14), aim: v3( 0.20, 0.012,  0.35), up: v3(0.0, 1.0, 0.0)),
+            (joint: "r_hand",  target: v3(-0.17, 0.014,  0.24), pole: v3(-0.38, 0.18,  0.14), aim: v3(-0.20, 0.012,  0.35), up: v3(0.0, 1.0, 0.0)),
+            // Hind ankles tucked beside the rump with webbed feet laid flat forward-and-out
+            (joint: "l_ankle", target: v3( 0.19, 0.022, -0.22), pole: v3( 0.44, 0.25,  0.04), aim: v3( 0.26, 0.012, -0.06), up: v3(0.0, 1.0, 0.0)),
+            (joint: "r_ankle", target: v3(-0.19, 0.022, -0.22), pole: v3(-0.44, 0.25,  0.04), aim: v3(-0.26, 0.012, -0.06), up: v3(0.0, 1.0, 0.0)),
         ])
 }
 

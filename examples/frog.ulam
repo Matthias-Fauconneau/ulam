@@ -17,18 +17,20 @@ let FROG_JOINTS = [
     (name: "l_shoulder", parent:  2, position: (x:  0.135, y: 0.185, z:  0.13), radius: 0.085),
     (name: "l_elbow",    parent:  5, position: (x:  0.265, y: 0.140, z:  0.16), radius: 0.075),
     (name: "l_hand",     parent:  6, position: (x:  0.325, y: 0.095, z:  0.27), radius: 0.145),
+    (name: "l_fingers",  parent:  7, position: (x:  0.325, y: 0.076, z:  0.38), radius: 0.001),
     (name: "r_shoulder", parent:  2, position: (x: -0.135, y: 0.185, z:  0.13), radius: 0.085),
-    (name: "r_elbow",    parent:  8, position: (x: -0.265, y: 0.140, z:  0.16), radius: 0.075),
-    (name: "r_hand",     parent:  9, position: (x: -0.325, y: 0.095, z:  0.27), radius: 0.145),
+    (name: "r_elbow",    parent:  9, position: (x: -0.265, y: 0.140, z:  0.16), radius: 0.075),
+    (name: "r_hand",     parent: 10, position: (x: -0.325, y: 0.095, z:  0.27), radius: 0.145),
+    (name: "r_fingers",  parent: 11, position: (x: -0.325, y: 0.076, z:  0.38), radius: 0.001),
     // Hind legs — semi-extended diagonally outward and backward for clean skinning
     (name: "l_hip",      parent:  1, position: (x:  0.115, y: 0.160, z: -0.15), radius: 0.105),
-    (name: "l_knee",     parent: 11, position: (x:  0.285, y: 0.145, z: -0.25), radius: 0.090),
-    (name: "l_ankle",    parent: 12, position: (x:  0.235, y: 0.095, z: -0.45), radius: 0.080),
-    (name: "l_foot",     parent: 13, position: (x:  0.325, y: 0.060, z: -0.58), radius: 0.185),
+    (name: "l_knee",     parent: 13, position: (x:  0.285, y: 0.145, z: -0.25), radius: 0.090),
+    (name: "l_ankle",    parent: 14, position: (x:  0.235, y: 0.095, z: -0.45), radius: 0.080),
+    (name: "l_foot",     parent: 15, position: (x:  0.325, y: 0.060, z: -0.58), radius: 0.185),
     (name: "r_hip",      parent:  1, position: (x: -0.115, y: 0.160, z: -0.15), radius: 0.105),
-    (name: "r_knee",     parent: 15, position: (x: -0.285, y: 0.145, z: -0.25), radius: 0.090),
-    (name: "r_ankle",    parent: 16, position: (x: -0.235, y: 0.095, z: -0.45), radius: 0.080),
-    (name: "r_foot",     parent: 17, position: (x: -0.325, y: 0.060, z: -0.58), radius: 0.185),
+    (name: "r_knee",     parent: 17, position: (x: -0.285, y: 0.145, z: -0.25), radius: 0.090),
+    (name: "r_ankle",    parent: 18, position: (x: -0.235, y: 0.095, z: -0.45), radius: 0.080),
+    (name: "r_foot",     parent: 19, position: (x: -0.325, y: 0.060, z: -0.58), radius: 0.185),
 ];
 
 fn mix_rgb(a: Color, b: Color, t: float) -> Color {
