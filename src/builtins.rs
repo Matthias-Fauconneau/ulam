@@ -1418,8 +1418,122 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				]))
 			};
 
+			struct BakeShadeJit {
+				closure: crate::eval::jit::CompiledClosure,
+				max_slots: usize,
+				px_slot: usize,
+				py_slot: usize,
+				pz_slot: usize,
+				nx_slot: usize,
+				ny_slot: usize,
+				nz_slot: usize,
+				color_slots: Option<[usize; 3]>,
+				roughness_slot: Option<usize>,
+				metallic_slot: Option<usize>,
+				normal_slots: Option<[usize; 3]>,
+			}
+
+			let mut bake_jit: Option<BakeShadeJit> = None;
+			if let Some(shade_fn) = shade_value.as_ref() {
+				if !crate::eval::jit::disabled() {
+					let closure = crate::eval::jit::compile_closure_checked(shade_fn).map_err(|reason| {
+						TypeError::JitCompileError {
+							context: "bake(shade)",
+							reason,
+							span,
+						}
+					})?;
+					let out_slots = closure.float_output_slots().unwrap_or(0);
+					let in_slots = closure.input_slots();
+					let max_slots = out_slots.max(in_slots);
+					let px_slot = closure.record_float_field_slot(0, "x");
+					let py_slot = closure.record_float_field_slot(0, "y");
+					let pz_slot = closure.record_float_field_slot(0, "z");
+					let nx_slot = closure.record_float_field_slot(1, "x");
+					let ny_slot = closure.record_float_field_slot(1, "y");
+					let nz_slot = closure.record_float_field_slot(1, "z");
+					if in_slots == 6 && max_slots <= 64 {
+						if let (Some(px), Some(py), Some(pz), Some(nx), Some(ny), Some(nz)) =
+							(px_slot, py_slot, pz_slot, nx_slot, ny_slot, nz_slot)
+						{
+							let color_slots = match (
+								closure.ret_record_float_slot("color", Some("r")),
+								closure.ret_record_float_slot("color", Some("g")),
+								closure.ret_record_float_slot("color", Some("b")),
+							) {
+								(Some(r), Some(g), Some(b)) => Some([r, g, b]),
+								_ => match (
+									closure.ret_record_float_slot("r", None),
+									closure.ret_record_float_slot("g", None),
+									closure.ret_record_float_slot("b", None),
+								) {
+									(Some(r), Some(g), Some(b)) => Some([r, g, b]),
+									_ => None,
+								},
+							};
+							let roughness_slot = closure.ret_record_float_slot("roughness", None);
+							let metallic_slot = closure.ret_record_float_slot("metallic", None);
+							let normal_slots = match (
+								closure.ret_record_float_slot("normal", Some("x")),
+								closure.ret_record_float_slot("normal", Some("y")),
+								closure.ret_record_float_slot("normal", Some("z")),
+							) {
+								(Some(x), Some(y), Some(z)) => Some([x, y, z]),
+								_ => None,
+							};
+							bake_jit = Some(BakeShadeJit {
+								closure,
+								max_slots,
+								px_slot: px,
+								py_slot: py,
+								pz_slot: pz,
+								nx_slot: nx,
+								ny_slot: ny,
+								nz_slot: nz,
+								color_slots,
+								roughness_slot,
+								metallic_slot,
+								normal_slots,
+							});
+						}
+					}
+				}
+			}
+
 			let mut shade_error: Option<TypeError<'t>> = None;
 			let mut invoke_shade = |pos: [f32; 3], norm: [f32; 3]| -> std::result::Result<crate::surface::ShadeSample, String> {
+				if let Some(jit) = bake_jit.as_ref() {
+					let mut slots = [0u64; 64];
+					slots[jit.px_slot] = pos[0].to_bits() as u64;
+					slots[jit.py_slot] = pos[1].to_bits() as u64;
+					slots[jit.pz_slot] = pos[2].to_bits() as u64;
+					slots[jit.nx_slot] = norm[0].to_bits() as u64;
+					slots[jit.ny_slot] = norm[1].to_bits() as u64;
+					slots[jit.nz_slot] = norm[2].to_bits() as u64;
+					jit.closure.call_raw(&mut slots[..jit.max_slots]);
+					let mut sample = crate::surface::ShadeSample::default();
+					if let Some([ri, gi, bi]) = jit.color_slots {
+						sample.color = Some([
+							f32::from_bits(slots[ri] as u32),
+							f32::from_bits(slots[gi] as u32),
+							f32::from_bits(slots[bi] as u32),
+						]);
+					}
+					if let Some(ri) = jit.roughness_slot {
+						sample.roughness = Some(f32::from_bits(slots[ri] as u32).clamp(0.0, 1.0));
+					}
+					if let Some(mi) = jit.metallic_slot {
+						sample.metallic = Some(f32::from_bits(slots[mi] as u32).clamp(0.0, 1.0));
+					}
+					if let Some([xi, yi, zi]) = jit.normal_slots {
+						sample.normal = Some([
+							f32::from_bits(slots[xi] as u32),
+							f32::from_bits(slots[yi] as u32),
+							f32::from_bits(slots[zi] as u32),
+						]);
+					}
+					return Ok(sample);
+				}
 				let shade_fn = shade_value.as_ref().expect("shade checked");
 				let result = match evaluator.invoke_callable(
 					Spanned::new(shade_fn.clone(), span),

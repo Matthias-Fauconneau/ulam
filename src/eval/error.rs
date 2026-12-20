@@ -194,6 +194,13 @@ pub enum TypeError<'t> {
 		index_span: Span,
 		collection_span: Span,
 	},
+	/// A shader/generator callback passed to a hot builtin (`bake`, `sdf_mesh`,
+	/// `gridmesh`, `texture`) failed to JIT-compile.
+	JitCompileError {
+		context: &'static str,
+		reason: String,
+		span: Span,
+	},
 	/*// --- Math ---
 	DivisionByZero {
 		span: Span,
@@ -789,6 +796,21 @@ impl<'t> TypeError<'t> {
 
 				report.finish()
 			},
+
+			TypeError::JitCompileError {
+				context,
+				reason,
+				span,
+			} => Report::build(ReportKind::Error, loc!(span))
+				.with_code("E0201")
+				.with_message(format!("Shader callback in `{context}` failed to JIT-compile: {reason}"))
+				.with_label(
+					Label::new(loc!(span))
+						.with_message("shader callback could not be compiled by Cranelift JIT")
+						.with_color(Color::Red),
+				)
+				.with_help("Simplify the callback to JIT-supported types/operations, or pass `ULAM_NO_JIT=1` to run interpreted.")
+				.finish(),
 		};
 		let _ = report.eprint(sources(source_map.sources()));
 	}

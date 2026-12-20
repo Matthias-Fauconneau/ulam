@@ -103,8 +103,7 @@ pub(super) fn register_gridmesh<'t>(env: &mut Environment<'t>) {
 			}
 
 			impl GridmeshJit {
-				fn new(callee: &Value<'_>) -> Option<Self> {
-					let closure = crate::eval::jit::compile_closure(callee)?;
+				fn new(closure: crate::eval::jit::CompiledClosure) -> Option<Self> {
 					if closure.input_slots() != 2 {
 						return None;
 					}
@@ -209,7 +208,18 @@ pub(super) fn register_gridmesh<'t>(env: &mut Environment<'t>) {
 				}
 			}
 
-			let jit_eval = GridmeshJit::new(&eval_point);
+			let jit_eval = if !crate::eval::jit::disabled() {
+				let closure = crate::eval::jit::compile_closure_checked(&eval_point).map_err(|reason| {
+					TypeError::JitCompileError {
+						context: "gridmesh(eval_point)",
+						reason,
+						span,
+					}
+				})?;
+				GridmeshJit::new(closure)
+			} else {
+				None
+			};
 
 			let eval_uv = |env: &mut Environment<'t>, u: f32, v: f32| -> Result<'t, EvalSample> {
 				let p = env.invoke_callable(

@@ -19,7 +19,44 @@
 //!
 //! Disable with `ULAM_NO_JIT=1`.
 
-use std::{cell::RefCell, collections::{HashMap, HashSet}, rc::Rc, sync::OnceLock};
+use std::{cell::RefCell, collections::{HashMap, HashSet}, rc::Rc, sync::{Mutex, OnceLock}};
+
+// Global append-only string interner for JIT-compiled string literals,
+// parameters, captures, and equality comparisons (`==` / `!=`).
+struct StringInterner {
+	to_id: HashMap<&'static str, i64>,
+	to_str: Vec<&'static str>,
+}
+
+fn interner() -> &'static Mutex<StringInterner> {
+	static INTERNER: OnceLock<Mutex<StringInterner>> = OnceLock::new();
+	INTERNER.get_or_init(|| {
+		Mutex::new(StringInterner {
+			to_id: HashMap::new(),
+			to_str: Vec::new(),
+		})
+	})
+}
+
+pub(crate) fn intern_string(s: &str) -> i64 {
+	let mut guard = interner().lock().expect("string interner poisoned");
+	if let Some(&id) = guard.to_id.get(s) {
+		return id;
+	}
+	let leaked: &'static str = Box::leak(s.to_string().into_boxed_str());
+	let id = guard.to_str.len() as i64;
+	guard.to_str.push(leaked);
+	guard.to_id.insert(leaked, id);
+	id
+}
+
+pub(crate) fn lookup_interned_string(id: i64) -> Option<&'static str> {
+	if id < 0 {
+		return None;
+	}
+	let guard = interner().lock().expect("string interner poisoned");
+	guard.to_str.get(id as usize).copied()
+}
 
 use cranelift_codegen::{
 	ir::{AbiParam, Block as CBlock, InstBuilder, MemFlagsData, Signature, StackSlotData, StackSlotKind, condcodes::{FloatCC, IntCC}, types::{self as ct, Type as CType}},
@@ -39,6 +76,26 @@ use super::{
 pub fn trace_jit_enabled() -> bool {
 	static ON: OnceLock<bool> = OnceLock::new();
 	*ON.get_or_init(|| std::env::var_os("ULAM_TRACE_JIT").is_some())
+}
+
+thread_local! {
+	static LAST_BAIL_REASON: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+fn record_bail(reason: impl Into<String>) {
+	let msg = reason.into();
+	if trace_jit_enabled() {
+		eprintln!("[jit-bail] {msg}");
+	}
+	LAST_BAIL_REASON.with(|cell| {
+		*cell.borrow_mut() = Some(msg);
+	});
+}
+
+fn take_last_bail() -> String {
+	LAST_BAIL_REASON
+		.with(|cell| cell.borrow_mut().take())
+		.unwrap_or_else(|| "unsupported type or operation in closure".to_string())
 }
 
 /// Comma-separated function names excluded from JIT (debugging aid).
@@ -111,6 +168,7 @@ pub(crate) enum JType<'t> {
 	Float,
 	Int,
 	Bool,
+	String,
 	Record(Vec<(&'t str, JType<'t>)>),
 }
 
@@ -118,7 +176,7 @@ impl<'t> JType<'t> {
 	fn flat_kinds(&self, out: &mut Vec<JKind>) {
 		match self {
 			JType::Float => out.push(JKind::Float),
-			JType::Int => out.push(JKind::Int),
+			JType::Int | JType::String => out.push(JKind::Int),
 			JType::Bool => out.push(JKind::Bool),
 			JType::Record(fields) => {
 				for (_, field_ty) in fields {
@@ -137,6 +195,7 @@ impl<'t> JType<'t> {
 			Value::Float(v) => Some((JType::Float, vec![SVal::F(*v)])),
 			Value::Integer(v) => Some((JType::Int, vec![SVal::I(*v)])),
 			Value::Bool(v) => Some((JType::Bool, vec![SVal::B(*v)])),
+			Value::String(s) => Some((JType::String, vec![SVal::I(intern_string(s))])),
 			Value::Record(fields) => {
 				let mut flat = Vec::new();
 				let mut field_tys = Vec::with_capacity(fields.len());
@@ -157,6 +216,7 @@ enum OwnedJType {
 	Float,
 	Int,
 	Bool,
+	String,
 	Record(Vec<(&'static str, OwnedJType)>),
 }
 
@@ -166,6 +226,7 @@ impl OwnedJType {
 			JType::Float => OwnedJType::Float,
 			JType::Int => OwnedJType::Int,
 			JType::Bool => OwnedJType::Bool,
+			JType::String => OwnedJType::String,
 			JType::Record(fields) => OwnedJType::Record(
 				fields
 					.iter()
@@ -192,6 +253,10 @@ impl OwnedJType {
 			},
 			(OwnedJType::Bool, Value::Bool(v)) => {
 				out.push(SVal::B(*v));
+				Some(())
+			},
+			(OwnedJType::String, Value::String(s)) => {
+				out.push(SVal::I(intern_string(s)));
 				Some(())
 			},
 			(OwnedJType::Record(field_tys), Value::Record(fields)) => {
@@ -227,6 +292,13 @@ impl OwnedJType {
 				SVal::B(v) => {
 					*cursor += 1;
 					Some(Value::Bool(*v))
+				},
+				_ => None,
+			},
+			OwnedJType::String => match svals.get(*cursor)? {
+				SVal::I(id) => {
+					*cursor += 1;
+					Some(Value::String(lookup_interned_string(*id)?.to_string()))
 				},
 				_ => None,
 			},
@@ -308,6 +380,7 @@ fn jtype_of_type<'t>(
 			TypeKind::Float => Some(JType::Float),
 			TypeKind::Integer => Some(JType::Int),
 			TypeKind::Bool => Some(JType::Bool),
+			TypeKind::String => Some(JType::String),
 			TypeKind::Record(fields) => {
 				let mut out = Vec::with_capacity(fields.len());
 				for (name, field_ty) in fields {
@@ -472,9 +545,7 @@ fn make_fn_info<'t>(
 	let mut bound: HashSet<&'t str> = parameters.iter().map(|p| p.name.inner).collect();
 	walker.walk_expr(&body, &mut bound);
 	if walker.unsupported {
-		if trace_jit_enabled() {
-			eprintln!("[jit-bail] collect: unsupported AST ({}) in {name}", walker.unsupported_reason);
-		}
+		record_bail(format!("collect: unsupported AST ({}) in {name}", walker.unsupported_reason));
 		return None;
 	}
 	Some((
@@ -546,9 +617,7 @@ pub(crate) fn collect_fn_inner<'t>(
 	let (mut info, walker) = match make_fn_info(name, parameters, return_type, body, captured) {
 		Some(v) => v,
 		None => {
-			if trace_jit_enabled() {
-				eprintln!("[jit-bail] make_fn_info failed for {name}");
-			}
+			record_bail(format!("make_fn_info failed for `{name}` (unsupported parameter/return type or AST)"));
 			return None;
 		},
 	};
@@ -560,16 +629,14 @@ pub(crate) fn collect_fn_inner<'t>(
 			continue;
 		}
 		if collect_fn(callee_name, captured, stack, infos).is_none() {
-			if trace_jit_enabled() {
-				eprintln!("[jit-bail] dep collect failed: {name} -> {callee_name}");
+			if LAST_BAIL_REASON.with(|c| c.borrow().is_none()) {
+				record_bail(format!("dependency `{callee_name}` called from `{name}` failed to compile"));
 			}
 			return None;
 		}
 	}
 	if resolve_globals(&mut info, &walker, captured).is_none() {
-		if trace_jit_enabled() {
-			eprintln!("[jit-bail] resolve_globals failed for {name}, free={:?}", walker.free);
-		}
+		record_bail(format!("resolve_globals failed for `{name}`, free={:?}", walker.free));
 		return None;
 	}
 	infos.insert(name.to_string(), info);
@@ -1105,6 +1172,11 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 				let v = self.fb.ins().f32const(*f);
 				Some((JType::Float, vec![v]))
 			},
+			Expr::String(s) => {
+				let id = intern_string(s);
+				let v = self.fb.ins().iconst(ct::I64, id);
+				Some((JType::String, vec![v]))
+			},
 			Expr::Ident(name) => {
 				if let Some(found) = self.lookup_local(frames, name) {
 					return Some(found);
@@ -1333,7 +1405,9 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 		right_vals: &[CVal],
 	) -> GenResult<CVal> {
 		match (left_ty, right_ty) {
-			(JType::Int, JType::Int) => Some(self.fb.ins().icmp(IntCC::Equal, left_vals[0], right_vals[0])),
+			(JType::Int, JType::Int) | (JType::String, JType::String) => {
+				Some(self.fb.ins().icmp(IntCC::Equal, left_vals[0], right_vals[0]))
+			},
 			(JType::Bool, JType::Bool) => Some(self.fb.ins().icmp(IntCC::Equal, left_vals[0], right_vals[0])),
 			(JType::Float | JType::Int, JType::Float | JType::Int) => {
 				let a = self.to_float(left_ty, left_vals)?;
@@ -2357,7 +2431,7 @@ impl CompiledClosure {
 impl OwnedJType {
 	fn flat_arity(&self) -> usize {
 		match self {
-			OwnedJType::Float | OwnedJType::Int | OwnedJType::Bool => 1,
+			OwnedJType::Float | OwnedJType::Int | OwnedJType::Bool | OwnedJType::String => 1,
 			OwnedJType::Record(fields) => fields.iter().map(|(_, t)| t.flat_arity()).sum(),
 		}
 	}
@@ -2365,21 +2439,24 @@ impl OwnedJType {
 
 /// Compiles any JIT-eligible closure for direct multi-threaded execution,
 /// bypassing the small-closure AST size threshold used by `try_invoke`.
-pub fn compile_closure<'t>(callee: &Value<'t>) -> Option<CompiledClosure> {
+/// Returns an `Err(reason)` describing why compilation failed (unless
+/// `ULAM_NO_JIT=1` is set, in which case callers should skip this function).
+pub fn compile_closure_checked<'t>(callee: &Value<'t>) -> Result<CompiledClosure, String> {
 	if disabled() {
-		return None;
+		return Err("JIT disabled by ULAM_NO_JIT".to_string());
 	}
 	let (parameters, return_type, body, captured) = match callee {
 		Value::Function { name, parameters, return_type, body, captured_env, .. } => {
 			if let Some(n) = name {
 				if excluded(n) {
-					return None;
+					return Err(format!("function `{n}` is excluded via ULAM_NO_JIT_NAMES"));
 				}
 			}
 			(parameters.clone(), (**return_type).clone(), body.clone(), captured_env.clone())
 		},
-		_ => return None,
+		_ => return Err("callback is not a function or closure".to_string()),
 	};
+	LAST_BAIL_REASON.with(|cell| *cell.borrow_mut() = None);
 	let body_key = Rc::as_ptr(&body) as usize;
 	let compiled = JIT_CACHE.with(|cache| {
 		let mut cache = cache.borrow_mut();
@@ -2399,8 +2476,15 @@ pub fn compile_closure<'t>(callee: &Value<'t>) -> Option<CompiledClosure> {
 		let owned_body: Rc<Spanned<Expr<'static>>> = unsafe { std::mem::transmute(body.clone()) };
 		cache.insert(body_key, compiled.clone().map(|c| (owned_body, c)));
 		compiled
-	})?;
-	Some(CompiledClosure { _keepalive: compiled })
+	});
+	match compiled {
+		Some(keepalive) => Ok(CompiledClosure { _keepalive: keepalive }),
+		None => Err(take_last_bail()),
+	}
+}
+
+pub fn compile_closure<'t>(callee: &Value<'t>) -> Option<CompiledClosure> {
+	compile_closure_checked(callee).ok()
 }
 
 // ---------------------------------------------------------------------------
