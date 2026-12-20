@@ -305,7 +305,7 @@ fn build_ruff_base(seed: int, tex_gold: Texture, core: Surface) -> Surface {
             sheen_roughness: 0.58,
             anisotropy_strength: 0.48
         );
-    transfer_normals(s, core, weight: 0.84)
+    transfer_attributes(s, core, weight: 0.84)
 }
 
 // --- Approach B: Flow-Field Advected Feathery Golden Ruff Cards ---
@@ -376,7 +376,7 @@ fn build_ruff_feathers(seed: int, tex_gold: Texture, core: Surface) -> Surface {
             sheen_roughness: 0.54,
             anisotropy_strength: 0.52
         );
-    transfer_normals(s, core, weight: 0.78)
+    transfer_attributes(s, core, weight: 0.78)
 }
 
 // --- Approach A: Guide-Curve Dark Crown Crest Locks ---
@@ -455,7 +455,7 @@ fn build_crest_locks(seed: int, tex_crest: Texture, core: Surface) -> Surface {
             sheen_roughness: 0.50,
             anisotropy_strength: 0.55
         );
-    transfer_normals(s, core, weight: 0.72)
+    transfer_attributes(s, core, weight: 0.72)
 }
 
 // --- Diagnostic Overlays (flow arrows & guide curves) ---

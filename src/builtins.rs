@@ -382,9 +382,10 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 
 	/// Blends each vertex normal (by `weight`) and/or vertex color (by `color_weight`) toward
 	/// the closest interpolated smooth attributes on `base` in a single nearest-triangle pass.
+	/// Marks output materials with `transferred_normals = true` when `weight > 0`.
 	register(
 		env,
-		"transfer_normals",
+		"transfer_attributes",
 		vec![
 			Parameter {
 				name: nospan("surface"),

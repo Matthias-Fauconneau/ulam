@@ -1,4 +1,5 @@
 - **Use unambiguous identifiers**: Prefer clear, descriptive names over ambiguous abbreviations (e.g., use `color` instead of `col` so it is not confused with column, etc.).
+- **Keep names accurate when aggregating features**: When adding a capability to an existing function, builtin, or type, verify that its name still accurately describes the combined behavior (rename rather than silently broadening a narrow name).
 - **Review parallelization before multi-feature work**: Before starting multiple features, review whether to split disjoint tracks into parallel subagents (noting advantages, drawbacks, and any shared contract to land first). When discussing multiple features, never start a lone preamble single feature first — confirm the full implementation plan with the user before starting.
 - **Role-specific rules**: Follow `src/AGENTS.md` when working on the Rust compiler, and `examples/AGENTS.md` when authoring or editing `.ulam` models.
 - **Never work around a tool failure**: When a script, build step, or tool fails, diagnose and fix the failure (or stop and report it if blocked) rather than silently falling back to a manual workaround.

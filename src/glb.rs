@@ -897,6 +897,9 @@ fn export_submeshes_glb<P: AsRef<Path>>(
                 mat_extensions_json.join(",")
             ));
         }
+        if sm.material.transferred_normals {
+            mat_extra_json.push_str(r#","extras":{"transferred_normals":true}"#);
+        }
 
         let base_color_factor = if has_colors || sm.texture.is_some() {
             "[1.0,1.0,1.0,1.0]"

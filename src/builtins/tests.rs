@@ -95,7 +95,7 @@ use chumsky::Parser;
 	}
 
 	#[test]
-	fn test_vertex_normal_and_transfer_normals() {
+	fn test_vertex_normal_and_transfer_attributes() {
 		let src = r#"
 			fn main() -> Surface {
 				base = gridmesh(res_u: 4, res_v: 4, eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float), normal: (x: float, y: float, z: float)) {
@@ -111,7 +111,7 @@ use chumsky::Parser;
 						color: (r: 1.0, g: 0.0, b: 0.0),
 					)
 				});
-				transferred = transfer_normals(card, base, 1.0);
+				transferred = transfer_attributes(card, base, 1.0);
 				sdf_custom = sdf_mesh(
 					min: (x: -1.0, y: -1.0, z: -1.0),
 					max: (x: 1.0, y: 1.0, z: 1.0),
@@ -133,13 +133,16 @@ use chumsky::Parser;
 		env.load_program(program).expect("load");
 		let val = env.invoke_entry("main", program.span, &[]).expect("eval");
 		let surf = Rc::<Surface>::from_value(&val, program.span).expect("surface");
-		assert_eq!(surf.submeshes.len(), 1);
-		let sm = &surf.submeshes[0];
-		assert_eq!(sm.normals.len(), sm.positions.len());
-		// First submesh vertices came from `transferred`, which should point +Y (0, 1, 0)
-		assert!((sm.normals[0][1] - 1.0).abs() < 1e-4);
-		// Last submesh vertices came from `sdf_custom`, which should point +Z (0, 0, 1)
-		let last = sm.normals.last().expect("last normal");
+		assert_eq!(surf.submeshes.len(), 2);
+		let sm_tx = &surf.submeshes[0];
+		assert!(sm_tx.material.transferred_normals);
+		assert_eq!(sm_tx.normals.len(), sm_tx.positions.len());
+		// First submesh (`transferred`) should point +Y (0, 1, 0)
+		assert!((sm_tx.normals[0][1] - 1.0).abs() < 1e-4);
+		let sm_sdf = &surf.submeshes[1];
+		assert!(!sm_sdf.material.transferred_normals);
+		// Second submesh (`sdf_custom`) should point +Z (0, 0, 1)
+		let last = sm_sdf.normals.last().expect("last normal");
 		assert!((last[2] - 1.0).abs() < 1e-4);
 	}
 
@@ -530,7 +533,7 @@ fn main() -> Surface {
 	}
 
 	#[test]
-	fn test_instance_normals_and_transfer_normals() {
+	fn test_instance_normals_and_transfer_attributes() {
 		let src = r#"
 fn main() -> Surface {
     base = gridmesh(
@@ -557,7 +560,7 @@ fn main() -> Surface {
         transforms: frames,
         normals: [(x: 3.0, y: 0.0, z: 4.0), (x: 3.0, y: 0.0, z: 4.0)],
     );
-    transfer_normals(explicit, base, 1.0)
+    transfer_attributes(explicit, base, 1.0)
 }
 "#;
 		let explicit_src = r#"

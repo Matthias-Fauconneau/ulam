@@ -71,7 +71,8 @@ fn tan(x: float) -> float
 fn texture(width: int = 128, height: int = 128, eval: fn(float, float) -> any) -> Texture
 /// Blends each vertex normal (by `weight`) and/or vertex color (by `color_weight`) toward
 /// the closest interpolated smooth attributes on `base` in a single nearest-triangle pass.
-fn transfer_normals(surface: Surface, base: Surface, weight: float = 1.0, color_weight: float = 0.0) -> Surface
+/// Marks output materials with `transferred_normals = true` when `weight > 0`.
+fn transfer_attributes(surface: Surface, base: Surface, weight: float = 1.0, color_weight: float = 0.0) -> Surface
 fn unwrap(surface: Surface, mode: string = "uvunwrap", seam: fn(vec3, vec3) -> bool = false) -> Surface
 fn with_texture(surface: Surface, texture: Texture, mode: string = "merge", channels: [string] = []) -> Surface
 fn worley(seed: int, x: float, y: float, z: float = 0.0) -> WorleyCell

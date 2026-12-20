@@ -25,6 +25,8 @@ pub struct PbrMaterial {
 	pub anisotropy_rotation: Option<f32>,
 	pub clearcoat: Option<f32>,
 	pub clearcoat_roughness: Option<f32>,
+	/// True when normals were transferred from a donor volume surface (disables backface normal flipping).
+	pub transferred_normals: bool,
 }
 
 impl Default for PbrMaterial {
@@ -41,6 +43,7 @@ impl Default for PbrMaterial {
 			anisotropy_rotation: None,
 			clearcoat: None,
 			clearcoat_roughness: None,
+			transferred_normals: false,
 		}
 	}
 }
@@ -1729,6 +1732,7 @@ impl Surface {
 						anisotropy_rotation: anisotropy_rotation.or(sm.material.anisotropy_rotation),
 						clearcoat: cc.or(sm.material.clearcoat),
 						clearcoat_roughness: cc_r.or(sm.material.clearcoat_roughness),
+						transferred_normals: sm.material.transferred_normals,
 					},
 					texture: sm.texture.clone(),
 					sdf_info: sm.sdf_info,
@@ -1940,6 +1944,7 @@ impl Surface {
 					Option<u32>,
 					Option<u32>,
 					Option<u32>,
+					bool,
 				) {
 					(
 						mat.name.as_deref(),
@@ -1953,6 +1958,7 @@ impl Surface {
 						opt_f32_bits(mat.anisotropy_rotation),
 						opt_f32_bits(mat.clearcoat),
 						opt_f32_bits(mat.clearcoat_roughness),
+						mat.transferred_normals,
 					)
 				}
 				let key = mat_key(&sm.material);
@@ -2257,11 +2263,6 @@ impl Surface {
 		normals
 	}
 
-	/// Blends each vertex normal of `self` toward the closest interpolated smooth normal on `base`.
-	pub fn transfer_normals(&self, base: &Surface, weight: f32) -> Self {
-		self.transfer_attributes(base, weight, 0.0)
-	}
-
 	/// Blends each vertex normal and/or vertex color of `self` toward the closest interpolated
 	/// attributes on `base` using a single nearest-triangle projection pass.
 	pub fn transfer_attributes(&self, base: &Surface, normal_weight: f32, color_weight: f32) -> Self {
@@ -2291,6 +2292,49 @@ impl Surface {
 				}
 			})
 			.collect();
+
+		// Warn if the donor surface has predominantly inward-pointing normals (inverted winding).
+		if nw > 0.0 {
+			let mut sum = [0.0f64; 3];
+			let mut total_verts = 0usize;
+			for bsm in &base.submeshes {
+				for p in &bsm.positions {
+					sum[0] += p[0] as f64;
+					sum[1] += p[1] as f64;
+					sum[2] += p[2] as f64;
+					total_verts += 1;
+				}
+			}
+			if total_verts > 0 {
+				let center = [
+					(sum[0] / total_verts as f64) as f32,
+					(sum[1] / total_verts as f64) as f32,
+					(sum[2] / total_verts as f64) as f32,
+				];
+				let mut inward = 0usize;
+				let mut checked = 0usize;
+				for (bsm_idx, bsm) in base.submeshes.iter().enumerate() {
+					let bnorms = &base_normals[bsm_idx];
+					for (p, n) in bsm.positions.iter().zip(bnorms.iter()) {
+						let to_p = sub(*p, center);
+						if dot(to_p, to_p) > 1e-8 {
+							checked += 1;
+							if dot(*n, to_p) < 0.0 {
+								inward += 1;
+							}
+						}
+					}
+				}
+				if checked > 0 && inward * 2 > checked {
+					eprintln!(
+						"warning: transfer_attributes donor surface has {:.0}% inward-pointing normals ({}/{}); check donor winding or orientation",
+						100.0 * (inward as f32) / (checked as f32),
+						inward,
+						checked
+					);
+				}
+			}
+		}
 
 		let closest_attrs = |p: [f32; 3], fallback_n: [f32; 3], fallback_c: [f32; 3]| -> ([f32; 3], [f32; 3]) {
 			let mut best_dist_sq = f32::INFINITY;
@@ -2463,10 +2507,14 @@ impl Surface {
 
 					if nw > 0.0 {
 						out.normals = out_normals;
+						out.material.transferred_normals = true;
 					}
 					if cw > 0.0 {
 						out.colors = out_colors;
 					}
+				}
+				if nw > 0.0 {
+					out.material.transferred_normals = true;
 				}
 				out
 			})

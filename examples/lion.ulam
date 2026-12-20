@@ -440,7 +440,7 @@ fn lion_body_sdf_mesh(seed: int) -> Surface {
 /// core and every concentric `Mask` + `alpha_to_coverage` fur shell layer.
 fn mane_collar_point(seed: int, u: float, v: float, shell_t: float) -> (pos: Vec3, valley: float, ear_nest: float, n_fine: float) {
     // Reversed u orientation ensures gridmesh outward normals (+cos θ, +sin θ) point OUTSIDE
-    // so `transfer_normals(..., collar)` copies outward volume normals instead of inverted -N!
+    // so `transfer_attributes(..., collar)` copies outward volume normals instead of inverted -N!
     theta = (1.0 - u) * 2.0 * pi;
     ct = cos(theta);
     st = sin(theta); // +1 = top crest, -1 = chest bib
@@ -524,7 +524,7 @@ fn lion_mane_collar(seed: int) -> Surface {
 
 /// Procedural flat 2D hair-card textures (u = across width, v = root -> tip).
 /// High-frequency wispy multi-strand alpha masks with subtle local shimmer (macro color comes
-/// from `transfer_normals(..., collar, color_weight: ...)` so overlapping cards always agree).
+/// from `transfer_attributes(..., collar, color_weight: ...)` so overlapping cards always agree).
 fn make_mane_card_texture_gold(seed: int) -> Texture {
     texture(width: 256, height: 256, eval: fn(u: float, v: float) -> (color: Color, alpha: float, normal: Vec3, roughness: float) {
         pinch = lerp(1.0, 0.42, pow(v, 1.10));
@@ -711,7 +711,7 @@ fn mane_hybrid_cards(seed: int, collar: Surface) -> Surface {
             sheen_roughness: 0.58,
             anisotropy_strength: 0.48
         );
-    ruff_base_n = transfer_normals(ruff_base, collar, weight: 0.86, color_weight: 0.96);
+    ruff_base_n = transfer_attributes(ruff_base, collar, weight: 0.86, color_weight: 0.96);
 
     // --- Layer B: Dense Poisson-sampled flow-field advected cards across ruff, cape & bib ---
     samples = sample_surface(
@@ -773,7 +773,7 @@ fn mane_hybrid_cards(seed: int, collar: Surface) -> Surface {
             sheen_roughness: 0.56,
             anisotropy_strength: 0.52
         );
-    ruff_feathers_n = transfer_normals(ruff_feathers, collar, weight: 0.86, color_weight: 0.94);
+    ruff_feathers_n = transfer_attributes(ruff_feathers, collar, weight: 0.86, color_weight: 0.94);
 
     // --- Layer A: Staggered guide-curve crown-crest locks blending smoothly from warm root -> dark tip ---
     guides = range(0, 17) |>> fn(g: int) -> Spline {
@@ -843,7 +843,7 @@ fn mane_hybrid_cards(seed: int, collar: Surface) -> Surface {
             sheen_roughness: 0.50,
             anisotropy_strength: 0.55
         );
-    crest_n = transfer_normals(crest, collar, weight: 0.78, color_weight: 0.85);
+    crest_n = transfer_attributes(crest, collar, weight: 0.78, color_weight: 0.85);
 
     combine([ruff_base_n, ruff_feathers_n, crest_n])
 }
