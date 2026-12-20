@@ -1,0 +1,528 @@
+#!/usr/bin/env -S ulam common.ulam
+// Standalone validation slice for the hybrid hair-card lion mane architecture:
+//   D: Sculpted macro core lobes (silhouette, zero holes, ear pockets, donor normals)
+//   C: Staggered shingled card rings (dense gap-free base coverage)
+//   B: Flow-field advected golden ruff cards (seamless radiating feathery rim)
+//   A: Guide-curve dark crown-crest locks (distinct tapering tufts)
+//
+// Also writes procedural 2D hair-card textures via `save_texture` and optional
+// `flow_debug` / `guides_debug` overlays for intermediate stage verification.
+
+// --- Head & Ear Proxy Anatomy (centered at origin, snout facing +Z) ---
+
+fn head_proxy_sdf(p: Vec3) -> float {
+    cranium = sdf_ellipsoid(p, v3(0.0, 0.02, 0.04), v3(0.145, 0.142, 0.162));
+    muzzle = sdf_ellipsoid(p, v3(0.0, -0.055, 0.21), v3(0.078, 0.072, 0.098));
+    jaw = sdf_ellipsoid(p, v3(0.0, -0.105, 0.145), v3(0.088, 0.056, 0.115));
+    neck = sdf_capsule(p, v3(0.0, -0.02, -0.04), v3(0.0, -0.16, -0.44), 0.16);
+    base = smin(smin(cranium, muzzle, 0.06), smin(jaw, neck, 0.08), 0.07);
+    base
+}
+
+fn ear_sdf(p: Vec3, side: float) -> float {
+    ear_pos = v3(side * 0.142, 0.125, -0.015);
+    sdf_ellipsoid_rot(p, ear_pos, v3(0.048, 0.052, 0.032), v3(-0.18, side * 0.35, -side * 0.22))
+}
+
+fn head_and_ears_sdf(p: Vec3) -> float {
+    e_l = ear_sdf(p, -1.0);
+    e_r = ear_sdf(p, 1.0);
+    smin(head_proxy_sdf(p), min_f(e_l, e_r), 0.02)
+}
+
+// --- Approach D: Macro Core Lobes ---
+
+fn mane_core_sdf(p: Vec3) -> float {
+    ax = abs(p.x);
+    sym_p = v3(ax, p.y, p.z);
+    // Lateral cheek ruff lobes framing the face
+    cheek_ruff = sdf_ellipsoid_rot(sym_p, v3(0.155, -0.015, -0.035), v3(0.135, 0.175, 0.135), v3(0.08, -0.22, -0.16));
+    // Lower chin beard apron
+    chin_apron = sdf_ellipsoid_rot(p, v3(0.0, -0.215, -0.02), v3(0.165, 0.155, 0.145), v3(0.28, 0.0, 0.0));
+    // Forehead ruff ridge
+    forehead = sdf_ellipsoid_rot(p, v3(0.0, 0.165, -0.025), v3(0.165, 0.095, 0.125), v3(-0.22, 0.0, 0.0));
+    // Sweeping dark crown crest ridge right behind the forehead ruff
+    crest = sdf_ellipsoid_rot(p, v3(0.0, 0.215, -0.175), v3(0.155, 0.145, 0.215), v3(0.32, 0.0, 0.0));
+    // Broad shoulder cape backing
+    cape = sdf_ellipsoid_rot(p, v3(0.0, 0.00, -0.245), v3(0.255, 0.295, 0.235), v3(0.18, 0.0, 0.0));
+
+    mass = smin(
+        smin(cheek_ruff, chin_apron, 0.09),
+        smin(forehead, smin(crest, cape, 0.11), 0.10),
+        0.10
+    );
+
+    // Carve clean pockets around the ears so rounded ears peek out naturally
+    ear_pocket_l = sdf_ellipsoid(p, v3(-0.158, 0.138, 0.018), v3(0.072, 0.076, 0.078));
+    ear_pocket_r = sdf_ellipsoid(p, v3(0.158, 0.138, 0.018), v3(0.072, 0.076, 0.078));
+    ear_pocket = min_f(ear_pocket_l, ear_pocket_r);
+    with_ears = smax(mass, -ear_pocket, 0.045);
+
+    // Keep the face opening completely clear
+    face_cut = sdf_ellipsoid(p, v3(0.0, -0.015, 0.175), v3(0.132, 0.132, 0.155));
+    smax(with_ears, -face_cut, 0.04)
+}
+
+fn drape_collider_sdf(p: Vec3) -> float {
+    smin(head_and_ears_sdf(p), mane_core_sdf(p), 0.012)
+}
+
+fn mane_zone_color(p: Vec3) -> Color {
+    // Two-tone palette matching lion.jpg (linear RGB):
+    // warm golden-ochre face ruff vs deep charcoal-mahogany crown crest / cape
+    gold = rgb(0.46, 0.26, 0.095);
+    amber = rgb(0.28, 0.135, 0.045);
+    dark_mahogany = rgb(0.065, 0.032, 0.016);
+    charcoal = rgb(0.018, 0.012, 0.010);
+
+    back_t = smoothstep(0.02, -0.14, p.z);
+    top_t = smoothstep(0.12, 0.26, p.y);
+    chin_t = smoothstep(-0.16, -0.32, p.y);
+
+    ruff = lerp_color(gold, amber, clamp(back_t * 0.45 + chin_t * 0.55, 0.0, 1.0));
+    crest_dark = lerp_color(dark_mahogany, charcoal, clamp(top_t * 0.65 + back_t * 0.45, 0.0, 1.0));
+    mix_t = clamp(back_t * 0.85 + top_t * 0.55 * smoothstep(0.06, -0.06, p.z), 0.0, 1.0);
+    lerp_color(ruff, crest_dark, mix_t)
+}
+
+fn build_head_proxy() -> Surface {
+    head = sdf_mesh(
+        min: v3(-0.26, -0.36, -0.48),
+        max: v3(0.26, 0.24, 0.34),
+        res: 52,
+        eval_sdf: fn(p: Vec3) -> float { head_proxy_sdf(p) },
+        shade: fn(p: Vec3, n: Vec3) -> Color {
+            snout_t = smoothstep(0.10, 0.27, p.z);
+            chin_w = smoothstep(-0.06, -0.12, p.y) * smoothstep(0.14, 0.26, p.z);
+            base = lerp_color(rgb(0.32, 0.19, 0.085), rgb(0.42, 0.27, 0.13), snout_t);
+            lerp_color(base, rgb(0.58, 0.50, 0.40), chin_w * 0.7)
+        }
+    );
+    ears = sdf_mesh(
+        min: v3(-0.22, 0.04, -0.10),
+        max: v3(0.22, 0.22, 0.08),
+        res: 44,
+        eval_sdf: fn(p: Vec3) -> float { min_f(ear_sdf(p, -1.0), ear_sdf(p, 1.0)) },
+        shade: fn(p: Vec3, n: Vec3) -> Color {
+            rim = smoothstep(-0.01, -0.04, p.z);
+            lerp_color(rgb(0.44, 0.28, 0.12), rgb(0.08, 0.04, 0.02), rim * 0.85)
+        }
+    );
+    combine([
+        material(head, roughness: 0.82, name: "head_proxy"),
+        material(ears, roughness: 0.84, name: "ears_proxy"),
+    ])
+}
+
+fn build_core_lobes() -> Surface {
+    core = sdf_mesh(
+        min: v3(-0.36, -0.44, -0.52),
+        max: v3(0.36, 0.40, 0.22),
+        res: 56,
+        eval_sdf: fn(p: Vec3) -> float { mane_core_sdf(p) },
+        shade: fn(p: Vec3, n: Vec3) -> Color {
+            c = mane_zone_color(p);
+            // Slightly deeper inner core so gaps between outer alpha cards read as plush shadow
+            rgb(c.r * 0.76, c.g * 0.72, c.b * 0.68)
+        }
+    );
+    material(
+        core,
+        roughness: 0.94,
+        metallic: 0.0,
+        name: "core_lobes",
+        sheen_color: rgb(0.30, 0.16, 0.06),
+        sheen_roughness: 0.68
+    )
+}
+
+// --- Shared Continuous Flow Field (used by BOTH B and A) ---
+
+fn mane_flow_field(p: Vec3, t: float, seed: int) -> Vec3 {
+    // Radial fan outward from face center (0, -0.01, 0.08)
+    radial = norm3(v3(p.x * 1.15, p.y + 0.02, -0.25));
+    // Crown lifts upward first, then sweeps backward over the nape
+    crown_w = smoothstep(0.08, 0.24, p.y);
+    lift_y = crown_w * lerp(1.15, -0.18, smoothstep(0.0, 0.85, t));
+    // Gravity sag grows toward tips everywhere except initial crown lift
+    gravity_y = -(0.35 + 0.75 * t) * (1.0 - crown_w * (1.0 - t));
+    // Backward sweep grows along strand arc length
+    sweep_z = -lerp(0.28, 1.05, t) - crown_w * 0.35 * t;
+
+    // Gentle parting around the ears
+    d_ear_l = len3(sub3(p, v3(-0.142, 0.125, -0.015)));
+    d_ear_r = len3(sub3(p, v3(0.142, 0.125, -0.015)));
+    ear_push_x = (if d_ear_l < 0.12 { -0.55 * (1.0 - d_ear_l / 0.12) } else { 0.0 })
+               + (if d_ear_r < 0.12 {  0.55 * (1.0 - d_ear_r / 0.12) } else { 0.0 });
+
+    // Coherent low-frequency rest-space curl warp so neighboring cards sweep together
+    wx = noise(seed + 13, p.x * 5.2, p.y * 5.2, p.z * 5.2) * 0.22;
+    wy = noise(seed + 29, p.x * 5.2, p.y * 5.2, p.z * 5.2) * 0.16;
+    wz = noise(seed + 47, p.x * 5.2, p.y * 5.2, p.z * 5.2) * 0.18;
+
+    norm3(v3(
+        radial.x * 0.88 + ear_push_x + wx,
+        radial.y * 0.55 + lift_y + gravity_y + wy,
+        sweep_z + wz
+    ))
+}
+
+// --- Procedural Flat 2D Hair-Card Textures (u = width, v = root -> tip) ---
+
+fn make_golden_card_texture(seed: int) -> Texture {
+    texture(width: 256, height: 256, eval: fn(u: float, v: float) -> (color: Color, alpha: float, normal: Vec3, roughness: float) {
+        // Long sweeping tapered lock silhouette (no hard oval top edge!)
+        pinch = lerp(1.0, 0.36, pow(v, 1.15));
+        ux = (u - 0.5) / max_f(pinch, 0.14) + 0.5;
+        env_x = if ux < 0.0 || ux > 1.0 { 0.0 } else { smoothstep(0.50, 0.12, abs(ux - 0.5)) };
+        // Gentle root feathering so tucked roots disappear cleanly behind preceding rows
+        root_soft = smoothstep(0.0, 0.10, v);
+
+        // Domain-warped organic multi-scale hair clumps + sharp fine wisps along length
+        warp = noise(seed + 101, ux * 3.2, v * 1.8, 0.0) * 0.10 * (0.2 + 0.8 * v);
+        wx = ux + warp;
+        clump_macro = clamp(0.55 + 0.55 * noise(seed + 109, wx * 8.5, v * 1.1, 0.0), 0.0, 1.0);
+        clump_mid   = clamp(0.52 + 0.58 * noise(seed + 113, wx * 22.0, v * 1.5, 0.0), 0.0, 1.0);
+        strand_fine = clamp(0.50 + 0.62 * noise(seed + 127, wx * 48.0, v * 2.0, 0.0), 0.0, 1.0);
+
+        // Dense overlapping core body extending further down, breaking into long feathery tip wisps
+        body_len = lerp(0.58, 0.98, clump_macro * 0.55 + clump_mid * 0.45);
+        wisp_len = lerp(0.68, 1.00, clump_mid * 0.40 + strand_fine * 0.60);
+        body_mask = smoothstep(body_len, body_len * 0.25, v) * (0.62 + 0.38 * clump_mid);
+        wisp_mask = smoothstep(wisp_len, wisp_len * 0.18, v) * smoothstep(0.28, 0.72, strand_fine);
+        density = clamp(max_f(body_mask * 0.98, wisp_mask * 0.96), 0.0, 1.0);
+
+        alpha_raw = density * env_x * root_soft;
+        // High-frequency strand contrast so locks read as individual silky hairs, not painted blobs
+        tone = 0.62 + 0.38 * (clump_mid * 0.35 + strand_fine * 0.65);
+        tip_lift = lerp(0.72, 1.14, smoothstep(0.08, 0.90, v));
+        col = rgb(
+            clamp(tone * tip_lift, 0.0, 1.0),
+            clamp(tone * lerp(0.68, 1.04, v), 0.0, 1.0),
+            clamp(tone * lerp(0.52, 0.92, v), 0.0, 1.0)
+        );
+        nx = noise(seed + 131, wx * 42.0, v * 2.4, 0.0) * 0.48;
+        n_ts = norm3(v3(nx, 0.06 * (1.0 - v), 1.0));
+        rough = clamp(0.86 - 0.18 * smoothstep(0.2, 0.9, v), 0.60, 0.92);
+        (color: col, alpha: clamp(alpha_raw, 0.0, 1.0), normal: n_ts, roughness: rough)
+    })
+}
+
+fn make_crest_card_texture(seed: int) -> Texture {
+    texture(width: 256, height: 256, eval: fn(u: float, v: float) -> (color: Color, alpha: float, normal: Vec3, roughness: float) {
+        // Pointed feathery tuft silhouette for dark crown crest locks
+        pinch = lerp(1.0, 0.20, pow(v, 0.95));
+        ux = (u - 0.5) / max_f(pinch, 0.08) + 0.5;
+        env_x = if ux < 0.0 || ux > 1.0 { 0.0 } else { smoothstep(0.50, 0.12, abs(ux - 0.5)) };
+        root_soft = smoothstep(0.0, 0.09, v);
+
+        warp = noise(seed + 211, ux * 3.8, v * 2.0, 0.0) * 0.12 * (0.2 + 0.8 * v);
+        wx = ux + warp;
+        clump_macro = clamp(0.55 + 0.55 * noise(seed + 223, wx * 9.5, v * 1.2, 0.0), 0.0, 1.0);
+        strand_fine = clamp(0.50 + 0.62 * noise(seed + 229, wx * 40.0, v * 2.2, 0.0), 0.0, 1.0);
+
+        center_bias = 1.0 - abs(u * 2.0 - 1.0) * 0.36;
+        tip_len = clamp(lerp(0.56, 0.99, clump_macro * 0.50 + strand_fine * 0.50) * center_bias + 0.12, 0.34, 0.99);
+        body_mask = smoothstep(tip_len, tip_len * 0.22, v) * (0.62 + 0.38 * clump_macro);
+        wisp_mask = smoothstep(tip_len + 0.04, tip_len * 0.16, v) * smoothstep(0.28, 0.72, strand_fine);
+        alpha_raw = clamp(max_f(body_mask, wisp_mask), 0.0, 1.0) * env_x * root_soft;
+
+        tone = 0.60 + 0.40 * strand_fine;
+        tip_lift = lerp(0.70, 1.18, smoothstep(0.08, 0.92, v));
+        col = rgb(
+            clamp(tone * tip_lift, 0.0, 1.0),
+            clamp(tone * tip_lift * 0.95, 0.0, 1.0),
+            clamp(tone * tip_lift * 0.90, 0.0, 1.0)
+        );
+        nx = noise(seed + 233, wx * 38.0, v * 2.6, 0.0) * 0.50;
+        n_ts = norm3(v3(nx, 0.05, 1.0));
+        rough = clamp(0.82 - 0.18 * v, 0.56, 0.88);
+        (color: col, alpha: clamp(alpha_raw, 0.0, 1.0), normal: n_ts, roughness: rough)
+    })
+}
+
+// --- Approach C: Staggered Shingled Base Rings (zero bald gaps) ---
+
+fn build_ruff_base(seed: int, tex_gold: Texture, core: Surface) -> Surface {
+    // 4 dense staggered concentric rings wrapping the face opening with heavy overlap
+    ring_cards = range(0, 4) |>> fn(r: int) -> Surface {
+        ring_t = r / 3.0;
+        count = 28 + r * 6;
+        z_ring = lerp(0.095, -0.075, ring_t);
+        r_scale = lerp(0.128, 0.205, ring_t);
+        card_len = lerp(0.20, 0.30, ring_t);
+        card_w = lerp(0.115, 0.165, ring_t);
+        phase = r * 0.5;
+
+        cards = range(0, count) |>> fn(i: int) -> Surface {
+            ang = ((i + phase) / count) * 2.0 * pi;
+            ct = cos(ang);
+            st = sin(ang);
+            origin = v3(ct * r_scale * 1.10, st * r_scale * 1.04 - 0.015, z_ring);
+            d_ear = min_f(
+                len3(sub3(origin, v3(-0.148, 0.128, -0.005))),
+                len3(sub3(origin, v3(0.148, 0.128, -0.005)))
+            );
+            dir = mane_flow_field(origin, 0.0, seed);
+            c = advect_curve(
+                origin: origin,
+                direction: dir,
+                field: fn(p: Vec3, t: float) -> Vec3 { mane_flow_field(p, t, seed) },
+                steps: 8,
+                step_size: card_len / 8.0,
+                collider: fn(p: Vec3) -> float { drape_collider_sdf(p) },
+                clearance: 0.010 + ring_t * 0.006,
+                stiffness: 0.28
+            );
+            n_out = norm3(v3(ct, st, 0.38));
+            col_root = if d_ear < 0.088 { rgb(0.20, 0.10, 0.036) } else { mane_zone_color(origin) };
+            jitter_w = 0.90 + 0.24 * rand(seed, r, i, 1);
+            sweep_ribbon(
+                c,
+                res_u: 3,
+                res_v: 8,
+                width: card_w * jitter_w,
+                width_fn: fn(v: float) -> float { card_w * jitter_w * (0.98 + 0.24 * v - 0.18 * v * v) },
+                camber: 0.015,
+                root_normal: n_out,
+                color: fn(u: float, v: float) -> Color {
+                    bright = lerp(0.82, 1.08, v);
+                    rgb(clamp(col_root.r * bright, 0.0, 1.0), clamp(col_root.g * bright, 0.0, 1.0), clamp(col_root.b * bright, 0.0, 1.0))
+                }
+            )
+        };
+        combine(cards)
+    };
+    s = combine(ring_cards)
+        |> with_texture(tex_gold)
+        |> material(
+            roughness: 0.88,
+            metallic: 0.0,
+            alpha_mode: "mask",
+            alpha_cutoff: 0.24,
+            name: "ruff_base",
+            sheen_color: rgb(0.36, 0.20, 0.08),
+            sheen_roughness: 0.58,
+            anisotropy_strength: 0.48
+        );
+    transfer_normals(s, core, weight: 0.84)
+}
+
+// --- Approach B: Flow-Field Advected Feathery Golden Ruff Cards ---
+
+fn build_ruff_feathers(seed: int, tex_gold: Texture, core: Surface) -> Surface {
+    samples = sample_surface(
+        core,
+        count: 280,
+        seed: seed + 17,
+        min_spacing: 0.022,
+        density: fn(p: Vec3, n: Vec3) -> float {
+            // Focus on front/lateral golden face ruff & chin, avoid deep back cape and ear pocket
+            front = smoothstep(-0.22, 0.08, p.z);
+            ear_l = len3(sub3(p, v3(-0.155, 0.135, 0.01)));
+            ear_r = len3(sub3(p, v3(0.155, 0.135, 0.01)));
+            no_ear = smoothstep(0.052, 0.100, min_f(ear_l, ear_r));
+            not_top_crest = 1.0 - smoothstep(0.17, 0.26, p.y) * smoothstep(0.02, -0.09, p.z);
+            front * no_ear * not_top_crest
+        },
+        flow: fn(p: Vec3, n: Vec3) -> Vec3 { mane_flow_field(p, 0.0, seed) }
+    );
+
+    cards = range(0, len(samples)) |>> fn(i: int) -> Surface {
+        smp = samples[i];
+        origin = smp.position;
+        dir = mane_flow_field(origin, 0.0, seed);
+        len_var = lerp(0.19, 0.32, rand(seed, i, 12, 0));
+        w_var = lerp(0.072, 0.125, rand(seed, i, 13, 0));
+        tw_amp = (rand(seed, i, 14, 0) - 0.5) * 0.36;
+
+        // Tuck root slightly below outer envelope so preceding locks hide every root edge cleanly
+        c = advect_curve(
+            origin: add3(origin, scale3(smp.up, 0.004)),
+            direction: dir,
+            field: fn(p: Vec3, t: float) -> Vec3 { mane_flow_field(p, t, seed) },
+            steps: 9,
+            step_size: len_var / 9.0,
+            collider: fn(p: Vec3) -> float { drape_collider_sdf(p) },
+            clearance: 0.018,
+            stiffness: 0.22
+        );
+        col_base = mane_zone_color(origin);
+        sweep_ribbon(
+            c,
+            res_u: 3,
+            res_v: 9,
+            width: w_var,
+            width_fn: fn(v: float) -> float { w_var * (0.94 + 0.26 * sin(v * pi * 0.72)) },
+            camber: 0.012,
+            twist: fn(v: float) -> float { tw_amp * v * v },
+            root_normal: smp.up,
+            color: fn(u: float, v: float) -> Color {
+                warm = lerp(0.80, 1.18, v);
+                rgb(clamp(col_base.r * warm, 0.0, 1.0), clamp(col_base.g * warm, 0.0, 1.0), clamp(col_base.b * warm, 0.0, 1.0))
+            }
+        )
+    };
+
+    s = combine(cards)
+        |> with_texture(tex_gold)
+        |> material(
+            roughness: 0.86,
+            metallic: 0.0,
+            alpha_mode: "mask",
+            alpha_cutoff: 0.26,
+            name: "ruff_feathers",
+            sheen_color: rgb(0.42, 0.24, 0.09),
+            sheen_roughness: 0.54,
+            anisotropy_strength: 0.52
+        );
+    transfer_normals(s, core, weight: 0.78)
+}
+
+// --- Approach A: Guide-Curve Dark Crown Crest Locks ---
+
+fn crest_guide_splines(seed: int) -> [Spline] {
+    range(0, 15) |>> fn(g: int) -> Spline {
+        u = (g / 14.0) * 2.0 - 1.0; // -1..+1 across top crown behind forehead ruff
+        x = u * 0.165;
+        y = 0.255 - 0.068 * u * u;
+        z = -0.055 - 0.038 * abs(u);
+        origin = v3(x, y, z);
+        dir = norm3(v3(u * 0.34, 0.90, -0.32));
+        advect_curve(
+            origin: origin,
+            direction: dir,
+            field: fn(p: Vec3, t: float) -> Vec3 {
+                lift = lerp(1.18, 0.08, smoothstep(0.0, 0.85, t));
+                back = -lerp(0.24, 1.12, t);
+                curl = noise(seed + 71, p.x * 6.5, p.y * 6.5, t * 2.0) * 0.20;
+                norm3(v3(u * 0.36 + curl, lift, back))
+            },
+            steps: 9,
+            step_size: 0.030,
+            collider: fn(p: Vec3) -> float { drape_collider_sdf(p) },
+            clearance: 0.018,
+            stiffness: 0.20
+        )
+    }
+}
+
+fn build_crest_locks(seed: int, tex_crest: Texture, core: Surface) -> Surface {
+    guides = crest_guide_splines(seed);
+    locks = range(0, len(guides)) |>> fn(g: int) -> Surface {
+        guide = guides[g];
+        // Each guide spawns a dense fanned cluster of 5 overlapping dark feathery crest cards
+        children = range(0, 5) |>> fn(k: int) -> Surface {
+            spread_x = ((k / 4.0) - 0.5) * 0.046 + (rand(seed, g, k, 21) - 0.5) * 0.014;
+            spread_z = (rand(seed, g, k, 22) - 0.5) * 0.038;
+            len_s = 0.88 + 0.34 * rand(seed, g, k, 23);
+            w_card = 0.062 + 0.028 * rand(seed, g, k, 24);
+            pts = range(0, 8) |>> fn(s_idx: int) -> Vec3 {
+                t = s_idx / 7.0;
+                gf = eval_frame(guide, min_f(t * len_s, 1.0));
+                fan = lerp(0.55, 1.40, t);
+                add3(gf.position, v3(spread_x * fan, 0.0, spread_z * fan))
+            };
+            child_curve = spline(pts);
+            tw = (rand(seed, g, k, 25) - 0.5) * 0.48;
+            sweep_ribbon(
+                child_curve,
+                res_u: 3,
+                res_v: 8,
+                width: w_card,
+                width_fn: fn(v: float) -> float { w_card * (1.0 - 0.22 * v) },
+                camber: 0.009,
+                twist: fn(v: float) -> float { tw * v },
+                root_normal: v3(0.0, 0.3, 1.0),
+                color: fn(u: float, v: float) -> Color {
+                    // Deeper mahogany-to-charcoal contrast matching lion.jpg backlit crown crest
+                    lerp_color(rgb(0.045, 0.020, 0.010), rgb(0.008, 0.006, 0.005), smoothstep(0.08, 0.78, v))
+                }
+            )
+        };
+        combine(children)
+    };
+
+    s = combine(locks)
+        |> with_texture(tex_crest)
+        |> material(
+            roughness: 0.82,
+            metallic: 0.0,
+            alpha_mode: "mask",
+            alpha_cutoff: 0.22,
+            name: "crest_locks",
+            sheen_color: rgb(0.18, 0.13, 0.09),
+            sheen_roughness: 0.50,
+            anisotropy_strength: 0.55
+        );
+    transfer_normals(s, core, weight: 0.72)
+}
+
+// --- Diagnostic Overlays (flow arrows & guide curves) ---
+
+fn build_flow_debug(seed: int, core: Surface) -> Surface {
+    samples = sample_surface(core, count: 64, seed: seed + 33, min_spacing: 0.055);
+    arrows = range(0, len(samples)) |>> fn(i: int) -> Surface {
+        smp = samples[i];
+        d = mane_flow_field(smp.position, 0.0, seed);
+        p0 = add3(smp.position, scale3(smp.up, 0.012));
+        p1 = add3(p0, scale3(d, 0.055));
+        c = spline([p0, p1]);
+        sweep_ribbon(
+            c,
+            res_u: 2,
+            res_v: 2,
+            width: 0.008,
+            width_fn: fn(v: float) -> float { lerp(0.010, 0.001, v) },
+            root_normal: smp.up,
+            color: fn(u: float, v: float) -> Color {
+                rgb(abs(d.x), clamp(d.y * 0.5 + 0.5, 0.0, 1.0), clamp(-d.z, 0.0, 1.0))
+            }
+        )
+    };
+    material(combine(arrows), roughness: 0.4, name: "flow_debug")
+}
+
+fn build_guides_debug(seed: int) -> Surface {
+    guides = crest_guide_splines(seed);
+    tubes = range(0, len(guides)) |>> fn(g: int) -> Surface {
+        sweep_ribbon(
+            guides[g],
+            res_u: 2,
+            res_v: 10,
+            width: 0.008,
+            root_normal: v3(0.0, 0.2, 1.0),
+            color: fn(u: float, v: float) -> Color {
+                lerp_color(rgb(0.1, 0.9, 1.0), rgb(1.0, 0.85, 0.1), v)
+            }
+        )
+    };
+    material(combine(tubes), roughness: 0.3, name: "guides_debug")
+}
+
+fn main(seed: int = 42, dump_textures: bool = false, debug_overlays: bool = false) -> Surface {
+    tex_gold = make_golden_card_texture(seed);
+    tex_crest = make_crest_card_texture(seed);
+
+    if dump_textures {
+        _a = save_texture(tex_gold, "/tmp/ruff_card_golden.png", channel: "rgba");
+        _b = save_texture(tex_gold, "/tmp/ruff_card_golden_alpha.png", channel: "alpha");
+        _c = save_texture(tex_crest, "/tmp/ruff_card_crest.png", channel: "rgba");
+        _d = save_texture(tex_crest, "/tmp/ruff_card_crest_alpha.png", channel: "alpha");
+        0
+    } else {
+        0
+    };
+
+    head = build_head_proxy();
+    core = build_core_lobes();
+    base = build_ruff_base(seed, tex_gold, core);
+    feathers = build_ruff_feathers(seed, tex_gold, core);
+    crest = build_crest_locks(seed, tex_crest, core);
+
+    if debug_overlays {
+        combine([head, core, base, feathers, crest, build_flow_debug(seed, core), build_guides_debug(seed)])
+    } else {
+        combine([head, core, base, feathers, crest])
+    }
+}

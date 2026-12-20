@@ -1862,6 +1862,505 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
+	/// Writes a channel (`"rgba"`, `"rgb"`, `"color"`, `"alpha"`, `"normal"`, `"roughness"`,
+	/// `"metallic"`, or `"occlusion"`) of a procedural `Texture` to a PNG file and returns `path`.
+	register(
+		env,
+		"save_texture",
+		vec![
+			Parameter {
+				name: nospan("texture"),
+				ty: nospan(Rc::<crate::surface::TextureData>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("path"),
+				ty: nospan(String::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("channel"),
+				ty: nospan(String::expected_type()),
+				default: Some(nospan(crate::ast::Expr::String("rgba".to_string()))),
+			},
+		],
+		String::expected_type(),
+		|_, args: &mut Args| {
+			let tex = args.get::<Rc<crate::surface::TextureData>>("texture")?;
+			let path = args.get::<String>("path")?;
+			let channel = args.get_or::<String>("channel", "rgba".to_string())?;
+			let span = args.call_span;
+
+			let make_err = |expected_msg: &'static str| -> TypeError<'t> {
+				TypeError::Mismatch {
+					expected: Spanned::new(
+						Type {
+							kind: TypeKind::String,
+							alias: Some(expected_msg),
+						},
+						span,
+					),
+					actual: Spanned::new(Type::anonymous(TypeKind::String), span),
+				}
+			};
+
+			let pixel_count = (tex.width as usize) * (tex.height as usize);
+			let png_bytes = match channel.as_str() {
+				"rgba" => {
+					let rgb = tex.rgb.clone().unwrap_or_else(|| vec![255u8; pixel_count * 3]);
+					let alpha = tex.alpha.clone().unwrap_or_else(|| vec![255u8; pixel_count]);
+					crate::glb::encode_png_rgba_bytes(&rgb, &alpha, tex.width, tex.height)
+				},
+				"rgb" | "color" => {
+					let rgb = tex.rgb.clone().unwrap_or_else(|| vec![255u8; pixel_count * 3]);
+					crate::glb::encode_png_rgb_bytes(&rgb, tex.width, tex.height)
+				},
+				"alpha" => {
+					let alpha = tex
+						.alpha
+						.as_ref()
+						.ok_or_else(|| make_err("texture with alpha channel"))?;
+					crate::glb::encode_png_l8(alpha, tex.width, tex.height)
+				},
+				"normal" => {
+					let normal = tex
+						.normal_rgb
+						.as_ref()
+						.ok_or_else(|| make_err("texture with normal channel"))?;
+					crate::glb::encode_png_rgb_bytes(normal, tex.width, tex.height)
+				},
+				"roughness" => {
+					let mr = tex
+						.metallic_roughness_rgb
+						.as_ref()
+						.ok_or_else(|| make_err("texture with roughness channel"))?;
+					let rough: Vec<u8> = mr.chunks_exact(3).map(|c| c[1]).collect();
+					crate::glb::encode_png_l8(&rough, tex.width, tex.height)
+				},
+				"metallic" => {
+					let mr = tex
+						.metallic_roughness_rgb
+						.as_ref()
+						.ok_or_else(|| make_err("texture with metallic channel"))?;
+					let met: Vec<u8> = mr.chunks_exact(3).map(|c| c[2]).collect();
+					crate::glb::encode_png_l8(&met, tex.width, tex.height)
+				},
+				"occlusion" => {
+					let occ = tex
+						.occlusion
+						.as_ref()
+						.ok_or_else(|| make_err("texture with occlusion channel"))?;
+					crate::glb::encode_png_l8(occ, tex.width, tex.height)
+				},
+				_ => {
+					return Err(make_err(
+						"channel (\"rgba\" | \"rgb\" | \"color\" | \"alpha\" | \"normal\" | \"roughness\" | \"metallic\" | \"occlusion\")",
+					));
+				},
+			}
+			.map_err(|_| make_err("valid PNG encoding"))?;
+
+			let out_path = std::path::Path::new(&path);
+			if let Some(parent) = out_path.parent()
+				&& !parent.as_os_str().is_empty()
+			{
+				let _ = std::fs::create_dir_all(parent);
+			}
+			std::fs::write(out_path, png_bytes).map_err(|_| make_err("writable output path"))?;
+			Ok(Value::String(path))
+		},
+	);
+
+	/// Integrates a continuous 3D vector field `field(position, t)` from `origin` along `direction`
+	/// for `steps` arc-length segments of size `step_size`, optionally deflecting outside a signed
+	/// distance `collider(position)` by `clearance`. Returns the resulting `Spline`.
+	register(
+		env,
+		"advect_curve",
+		vec![
+			Parameter {
+				name: nospan("origin"),
+				ty: nospan(vec3::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("direction"),
+				ty: nospan(vec3::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("field"),
+				ty: nospan(Type::anonymous(TypeKind::Function {
+					parameter_types: vec![nospan(vec3::expected_type()), nospan(f32::expected_type())],
+					return_type: Box::new(nospan(vec3::expected_type())),
+				})),
+				default: None,
+			},
+			Parameter {
+				name: nospan("steps"),
+				ty: nospan(i64::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(8))),
+			},
+			Parameter {
+				name: nospan("step_size"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.04))),
+			},
+			Parameter {
+				name: nospan("collider"),
+				ty: nospan(Type::anonymous(TypeKind::Any)),
+				default: Some(nospan(crate::ast::Expr::Bool(false))),
+			},
+			Parameter {
+				name: nospan("clearance"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.005))),
+			},
+			Parameter {
+				name: nospan("stiffness"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.0))),
+			},
+		],
+		Rc::<Spline>::expected_type(),
+		|env, args: &mut Args| {
+			let vec3(origin) = args.get::<vec3>("origin")?;
+			let vec3(direction) = args.get::<vec3>("direction")?;
+			let field_fn = args.named::<Value>("field")?.ok_or_else(|| TypeError::Mismatch {
+				expected: Spanned::new(Type::anonymous(TypeKind::Any), args.call_span),
+				actual: Spanned::new(Type::anonymous(TypeKind::Any), args.call_span),
+			})?;
+			let steps = args.get_or::<i64>("steps", 8)?.clamp(1, 256) as usize;
+			let step_size = args.get_or::<f32>("step_size", 0.04)?.max(1e-5);
+			let collider_fn = args
+				.named::<Value>("collider")?
+				.filter(|v| !matches!(v, Value::Bool(false)));
+			let clearance = args.get_or::<f32>("clearance", 0.005)?;
+			let stiffness = args.get_or::<f32>("stiffness", 0.0)?.clamp(0.0, 0.99);
+			let span = args.call_span;
+
+			let make_vec3 = |v: [f32; 3]| {
+				Value::Record(Rc::new(vec![
+					("x", Value::Float(v[0])),
+					("y", Value::Float(v[1])),
+					("z", Value::Float(v[2])),
+				]))
+			};
+			let normalize = |v: [f32; 3]| -> [f32; 3] {
+				let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+				if len > 1e-8 { [v[0] / len, v[1] / len, v[2] / len] } else { [0.0, 0.0, 0.0] }
+			};
+
+			let mut dir = normalize(direction);
+			if dir == [0.0, 0.0, 0.0] {
+				dir = [0.0, 1.0, 0.0];
+			}
+			let mut pos = origin;
+			let mut points = Vec::with_capacity(steps + 1);
+			points.push(pos);
+
+			let eps = (step_size * 0.15).max(0.002);
+			for step in 1..=steps {
+				let t = (step as f32) / (steps as f32);
+				let f_val = env.invoke_callable(
+					Spanned::new(field_fn.clone(), span),
+					&[
+						EvaluatedArg {
+							name: None,
+							value: Spanned::new(make_vec3(pos), span),
+							span,
+						},
+						EvaluatedArg {
+							name: None,
+							value: Spanned::new(Value::Float(t), span),
+							span,
+						},
+					],
+					span,
+				)?;
+				let vec3(f_vec) = vec3::from_value(&f_val, span)?;
+				let f_norm = normalize(f_vec);
+				if f_norm != [0.0, 0.0, 0.0] {
+					let blended = [
+						f_norm[0] * (1.0 - stiffness) + dir[0] * stiffness,
+						f_norm[1] * (1.0 - stiffness) + dir[1] * stiffness,
+						f_norm[2] * (1.0 - stiffness) + dir[2] * stiffness,
+					];
+					let bn = normalize(blended);
+					if bn != [0.0, 0.0, 0.0] {
+						dir = bn;
+					}
+				}
+
+				let mut next = [
+					pos[0] + dir[0] * step_size,
+					pos[1] + dir[1] * step_size,
+					pos[2] + dir[2] * step_size,
+				];
+
+				if let Some(ref c_fn) = collider_fn {
+					let eval_sdf = |env: &mut Environment<'t>, p: [f32; 3]| -> Result<'t, f32> {
+						let res = env.invoke_callable(
+							Spanned::new(c_fn.clone(), span),
+							&[EvaluatedArg {
+								name: None,
+								value: Spanned::new(make_vec3(p), span),
+								span,
+							}],
+							span,
+						)?;
+						f32::from_value(&res, span)
+					};
+					let d = eval_sdf(env, next)?;
+					if d < clearance {
+						let gx = eval_sdf(env, [next[0] + eps, next[1], next[2]])?
+							- eval_sdf(env, [next[0] - eps, next[1], next[2]])?;
+						let gy = eval_sdf(env, [next[0], next[1] + eps, next[2]])?
+							- eval_sdf(env, [next[0], next[1] - eps, next[2]])?;
+						let gz = eval_sdf(env, [next[0], next[1], next[2] + eps])?
+							- eval_sdf(env, [next[0], next[1], next[2] - eps])?;
+						let grad = normalize([gx, gy, gz]);
+						if grad != [0.0, 0.0, 0.0] {
+							let push = clearance - d;
+							next = [
+								next[0] + grad[0] * push,
+								next[1] + grad[1] * push,
+								next[2] + grad[2] * push,
+							];
+							let slide = normalize([next[0] - pos[0], next[1] - pos[1], next[2] - pos[2]]);
+							if slide != [0.0, 0.0, 0.0] {
+								dir = slide;
+							}
+						}
+					}
+				}
+
+				pos = next;
+				points.push(pos);
+			}
+
+			Ok(Value::Spline(Rc::new(Spline(points))))
+		},
+	);
+
+	/// Sweeps a twist-free parallel-transport (RMF) ribbon mesh along `curve` with flat card UVs
+	/// (`u` in `[0, 1]` across width, `v` in `[0, 1]` root-to-tip), optional transverse `camber`
+	/// cupping, optional `width_fn(v)` taper, optional `twist(v)` roll in radians, and optional
+	/// `root_normal` scalp alignment so cards lie tangential to the growth surface without flipping.
+	register(
+		env,
+		"sweep_ribbon",
+		vec![
+			Parameter {
+				name: nospan("curve"),
+				ty: nospan(Rc::<Spline>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("res_u"),
+				ty: nospan(i64::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(2))),
+			},
+			Parameter {
+				name: nospan("res_v"),
+				ty: nospan(i64::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(10))),
+			},
+			Parameter {
+				name: nospan("width"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.04))),
+			},
+			Parameter {
+				name: nospan("width_fn"),
+				ty: nospan(Type::anonymous(TypeKind::Any)),
+				default: Some(nospan(crate::ast::Expr::Bool(false))),
+			},
+			Parameter {
+				name: nospan("camber"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.0))),
+			},
+			Parameter {
+				name: nospan("twist"),
+				ty: nospan(Type::anonymous(TypeKind::Any)),
+				default: Some(nospan(crate::ast::Expr::Bool(false))),
+			},
+			Parameter {
+				name: nospan("root_normal"),
+				ty: nospan(vec3::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Record(vec![
+					("x", nospan(crate::ast::Expr::Float(0.0))),
+					("y", nospan(crate::ast::Expr::Float(0.0))),
+					("z", nospan(crate::ast::Expr::Float(0.0))),
+				]))),
+			},
+			Parameter {
+				name: nospan("color"),
+				ty: nospan(Type::anonymous(TypeKind::Any)),
+				default: Some(nospan(crate::ast::Expr::Bool(false))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|env, args: &mut Args| {
+			let curve = args.get::<Rc<Spline>>("curve")?;
+			let res_u = args.get_or::<i64>("res_u", 2)?.max(2) as usize;
+			let res_v = args.get_or::<i64>("res_v", 10)?.max(2) as usize;
+			let width = args.get_or::<f32>("width", 0.04)?;
+			let width_fn = args
+				.named::<Value>("width_fn")?
+				.filter(|v| !matches!(v, Value::Bool(false)));
+			let camber = args.get_or::<f32>("camber", 0.0)?;
+			let twist_fn = args
+				.named::<Value>("twist")?
+				.filter(|v| !matches!(v, Value::Bool(false)));
+			let vec3(root_normal) = args.get_or::<vec3>("root_normal", vec3([0.0, 0.0, 0.0]))?;
+			let color_fn = args
+				.named::<Value>("color")?
+				.filter(|v| !matches!(v, Value::Bool(false)));
+			let span = args.call_span;
+
+			let n_len_sq = root_normal[0] * root_normal[0]
+				+ root_normal[1] * root_normal[1]
+				+ root_normal[2] * root_normal[2];
+			let normal_hint = if n_len_sq > 1e-8 { Some(root_normal) } else { None };
+			let frames = curve.eval_frames_rmf(res_v, normal_hint);
+
+			let mut positions = Vec::with_capacity(res_u * res_v);
+			let mut normals = Vec::with_capacity(res_u * res_v);
+			let mut tangents = Vec::with_capacity(res_u * res_v);
+			let mut uvs = Vec::with_capacity(res_u * res_v);
+			let mut colors = Vec::with_capacity(res_u * res_v);
+			let mut indices = Vec::with_capacity((res_u - 1) * (res_v - 1) * 2);
+
+			for (iv, frame) in frames.iter().enumerate() {
+				let v = (iv as f32) / ((res_v - 1) as f32);
+				let w = if let Some(ref wf) = width_fn {
+					let res = env.invoke_callable(
+						Spanned::new(wf.clone(), span),
+						&[EvaluatedArg {
+							name: None,
+							value: Spanned::new(Value::Float(v), span),
+							span,
+						}],
+						span,
+					)?;
+					f32::from_value(&res, span)?
+				} else {
+					width
+				};
+				let tw = if let Some(ref tf) = twist_fn {
+					let res = env.invoke_callable(
+						Spanned::new(tf.clone(), span),
+						&[EvaluatedArg {
+							name: None,
+							value: Spanned::new(Value::Float(v), span),
+							span,
+						}],
+						span,
+					)?;
+					f32::from_value(&res, span)?
+				} else {
+					0.0
+				};
+				let (st, ct) = tw.sin_cos();
+				let rx = [
+					frame.right[0] * ct + frame.forward[0] * st,
+					frame.right[1] * ct + frame.forward[1] * st,
+					frame.right[2] * ct + frame.forward[2] * st,
+				];
+				let fx = [
+					-frame.right[0] * st + frame.forward[0] * ct,
+					-frame.right[1] * st + frame.forward[1] * ct,
+					-frame.right[2] * st + frame.forward[2] * ct,
+				];
+
+				for iu in 0..res_u {
+					let u = (iu as f32) / ((res_u - 1) as f32);
+					let s = u * 2.0 - 1.0;
+					let arch = camber * (1.0 - s * s);
+					let px = frame.position[0] + rx[0] * (s * 0.5 * w) + fx[0] * arch;
+					let py = frame.position[1] + rx[1] * (s * 0.5 * w) + fx[1] * arch;
+					let pz = frame.position[2] + rx[2] * (s * 0.5 * w) + fx[2] * arch;
+					positions.push([px, py, pz]);
+
+					let slope = if camber.abs() > 1e-6 && w.abs() > 1e-5 {
+						4.0 * camber * s / w
+					} else {
+						0.0
+					};
+					let nx = fx[0] + rx[0] * slope;
+					let ny = fx[1] + rx[1] * slope;
+					let nz = fx[2] + rx[2] * slope;
+					let nlen = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-8);
+					normals.push([nx / nlen, ny / nlen, nz / nlen]);
+					// Unit tangent aligned with +U (card width direction) for clean normal-map shading
+					let rlen = (rx[0] * rx[0] + rx[1] * rx[1] + rx[2] * rx[2]).sqrt().max(1e-8);
+					tangents.push([rx[0] / rlen, rx[1] / rlen, rx[2] / rlen, 1.0]);
+					uvs.push([u, v]);
+
+					let col = if let Some(ref cf) = color_fn {
+						let res = env.invoke_callable(
+							Spanned::new(cf.clone(), span),
+							&[
+								EvaluatedArg {
+									name: None,
+									value: Spanned::new(Value::Float(u), span),
+									span,
+								},
+								EvaluatedArg {
+									name: None,
+									value: Spanned::new(Value::Float(v), span),
+									span,
+								},
+							],
+							span,
+						)?;
+						let rgb3(c) = rgb3::from_value(&res, span)?;
+						c
+					} else {
+						[1.0, 1.0, 1.0]
+					};
+					colors.push(col);
+				}
+			}
+
+			for iv in 0..(res_v - 1) {
+				for iu in 0..(res_u - 1) {
+					let a = (iv * res_u + iu) as u32;
+					let b = a + 1;
+					let c = ((iv + 1) * res_u + iu) as u32;
+					let d = c + 1;
+					indices.push([a, b, d]);
+					indices.push([a, d, c]);
+				}
+			}
+
+			Ok(Value::Surface(Rc::new(Surface {
+				submeshes: vec![crate::surface::SubMesh {
+					positions,
+					normals,
+					tangents,
+					colors,
+					uvs,
+					biome_weights: Vec::new(),
+					joints: Vec::new(),
+					weights: Vec::new(),
+					indices,
+					material: crate::surface::PbrMaterial::default(),
+					texture: None,
+					sdf_info: None,
+					instance_transforms: Vec::new(),
+					instance_colors: Vec::new(),
+					instance_normals: Vec::new(),
+					instance_joints: Vec::new(),
+					instance_weights: Vec::new(),
+				}],
+				joints: Vec::new(),
+			})))
+		},
+	);
+
 	gridmesh::register_gridmesh(env);
 	sdf::register_sdf(env);
 }

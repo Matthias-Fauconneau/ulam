@@ -235,4 +235,110 @@ impl Spline {
 			scale: [1.0, 1.0, 1.0],
 		}
 	}
+
+	/// Samples `count` evenly parameterized twist-free RMF frames along `[0.0, 1.0]`.
+	/// When `initial_normal` is provided and non-degenerate, the starting frame aligns its
+	/// `forward` axis with the component of `initial_normal` perpendicular to the initial tangent,
+	/// making swept hair-card ribbons lie tangential to a scalp surface without flipping.
+	pub fn eval_frames_rmf(&self, count: usize, initial_normal: Option<[f32; 3]>) -> Vec<Frame> {
+		let count = count.max(2);
+		let cross = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] {
+			[
+				a[1] * b[2] - a[2] * b[1],
+				a[2] * b[0] - a[0] * b[2],
+				a[0] * b[1] - a[1] * b[0],
+			]
+		};
+		let dot = |a: [f32; 3], b: [f32; 3]| -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] };
+		let normalize = |v: [f32; 3]| -> [f32; 3] {
+			let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+			if len > 1e-8 { [v[0] / len, v[1] / len, v[2] / len] } else { [0.0, 0.0, 0.0] }
+		};
+
+		let (mut p0, mut t0) = self.eval(0.0);
+		let mut r0 = if let Some(n_hint) = initial_normal {
+			let proj = [
+				n_hint[0] - dot(n_hint, t0) * t0[0],
+				n_hint[1] - dot(n_hint, t0) * t0[1],
+				n_hint[2] - dot(n_hint, t0) * t0[2],
+			];
+			let f_init = normalize(proj);
+			if dot(f_init, f_init) > 0.5 {
+				let r_init = normalize(cross(t0, f_init));
+				if dot(r_init, r_init) > 0.5 {
+					r_init
+				} else {
+					Frame::from_tangent(p0, t0, [1.0, 1.0, 1.0]).right
+				}
+			} else {
+				Frame::from_tangent(p0, t0, [1.0, 1.0, 1.0]).right
+			}
+		} else {
+			Frame::from_tangent(p0, t0, [1.0, 1.0, 1.0]).right
+		};
+
+		let double_reflect = |p_a: [f32; 3], t_a: [f32; 3], r_a: [f32; 3], p_b: [f32; 3], t_b: [f32; 3]| -> [f32; 3] {
+			let v1 = [p_b[0] - p_a[0], p_b[1] - p_a[1], p_b[2] - p_a[2]];
+			let c1 = dot(v1, v1);
+			if c1 < 1e-10 {
+				return r_a;
+			}
+			let dot_v1_r = dot(v1, r_a);
+			let r_l = [
+				r_a[0] - (2.0 / c1) * dot_v1_r * v1[0],
+				r_a[1] - (2.0 / c1) * dot_v1_r * v1[1],
+				r_a[2] - (2.0 / c1) * dot_v1_r * v1[2],
+			];
+			let dot_v1_t = dot(v1, t_a);
+			let t_l = [
+				t_a[0] - (2.0 / c1) * dot_v1_t * v1[0],
+				t_a[1] - (2.0 / c1) * dot_v1_t * v1[1],
+				t_a[2] - (2.0 / c1) * dot_v1_t * v1[2],
+			];
+			let v2 = [t_b[0] - t_l[0], t_b[1] - t_l[1], t_b[2] - t_l[2]];
+			let c2 = dot(v2, v2);
+			let r_b = if c2 < 1e-10 {
+				r_l
+			} else {
+				let dot_v2_r = dot(v2, r_l);
+				[
+					r_l[0] - (2.0 / c2) * dot_v2_r * v2[0],
+					r_l[1] - (2.0 / c2) * dot_v2_r * v2[1],
+					r_l[2] - (2.0 / c2) * dot_v2_r * v2[2],
+				]
+			};
+			let d = dot(r_b, t_b);
+			let ortho = [r_b[0] - d * t_b[0], r_b[1] - d * t_b[1], r_b[2] - d * t_b[2]];
+			let n = normalize(ortho);
+			if dot(n, n) > 0.5 { n } else { r_a }
+		};
+
+		let mut frames = Vec::with_capacity(count);
+		let b0 = cross(r0, t0);
+		frames.push(Frame {
+			position: p0,
+			right: r0,
+			up: t0,
+			forward: b0,
+			scale: [1.0, 1.0, 1.0],
+		});
+
+		for i in 1..count {
+			let t = (i as f32) / ((count - 1) as f32);
+			let (p1, t1) = self.eval(t);
+			let r1 = double_reflect(p0, t0, r0, p1, t1);
+			let b1 = cross(r1, t1);
+			frames.push(Frame {
+				position: p1,
+				right: r1,
+				up: t1,
+				forward: b1,
+				scale: [1.0, 1.0, 1.0],
+			});
+			p0 = p1;
+			t0 = t1;
+			r0 = r1;
+		}
+		frames
+	}
 }

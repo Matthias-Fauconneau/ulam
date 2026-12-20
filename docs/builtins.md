@@ -11,6 +11,10 @@
 
 fn abs(x: float) -> float
 fn acos(x: float) -> float
+/// Integrates a continuous 3D vector field `field(position, t)` from `origin` along `direction`
+/// for `steps` arc-length segments of size `step_size`, optionally deflecting outside a signed
+/// distance `collider(position)` by `clearance`. Returns the resulting `Spline`.
+fn advect_curve(origin: vec3, direction: vec3, field: fn(vec3, float) -> vec3, steps: int = 8, step_size: float = 0.04, collider: any = false, clearance: float = 0.005, stiffness: float = 0.0) -> Spline
 fn asin(x: float) -> float
 fn atan2(y: float, x: float) -> float
 fn bake(surface: Surface, against: [Surface] = [], self_occlude: bool = true, rays: int = 16, radius: float = 0.25, strength: float = 1.0, bias: float = 0.002, target: string = "vertex", shade: fn(vec3, vec3) -> any = false, resolution: int = 0) -> Surface
@@ -40,6 +44,9 @@ fn round(x: float) -> float
 /// Area-weighted Poisson surface sampling returning enriched `surface_sample` frames.
 /// `up` (`+Y`) = outward surface normal, `right` (`+X`) = projected `flow` direction, `forward` (`+Z`) = `up x right`.
 fn sample_surface(surface: Surface, count: int = 64, seed: int = 0, min_spacing: float = 0.0, density: fn(vec3, vec3) -> float = false, flow: fn(vec3, vec3) -> vec3 = false) -> [surface_sample]
+/// Writes a channel (`"rgba"`, `"rgb"`, `"color"`, `"alpha"`, `"normal"`, `"roughness"`,
+/// `"metallic"`, or `"occlusion"`) of a procedural `Texture` to a PNG file and returns `path`.
+fn save_texture(texture: Texture, path: string, channel: string = "rgba") -> string
 fn sdf_mesh(min: vec3, max: vec3, res: int | (x, y, z) = 64, eval_sdf: fn(vec3) -> float, shade: fn(vec3, vec3) -> rgb3, res_x: int = 0, res_y: int = 0, res_z: int = 0, refine: [(min: vec3, max: vec3, scale: int)] = [], ao_steps: int = 0, ao_radius: float = 0.08, ao_strength: float = 1.0, unwrap: string = "") -> Surface
 /// Evaluates `eval_sdf` on a `res × res` 2D cross-section plane (`"yz"` at `x = offset`,
 /// `"xz"` at `y = offset`, or `"xy"` at `z = offset`), saves a color-coded PNG with iso-distance
@@ -55,6 +62,11 @@ fn spline(points: [vec3]) -> Spline
 /// preserving original smooth welded normals, tangents, colors, UVs, and skin weights across seams.
 fn split_by_region(surface: Surface, region: fn(vec3) -> string) -> Surface
 fn sqrt(x: float) -> float
+/// Sweeps a twist-free parallel-transport (RMF) ribbon mesh along `curve` with flat card UVs
+/// (`u` in `[0, 1]` across width, `v` in `[0, 1]` root-to-tip), optional transverse `camber`
+/// cupping, optional `width_fn(v)` taper, optional `twist(v)` roll in radians, and optional
+/// `root_normal` scalp alignment so cards lie tangential to the growth surface without flipping.
+fn sweep_ribbon(curve: Spline, res_u: int = 2, res_v: int = 10, width: float = 0.04, width_fn: any = false, camber: float = 0.0, twist: any = false, root_normal: vec3 = (x: 0.0, y: 0.0, z: 0.0), color: any = false) -> Surface
 fn tan(x: float) -> float
 fn texture(width: int = 128, height: int = 128, eval: fn(float, float) -> any) -> Texture
 fn transfer_normals(surface: Surface, base: Surface, weight: float = 1.0) -> Surface

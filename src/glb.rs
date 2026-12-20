@@ -13,7 +13,7 @@ pub struct MeshData {
     pub indices: Vec<u32>,
 }
 
-fn encode_png_rgb_bytes(rgb: &[u8], width: u32, height: u32) -> io::Result<Vec<u8>> {
+pub(crate) fn encode_png_rgb_bytes(rgb: &[u8], width: u32, height: u32) -> io::Result<Vec<u8>> {
     let mut png_bytes = Vec::new();
     PngEncoder::new(&mut png_bytes)
         .write_image(rgb, width, height, ColorType::Rgb8.into())
@@ -21,7 +21,7 @@ fn encode_png_rgb_bytes(rgb: &[u8], width: u32, height: u32) -> io::Result<Vec<u
     Ok(png_bytes)
 }
 
-fn encode_png_rgba_bytes(rgb: &[u8], alpha: &[u8], width: u32, height: u32) -> io::Result<Vec<u8>> {
+pub(crate) fn encode_png_rgba_bytes(rgb: &[u8], alpha: &[u8], width: u32, height: u32) -> io::Result<Vec<u8>> {
     let mut rgba = Vec::with_capacity(rgb.len() / 3 * 4);
     for (c, &a) in rgb.chunks_exact(3).zip(alpha.iter()) {
         rgba.push(c[0]);
@@ -36,7 +36,7 @@ fn encode_png_rgba_bytes(rgb: &[u8], alpha: &[u8], width: u32, height: u32) -> i
     Ok(png_bytes)
 }
 
-fn encode_png_l8(mask: &[u8], width: u32, height: u32) -> io::Result<Vec<u8>> {
+pub(crate) fn encode_png_l8(mask: &[u8], width: u32, height: u32) -> io::Result<Vec<u8>> {
     let mut png_bytes = Vec::new();
     PngEncoder::new(&mut png_bytes)
         .write_image(mask, width, height, ColorType::L8.into())
