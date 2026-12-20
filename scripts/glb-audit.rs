@@ -1,0 +1,955 @@
+#!/usr/bin/env -S cargo -Zscript
+---
+package = { edition = "2024" }
+[dependencies]
+---
+//! Fast, zero-dependency, general GLB triangle-intersection audit.
+//!
+//! Builds a world-space AABB BVH for every opaque triangle primitive in a `.glb`
+//! (applying full glTF scene-node transforms) and runs dual-BVH broad-phase +
+//! exact triangle-triangle narrow-phase across ALL overlapping primitive pairs
+//! with NO anatomical or name-based special cases.
+//!
+//! Materials with `alphaMode` of `"MASK"` or `"BLEND"` are skipped structurally
+//! (fur shells, foliage cards, glass). Adjacent triangles sharing a 3D vertex
+//! position within epsilon are ignored so clean welded seams do not false-positive.
+//!
+//! Usage:
+//!   ./scripts/glb-audit.rs <model.glb> [--ignore-pair A,B] [--self-overlap] [--min-depth D] [--quiet]
+
+use std::{
+    collections::{HashMap, HashSet},
+    env, fs,
+    process::ExitCode,
+};
+
+// ---------------------------------------------------------------------------
+// Minimal JSON parser (zero dependencies, handles full glTF JSON subset)
+
+#[derive(Debug, Clone)]
+enum Json {
+    Null,
+    #[allow(dead_code)]
+    Bool(bool),
+    Num(f64),
+    Str(String),
+    Arr(Vec<Json>),
+    Obj(HashMap<String, Json>),
+}
+
+impl Json {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::Str(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+    fn as_f64(&self) -> Option<f64> {
+        match self {
+            Json::Num(n) => Some(*n),
+            _ => None,
+        }
+    }
+    fn as_usize(&self) -> Option<usize> {
+        match self {
+            Json::Num(n) if *n >= 0.0 => Some(*n as usize),
+            _ => None,
+        }
+    }
+    fn as_arr(&self) -> Option<&[Json]> {
+        match self {
+            Json::Arr(a) => Some(a.as_slice()),
+            _ => None,
+        }
+    }
+    fn as_obj(&self) -> Option<&HashMap<String, Json>> {
+        match self {
+            Json::Obj(o) => Some(o),
+            _ => None,
+        }
+    }
+    fn get(&self, key: &str) -> Option<&Json> {
+        self.as_obj()?.get(key)
+    }
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn new(input: &'a str) -> Self {
+        Self { bytes: input.as_bytes(), pos: 0 }
+    }
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() {
+            match self.bytes[self.pos] {
+                b' ' | b'\t' | b'\r' | b'\n' => self.pos += 1,
+                _ => break,
+            }
+        }
+    }
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+    fn parse_value(&mut self) -> Result<Json, String> {
+        self.skip_ws();
+        match self.peek() {
+            Some(b'{') => self.parse_obj(),
+            Some(b'[') => self.parse_arr(),
+            Some(b'"') => self.parse_str().map(Json::Str),
+            Some(b't') => {
+                self.expect(b"true")?;
+                Ok(Json::Bool(true))
+            }
+            Some(b'f') => {
+                self.expect(b"false")?;
+                Ok(Json::Bool(false))
+            }
+            Some(b'n') => {
+                self.expect(b"null")?;
+                Ok(Json::Null)
+            }
+            Some(b'-') | Some(b'0'..=b'9') => self.parse_num().map(Json::Num),
+            other => Err(format!("unexpected byte {other:?} at {}", self.pos)),
+        }
+    }
+    fn expect(&mut self, lit: &[u8]) -> Result<(), String> {
+        if self.bytes[self.pos..].starts_with(lit) {
+            self.pos += lit.len();
+            Ok(())
+        } else {
+            Err(format!("expected {:?} at {}", lit, self.pos))
+        }
+    }
+    fn parse_str(&mut self) -> Result<String, String> {
+        self.pos += 1; // opening '"'
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            self.pos += 1;
+            match b {
+                b'"' => return Ok(out),
+                b'\\' => {
+                    let esc = *self.bytes.get(self.pos).ok_or("eof in escape")?;
+                    self.pos += 1;
+                    match esc {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{0008}'),
+                        b'f' => out.push('\u{000C}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let hex = std::str::from_utf8(
+                                self.bytes.get(self.pos..self.pos + 4).ok_or("bad \\u")?,
+                            )
+                            .map_err(|_| "bad utf8 in \\u")?;
+                            self.pos += 4;
+                            let code = u32::from_str_radix(hex, 16).map_err(|_| "bad hex")?;
+                            if let Some(ch) = char::from_u32(code) {
+                                out.push(ch);
+                            }
+                        }
+                        other => return Err(format!("invalid escape \\{}", other as char)),
+                    }
+                }
+                _ => {
+                    let start = self.pos - 1;
+                    while self.pos < self.bytes.len()
+                        && self.bytes[self.pos] != b'"'
+                        && self.bytes[self.pos] != b'\\'
+                    {
+                        self.pos += 1;
+                    }
+                    let slice = std::str::from_utf8(&self.bytes[start..self.pos])
+                        .map_err(|_| "invalid utf8 in string")?;
+                    out.push_str(slice);
+                }
+            }
+        }
+        Err("unterminated string".to_string())
+    }
+    fn parse_num(&mut self) -> Result<f64, String> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.pos += 1;
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        let s = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| "bad num")?;
+        s.parse::<f64>().map_err(|e| format!("bad number {s:?}: {e}"))
+    }
+    fn parse_arr(&mut self) -> Result<Json, String> {
+        self.pos += 1;
+        let mut out = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(Json::Arr(out));
+        }
+        loop {
+            out.push(self.parse_value()?);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(Json::Arr(out));
+                }
+                other => return Err(format!("expected ',' or ']' at {}, got {other:?}", self.pos)),
+            }
+        }
+    }
+    fn parse_obj(&mut self) -> Result<Json, String> {
+        self.pos += 1;
+        let mut out = HashMap::new();
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(Json::Obj(out));
+        }
+        loop {
+            self.skip_ws();
+            if self.peek() != Some(b'"') {
+                return Err(format!("expected object key at {}", self.pos));
+            }
+            let key = self.parse_str()?;
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return Err(format!("expected ':' at {}", self.pos));
+            }
+            self.pos += 1;
+            let val = self.parse_value()?;
+            out.insert(key, val);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(Json::Obj(out));
+                }
+                other => return Err(format!("expected ',' or '}}' at {}, got {other:?}", self.pos)),
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Math & geometry
+
+type V3 = [f32; 3];
+type Mat4 = [f32; 16]; // column-major, matching glTF
+
+#[inline]
+fn v_sub(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+#[inline]
+fn v_dot(a: V3, b: V3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+#[inline]
+fn v_cross(a: V3, b: V3) -> V3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+#[inline]
+fn v_len_sq(a: V3) -> f32 {
+    v_dot(a, a)
+}
+
+fn mat4_identity() -> Mat4 {
+    [
+        1.0, 0.0, 0.0, 0.0, //
+        0.0, 1.0, 0.0, 0.0, //
+        0.0, 0.0, 1.0, 0.0, //
+        0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+fn mat4_mul(a: &Mat4, b: &Mat4) -> Mat4 {
+    let mut out = [0.0f32; 16];
+    for c in 0..4 {
+        for r in 0..4 {
+            out[c * 4 + r] = a[r] * b[c * 4]
+                + a[4 + r] * b[c * 4 + 1]
+                + a[8 + r] * b[c * 4 + 2]
+                + a[12 + r] * b[c * 4 + 3];
+        }
+    }
+    out
+}
+
+fn mat4_from_trs(t: [f32; 3], q: [f32; 4], s: [f32; 3]) -> Mat4 {
+    let [x, y, z, w] = q;
+    let xx = x * x;
+    let yy = y * y;
+    let zz = z * z;
+    let xy = x * y;
+    let xz = x * z;
+    let yz = y * z;
+    let wx = w * x;
+    let wy = w * y;
+    let wz = w * z;
+    [
+        (1.0 - 2.0 * (yy + zz)) * s[0],
+        (2.0 * (xy + wz)) * s[0],
+        (2.0 * (xz - wy)) * s[0],
+        0.0,
+        (2.0 * (xy - wz)) * s[1],
+        (1.0 - 2.0 * (xx + zz)) * s[1],
+        (2.0 * (yz + wx)) * s[1],
+        0.0,
+        (2.0 * (xz + wy)) * s[2],
+        (2.0 * (yz - wx)) * s[2],
+        (1.0 - 2.0 * (xx + yy)) * s[2],
+        0.0,
+        t[0],
+        t[1],
+        t[2],
+        1.0,
+    ]
+}
+
+#[inline]
+fn mat4_transform_point(m: &Mat4, p: V3) -> V3 {
+    [
+        m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+        m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
+        m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+    ]
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Aabb {
+    min: V3,
+    max: V3,
+}
+
+impl Aabb {
+    fn empty() -> Self {
+        Self {
+            min: [f32::INFINITY; 3],
+            max: [f32::NEG_INFINITY; 3],
+        }
+    }
+    fn from_tri(t: &[V3; 3]) -> Self {
+        let mut b = Self::empty();
+        for p in t {
+            b.expand_point(*p);
+        }
+        b
+    }
+    #[inline]
+    fn expand_point(&mut self, p: V3) {
+        for i in 0..3 {
+            self.min[i] = self.min[i].min(p[i]);
+            self.max[i] = self.max[i].max(p[i]);
+        }
+    }
+    #[inline]
+    fn expand_box(&mut self, o: &Aabb) {
+        for i in 0..3 {
+            self.min[i] = self.min[i].min(o.min[i]);
+            self.max[i] = self.max[i].max(o.max[i]);
+        }
+    }
+    #[inline]
+    fn overlaps(&self, o: &Aabb, eps: f32) -> bool {
+        self.min[0] <= o.max[0] + eps
+            && self.max[0] >= o.min[0] - eps
+            && self.min[1] <= o.max[1] + eps
+            && self.max[1] >= o.min[1] - eps
+            && self.min[2] <= o.max[2] + eps
+            && self.max[2] >= o.min[2] - eps
+    }
+    fn longest_axis(&self) -> usize {
+        let dx = self.max[0] - self.min[0];
+        let dy = self.max[1] - self.min[1];
+        let dz = self.max[2] - self.min[2];
+        if dx >= dy && dx >= dz {
+            0
+        } else if dy >= dz {
+            1
+        } else {
+            2
+        }
+    }
+    fn center_axis(&self, axis: usize) -> f32 {
+        (self.min[axis] + self.max[axis]) * 0.5
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fast flat AABB BVH
+
+struct BvhNode {
+    aabb: Aabb,
+    left: u32,
+    right: u32,
+    first: u32,
+    count: u32,
+}
+
+struct PrimMesh {
+    name: String,
+    tris: Vec<[V3; 3]>,
+    tri_aabbs: Vec<Aabb>,
+    tri_order: Vec<u32>,
+    nodes: Vec<BvhNode>,
+}
+
+impl PrimMesh {
+    fn build(name: String, tris: Vec<[V3; 3]>) -> Self {
+        let tri_aabbs: Vec<Aabb> = tris.iter().map(Aabb::from_tri).collect();
+        let mut tri_order: Vec<u32> = (0..tris.len() as u32).collect();
+        let mut nodes = Vec::with_capacity(tris.len().max(1) * 2);
+        if !tris.is_empty() {
+            build_bvh_node(&tri_aabbs, &mut tri_order, 0, tris.len(), &mut nodes);
+        }
+        Self { name, tris, tri_aabbs, tri_order, nodes }
+    }
+    fn root_aabb(&self) -> Aabb {
+        self.nodes.first().map(|n| n.aabb).unwrap_or_else(Aabb::empty)
+    }
+}
+
+fn build_bvh_node(
+    aabbs: &[Aabb],
+    order: &mut [u32],
+    start: usize,
+    end: usize,
+    nodes: &mut Vec<BvhNode>,
+) -> u32 {
+    let mut bounds = Aabb::empty();
+    for &idx in &order[start..end] {
+        bounds.expand_box(&aabbs[idx as usize]);
+    }
+    let node_idx = nodes.len() as u32;
+    nodes.push(BvhNode {
+        aabb: bounds,
+        left: 0,
+        right: 0,
+        first: start as u32,
+        count: (end - start) as u32,
+    });
+    let count = end - start;
+    if count <= 8 {
+        return node_idx;
+    }
+    let axis = bounds.longest_axis();
+    let mid = start + count / 2;
+    order[start..end].select_nth_unstable_by(mid - start, |&a, &b| {
+        aabbs[a as usize]
+            .center_axis(axis)
+            .partial_cmp(&aabbs[b as usize].center_axis(axis))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let left = build_bvh_node(aabbs, order, start, mid, nodes);
+    let right = build_bvh_node(aabbs, order, mid, end, nodes);
+    nodes[node_idx as usize].left = left;
+    nodes[node_idx as usize].right = right;
+    nodes[node_idx as usize].count = 0;
+    node_idx
+}
+
+// ---------------------------------------------------------------------------
+// Narrow-phase triangle-triangle intersection (shared-vertex & eps safe)
+
+#[inline]
+fn shares_vertex(a: &[V3; 3], b: &[V3; 3], eps_sq: f32) -> bool {
+    for pa in a {
+        for pb in b {
+            if v_len_sq(v_sub(*pa, *pb)) <= eps_sq {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Returns `Some((sample_point, penetration_estimate))` if non-adjacent triangles strictly cross.
+fn tri_tri_intersect(a: &[V3; 3], b: &[V3; 3]) -> Option<(V3, f32)> {
+    const EPS: f32 = 1e-6;
+    if shares_vertex(a, b, 1e-10) {
+        return None;
+    }
+    // Plane of triangle A
+    let na = v_cross(v_sub(a[1], a[0]), v_sub(a[2], a[0]));
+    let na_len = v_len_sq(na).sqrt();
+    if na_len < 1e-10 {
+        return None;
+    }
+    let da = [
+        v_dot(na, v_sub(b[0], a[0])) / na_len,
+        v_dot(na, v_sub(b[1], a[0])) / na_len,
+        v_dot(na, v_sub(b[2], a[0])) / na_len,
+    ];
+    if (da[0] >= -EPS && da[1] >= -EPS && da[2] >= -EPS)
+        || (da[0] <= EPS && da[1] <= EPS && da[2] <= EPS)
+    {
+        return None;
+    }
+    // Plane of triangle B
+    let nb = v_cross(v_sub(b[1], b[0]), v_sub(b[2], b[0]));
+    let nb_len = v_len_sq(nb).sqrt();
+    if nb_len < 1e-10 {
+        return None;
+    }
+    let db = [
+        v_dot(nb, v_sub(a[0], b[0])) / nb_len,
+        v_dot(nb, v_sub(a[1], b[0])) / nb_len,
+        v_dot(nb, v_sub(a[2], b[0])) / nb_len,
+    ];
+    if (db[0] >= -EPS && db[1] >= -EPS && db[2] >= -EPS)
+        || (db[0] <= EPS && db[1] <= EPS && db[2] <= EPS)
+    {
+        return None;
+    }
+    // Segment-triangle crossing check in both directions (clean & exact)
+    let mut best: Option<(V3, f32)> = None;
+    let check_edges = |tri_s: &[V3; 3], dists: [f32; 3], tri_t: &[V3; 3], best: &mut Option<(V3, f32)>| {
+        for &(i0, i1) in &[(0usize, 1usize), (1, 2), (2, 0)] {
+            let s0 = dists[i0];
+            let s1 = dists[i1];
+            if (s0 > EPS && s1 < -EPS) || (s0 < -EPS && s1 > EPS) {
+                let t = s0 / (s0 - s1);
+                let p = [
+                    tri_s[i0][0] + (tri_s[i1][0] - tri_s[i0][0]) * t,
+                    tri_s[i0][1] + (tri_s[i1][1] - tri_s[i0][1]) * t,
+                    tri_s[i0][2] + (tri_s[i1][2] - tri_s[i0][2]) * t,
+                ];
+                if point_in_tri(p, tri_t) {
+                    let depth = s0.abs().min(s1.abs());
+                    if best.map_or(true, |(_, d)| depth > d) {
+                        *best = Some((p, depth));
+                    }
+                }
+            }
+        }
+    };
+    check_edges(b, da, a, &mut best);
+    check_edges(a, db, b, &mut best);
+    best
+}
+
+fn point_in_tri(p: V3, t: &[V3; 3]) -> bool {
+    let e0 = v_sub(t[1], t[0]);
+    let e1 = v_sub(t[2], t[0]);
+    let ep = v_sub(p, t[0]);
+    let d00 = v_dot(e0, e0);
+    let d01 = v_dot(e0, e1);
+    let d11 = v_dot(e1, e1);
+    let d20 = v_dot(ep, e0);
+    let d21 = v_dot(ep, e1);
+    let denom = d00 * d11 - d01 * d01;
+    if denom.abs() < 1e-12 {
+        return false;
+    }
+    let v = (d11 * d20 - d01 * d21) / denom;
+    let w = (d00 * d21 - d01 * d20) / denom;
+    const TOL: f32 = 1e-5;
+    v >= -TOL && w >= -TOL && (v + w) <= 1.0 + TOL
+}
+
+struct OverlapStats {
+    pairs: usize,
+    max_depth: f32,
+    sample: V3,
+}
+
+fn check_pair_bvh(a: &PrimMesh, b: &PrimMesh, min_depth: f32) -> Option<OverlapStats> {
+    if a.nodes.is_empty() || b.nodes.is_empty() {
+        return None;
+    }
+    if !a.root_aabb().overlaps(&b.root_aabb(), 0.0) {
+        return None;
+    }
+    let mut stack = vec![(0u32, 0u32)];
+    let mut pairs = 0usize;
+    let mut max_depth = 0.0f32;
+    let mut sample = [0.0f32; 3];
+    while let Some((ia, ib)) = stack.pop() {
+        let na = &a.nodes[ia as usize];
+        let nb = &b.nodes[ib as usize];
+        if !na.aabb.overlaps(&nb.aabb, 0.0) {
+            continue;
+        }
+        if na.count > 0 && nb.count > 0 {
+            for &ta_idx in &a.tri_order[na.first as usize..(na.first + na.count) as usize] {
+                let ab_a = &a.tri_aabbs[ta_idx as usize];
+                let ta = &a.tris[ta_idx as usize];
+                for &tb_idx in &b.tri_order[nb.first as usize..(nb.first + nb.count) as usize] {
+                    if !ab_a.overlaps(&b.tri_aabbs[tb_idx as usize], 0.0) {
+                        continue;
+                    }
+                    if let Some((pt, depth)) = tri_tri_intersect(ta, &b.tris[tb_idx as usize]) {
+                        if depth >= min_depth {
+                            pairs += 1;
+                            if depth > max_depth {
+                                max_depth = depth;
+                                sample = pt;
+                            }
+                        }
+                    }
+                }
+            }
+        } else if nb.count > 0 || (na.count == 0 && (na.aabb.max[0] - na.aabb.min[0]) >= (nb.aabb.max[0] - nb.aabb.min[0])) {
+            stack.push((na.left, ib));
+            stack.push((na.right, ib));
+        } else {
+            stack.push((ia, nb.left));
+            stack.push((ia, nb.right));
+        }
+    }
+    if pairs > 0 {
+        Some(OverlapStats { pairs, max_depth, sample })
+    } else {
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GLB binary loader
+
+fn read_u32_le(bytes: &[u8], off: usize) -> Option<u32> {
+    let s = bytes.get(off..off + 4)?;
+    Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+fn read_u16_le(bytes: &[u8], off: usize) -> Option<u16> {
+    let s = bytes.get(off..off + 2)?;
+    Some(u16::from_le_bytes([s[0], s[1]]))
+}
+fn read_f32_le(bytes: &[u8], off: usize) -> Option<f32> {
+    let s = bytes.get(off..off + 4)?;
+    Some(f32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn read_accessor_positions(gltf: &Json, bin: &[u8], idx: usize) -> Option<Vec<V3>> {
+    let acc = gltf.get("accessors")?.as_arr()?.get(idx)?;
+    let bv_idx = acc.get("bufferView")?.as_usize()?;
+    let bv = gltf.get("bufferViews")?.as_arr()?.get(bv_idx)?;
+    let count = acc.get("count")?.as_usize()?;
+    let base = bv.get("byteOffset").and_then(Json::as_usize).unwrap_or(0)
+        + acc.get("byteOffset").and_then(Json::as_usize).unwrap_or(0);
+    let stride = bv.get("byteStride").and_then(Json::as_usize).unwrap_or(12);
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let o = base + i * stride;
+        out.push([read_f32_le(bin, o)?, read_f32_le(bin, o + 4)?, read_f32_le(bin, o + 8)?]);
+    }
+    Some(out)
+}
+
+fn read_accessor_indices(gltf: &Json, bin: &[u8], idx: usize) -> Option<Vec<usize>> {
+    let acc = gltf.get("accessors")?.as_arr()?.get(idx)?;
+    let bv_idx = acc.get("bufferView")?.as_usize()?;
+    let bv = gltf.get("bufferViews")?.as_arr()?.get(bv_idx)?;
+    let count = acc.get("count")?.as_usize()?;
+    let comp_ty = acc.get("componentType")?.as_usize()?;
+    let base = bv.get("byteOffset").and_then(Json::as_usize).unwrap_or(0)
+        + acc.get("byteOffset").and_then(Json::as_usize).unwrap_or(0);
+    let mut out = Vec::with_capacity(count);
+    match comp_ty {
+        5121 => {
+            for i in 0..count {
+                out.push(*bin.get(base + i)? as usize);
+            }
+        }
+        5123 => {
+            for i in 0..count {
+                out.push(read_u16_le(bin, base + i * 2)? as usize);
+            }
+        }
+        5125 => {
+            for i in 0..count {
+                out.push(read_u32_le(bin, base + i * 4)? as usize);
+            }
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
+fn node_local_matrix(node: &Json) -> Mat4 {
+    if let Some(arr) = node.get("matrix").and_then(Json::as_arr)
+        && arr.len() == 16
+    {
+        let mut m = [0.0f32; 16];
+        for i in 0..16 {
+            m[i] = arr[i].as_f64().unwrap_or(0.0) as f32;
+        }
+        return m;
+    }
+    let t = node
+        .get("translation")
+        .and_then(Json::as_arr)
+        .filter(|a| a.len() == 3)
+        .map(|a| [a[0].as_f64().unwrap_or(0.0) as f32, a[1].as_f64().unwrap_or(0.0) as f32, a[2].as_f64().unwrap_or(0.0) as f32])
+        .unwrap_or([0.0, 0.0, 0.0]);
+    let q = node
+        .get("rotation")
+        .and_then(Json::as_arr)
+        .filter(|a| a.len() == 4)
+        .map(|a| [a[0].as_f64().unwrap_or(0.0) as f32, a[1].as_f64().unwrap_or(0.0) as f32, a[2].as_f64().unwrap_or(0.0) as f32, a[3].as_f64().unwrap_or(1.0) as f32])
+        .unwrap_or([0.0, 0.0, 0.0, 1.0]);
+    let s = node
+        .get("scale")
+        .and_then(Json::as_arr)
+        .filter(|a| a.len() == 3)
+        .map(|a| [a[0].as_f64().unwrap_or(1.0) as f32, a[1].as_f64().unwrap_or(1.0) as f32, a[2].as_f64().unwrap_or(1.0) as f32])
+        .unwrap_or([1.0, 1.0, 1.0]);
+    mat4_from_trs(t, q, s)
+}
+
+fn collect_world_primitives(gltf: &Json, bin: &[u8]) -> Vec<PrimMesh> {
+    let nodes = gltf.get("nodes").and_then(Json::as_arr).unwrap_or(&[]);
+    let meshes = gltf.get("meshes").and_then(Json::as_arr).unwrap_or(&[]);
+    let materials = gltf.get("materials").and_then(Json::as_arr).unwrap_or(&[]);
+
+    // Compute world transform for each mesh-bearing node
+    let mut is_child = vec![false; nodes.len()];
+    for node in nodes {
+        if let Some(children) = node.get("children").and_then(Json::as_arr) {
+            for c in children {
+                if let Some(ci) = c.as_usize()
+                    && ci < nodes.len()
+                {
+                    is_child[ci] = true;
+                }
+            }
+        }
+    }
+    let mut stack: Vec<(usize, Mat4)> = Vec::new();
+    for i in 0..nodes.len() {
+        if !is_child[i] {
+            stack.push((i, mat4_identity()));
+        }
+    }
+    let mut out = Vec::new();
+    while let Some((node_idx, parent_m)) = stack.pop() {
+        let node = &nodes[node_idx];
+        let world_m = mat4_mul(&parent_m, &node_local_matrix(node));
+        if let Some(children) = node.get("children").and_then(Json::as_arr) {
+            for c in children {
+                if let Some(ci) = c.as_usize()
+                    && ci < nodes.len()
+                {
+                    stack.push((ci, world_m));
+                }
+            }
+        }
+        let Some(mesh_idx) = node.get("mesh").and_then(Json::as_usize) else {
+            continue;
+        };
+        let Some(mesh) = meshes.get(mesh_idx) else {
+            continue;
+        };
+        let Some(prims) = mesh.get("primitives").and_then(Json::as_arr) else {
+            continue;
+        };
+        for (p_idx, prim) in prims.iter().enumerate() {
+            let mode = prim.get("mode").and_then(Json::as_usize).unwrap_or(4);
+            if mode != 4 {
+                continue;
+            }
+            let mat_idx = prim.get("material").and_then(Json::as_usize);
+            let mat = mat_idx.and_then(|mi| materials.get(mi));
+            let alpha_mode = mat
+                .and_then(|m| m.get("alphaMode"))
+                .and_then(Json::as_str)
+                .unwrap_or("OPAQUE");
+            if alpha_mode == "MASK" || alpha_mode == "BLEND" {
+                continue;
+            }
+            let name = mat
+                .and_then(|m| m.get("name"))
+                .and_then(Json::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("mesh{mesh_idx}_prim{p_idx}"));
+            let Some(pos_idx) = prim.get("attributes").and_then(|a| a.get("POSITION")).and_then(Json::as_usize) else {
+                continue;
+            };
+            let Some(positions) = read_accessor_positions(gltf, bin, pos_idx) else {
+                continue;
+            };
+            let indices = match prim.get("indices").and_then(Json::as_usize) {
+                Some(ii) => match read_accessor_indices(gltf, bin, ii) {
+                    Some(v) => v,
+                    None => continue,
+                },
+                None => (0..positions.len()).collect(),
+            };
+            let mut tris = Vec::with_capacity(indices.len() / 3);
+            for chunk in indices.chunks_exact(3) {
+                let p0 = mat4_transform_point(&world_m, positions[chunk[0]]);
+                let p1 = mat4_transform_point(&world_m, positions[chunk[1]]);
+                let p2 = mat4_transform_point(&world_m, positions[chunk[2]]);
+                tris.push([p0, p1, p2]);
+            }
+            out.push(PrimMesh::build(name, tris));
+        }
+    }
+    out
+}
+
+fn load_glb(path: &str) -> Result<(Json, Vec<u8>), String> {
+    let data = fs::read(path).map_err(|e| format!("failed to read {path}: {e}"))?;
+    if data.len() < 12 || read_u32_le(&data, 0) != Some(0x46546C67) || read_u32_le(&data, 4) != Some(2) {
+        return Err(format!("{path} is not a valid glTF 2.0 binary (.glb)"));
+    }
+    let mut off = 12usize;
+    let mut json_bytes: Option<&[u8]> = None;
+    let mut bin_bytes: Vec<u8> = Vec::new();
+    while off + 8 <= data.len() {
+        let len = read_u32_le(&data, off).unwrap() as usize;
+        let kind = read_u32_le(&data, off + 4).unwrap();
+        off += 8;
+        let end = (off + len).min(data.len());
+        match kind {
+            0x4E4F534A => json_bytes = Some(&data[off..end]), // JSON
+            0x004E4942 => bin_bytes = data[off..end].to_vec(), // BIN\0
+            _ => {}
+        }
+        off = end;
+    }
+    let json_str = std::str::from_utf8(json_bytes.ok_or("missing JSON chunk")?)
+        .map_err(|_| "JSON chunk is not valid UTF-8")?;
+    let gltf = JsonParser::new(json_str).parse_value()?;
+    Ok((gltf, bin_bytes))
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let mut model_path: Option<String> = None;
+    let mut ignore_pairs: HashSet<(String, String)> = HashSet::new();
+    let mut min_depth = 0.0f32;
+    let mut quiet = false;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--ignore-pair" => {
+                i += 1;
+                if let Some(raw) = args.get(i)
+                    && let Some((a, b)) = raw.split_once(',')
+                {
+                    let (a, b) = (a.trim().to_string(), b.trim().to_string());
+                    ignore_pairs.insert((a.clone(), b.clone()));
+                    ignore_pairs.insert((b, a));
+                } else {
+                    eprintln!("error: --ignore-pair expects A,B");
+                    return ExitCode::FAILURE;
+                }
+            }
+            "--min-depth" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<f32>().ok()) {
+                    Some(v) if v >= 0.0 => min_depth = v,
+                    _ => {
+                        eprintln!("error: --min-depth expects a non-negative float");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            "--quiet" => quiet = true,
+            "-h" | "--help" => {
+                eprintln!("Usage: glb-audit.rs <model.glb> [--ignore-pair A,B] [--min-depth D] [--quiet]");
+                return ExitCode::SUCCESS;
+            }
+            other if model_path.is_none() => model_path = Some(other.to_string()),
+            other => {
+                eprintln!("error: unexpected argument: {other}");
+                return ExitCode::FAILURE;
+            }
+        }
+        i += 1;
+    }
+    let Some(path) = model_path else {
+        eprintln!("Usage: glb-audit.rs <model.glb> [--ignore-pair A,B] [--min-depth D] [--quiet]");
+        return ExitCode::FAILURE;
+    };
+
+    let t0 = std::time::Instant::now();
+    let (gltf, bin) = match load_glb(&path) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let prims = collect_world_primitives(&gltf, &bin);
+    let total_tris: usize = prims.iter().map(|p| p.tris.len()).sum();
+    if !quiet {
+        println!(
+            "glb-audit: {path} ({} opaque primitives, {total_tris} triangles)",
+            prims.len()
+        );
+    }
+
+    let mut overlaps = 0usize;
+    let mut pairs_checked = 0usize;
+    for a_idx in 0..prims.len() {
+        for b_idx in (a_idx + 1)..prims.len() {
+            let a = &prims[a_idx];
+            let b = &prims[b_idx];
+            if a.name == b.name {
+                // Separate instances sharing a material name still get checked if distinct primitives
+            }
+            if ignore_pairs.contains(&(a.name.clone(), b.name.clone())) {
+                continue;
+            }
+            if !a.root_aabb().overlaps(&b.root_aabb(), 0.0) {
+                continue;
+            }
+            pairs_checked += 1;
+            if let Some(stats) = check_pair_bvh(a, b, min_depth) {
+                overlaps += 1;
+                eprintln!(
+                    "OVERLAP: '{}' vs '{}' — {} intersecting pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4})",
+                    a.name,
+                    b.name,
+                    stats.pairs,
+                    stats.max_depth,
+                    stats.sample[0],
+                    stats.sample[1],
+                    stats.sample[2]
+                );
+            }
+        }
+    }
+
+    if !quiet {
+        println!(
+            "Done in {:.1}ms ({pairs_checked} overlapping-AABB pair(s) tested, {overlaps} intersecting)",
+            t0.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+    if overlaps > 0 {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
