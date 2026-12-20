@@ -113,9 +113,9 @@ fn perched_frog_pose(surface: Surface, head_yaw: float) -> Surface {
             // Front hands planted flat on the pad, elbows pointing outward and back
             (joint: "l_hand",  target: v3( 0.17, 0.042,  0.24), pole: v3( 0.38, 0.18,  0.14)),
             (joint: "r_hand",  target: v3(-0.17, 0.042,  0.24), pole: v3(-0.38, 0.18,  0.14)),
-            // Hind ankles tucked beside the rump with webbed feet aimed flat forward-and-out
-            (joint: "l_ankle", target: v3( 0.19, 0.056, -0.22), pole: v3( 0.44, 0.25,  0.04), aim: v3( 0.26, 0.048, -0.06)),
-            (joint: "r_ankle", target: v3(-0.19, 0.056, -0.22), pole: v3(-0.44, 0.25,  0.04), aim: v3(-0.26, 0.048, -0.06)),
+            // Hind ankles tucked beside the rump with webbed feet aimed and rolled flat forward-and-out
+            (joint: "l_ankle", target: v3( 0.19, 0.056, -0.22), pole: v3( 0.44, 0.25,  0.04), aim: v3( 0.26, 0.050, -0.06), up: v3(0.0, 1.0, 0.0)),
+            (joint: "r_ankle", target: v3(-0.19, 0.056, -0.22), pole: v3(-0.44, 0.25,  0.04), aim: v3(-0.26, 0.050, -0.06), up: v3(0.0, 1.0, 0.0)),
         ])
 }
 
@@ -133,15 +133,15 @@ fn main() -> Surface {
     lotus_a = pond_lotus(scale: 0.16) |> place(on: yaw_frame(v3( 2.02, 0.072,  1.12),  0.3, 1.0));
     lotus_b = pond_lotus(scale: 0.16) |> place(on: yaw_frame(v3(-1.82, 0.040, -0.80),  1.7, 1.0));
 
-    // 1. European green tree frog (Laubfrosch) — perched with 2-bone IK + foot aim on left front pad
+    // 1. European green tree frog (Laubfrosch) — perched with 2-bone IK + foot aim/up on left front pad
     green_frog = frog_asset(species: "green_tree", scale: 1.05)
         |> perched_frog_pose(head_yaw: 12.0)
-        |> place(on: yaw_frame(v3(-1.32, 0.052, 0.62), 0.75, 1.0));
+        |> place(on: yaw_frame(v3(-1.32, 0.086, 0.62), 0.75, 1.0));
 
-    // 2. Common pond frog (Grasfrosch / Teichfrosch) — perched with 2-bone IK + foot aim on right front pad (layer 1)
+    // 2. Common pond frog (Grasfrosch / Teichfrosch) — perched with 2-bone IK + foot aim/up on right front pad (layer 1)
     pond_frog = frog_asset(species: "common_pond", scale: 1.15)
         |> perched_frog_pose(head_yaw: -14.0)
-        |> place(on: yaw_frame(v3(1.16, 0.088, 0.52), -1.40, 1.0));
+        |> place(on: yaw_frame(v3(1.36, 0.120, 0.68), -1.40, 1.0));
 
     // 3. Poison dart frog (Dendrobates) — perched with 2-bone IK + foot aim on back-right pad
     dart_frog = frog_asset(species: "poison_dart", scale: 0.88)

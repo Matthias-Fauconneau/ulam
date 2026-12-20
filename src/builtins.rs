@@ -885,11 +885,17 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					.find(|(k, _)| *k == "aim")
 					.map(|(_, v)| vec3::from_value(v, args.call_span).map(|w| w.0))
 					.transpose()?;
+				let up = fields
+					.iter()
+					.find(|(k, _)| *k == "up")
+					.map(|(_, v)| vec3::from_value(v, args.call_span).map(|w| w.0))
+					.transpose()?;
 				targets.push(crate::surface::JointIkTarget {
 					joint,
 					target,
 					pole,
 					aim,
+					up,
 				});
 			}
 			Ok(Value::Surface(Rc::new(surface.with_ik(&targets))))

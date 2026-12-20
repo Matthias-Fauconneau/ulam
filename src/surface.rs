@@ -101,6 +101,9 @@ pub struct JointIkTarget {
 	/// Optional object-space point to aim the end-effector's first child joint toward
 	/// (e.g. aiming `l_foot` flat forward-and-out on the ground after solving `l_ankle`).
 	pub aim: Option<[f32; 3]>,
+	/// Optional object-space up direction used to roll/twist the aimed end-effector
+	/// flat around the `aim` axis (e.g. keeping a wide webbed foot horizontal with `+Y` up).
+	pub up: Option<[f32; 3]>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -3379,6 +3382,7 @@ mod extrude_shells_tests {
 				target,
 				pole,
 				aim: None,
+				up: None,
 			},
 		);
 		assert_eq!(overrides.len(), 2);
@@ -3411,9 +3415,9 @@ mod extrude_shells_tests {
 		let ankle_target = [0.19, 0.042, -0.22];
 		let ankle_pole = [0.44, 0.25, 0.04];
 		let foot_aim = [0.26, 0.028, -0.06];
-		let o1 = solve_two_bone_ik(&joints, &poses, &JointIkTarget { joint: "l_hand".into(), target: hand_target, pole: hand_pole, aim: None });
+		let o1 = solve_two_bone_ik(&joints, &poses, &JointIkTarget { joint: "l_hand".into(), target: hand_target, pole: hand_pole, aim: None, up: None });
 		poses.extend(o1);
-		let o2 = solve_two_bone_ik(&joints, &poses, &JointIkTarget { joint: "l_ankle".into(), target: ankle_target, pole: ankle_pole, aim: Some(foot_aim) });
+		let o2 = solve_two_bone_ik(&joints, &poses, &JointIkTarget { joint: "l_ankle".into(), target: ankle_target, pole: ankle_pole, aim: Some(foot_aim), up: Some([0.0, 1.0, 0.0]) });
 		poses.extend(o2);
 		let (fk_pos, _) = eval_fk_joints(&joints, &poses);
 		for (j, p) in joints.iter().zip(fk_pos.iter()) {
@@ -3694,8 +3698,19 @@ pub fn solve_two_bone_ik(
 			let child_vec = vec3_sub(pos_after[child_idx], pos_after[end_idx]);
 			let aim_vec = vec3_sub(aim_target, pos_after[end_idx]);
 			if vec3_len(child_vec) > 1e-5 && vec3_len(aim_vec) > 1e-5 {
-				let dq_end_world = quat_from_to(vec3_norm(child_vec), vec3_norm(aim_vec));
+				let aim_dir = vec3_norm(aim_vec);
+				let mut dq_end_world = quat_from_to(vec3_norm(child_vec), aim_dir);
 				let q_end_old = rot_after[end_idx];
+				if let Some(want_up) = ik_target.up {
+					let q_aimed = quat_norm_xyzw(quat_mul_xyzw(dq_end_world, q_end_old));
+					let cur_up = quat_rotate_vec3(q_aimed, [0.0, 1.0, 0.0]);
+					let cur_perp = vec3_sub(cur_up, vec3_scale(aim_dir, vec3_dot(cur_up, aim_dir)));
+					let want_perp = vec3_sub(want_up, vec3_scale(aim_dir, vec3_dot(want_up, aim_dir)));
+					if vec3_len(cur_perp) > 1e-5 && vec3_len(want_perp) > 1e-5 {
+						let dq_twist = quat_from_to(vec3_norm(cur_perp), vec3_norm(want_perp));
+						dq_end_world = quat_norm_xyzw(quat_mul_xyzw(dq_twist, dq_end_world));
+					}
+				}
 				let dq_end_local = quat_norm_xyzw(quat_mul_xyzw(
 					quat_conj_xyzw(q_end_old),
 					quat_mul_xyzw(dq_end_world, q_end_old),
