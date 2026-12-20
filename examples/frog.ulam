@@ -66,11 +66,13 @@ fn frog_body_sdf(point: Vec3) -> float {
     mouth_side = sdf_capsule(symmetric, v3(0.092, 0.186, 0.366), v3(0.158, 0.194, 0.210), 0.009);
     head = smax(smin(upper_jaw, throat, 0.022), -min_f(mouth_front, mouth_side), 0.008);
 
-    // Smooth solid orbital brow dome — NO carved socket hole that can expose gaps
-    // behind the eyeball. The protruding eye layers and full green eyelid cuff seat
-    // directly into this solid rounded dome.
+    // Solid watertight orbital brow dome with sculpted upper eyelid hood & lower lip
+    // built straight into the body SDF — zero separate eyelid/sclera shells that can gap.
     eye_turret = sdf_sphere(symmetric, v3(0.104, 0.294, 0.226), 0.062);
-    head = smin(head, eye_turret, 0.026);
+    upper_lid_hood = sdf_ellipsoid_rot(symmetric, v3(0.118, 0.338, 0.246), v3(0.052, 0.022, 0.046), v3(-0.32, 0.56, 0.0));
+    lower_lid_lip = sdf_ellipsoid_rot(symmetric, v3(0.120, 0.264, 0.244), v3(0.050, 0.016, 0.042), v3(0.24, 0.56, 0.0));
+    eye_housing = smin(smin(eye_turret, upper_lid_hood, 0.014), lower_lid_lip, 0.014);
+    head = smin(head, eye_housing, 0.024);
 
     // Subtle tympanum (circular eardrum disc behind each eye)
     tympanum_rim = sdf_sphere(symmetric, v3(0.156, 0.236, 0.150), 0.026);
@@ -321,9 +323,9 @@ fn frog_eye_world(center: Vec3, gaze_right: Vec3, gaze_up: Vec3, look_dir: Vec3,
     )
 }
 
-/// Multi-layer protruding frog eye rigidly bound to `head` (joint 3):
-///   sclera (`radius`) < textured iris (`+ layer_gap`) < pupil (`+ 2 * layer_gap`)
-///   + sculpted upper/lower eyelid rims cradling the globe cleanly.
+/// Multi-layer protruding frog iris + pupil rigidly bound to `head` (joint 3).
+/// The orbital dome and upper/lower eyelids are sculpted directly into `frog_body_sdf`
+/// so the eye housing is completely watertight from every viewing angle.
 fn frog_eyeball(center: Vec3, radius: float, species: string) -> Surface {
     side_sign = if center.x >= 0.0 { 1.0 } else { -1.0 };
     look_dir = norm3(v3(side_sign * 0.56, 0.18, 0.81));
@@ -333,8 +335,6 @@ fn frog_eyeball(center: Vec3, radius: float, species: string) -> Surface {
     layer_gap = 0.00055;
     iris_r = radius + layer_gap;
     pupil_r = iris_r + layer_gap;
-    lid_inner_r = pupil_r + 0.0014;
-    lid_outer_r = lid_inner_r + 0.0038;
 
     iris_outer = if species == "red_eyed" {
         rgb(0.62, 0.015, 0.015)
@@ -354,32 +354,11 @@ fn frog_eyeball(center: Vec3, radius: float, species: string) -> Surface {
     } else {
         rgb(0.05, 0.07, 0.12)
     };
-    lid_skin_color = if species == "green_tree" {
-        rgb(0.14, 0.50, 0.08)
-    } else if species == "red_eyed" {
-        rgb(0.07, 0.48, 0.05)
-    } else if species == "common_pond" {
-        rgb(0.18, 0.24, 0.08)
-    } else {
-        rgb(0.02, 0.16, 0.80)
-    };
     limbal_color = rgb(0.015, 0.012, 0.010);
-    // Match sclera shell to skin so the eye housing is completely sealed from every angle
-    // with no dark brown ball peeking through behind the eyelids.
-    sclera_color = lid_skin_color;
     pupil_color = rgb(0.004, 0.004, 0.006);
 
-    // 1. Sealed orbital housing sphere matching skin color (outward winding)
-    sclera = gridmesh(res_u: 24, res_v: 14, eval_point: fn(u: float, v: float) -> Vertex {
-        theta = (1.0 - u) * 2.0 * pi;
-        phi = (v - 0.5) * pi;
-        cp = cos(phi);
-        local = v3(cp * cos(theta) * radius, sin(phi) * radius, cp * sin(theta) * radius);
-        (position: frog_eye_world(center, gaze_right, gaze_up, look_dir, local), color: sclera_color, joint: 3)
-    }) |> material(roughness: 0.28, metallic: 0.0, clearcoat: 0.28, clearcoat_roughness: 0.18, name: "frog_eye_sclera");
-
-    // 2. Textured radial frog iris dome with metallic flecks and dark limbal ring
-    iris_angle = 1.12;
+    // 1. Textured radial frog iris dome with metallic flecks and dark limbal ring
+    iris_angle = 1.08;
     iris = gridmesh(res_u: 32, res_v: 14, eval_point: fn(u: float, v: float) -> Vertex {
         az = (1.0 - u) * 2.0 * pi;
         polar = v * iris_angle;
@@ -424,29 +403,7 @@ fn frog_eyeball(center: Vec3, radius: float, species: string) -> Surface {
         (position: frog_eye_world(center, gaze_right, gaze_up, look_dir, local), color: pupil_color, joint: 3)
     }) |> material(roughness: 0.015, metallic: 0.0, clearcoat: 1.0, clearcoat_roughness: 0.01, name: "frog_eye_pupil");
 
-    // 4. Full curved upper and lower eyelid cuffs wrapping cleanly from the iris margin
-    //    deep back into the solid brow dome (sealed 360° with zero visible gap).
-    make_lid = fn(is_upper: bool) -> Surface {
-        sign_y = if is_upper { 1.0 } else { -1.0 };
-        arch = if is_upper { 0.54 } else { -0.48 };
-        half_w = 1.28;
-        gridmesh(res_u: 28, res_v: 8, eval_point: fn(u: float, v: float) -> Vertex {
-            t = u * 2.0 - 1.0;
-            az = t * half_w;
-            taper = clamp(1.0 - t * t * 0.55, 0.36, 1.0);
-            rim_elev = arch * (1.0 - 0.42 * t * t);
-            elev = rim_elev + sign_y * v * 0.62 * taper;
-            lip_swell = sin(clamp(v, 0.0, 0.5) * pi);
-            rr = lerp(radius + 0.0007, lid_outer_r + 0.004, smoothstep(0.0, 0.40, v)) + lip_swell * 0.0012;
-            ce = cos(elev);
-            local = v3(rr * ce * sin(az), rr * sin(elev), rr * ce * cos(az));
-            edge_dark = smoothstep(0.24, 0.0, v);
-            col = mix_rgb(lid_skin_color, limbal_color, edge_dark * 0.42);
-            (position: frog_eye_world(center, gaze_right, gaze_up, look_dir, local), color: col, joint: 3)
-        }) |> material(roughness: 0.28, metallic: 0.0, clearcoat: 0.28, clearcoat_roughness: 0.18, name: "frog_eyelid")
-    };
-
-    combine([sclera, iris, pupil, make_lid(true), make_lid(false)])
+    combine([iris, pupil])
 }
 
 /// Builds a complete rigged frog for the given `species` and uniform `scale`.
