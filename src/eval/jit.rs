@@ -660,8 +660,10 @@ pub(crate) struct CompiledFn {
 }
 
 thread_local! {
-	static JIT_CACHE: RefCell<HashMap<usize, Option<(Rc<Spanned<Expr<'static>>>, Rc<CompiledFn>)>>> =
-		RefCell::new(HashMap::new(),);
+	// Always keep `owned_body` alive alongside both positive (`Some`) and negative (`None`)
+	// cache entries so a freed closure's address can never be reused and hit a stale `None`.
+	static JIT_CACHE: RefCell<HashMap<usize, (Rc<Spanned<Expr<'static>>>, Option<Rc<CompiledFn>>)>> =
+		RefCell::new(HashMap::new());
 }
 
 type CallFn = unsafe extern "C" fn(i64, i64) -> i64;
@@ -2241,13 +2243,9 @@ pub fn try_invoke<'t>(callee: &Value<'t>, args: &[EvaluatedArg<'t>]) -> Option<V
 	};
 	let compiled = JIT_CACHE.with(|cache| {
 		let mut cache = cache.borrow_mut();
-		if let Some(entry) = cache.get(&body_key) {
-			match entry {
-				Some((cached_body, cached)) if Rc::as_ptr(cached_body) as usize == body_key => {
-					return Some(cached.clone());
-				},
-				None => return None,
-				Some(_) => {}, // stale address reuse: fall through and replace
+		if let Some((cached_body, cached)) = cache.get(&body_key) {
+			if Rc::as_ptr(cached_body) as usize == body_key {
+				return cached.clone();
 			}
 		}
 		let compiled = compile_entry("<jit-entry>", &parameters, &return_type, body.clone(), &captured, body_key);
@@ -2257,11 +2255,8 @@ pub fn try_invoke<'t>(callee: &Value<'t>, args: &[EvaluatedArg<'t>]) -> Option<V
 		if cache.len() >= 4096 {
 			cache.clear();
 		}
-		// Keep the body allocation alive alongside the cache entry so its
-		// address can never be reused by a different body while cached.
-		// (Only used for identity/address purposes, never evaluated.)
 		let owned_body: Rc<Spanned<Expr<'static>>> = unsafe { std::mem::transmute(body.clone()) };
-		cache.insert(body_key, compiled.clone().map(|c| (owned_body, c)));
+		cache.insert(body_key, (owned_body, compiled.clone()));
 		compiled
 	})?;
 	if args.len() != compiled.param_names.len() {
@@ -2460,13 +2455,9 @@ pub fn compile_closure_checked<'t>(callee: &Value<'t>) -> Result<CompiledClosure
 	let body_key = Rc::as_ptr(&body) as usize;
 	let compiled = JIT_CACHE.with(|cache| {
 		let mut cache = cache.borrow_mut();
-		if let Some(entry) = cache.get(&body_key) {
-			match entry {
-				Some((cached_body, cached)) if Rc::as_ptr(cached_body) as usize == body_key => {
-					return Some(cached.clone());
-				},
-				None => return None,
-				Some(_) => {},
+		if let Some((cached_body, cached)) = cache.get(&body_key) {
+			if Rc::as_ptr(cached_body) as usize == body_key && cached.is_some() {
+				return cached.clone();
 			}
 		}
 		let compiled = compile_entry("<jit-closure>", &parameters, &return_type, body.clone(), &captured, body_key);
@@ -2475,7 +2466,7 @@ pub fn compile_closure_checked<'t>(callee: &Value<'t>) -> Result<CompiledClosure
 				cache.clear();
 			}
 			let owned_body: Rc<Spanned<Expr<'static>>> = unsafe { std::mem::transmute(body.clone()) };
-			cache.insert(body_key, Some((owned_body, c)));
+			cache.insert(body_key, (owned_body, Some(c)));
 		}
 		compiled
 	});
