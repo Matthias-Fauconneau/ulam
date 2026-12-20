@@ -10,6 +10,7 @@ align-glb
 .trash
 .zed
 TODO.md
+*.pose
 
 # Zed Extension build artifacts
 editors/zed-ulam/grammars/
