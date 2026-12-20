@@ -91,6 +91,16 @@ pub struct JointPoseOverride {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct JointIkTarget {
+	/// End-effector joint name (middle = parent, root = grandparent).
+	pub joint: String,
+	/// Desired object-space position for the end-effector joint.
+	pub target: [f32; 3],
+	/// Object-space guide point controlling which way the middle joint bends.
+	pub pole: [f32; 3],
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct SkinDef {
 	pub name: Option<String>,
 	pub joints: Vec<JointDef>,
@@ -2882,6 +2892,39 @@ impl Surface {
 		}
 	}
 
+	/// Solves analytical 2-bone inverse kinematics for each `(joint, target, pole)` entry
+	/// on every skin attached to this surface, appending the resulting intrinsic YXZ
+	/// `JointPoseOverride` rotations so they compose cleanly with `pose(...)` and `place(...)`.
+	pub fn with_ik(&self, targets: &[JointIkTarget]) -> Self {
+		if targets.is_empty() {
+			return self.clone();
+		}
+		let mut skins = if !self.skins.is_empty() {
+			self.skins.clone()
+		} else if !self.joints.is_empty() {
+			vec![SkinDef {
+				name: None,
+				joints: self.joints.clone(),
+				poses: Vec::new(),
+				bind_transform: Mat4::identity(),
+			}]
+		} else {
+			Vec::new()
+		};
+		for skin in &mut skins {
+			for ik_target in targets {
+				let overrides = solve_two_bone_ik(&skin.joints, &skin.poses, ik_target);
+				skin.poses.extend(overrides);
+			}
+		}
+		Self {
+			submeshes: self.submeshes.clone(),
+			joints: self.joints.clone(),
+			skins,
+			placements: self.placements.clone(),
+		}
+	}
+
 	/// Assigns a name to this surface's skins (if unnamed), typically from an `@asset` function.
 	pub fn with_skin_name(&self, name: &str) -> Self {
 		let mut out = self.clone();
@@ -3308,4 +3351,278 @@ mod extrude_shells_tests {
 		assert_eq!(result.submeshes[0].indices[0], [0, 2, 1]);
 		assert!((result.submeshes[0].normals[0][1] + 1.0).abs() < 1e-5);
 	}
+
+	#[test]
+	fn two_bone_ik_reaches_reachable_target() {
+		let joints = vec![
+			JointDef { name: "hip".to_string(), parent: -1, position: [0.0, 0.2, 0.0], radius: 0.1 },
+			JointDef { name: "knee".to_string(), parent: 0, position: [0.2, 0.2, -0.1], radius: 0.1 },
+			JointDef { name: "ankle".to_string(), parent: 1, position: [0.2, 0.1, -0.3], radius: 0.1 },
+		];
+		let target = [0.18, 0.02, -0.05];
+		let pole = [0.45, 0.25, 0.05];
+		let overrides = solve_two_bone_ik(
+			&joints,
+			&[],
+			&JointIkTarget {
+				joint: "ankle".to_string(),
+				target,
+				pole,
+			},
+		);
+		assert_eq!(overrides.len(), 2);
+		let (fk_pos, _) = eval_fk_joints(&joints, &overrides);
+		let err = vec3_len(vec3_sub(fk_pos[2], target));
+		assert!(err < 1e-3, "IK end-effector error too large: {err} (got {:?})", fk_pos[2]);
+	}
+}
+
+fn vec3_add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+	[a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn vec3_sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+	[a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn vec3_scale(v: [f32; 3], s: f32) -> [f32; 3] {
+	[v[0] * s, v[1] * s, v[2] * s]
+}
+
+fn vec3_dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+	a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn vec3_cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+	[
+		a[1] * b[2] - a[2] * b[1],
+		a[2] * b[0] - a[0] * b[2],
+		a[0] * b[1] - a[1] * b[0],
+	]
+}
+
+fn vec3_len(v: [f32; 3]) -> f32 {
+	vec3_dot(v, v).sqrt()
+}
+
+fn vec3_norm(v: [f32; 3]) -> [f32; 3] {
+	let l = vec3_len(v);
+	if l > 1e-7 {
+		vec3_scale(v, 1.0 / l)
+	} else {
+		[0.0, 0.0, 0.0]
+	}
+}
+
+fn quat_mul_xyzw(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+	[
+		a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+		a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+		a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+		a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+	]
+}
+
+fn quat_conj_xyzw(q: [f32; 4]) -> [f32; 4] {
+	[-q[0], -q[1], -q[2], q[3]]
+}
+
+fn quat_norm_xyzw(q: [f32; 4]) -> [f32; 4] {
+	let l = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+	if l > 1e-7 {
+		[q[0] / l, q[1] / l, q[2] / l, q[3] / l]
+	} else {
+		[0.0, 0.0, 0.0, 1.0]
+	}
+}
+
+fn quat_rotate_vec3(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+	let qv = [q[0], q[1], q[2]];
+	let t = vec3_scale(vec3_cross(qv, v), 2.0);
+	vec3_add(vec3_add(v, vec3_scale(t, q[3])), vec3_cross(qv, t))
+}
+
+fn quat_from_yxz_deg(yaw_deg: f32, pitch_deg: f32, roll_deg: f32) -> [f32; 4] {
+	let (sy, cy) = (yaw_deg.to_radians() * 0.5).sin_cos();
+	let (sp, cp) = (pitch_deg.to_radians() * 0.5).sin_cos();
+	let (sr, cr) = (roll_deg.to_radians() * 0.5).sin_cos();
+	let qy = [0.0, sy, 0.0, cy];
+	let qx = [sp, 0.0, 0.0, cp];
+	let qz = [0.0, 0.0, sr, cr];
+	quat_norm_xyzw(quat_mul_xyzw(quat_mul_xyzw(qy, qx), qz))
+}
+
+/// Converts a unit `[x, y, z, w]` quaternion to intrinsic YXZ Euler angles `(yaw, pitch, roll)` in degrees.
+fn yxz_deg_from_quat(q: [f32; 4]) -> (f32, f32, f32) {
+	let [x, y, z, w] = quat_norm_xyzw(q);
+	// Rotation matrix entries for R = Ry(yaw) * Rx(pitch) * Rz(roll)
+	let m02 = 2.0 * (x * z + w * y);
+	let m10 = 2.0 * (x * y + w * z);
+	let m11 = 1.0 - 2.0 * (x * x + z * z);
+	let m12 = 2.0 * (y * z - w * x);
+	let m22 = 1.0 - 2.0 * (x * x + y * y);
+	let m00 = 1.0 - 2.0 * (y * y + z * z);
+	let m01 = 2.0 * (x * y - w * z);
+	let sp = (-m12).clamp(-1.0, 1.0);
+	let pitch = sp.asin();
+	let (yaw, roll) = if sp.abs() < 0.99999 {
+		(m02.atan2(m22), m10.atan2(m11))
+	} else {
+		((-m01).atan2(m00), 0.0)
+	};
+	(yaw.to_degrees(), pitch.to_degrees(), roll.to_degrees())
+}
+
+fn quat_from_to(from: [f32; 3], to: [f32; 3]) -> [f32; 4] {
+	let f = vec3_norm(from);
+	let t = vec3_norm(to);
+	let d = vec3_dot(f, t).clamp(-1.0, 1.0);
+	if d > 0.999999 {
+		return [0.0, 0.0, 0.0, 1.0];
+	}
+	if d < -0.999999 {
+		let fallback = if f[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+		let axis = vec3_norm(vec3_cross(f, fallback));
+		return [axis[0], axis[1], axis[2], 0.0];
+	}
+	let c = vec3_cross(f, t);
+	quat_norm_xyzw([c[0], c[1], c[2], 1.0 + d])
+}
+
+/// Evaluates forward kinematics for `joints` under `poses` in skin-local space.
+fn eval_fk_joints(joints: &[JointDef], poses: &[JointPoseOverride]) -> (Vec<[f32; 3]>, Vec<[f32; 4]>) {
+	let n = joints.len();
+	let mut local_rot = vec![[0.0f32, 0.0, 0.0, 1.0]; n];
+	for pose in poses {
+		let key = pose.joint.to_ascii_lowercase();
+		for (i, j) in joints.iter().enumerate() {
+			if j.name.to_ascii_lowercase() == key {
+				let q = quat_from_yxz_deg(pose.yaw_deg, pose.pitch_deg, pose.roll_deg);
+				local_rot[i] = quat_norm_xyzw(quat_mul_xyzw(local_rot[i], q));
+			}
+		}
+	}
+	let mut world_pos = vec![[0.0f32; 3]; n];
+	let mut world_rot = vec![[0.0f32, 0.0, 0.0, 1.0]; n];
+	let mut computed = vec![false; n];
+	for _ in 0..n {
+		let mut progressed = false;
+		for i in 0..n {
+			if computed[i] {
+				continue;
+			}
+			let parent = joints[i].parent;
+			if parent < 0 || parent as usize >= n {
+				world_pos[i] = joints[i].position;
+				world_rot[i] = local_rot[i];
+				computed[i] = true;
+				progressed = true;
+			} else if computed[parent as usize] {
+				let p = parent as usize;
+				let local_offset = vec3_sub(joints[i].position, joints[p].position);
+				world_pos[i] = vec3_add(world_pos[p], quat_rotate_vec3(world_rot[p], local_offset));
+				world_rot[i] = quat_norm_xyzw(quat_mul_xyzw(world_rot[p], local_rot[i]));
+				computed[i] = true;
+				progressed = true;
+			}
+		}
+		if !progressed {
+			break;
+		}
+	}
+	(world_pos, world_rot)
+}
+
+/// Closed-form analytical 2-bone IK solver returning root and middle `JointPoseOverride` deltas.
+fn solve_two_bone_ik(
+	joints: &[JointDef],
+	poses: &[JointPoseOverride],
+	ik_target: &JointIkTarget,
+) -> Vec<JointPoseOverride> {
+	let target_key = ik_target.joint.to_ascii_lowercase();
+	let Some(end_idx) = joints.iter().position(|j| j.name.to_ascii_lowercase() == target_key) else {
+		return Vec::new();
+	};
+	let mid_parent = joints[end_idx].parent;
+	if mid_parent < 0 || mid_parent as usize >= joints.len() {
+		return Vec::new();
+	}
+	let mid_idx = mid_parent as usize;
+	let root_parent = joints[mid_idx].parent;
+	if root_parent < 0 || root_parent as usize >= joints.len() {
+		return Vec::new();
+	}
+	let root_idx = root_parent as usize;
+
+	let (world_pos, world_rot) = eval_fk_joints(joints, poses);
+	let p_root = world_pos[root_idx];
+	let p_mid = world_pos[mid_idx];
+	let p_end = world_pos[end_idx];
+
+	let bone1 = vec3_sub(p_mid, p_root);
+	let bone2 = vec3_sub(p_end, p_mid);
+	let len1 = vec3_len(bone1);
+	let len2 = vec3_len(bone2);
+	if len1 < 1e-5 || len2 < 1e-5 {
+		return Vec::new();
+	}
+
+	let to_target = vec3_sub(ik_target.target, p_root);
+	let raw_dist = vec3_len(to_target);
+	if raw_dist < 1e-5 {
+		return Vec::new();
+	}
+	let dir = vec3_scale(to_target, 1.0 / raw_dist);
+	let min_reach = (len1 - len2).abs() + 1e-4;
+	let max_reach = (len1 + len2) - 1e-4;
+	let dist = raw_dist.clamp(min_reach, max_reach);
+
+	let cos_alpha = ((len1 * len1 + dist * dist - len2 * len2) / (2.0 * len1 * dist)).clamp(-1.0, 1.0);
+	let sin_alpha = (1.0 - cos_alpha * cos_alpha).max(0.0).sqrt();
+
+	let pole_vec = vec3_sub(ik_target.pole, p_root);
+	let mut perp = vec3_sub(pole_vec, vec3_scale(dir, vec3_dot(pole_vec, dir)));
+	if vec3_len(perp) < 1e-5 {
+		perp = vec3_sub(bone1, vec3_scale(dir, vec3_dot(bone1, dir)));
+	}
+	let bend_axis = vec3_norm(perp);
+	if vec3_len(bend_axis) < 1e-5 {
+		return Vec::new();
+	}
+
+	let p_mid_new = vec3_add(p_root, vec3_scale(vec3_add(vec3_scale(dir, cos_alpha), vec3_scale(bend_axis, sin_alpha)), len1));
+	let p_end_new = vec3_add(p_root, vec3_scale(dir, dist));
+
+	let d1_old = vec3_norm(bone1);
+	let d1_new = vec3_norm(vec3_sub(p_mid_new, p_root));
+	let dq_root_world = quat_from_to(d1_old, d1_new);
+	let q_root_parent = if joints[root_idx].parent >= 0 && (joints[root_idx].parent as usize) < joints.len() {
+		world_rot[joints[root_idx].parent as usize]
+	} else {
+		[0.0, 0.0, 0.0, 1.0]
+	};
+	let dq_root_local = quat_mul_xyzw(quat_conj_xyzw(q_root_parent), quat_mul_xyzw(dq_root_world, q_root_parent));
+
+	let d2_after_root = quat_rotate_vec3(dq_root_world, vec3_norm(bone2));
+	let d2_new = vec3_norm(vec3_sub(p_end_new, p_mid_new));
+	let dq_mid_world = quat_from_to(d2_after_root, d2_new);
+	let q_mid_parent_new = quat_norm_xyzw(quat_mul_xyzw(dq_root_world, world_rot[root_idx]));
+	let dq_mid_local = quat_mul_xyzw(quat_conj_xyzw(q_mid_parent_new), quat_mul_xyzw(dq_mid_world, q_mid_parent_new));
+
+	let (ry, rp, rr) = yxz_deg_from_quat(dq_root_local);
+	let (my, mp, mr) = yxz_deg_from_quat(dq_mid_local);
+	vec![
+		JointPoseOverride {
+			joint: joints[root_idx].name.clone(),
+			yaw_deg: ry,
+			pitch_deg: rp,
+			roll_deg: rr,
+		},
+		JointPoseOverride {
+			joint: joints[mid_idx].name.clone(),
+			yaw_deg: my,
+			pitch_deg: mp,
+			roll_deg: mr,
+		},
+	]
 }

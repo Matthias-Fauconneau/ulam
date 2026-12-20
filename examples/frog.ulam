@@ -309,6 +309,16 @@ fn frog_skin_shade(species: string, point: Vec3, normal: Vec3) -> (
     )
 }
 
+fn frog_eye_world(center: Vec3, gaze_right: Vec3, gaze_up: Vec3, look_dir: Vec3, local: Vec3) -> Vec3 {
+    add3(
+        center,
+        add3(
+            scale3(gaze_right, local.x),
+            add3(scale3(gaze_up, local.y), scale3(look_dir, local.z))
+        )
+    )
+}
+
 /// Multi-layer protruding frog eye rigidly bound to `head` (joint 3):
 ///   sclera (`radius`) < textured iris (`+ layer_gap`) < pupil (`+ 2 * layer_gap`)
 ///   + sculpted upper/lower eyelid rims cradling the globe cleanly.
@@ -317,17 +327,6 @@ fn frog_eyeball(center: Vec3, radius: float, species: string) -> Surface {
     look_dir = norm3(v3(side_sign * 0.56, 0.18, 0.81));
     gaze_right = norm3(cross3(v3(0.0, 1.0, 0.0), look_dir));
     gaze_up = norm3(cross3(look_dir, gaze_right));
-
-    // Build basis mapping eye-local (+Z = gaze forward, +X = right, +Y = up) into world space
-    to_world = fn(local: Vec3) -> Vec3 {
-        add3(
-            center,
-            add3(
-                scale3(gaze_right, local.x),
-                add3(scale3(gaze_up, local.y), scale3(look_dir, local.z))
-            )
-        )
-    };
 
     layer_gap = 0.00055;
     iris_r = radius + layer_gap;
@@ -372,7 +371,7 @@ fn frog_eyeball(center: Vec3, radius: float, species: string) -> Surface {
         phi = (v - 0.5) * pi;
         cp = cos(phi);
         local = v3(cp * cos(theta) * radius, sin(phi) * radius, cp * sin(theta) * radius);
-        (position: to_world(local), color: sclera_color, joint: 3)
+        (position: frog_eye_world(center, gaze_right, gaze_up, look_dir, local), color: sclera_color, joint: 3)
     }) |> material(roughness: 0.06, metallic: 0.0, clearcoat: 0.95, clearcoat_roughness: 0.02, name: "frog_eye_sclera");
 
     // 2. Textured radial frog iris dome with metallic flecks and dark limbal ring
@@ -401,7 +400,7 @@ fn frog_eyeball(center: Vec3, radius: float, species: string) -> Surface {
         // Subtle upper-eyelid shadow across top arc of iris for alive depth
         top_shadow = smoothstep(0.18, 0.82, v * sa) * 0.42;
         col = mix_rgb(col, limbal_color, top_shadow);
-        (position: to_world(local), color: col, joint: 3)
+        (position: frog_eye_world(center, gaze_right, gaze_up, look_dir, local), color: col, joint: 3)
     }) |> material(roughness: 0.025, metallic: 0.0, clearcoat: 1.0, clearcoat_roughness: 0.015, name: "frog_eye_iris");
 
     // 3. Crisp pupil cap: vertical cat-slit for red_eyed, horizontal oval for others
@@ -418,7 +417,7 @@ fn frog_eyeball(center: Vec3, radius: float, species: string) -> Surface {
         dir_x = if polar > 0.0001 { rx / polar } else { 0.0 };
         dir_y = if polar > 0.0001 { ry / polar } else { 0.0 };
         local = v3(pupil_r * sp * dir_x, pupil_r * sp * dir_y, pupil_r * cos(polar));
-        (position: to_world(local), color: pupil_color, joint: 3)
+        (position: frog_eye_world(center, gaze_right, gaze_up, look_dir, local), color: pupil_color, joint: 3)
     }) |> material(roughness: 0.015, metallic: 0.0, clearcoat: 1.0, clearcoat_roughness: 0.01, name: "frog_eye_pupil");
 
     // 4. Sculpted curved upper and lower eyelid cuffs hugging the eyeball and
@@ -440,7 +439,7 @@ fn frog_eyeball(center: Vec3, radius: float, species: string) -> Surface {
             local = v3(rr * ce * sin(az), rr * sin(elev), rr * ce * cos(az));
             edge_dark = smoothstep(0.24, 0.0, v);
             col = mix_rgb(lid_skin_color, limbal_color, edge_dark * 0.42);
-            (position: to_world(local), color: col, joint: 3)
+            (position: frog_eye_world(center, gaze_right, gaze_up, look_dir, local), color: col, joint: 3)
         }) |> material(roughness: 0.28, metallic: 0.0, clearcoat: 0.28, clearcoat_roughness: 0.18, name: "frog_eyelid")
     };
 

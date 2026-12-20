@@ -838,6 +838,57 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
+	/// Solves analytical 2-bone inverse kinematics for each `(joint, target, pole)` entry on
+	/// `surface`'s skeleton, appending intrinsic YXZ joint pose overrides that compose cleanly
+	/// with `pose(...)` and `place(...)`. `joint` is the end-effector (e.g. `"l_hand"` or
+	/// `"l_ankle"`), `target` is the desired object-space position, and `pole` is an object-space
+	/// point guiding the bend direction of the middle joint (elbow or knee).
+	register(
+		env,
+		"ik",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("targets"),
+				ty: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(Type::anonymous(
+					TypeKind::Record(vec![
+						("joint", nospan(Type::anonymous(TypeKind::String))),
+						("target", nospan(vec3::expected_type())),
+						("pole", nospan(vec3::expected_type())),
+					]),
+				)))))),
+				default: None,
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let raw_targets = args.get::<Vec<Value>>("targets")?;
+			let mut targets = Vec::with_capacity(raw_targets.len());
+			for item in &raw_targets {
+				let Value::Record(fields) = item else {
+					return Err(TypeError::Mismatch {
+						expected: nospan(Type::anonymous(TypeKind::String)),
+						actual: Spanned::new(item.type_of(), args.call_span),
+					});
+				};
+				let joint = extract::<String>(fields, "joint", args.call_span)?;
+				let target = extract::<vec3>(fields, "target", args.call_span)?.0;
+				let pole = extract::<vec3>(fields, "pole", args.call_span)?.0;
+				targets.push(crate::surface::JointIkTarget {
+					joint,
+					target,
+					pole,
+				});
+			}
+			Ok(Value::Surface(Rc::new(surface.with_ik(&targets))))
+		},
+	);
+
 	register(
 		env,
 		"bounds",

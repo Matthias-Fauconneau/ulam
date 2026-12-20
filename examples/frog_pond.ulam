@@ -100,6 +100,24 @@ fn leap_frame(pos: Vec3, yaw: float, pitch: float, scale_val: float = 1.0) -> Fr
     )
 }
 
+/// Helper that poses a frog into a grounded perched sit using FK for spine/head
+/// and analytical 2-bone IK for all four limbs so hands and ankles plant cleanly.
+fn perched_frog_pose(surface: Surface, head_yaw: float) -> Surface {
+    surface
+        |> pose([
+            (joint: "spine", yaw: 0.0, pitch: -10.0),
+            (joint: "head",  yaw: head_yaw, pitch: 4.0),
+        ])
+        |> ik([
+            // Front hands planted on the pad, elbows pointing outward and slightly back
+            (joint: "l_hand",  target: v3( 0.17, 0.022,  0.25), pole: v3( 0.38, 0.16,  0.14)),
+            (joint: "r_hand",  target: v3(-0.17, 0.022,  0.25), pole: v3(-0.38, 0.16,  0.14)),
+            // Hind ankles tucked beside the rump, knees angled forward and outward
+            (joint: "l_ankle", target: v3( 0.18, 0.035, -0.22), pole: v3( 0.44, 0.22,  0.04)),
+            (joint: "r_ankle", target: v3(-0.18, 0.035, -0.22), pole: v3(-0.44, 0.22,  0.04)),
+        ])
+}
+
 fn main() -> Surface {
     water = pond_water(radius: 3.1);
 
@@ -114,58 +132,19 @@ fn main() -> Surface {
     lotus_a = pond_lotus(scale: 0.16) |> place(on: yaw_frame(v3( 2.02, 0.072,  1.12),  0.3, 1.0));
     lotus_b = pond_lotus(scale: 0.16) |> place(on: yaw_frame(v3(-1.82, 0.040, -0.80),  1.7, 1.0));
 
-    // 1. European green tree frog (Laubfrosch) — gently tucked perched sit on left front pad
+    // 1. European green tree frog (Laubfrosch) — perched with 2-bone IK on left front pad
     green_frog = frog_asset(species: "green_tree", scale: 1.05)
-        |> pose([
-            (joint: "spine",      yaw:   0.0, pitch: -10.0),
-            (joint: "head",       yaw:  12.0, pitch:   4.0),
-            (joint: "l_shoulder", yaw: -22.0, pitch:  18.0),
-            (joint: "r_shoulder", yaw:  22.0, pitch:  18.0),
-            (joint: "l_elbow",    yaw:   0.0, pitch:  10.0),
-            (joint: "r_elbow",    yaw:   0.0, pitch:  10.0),
-            (joint: "l_hip",      yaw: -36.0, pitch: -20.0),
-            (joint: "r_hip",      yaw:  36.0, pitch: -20.0),
-            (joint: "l_knee",     yaw:  28.0, pitch:  34.0),
-            (joint: "r_knee",     yaw: -28.0, pitch:  34.0),
-            (joint: "l_ankle",    yaw:   0.0, pitch: -22.0),
-            (joint: "r_ankle",    yaw:   0.0, pitch: -22.0),
-        ])
+        |> perched_frog_pose(head_yaw: 12.0)
         |> place(on: yaw_frame(v3(-1.32, 0.016, 0.62), 0.75, 1.0));
 
-    // 2. Common pond frog (Grasfrosch / Teichfrosch) — alert perched sit on right front pad (layer 1)
+    // 2. Common pond frog (Grasfrosch / Teichfrosch) — perched with 2-bone IK on right front pad (layer 1)
     pond_frog = frog_asset(species: "common_pond", scale: 1.15)
-        |> pose([
-            (joint: "spine",      yaw:   0.0, pitch:  -9.0),
-            (joint: "head",       yaw: -14.0, pitch:   3.0),
-            (joint: "l_shoulder", yaw: -22.0, pitch:  18.0),
-            (joint: "r_shoulder", yaw:  22.0, pitch:  18.0),
-            (joint: "l_elbow",    yaw:   0.0, pitch:  10.0),
-            (joint: "r_elbow",    yaw:   0.0, pitch:  10.0),
-            (joint: "l_hip",      yaw: -34.0, pitch: -18.0),
-            (joint: "r_hip",      yaw:  34.0, pitch: -18.0),
-            (joint: "l_knee",     yaw:  26.0, pitch:  32.0),
-            (joint: "r_knee",     yaw: -26.0, pitch:  32.0),
-            (joint: "l_ankle",    yaw:   0.0, pitch: -20.0),
-            (joint: "r_ankle",    yaw:   0.0, pitch: -20.0),
-        ])
+        |> perched_frog_pose(head_yaw: -14.0)
         |> place(on: yaw_frame(v3(1.26, 0.050, 0.60), -1.40, 1.0));
 
-    // 3. Poison dart frog (Dendrobates) — upright perched sit on back-right pad
+    // 3. Poison dart frog (Dendrobates) — perched with 2-bone IK on back-right pad
     dart_frog = frog_asset(species: "poison_dart", scale: 0.88)
-        |> pose([
-            (joint: "spine",      yaw:   0.0, pitch: -12.0),
-            (joint: "head",       yaw: -18.0, pitch:   5.0),
-            (joint: "l_shoulder", yaw: -24.0, pitch:  20.0),
-            (joint: "r_shoulder", yaw:  24.0, pitch:  20.0),
-            (joint: "l_elbow",    yaw:   0.0, pitch:  12.0),
-            (joint: "r_elbow",    yaw:   0.0, pitch:  12.0),
-            (joint: "l_hip",      yaw: -38.0, pitch: -22.0),
-            (joint: "r_hip",      yaw:  38.0, pitch: -22.0),
-            (joint: "l_knee",     yaw:  28.0, pitch:  34.0),
-            (joint: "r_knee",     yaw: -28.0, pitch:  34.0),
-            (joint: "l_ankle",    yaw:   0.0, pitch: -22.0),
-            (joint: "r_ankle",    yaw:   0.0, pitch: -22.0),
-        ])
+        |> perched_frog_pose(head_yaw: -18.0)
         |> place(on: yaw_frame(v3(1.45, 0.016, -1.08), -2.45, 1.0));
 
     // 4. Red-eyed tree frog — the ONLY leaping frog, arcing cleanly from pad_launch to pad_landing.
