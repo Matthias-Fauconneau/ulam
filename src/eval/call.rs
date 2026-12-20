@@ -448,19 +448,39 @@ impl<'t> Environment<'t> {
 		evaluated_args: &[EvaluatedArg<'t>],
 		call_span: Span,
 	) -> Result<'t, Value<'t>> {
-		let (trace_name, trace_start) = if super::trace::enabled() {
+		let trace_on = super::trace::enabled();
+		let verbose_on = super::trace::verbose_enabled();
+		let tracked_builtin = if verbose_on {
+			match &callee_value.inner {
+				Value::Builtin(builtin) if super::trace::is_tracked_builtin(builtin.name) => {
+					Some(builtin.name)
+				},
+				_ => None,
+			}
+		} else {
+			None
+		};
+		let (trace_name, trace_start) = if trace_on {
 			let name = match &callee_value.inner {
 				Value::Function { name, .. } => Some(name.unwrap_or("<closure>").to_string()),
 				Value::Builtin(builtin) => Some(builtin.name.to_string()),
 				_ => Some("<other>".to_string()),
 			};
 			(name, Some(std::time::Instant::now()))
+		} else if tracked_builtin.is_some() {
+			(None, Some(std::time::Instant::now()))
 		} else {
 			(None, None)
 		};
 		let result = self.invoke_callable_inner(callee_value, evaluated_args, call_span);
 		if let Some(start) = trace_start {
-			super::trace::InvokeGuard::start(trace_name).finish(start.elapsed());
+			let elapsed = start.elapsed();
+			if let Some(builtin_name) = tracked_builtin {
+				super::trace::log_stage_done(builtin_name, elapsed);
+			}
+			if trace_on {
+				super::trace::InvokeGuard::start(trace_name).finish(elapsed);
+			}
 		}
 		result
 	}
@@ -551,6 +571,7 @@ impl<'t> Environment<'t> {
 					}
 					if mode_action.0 == 2 && mode_action.2 {
 						// Export mode: skip up-to-date or already-exported asset.
+						super::trace::asset_skip(&key, "up-to-date");
 						let mut mode = self.asset_mode.borrow_mut();
 						if let super::env::AssetMode::Export { exported, skipped, .. } = &mut *mode {
 							if exported.insert(key.clone()) {
@@ -562,6 +583,12 @@ impl<'t> Environment<'t> {
 						)));
 					}
 					// Compile or Export (needs build): evaluate body and tag skin name with asset key.
+					let asset_start = if super::trace::verbose_enabled() {
+						super::trace::asset_start(&key);
+						Some(std::time::Instant::now())
+					} else {
+						None
+					};
 					let mut child_env = captured_env.enter_scope();
 					for bound in bound_args {
 						child_env.bind(bound.param_name, bound.value);
@@ -570,6 +597,13 @@ impl<'t> Environment<'t> {
 					self.assert_value_type(&return_val, body.span, &return_type)?;
 					if let Value::Surface(surf) = return_val {
 						let named = surf.with_skin_name(&key);
+						if let Some(start) = asset_start {
+							super::trace::asset_finish(
+								&key,
+								start.elapsed(),
+								Some((named.vertex_count(), named.triangle_count())),
+							);
+						}
 						if mode_action.0 == 2 {
 							if let Some(parent) = mode_action.1.parent() {
 								let _ = std::fs::create_dir_all(parent);
@@ -592,6 +626,9 @@ impl<'t> Environment<'t> {
 							)));
 						}
 						return Ok(Value::Surface(std::rc::Rc::new(named)));
+					}
+					if let Some(start) = asset_start {
+						super::trace::asset_finish(&key, start.elapsed(), None);
 					}
 					return Ok(return_val);
 				}

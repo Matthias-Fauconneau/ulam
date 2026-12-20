@@ -14,7 +14,7 @@ use builtins::register_std_builtins;
 
 fn print_usage(program: &str) {
 	eprintln!(
-		"Usage: {} [--builtins] [--highlight] [--no-metadata] [--check] [--export-assets [--force]] [--strip [-i|--in-place] [--bundle] [--entry <name>]...] <input.ulam>... [output.glb] [-o <output>] [--<param>[=<value>]]...",
+		"Usage: {} [-v|--verbose] [--builtins] [--highlight] [--no-metadata] [--check] [--export-assets [--force]] [--strip [-i|--in-place] [--bundle] [--entry <name>]...] <input.ulam>... [output.glb] [-o <output>] [--<param>[=<value>]]...",
 		program
 	);
 }
@@ -37,6 +37,7 @@ struct CliArgs {
 	check: bool,
 	export_assets: bool,
 	force: bool,
+	verbose: bool,
 	strip: bool,
 	in_place: bool,
 	bundle: bool,
@@ -75,6 +76,7 @@ where
 	let mut check = false;
 	let mut export_assets = false;
 	let mut force = false;
+	let mut verbose = false;
 	let mut strip = false;
 	let mut in_place = false;
 	let mut bundle = false;
@@ -98,6 +100,8 @@ where
 			export_assets = true;
 		} else if arg == "--force" {
 			force = true;
+		} else if arg == "-v" || arg == "--verbose" {
+			verbose = true;
 		} else if arg == "--strip" {
 			strip = true;
 		} else if arg == "-i" || arg == "--in-place" {
@@ -179,6 +183,7 @@ where
 			check,
 			export_assets,
 			force,
+			verbose,
 			strip,
 			in_place,
 			bundle,
@@ -216,6 +221,7 @@ where
 		check,
 		export_assets,
 		force,
+		verbose,
 		strip,
 		in_place,
 		bundle,
@@ -407,6 +413,7 @@ fn main() -> ExitCode {
 		check,
 		export_assets,
 		force,
+		verbose,
 		strip,
 		in_place,
 		bundle,
@@ -419,6 +426,9 @@ fn main() -> ExitCode {
 			return ExitCode::FAILURE;
 		},
 	};
+	if verbose {
+		eval::trace::set_verbose(true);
+	}
 
 	if builtins {
 		print!("{}", builtins::format_builtins_markdown());
@@ -613,6 +623,7 @@ fn main() -> ExitCode {
 				return ExitCode::FAILURE;
 			},
 		};
+		let eval_start = std::time::Instant::now();
 		let val = match env.invoke_entry("main", program.span, &main_args) {
 			Ok(val) => val,
 			Err(err) => {
@@ -620,6 +631,7 @@ fn main() -> ExitCode {
 				return ExitCode::FAILURE;
 			},
 		};
+		eval::trace::log_phase("eval", eval_start.elapsed());
 		let summary = export_dir.map(|dir| {
 			let mode = env.asset_mode.borrow();
 			match &*mode {
@@ -650,8 +662,10 @@ fn main() -> ExitCode {
 				entry: "main".to_string(),
 				parameters: param_metadata,
 			});
+			let export_start = std::time::Instant::now();
 			glb::export_surface_glb_with_metadata(&output_path, &s, glb_metadata.as_ref())
 				.expect("Failed to write GLB");
+			eval::trace::log_phase("glb_export", export_start.elapsed());
 			println!(
 				"Exported surface mesh to '{}' ({} vertices, {} triangles)",
 				output_path.display(),
