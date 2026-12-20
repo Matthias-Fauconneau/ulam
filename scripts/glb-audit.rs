@@ -725,12 +725,99 @@ fn node_local_matrix(node: &Json) -> Mat4 {
     mat4_from_trs(t, q, s)
 }
 
+fn read_accessor_mat4(gltf: &Json, bin: &[u8], idx: usize) -> Option<Vec<Mat4>> {
+    let acc = gltf.get("accessors")?.as_arr()?.get(idx)?;
+    let bv_idx = acc.get("bufferView")?.as_usize()?;
+    let bv = gltf.get("bufferViews")?.as_arr()?.get(bv_idx)?;
+    let count = acc.get("count")?.as_usize()?;
+    let base = bv.get("byteOffset").and_then(Json::as_usize).unwrap_or(0)
+        + acc.get("byteOffset").and_then(Json::as_usize).unwrap_or(0);
+    let stride = bv.get("byteStride").and_then(Json::as_usize).unwrap_or(64);
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let o = base + i * stride;
+        let mut m = [0.0f32; 16];
+        for k in 0..16 {
+            m[k] = read_f32_le(bin, o + k * 4)?;
+        }
+        out.push(m);
+    }
+    Some(out)
+}
+
+fn read_accessor_joints(gltf: &Json, bin: &[u8], idx: usize) -> Option<Vec<[usize; 4]>> {
+    let acc = gltf.get("accessors")?.as_arr()?.get(idx)?;
+    let bv_idx = acc.get("bufferView")?.as_usize()?;
+    let bv = gltf.get("bufferViews")?.as_arr()?.get(bv_idx)?;
+    let count = acc.get("count")?.as_usize()?;
+    let comp_ty = acc.get("componentType")?.as_usize()?;
+    let base = bv.get("byteOffset").and_then(Json::as_usize).unwrap_or(0)
+        + acc.get("byteOffset").and_then(Json::as_usize).unwrap_or(0);
+    let mut out = Vec::with_capacity(count);
+    match comp_ty {
+        5121 => {
+            let stride = bv.get("byteStride").and_then(Json::as_usize).unwrap_or(4);
+            for i in 0..count {
+                let o = base + i * stride;
+                out.push([
+                    *bin.get(o)? as usize,
+                    *bin.get(o + 1)? as usize,
+                    *bin.get(o + 2)? as usize,
+                    *bin.get(o + 3)? as usize,
+                ]);
+            }
+        }
+        5123 => {
+            let stride = bv.get("byteStride").and_then(Json::as_usize).unwrap_or(8);
+            for i in 0..count {
+                let o = base + i * stride;
+                out.push([
+                    read_u16_le(bin, o)? as usize,
+                    read_u16_le(bin, o + 2)? as usize,
+                    read_u16_le(bin, o + 4)? as usize,
+                    read_u16_le(bin, o + 6)? as usize,
+                ]);
+            }
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
+fn read_accessor_weights(gltf: &Json, bin: &[u8], idx: usize) -> Option<Vec<[f32; 4]>> {
+    let acc = gltf.get("accessors")?.as_arr()?.get(idx)?;
+    let bv_idx = acc.get("bufferView")?.as_usize()?;
+    let bv = gltf.get("bufferViews")?.as_arr()?.get(bv_idx)?;
+    let count = acc.get("count")?.as_usize()?;
+    let comp_ty = acc.get("componentType")?.as_usize()?;
+    let base = bv.get("byteOffset").and_then(Json::as_usize).unwrap_or(0)
+        + acc.get("byteOffset").and_then(Json::as_usize).unwrap_or(0);
+    let mut out = Vec::with_capacity(count);
+    match comp_ty {
+        5126 => {
+            let stride = bv.get("byteStride").and_then(Json::as_usize).unwrap_or(16);
+            for i in 0..count {
+                let o = base + i * stride;
+                out.push([
+                    read_f32_le(bin, o)?,
+                    read_f32_le(bin, o + 4)?,
+                    read_f32_le(bin, o + 8)?,
+                    read_f32_le(bin, o + 12)?,
+                ]);
+            }
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
 fn collect_world_primitives(gltf: &Json, bin: &[u8]) -> Vec<PrimMesh> {
     let nodes = gltf.get("nodes").and_then(Json::as_arr).unwrap_or(&[]);
     let meshes = gltf.get("meshes").and_then(Json::as_arr).unwrap_or(&[]);
     let materials = gltf.get("materials").and_then(Json::as_arr).unwrap_or(&[]);
+    let skins = gltf.get("skins").and_then(Json::as_arr).unwrap_or(&[]);
 
-    // Compute world transform for each mesh-bearing node
+    // Compute world transform for EVERY node first so posed skin joints are exact.
     let mut is_child = vec![false; nodes.len()];
     for node in nodes {
         if let Some(children) = node.get("children").and_then(Json::as_arr) {
@@ -743,17 +830,17 @@ fn collect_world_primitives(gltf: &Json, bin: &[u8]) -> Vec<PrimMesh> {
             }
         }
     }
+    let mut world_mats = vec![mat4_identity(); nodes.len()];
     let mut stack: Vec<(usize, Mat4)> = Vec::new();
     for i in 0..nodes.len() {
         if !is_child[i] {
             stack.push((i, mat4_identity()));
         }
     }
-    let mut out = Vec::new();
     while let Some((node_idx, parent_m)) = stack.pop() {
-        let node = &nodes[node_idx];
-        let world_m = mat4_mul(&parent_m, &node_local_matrix(node));
-        if let Some(children) = node.get("children").and_then(Json::as_arr) {
+        let world_m = mat4_mul(&parent_m, &node_local_matrix(&nodes[node_idx]));
+        world_mats[node_idx] = world_m;
+        if let Some(children) = nodes[node_idx].get("children").and_then(Json::as_arr) {
             for c in children {
                 if let Some(ci) = c.as_usize()
                     && ci < nodes.len()
@@ -762,6 +849,37 @@ fn collect_world_primitives(gltf: &Json, bin: &[u8]) -> Vec<PrimMesh> {
                 }
             }
         }
+    }
+
+    // Precompute posed skin matrices: joint_mats[skin_idx][j] = world[joint_node] * ibm[j]
+    let mut skin_matrices: Vec<Vec<Mat4>> = Vec::with_capacity(skins.len());
+    for skin in skins {
+        let joint_nodes: Vec<usize> = skin
+            .get("joints")
+            .and_then(Json::as_arr)
+            .map(|arr| arr.iter().filter_map(Json::as_usize).collect())
+            .unwrap_or_default();
+        let ibms = skin
+            .get("inverseBindMatrices")
+            .and_then(Json::as_usize)
+            .and_then(|idx| read_accessor_mat4(gltf, bin, idx));
+        let mats = joint_nodes
+            .iter()
+            .enumerate()
+            .map(|(j, &node_idx)| {
+                let wm = world_mats.get(node_idx).copied().unwrap_or_else(mat4_identity);
+                let ibm = ibms
+                    .as_ref()
+                    .and_then(|v| v.get(j).copied())
+                    .unwrap_or_else(mat4_identity);
+                mat4_mul(&wm, &ibm)
+            })
+            .collect();
+        skin_matrices.push(mats);
+    }
+
+    let mut out = Vec::new();
+    for (node_idx, node) in nodes.iter().enumerate() {
         let Some(mesh_idx) = node.get("mesh").and_then(Json::as_usize) else {
             continue;
         };
@@ -771,6 +889,12 @@ fn collect_world_primitives(gltf: &Json, bin: &[u8]) -> Vec<PrimMesh> {
         let Some(prims) = mesh.get("primitives").and_then(Json::as_arr) else {
             continue;
         };
+        let world_m = world_mats[node_idx];
+        let node_skin_mats = node
+            .get("skin")
+            .and_then(Json::as_usize)
+            .and_then(|si| skin_matrices.get(si));
+
         for (p_idx, prim) in prims.iter().enumerate() {
             let mode = prim.get("mode").and_then(Json::as_usize).unwrap_or(4);
             if mode != 4 {
@@ -790,25 +914,72 @@ fn collect_world_primitives(gltf: &Json, bin: &[u8]) -> Vec<PrimMesh> {
                 .and_then(Json::as_str)
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("mesh{mesh_idx}_prim{p_idx}"));
-            let Some(pos_idx) = prim.get("attributes").and_then(|a| a.get("POSITION")).and_then(Json::as_usize) else {
+            let Some(attrs) = prim.get("attributes") else {
                 continue;
             };
-            let Some(positions) = read_accessor_positions(gltf, bin, pos_idx) else {
+            let Some(pos_idx) = attrs.get("POSITION").and_then(Json::as_usize) else {
                 continue;
             };
+            let Some(raw_positions) = read_accessor_positions(gltf, bin, pos_idx) else {
+                continue;
+            };
+            let posed_positions: Vec<V3> = if let (Some(jmats), Some(j_idx), Some(w_idx)) = (
+                node_skin_mats,
+                attrs.get("JOINTS_0").and_then(Json::as_usize),
+                attrs.get("WEIGHTS_0").and_then(Json::as_usize),
+            ) && let (Some(joints), Some(weights)) = (
+                read_accessor_joints(gltf, bin, j_idx),
+                read_accessor_weights(gltf, bin, w_idx),
+            ) && joints.len() == raw_positions.len()
+                && weights.len() == raw_positions.len()
+            {
+                raw_positions
+                    .iter()
+                    .zip(joints.iter().zip(weights.iter()))
+                    .map(|(&p, (js, ws))| {
+                        let mut acc = [0.0f32; 3];
+                        let mut wsum = 0.0f32;
+                        for k in 0..4 {
+                            let w = ws[k];
+                            if w <= 1e-6 {
+                                continue;
+                            }
+                            if let Some(m) = jmats.get(js[k]) {
+                                let tp = mat4_transform_point(m, p);
+                                acc[0] += tp[0] * w;
+                                acc[1] += tp[1] * w;
+                                acc[2] += tp[2] * w;
+                                wsum += w;
+                            }
+                        }
+                        if wsum > 1e-6 {
+                            [acc[0] / wsum, acc[1] / wsum, acc[2] / wsum]
+                        } else {
+                            mat4_transform_point(&world_m, p)
+                        }
+                    })
+                    .collect()
+            } else {
+                raw_positions
+                    .iter()
+                    .map(|&p| mat4_transform_point(&world_m, p))
+                    .collect()
+            };
+
             let indices = match prim.get("indices").and_then(Json::as_usize) {
                 Some(ii) => match read_accessor_indices(gltf, bin, ii) {
                     Some(v) => v,
                     None => continue,
                 },
-                None => (0..positions.len()).collect(),
+                None => (0..posed_positions.len()).collect(),
             };
             let mut tris = Vec::with_capacity(indices.len() / 3);
             for chunk in indices.chunks_exact(3) {
-                let p0 = mat4_transform_point(&world_m, positions[chunk[0]]);
-                let p1 = mat4_transform_point(&world_m, positions[chunk[1]]);
-                let p2 = mat4_transform_point(&world_m, positions[chunk[2]]);
-                tris.push([p0, p1, p2]);
+                tris.push([
+                    posed_positions[chunk[0]],
+                    posed_positions[chunk[1]],
+                    posed_positions[chunk[2]],
+                ]);
             }
             out.push(PrimMesh::build(name, tris));
         }
