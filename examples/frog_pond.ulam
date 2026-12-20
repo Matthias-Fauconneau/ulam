@@ -140,7 +140,7 @@ fn main() -> Surface {
     // 2. Common pond frog (Grasfrosch / Teichfrosch) — perched with 2-bone IK on right front pad (layer 1)
     pond_frog = frog_asset(species: "common_pond", scale: 1.15)
         |> perched_frog_pose(head_yaw: -14.0)
-        |> place(on: yaw_frame(v3(1.26, 0.050, 0.60), -1.40, 1.0));
+        |> place(on: yaw_frame(v3(1.16, 0.050, 0.52), -1.40, 1.0));
 
     // 3. Poison dart frog (Dendrobates) — perched with 2-bone IK on back-right pad
     dart_frog = frog_asset(species: "poison_dart", scale: 0.88)

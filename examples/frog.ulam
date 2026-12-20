@@ -332,8 +332,8 @@ fn frog_eyeball(center: Vec3, radius: float, species: string) -> Surface {
     layer_gap = 0.00055;
     iris_r = radius + layer_gap;
     pupil_r = iris_r + layer_gap;
-    lid_inner_r = pupil_r + 0.0010;
-    lid_outer_r = lid_inner_r + 0.0032;
+    lid_inner_r = pupil_r + 0.0014;
+    lid_outer_r = lid_inner_r + 0.0030;
 
     iris_outer = if species == "red_eyed" {
         rgb(0.62, 0.015, 0.015)
@@ -410,7 +410,7 @@ fn frog_eyeball(center: Vec3, radius: float, species: string) -> Surface {
         ca = cos(az);
         sa = sin(az);
         px_scale = if species == "red_eyed" { 0.17 } else if species == "poison_dart" { 0.42 } else { 0.50 };
-        py_scale = if species == "red_eyed" { 0.66 } else if species == "poison_dart" { 0.42 } else { 0.27 };
+        py_scale = if species == "red_eyed" { 0.50 } else if species == "poison_dart" { 0.40 } else { 0.26 };
         rx = ca * px_scale * v;
         ry = sa * py_scale * v;
         polar = sqrt(rx * rx + ry * ry);
@@ -425,7 +425,7 @@ fn frog_eyeball(center: Vec3, radius: float, species: string) -> Surface {
     //    inside the carved socket bowl (zero turret wall intersection).
     make_lid = fn(is_upper: bool) -> Surface {
         sign_y = if is_upper { 1.0 } else { -1.0 };
-        arch = if is_upper { 0.56 } else { -0.50 };
+        arch = if is_upper { 0.64 } else { -0.58 };
         half_w = 1.02;
         gridmesh(res_u: 28, res_v: 8, eval_point: fn(u: float, v: float) -> Vertex {
             t = u * 2.0 - 1.0;
