@@ -1178,7 +1178,7 @@ pub fn compile_sdf_regions<'t>(
 		return None;
 	}
 	let (parameters, return_type, body, captured) = match callee {
-		Value::Function { name, parameters, return_type, body, captured_env } => {
+		Value::Function { name, parameters, return_type, body, captured_env, .. } => {
 			if let Some(n) = name {
 				if excluded(n) {
 					return None;

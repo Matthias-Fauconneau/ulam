@@ -1,0 +1,229 @@
+#!/usr/bin/env -S ulam common.ulam frog.ulam
+// Parametric Rigged Frog Base (4 Species)
+// Species: "green_tree" | "red_eyed" | "common_pond" | "poison_dart"
+
+let FROG_JOINTS = [
+    (name: "root",       parent: -1, position: (x:  0.00, y: 0.14, z:  0.00), radius: 0.18),
+    (name: "pelvis",     parent:  0, position: (x:  0.00, y: 0.15, z: -0.14), radius: 0.16),
+    (name: "spine",      parent:  1, position: (x:  0.00, y: 0.22, z:  0.04), radius: 0.16),
+    (name: "head",       parent:  2, position: (x:  0.00, y: 0.25, z:  0.22), radius: 0.15),
+    (name: "jaw",        parent:  3, position: (x:  0.00, y: 0.18, z:  0.29), radius: 0.11),
+    // Front legs (left = +X, right = -X)
+    (name: "l_shoulder", parent:  2, position: (x:  0.14, y: 0.19, z:  0.14), radius: 0.08),
+    (name: "l_elbow",    parent:  5, position: (x:  0.22, y: 0.10, z:  0.20), radius: 0.07),
+    (name: "l_hand",     parent:  6, position: (x:  0.17, y: 0.02, z:  0.28), radius: 0.08),
+    (name: "r_shoulder", parent:  2, position: (x: -0.14, y: 0.19, z:  0.14), radius: 0.08),
+    (name: "r_elbow",    parent:  8, position: (x: -0.22, y: 0.10, z:  0.20), radius: 0.07),
+    (name: "r_hand",     parent:  9, position: (x: -0.17, y: 0.02, z:  0.28), radius: 0.08),
+    // Hind legs (folded Z-shape in neutral sitting bind pose)
+    (name: "l_hip",      parent:  1, position: (x:  0.12, y: 0.14, z: -0.16), radius: 0.12),
+    (name: "l_knee",     parent: 11, position: (x:  0.28, y: 0.17, z:  0.02), radius: 0.10),
+    (name: "l_ankle",    parent: 12, position: (x:  0.21, y: 0.05, z: -0.20), radius: 0.08),
+    (name: "l_foot",     parent: 13, position: (x:  0.25, y: 0.02, z:  0.01), radius: 0.09),
+    (name: "r_hip",      parent:  1, position: (x: -0.12, y: 0.14, z: -0.16), radius: 0.12),
+    (name: "r_knee",     parent: 15, position: (x: -0.28, y: 0.17, z:  0.02), radius: 0.10),
+    (name: "r_ankle",    parent: 16, position: (x: -0.21, y: 0.05, z: -0.20), radius: 0.08),
+    (name: "r_foot",     parent: 17, position: (x: -0.25, y: 0.02, z:  0.01), radius: 0.09),
+];
+
+fn mix_rgb(a: Color, b: Color, t: float) -> Color {
+    k = clamp(t, 0.0, 1.0);
+    rgb(lerp(a.r, b.r, k), lerp(a.g, b.g, k), lerp(a.b, b.b, k))
+}
+
+/// Evaluates the frog body, head, eyelids, throat sac, front legs, folded hind legs,
+/// and toe pads in canonical object space (+Z forward, +Y up, feet near y = 0).
+fn frog_body_sdf(point: Vec3) -> float {
+    symmetric = v3(abs(point.x), point.y, point.z);
+
+    // Core hunched torso + plump lower belly + slightly tapered pelvic rump
+    torso = sdf_ellipsoid_rot(point, v3(0.0, 0.21, -0.02), v3(0.175, 0.135, 0.235), v3(-0.22, 0.0, 0.0));
+    belly = sdf_ellipsoid(point, v3(0.0, 0.145, 0.03), v3(0.16, 0.105, 0.19));
+    pelvis = sdf_ellipsoid(point, v3(0.0, 0.15, -0.18), v3(0.13, 0.105, 0.12));
+    body = smin(smin(torso, belly, 0.055), pelvis, 0.045);
+
+    // Subtle dorsal spine ridge
+    ridge = sdf_tapered_capsule(point, v3(0.0, 0.22, -0.20), v3(0.0, 0.30, 0.12), 0.032, 0.042);
+    body = smin(body, ridge, 0.04);
+
+    // Wide flat head, rounded snout, chin/throat pouch
+    cranium = sdf_ellipsoid(point, v3(0.0, 0.255, 0.19), v3(0.165, 0.095, 0.155));
+    snout = sdf_ellipsoid_rot(point, v3(0.0, 0.225, 0.31), v3(0.128, 0.068, 0.125), v3(0.10, 0.0, 0.0));
+    throat = sdf_ellipsoid(point, v3(0.0, 0.175, 0.225), v3(0.125, 0.068, 0.12));
+    head = smin(smin(cranium, snout, 0.045), throat, 0.035);
+
+    // Recessed mouth parting curve around the snout
+    mouth_front = sdf_capsule(symmetric, v3(0.0, 0.198, 0.422), v3(0.095, 0.200, 0.355), 0.008);
+    mouth_side = sdf_capsule(symmetric, v3(0.095, 0.200, 0.355), v3(0.155, 0.210, 0.220), 0.007);
+    head = smax(head, -min_f(mouth_front, mouth_side), 0.006);
+
+    // Raised eye sockets / brow turrets (actual eyeballs added as crisp glossy submesh)
+    eye_turret = sdf_sphere(symmetric, v3(0.112, 0.328, 0.228), 0.072);
+    head = smin(head, eye_turret, 0.028);
+
+    // Subtle nostril dimples near snout tip
+    nostril = sdf_sphere(symmetric, v3(0.040, 0.268, 0.398), 0.014);
+    head = smax(head, -nostril, 0.008);
+
+    body_head = smin(body, head, 0.055);
+
+    // Front legs (upper arm -> forearm -> splayed toes)
+    upper_arm = sdf_tapered_capsule(symmetric, v3(0.14, 0.19, 0.14), v3(0.22, 0.105, 0.20), 0.044, 0.033);
+    forearm = sdf_tapered_capsule(symmetric, v3(0.22, 0.105, 0.20), v3(0.165, 0.025, 0.275), 0.034, 0.024);
+    hand_palm = sdf_ellipsoid(symmetric, v3(0.165, 0.022, 0.29), v3(0.042, 0.018, 0.038));
+    toe_f1 = sdf_tapered_capsule(symmetric, v3(0.15, 0.02, 0.295), v3(0.105, 0.014, 0.355), 0.014, 0.011);
+    toe_f2 = sdf_tapered_capsule(symmetric, v3(0.165, 0.02, 0.300), v3(0.155, 0.014, 0.378), 0.014, 0.012);
+    toe_f3 = sdf_tapered_capsule(symmetric, v3(0.18, 0.02, 0.295), v3(0.212, 0.014, 0.362), 0.014, 0.012);
+    toe_f4 = sdf_tapered_capsule(symmetric, v3(0.19, 0.02, 0.285), v3(0.242, 0.014, 0.315), 0.013, 0.011);
+    front_leg = smin(
+        smin(upper_arm, forearm, 0.018),
+        smin(hand_palm, min_f(min_f(toe_f1, toe_f2), min_f(toe_f3, toe_f4)), 0.012),
+        0.015
+    );
+
+    // Muscular folded hind legs (thigh -> shin -> long splayed hind foot + web sheet)
+    thigh = sdf_tapered_capsule(symmetric, v3(0.115, 0.145, -0.155), v3(0.278, 0.175, 0.02), 0.088, 0.060);
+    shin = sdf_tapered_capsule(symmetric, v3(0.278, 0.175, 0.02), v3(0.210, 0.055, -0.205), 0.058, 0.032);
+    foot_arch = sdf_tapered_capsule(symmetric, v3(0.210, 0.055, -0.205), v3(0.245, 0.020, -0.025), 0.030, 0.024);
+    htoe_1 = sdf_tapered_capsule(symmetric, v3(0.235, 0.020, -0.025), v3(0.190, 0.013, 0.085), 0.015, 0.011);
+    htoe_2 = sdf_tapered_capsule(symmetric, v3(0.245, 0.020, -0.025), v3(0.245, 0.013, 0.125), 0.016, 0.012);
+    htoe_3 = sdf_tapered_capsule(symmetric, v3(0.255, 0.020, -0.025), v3(0.305, 0.013, 0.110), 0.015, 0.012);
+    htoe_4 = sdf_tapered_capsule(symmetric, v3(0.262, 0.020, -0.035), v3(0.345, 0.013, 0.055), 0.014, 0.011);
+    webbing = sdf_ellipsoid_rot(symmetric, v3(0.268, 0.014, 0.052), v3(0.068, 0.008, 0.062), v3(0.0, -0.18, 0.0));
+    hind_toes = smin(min_f(min_f(htoe_1, htoe_2), min_f(htoe_3, htoe_4)), webbing, 0.012);
+    hind_leg = smin(smin(thigh, shin, 0.024), smin(foot_arch, hind_toes, 0.016), 0.018);
+
+    smin(body_head, min_f(front_leg, hind_leg), 0.028)
+}
+
+fn frog_skin_color(species: string, point: Vec3, normal: Vec3) -> Color {
+    belly_mask = smoothstep(0.10, -0.55, normal.y) * smoothstep(0.25, 0.05, point.y);
+    dorsal_mask = smoothstep(0.0, 0.65, normal.y);
+    side_x = abs(point.x);
+    foot_mask = smoothstep(0.055, 0.012, point.y) * smoothstep(0.09, 0.17, side_x);
+
+    n1 = noise(17, point.x * 9.0, point.y * 9.0, point.z * 9.0);
+    n2 = noise(43, point.x * 18.0, point.y * 18.0, point.z * 18.0);
+    spots = smoothstep(0.18, 0.36, n1 * 0.72 + n2 * 0.28);
+
+    if species == "green_tree" {
+        // European green tree frog (Laubfrosch): vivid leaf green, cream belly, dark lateral stripe
+        green = rgb(0.14, 0.56, 0.09);
+        bright_green = rgb(0.24, 0.68, 0.13);
+        cream = rgb(0.76, 0.74, 0.56);
+        stripe = rgb(0.08, 0.06, 0.04);
+        base = mix_rgb(green, bright_green, dorsal_mask * 0.6 + n1 * 0.15);
+        base = mix_rgb(base, cream, belly_mask);
+        // Lateral dark-brown line from nostril past eye along flank
+        lat_y = 0.215 - (point.z - 0.10) * 0.08;
+        lat_band = smoothstep(0.026, 0.008, abs(point.y - lat_y))
+            * smoothstep(0.08, 0.145, side_x)
+            * smoothstep(-0.18, 0.02, point.z);
+        mix_rgb(base, stripe, lat_band * 0.85)
+    } else if species == "red_eyed" {
+        // Red-eyed tree frog: lime dorsum, bright orange feet, blue-and-yellow barred flanks
+        lime = rgb(0.11, 0.62, 0.06);
+        emerald = rgb(0.06, 0.44, 0.05);
+        belly = rgb(0.84, 0.84, 0.64);
+        orange_foot = rgb(0.95, 0.26, 0.02);
+        cobalt = rgb(0.06, 0.18, 0.78);
+        cream_bar = rgb(0.92, 0.82, 0.12);
+        base = mix_rgb(emerald, lime, dorsal_mask * 0.8 + n1 * 0.12);
+        base = mix_rgb(base, belly, belly_mask);
+        flank_zone = smoothstep(0.12, 0.175, side_x)
+            * smoothstep(-0.12, -0.02, point.z)
+            * smoothstep(0.16, 0.06, point.z)
+            * smoothstep(0.10, 0.16, point.y)
+            * smoothstep(0.27, 0.20, point.y);
+        stripe_wave = 0.5 + 0.5 * sin(point.z * 62.0 + point.y * 18.0);
+        flank_col = mix_rgb(cobalt, cream_bar, smoothstep(0.58, 0.76, stripe_wave));
+        base = mix_rgb(base, flank_col, flank_zone * 0.92);
+        mix_rgb(base, orange_foot, foot_mask)
+    } else if species == "common_pond" {
+        // Common pond frog (Grasfrosch / Teichfrosch): mottled olive-brown/green with dark blotches
+        olive = rgb(0.19, 0.29, 0.10);
+        brown = rgb(0.24, 0.18, 0.09);
+        spot_dark = rgb(0.04, 0.04, 0.02);
+        cream = rgb(0.64, 0.60, 0.46);
+        dorsal_stripe = rgb(0.40, 0.58, 0.14);
+        base = mix_rgb(brown, olive, dorsal_mask * 0.72 + n1 * 0.25);
+        base = mix_rgb(base, spot_dark, spots * dorsal_mask * 0.88);
+        center_line = smoothstep(0.024, 0.006, side_x) * smoothstep(0.05, 0.35, normal.y);
+        base = mix_rgb(base, dorsal_stripe, center_line * 0.72);
+        mix_rgb(base, cream, belly_mask)
+    } else {
+        // Poison dart frog (Dendrobates azureus): vivid cobalt blue with bold black spots
+        cobalt = rgb(0.02, 0.14, 0.88);
+        cyan = rgb(0.05, 0.38, 0.92);
+        dark_leg = rgb(0.02, 0.05, 0.36);
+        ink = rgb(0.015, 0.015, 0.025);
+        base = mix_rgb(cobalt, cyan, dorsal_mask * 0.55);
+        base = mix_rgb(base, dark_leg, foot_mask * 0.85);
+        mix_rgb(base, ink, spots * smoothstep(-0.15, 0.20, normal.y) * 0.95)
+    }
+}
+
+fn frog_eyeball(center: Vec3, radius: float, species: string) -> Surface {
+    iris_color = if species == "red_eyed" {
+        rgb(0.88, 0.04, 0.03)
+    } else if species == "green_tree" {
+        rgb(0.84, 0.62, 0.06)
+    } else if species == "common_pond" {
+        rgb(0.72, 0.50, 0.08)
+    } else {
+        rgb(0.03, 0.04, 0.06)
+    };
+    pupil_color = rgb(0.01, 0.01, 0.015);
+    side_sign = if center.x >= 0.0 { 1.0 } else { -1.0 };
+    look_dir = norm3(v3(side_sign * 0.62, 0.20, 0.76));
+    gaze_right = norm3(cross3(v3(0.0, 1.0, 0.0), look_dir));
+    gaze_up = cross3(look_dir, gaze_right);
+
+    gridmesh(res_u: 14, res_v: 20, eval_point: fn(u: float, v: float) -> Vertex {
+        phi = u * pi;
+        theta = -v * 2.0 * pi;
+        dir = v3(sin(phi) * cos(theta), cos(phi), sin(phi) * sin(theta));
+        facing = dot3(dir, look_dir);
+        pu = dot3(dir, gaze_right);
+        pv = dot3(dir, gaze_up);
+        // Vertical slit pupil for red-eyed tree frog; horizontal oval pupil for others
+        pupil_mask = if species == "red_eyed" {
+            smoothstep(0.65, 0.78, facing)
+                * smoothstep(0.18, 0.10, abs(pu))
+                * smoothstep(0.55, 0.40, abs(pv))
+        } else {
+            smoothstep(0.60, 0.72, facing)
+                * smoothstep(0.46, 0.34, abs(pu))
+                * smoothstep(0.24, 0.15, abs(pv))
+        };
+        color = mix_rgb(iris_color, pupil_color, pupil_mask);
+        (position: add3(center, scale3(dir, radius)), color: color)
+    }) |> material(roughness: 0.06, metallic: 0.0, name: "frog_eye")
+}
+
+/// Builds a complete rigged frog for the given `species` and uniform `scale`.
+fn build_frog(species: string, scale: float = 1.0) -> Surface {
+    roughness = if species == "poison_dart" { 0.14 } else if species == "common_pond" { 0.34 } else { 0.22 };
+    body = sdf_mesh(
+        min: v3(-0.38, -0.02, -0.28),
+        max: v3( 0.38,  0.42,  0.45),
+        res_x: 34,
+        res_y: 26,
+        res_z: 36,
+        eval_sdf: frog_body_sdf,
+        shade: fn(point: Vec3, normal: Vec3) -> Color { frog_skin_color(species, point, normal) }
+    ) |> material(roughness: roughness, metallic: 0.0, clearcoat: 0.55, clearcoat_roughness: 0.12, name: "frog_skin");
+
+    eye_l = frog_eyeball(v3( 0.120, 0.336, 0.242), 0.058, species);
+    eye_r = frog_eyeball(v3(-0.120, 0.336, 0.242), 0.058, species);
+
+    assembled = combine([body, eye_l, eye_r]);
+    rigged = skin(assembled, FROG_JOINTS);
+    if scale == 1.0 {
+        rigged
+    } else {
+        place(rigged, on: yaw_frame(v3(0.0, 0.0, 0.0), 0.0, scale))
+    }
+}
+
+fn main(species: string = "green_tree") -> Surface = build_frog(species, 1.0);

@@ -1219,6 +1219,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 						biome_weights: Vec::new(),
 						joints: sub_joints,
 						weights: sub_weights,
+						skin_index: None,
 						indices: sub_indices,
 						material: mat,
 						texture: texture.clone(),
@@ -1241,6 +1242,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 					biome_weights: Vec::new(),
 					joints: vert_joints,
 					weights: vert_weights,
+					skin_index: None,
 					indices,
 					material: crate::surface::PbrMaterial::default(),
 					texture,
@@ -1256,6 +1258,8 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 			Ok(Value::Surface(Rc::new(Surface {
 				submeshes,
 				joints: Vec::new(),
+				skins: Vec::new(),
+				placements: Vec::new(),
 			})))
 		},
 	);

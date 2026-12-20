@@ -57,6 +57,7 @@ pub enum Value<'t> {
 		return_type: Rc<Spanned<Type<'t>>>,
 		body: Rc<Spanned<Expr<'t>>>,
 		captured_env: Environment<'t>,
+		is_asset: bool,
 	},
 	Builtin(BuiltinFn<'t>),
 

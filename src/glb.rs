@@ -295,6 +295,7 @@ pub fn export_glb<P: AsRef<Path>>(path: P, mesh: &MeshData) -> io::Result<()> {
         biome_weights: Vec::new(),
         joints: Vec::new(),
         weights: Vec::new(),
+        skin_index: None,
         indices,
         material: PbrMaterial::default(),
         texture: None,
@@ -327,6 +328,7 @@ pub fn export_surface_glb_with_metadata<P: AsRef<Path>>(
             biome_weights: Vec::new(),
             joints: Vec::new(),
             weights: Vec::new(),
+            skin_index: None,
             indices: Vec::new(),
             material: PbrMaterial::default(),
             texture: None,
@@ -337,9 +339,56 @@ pub fn export_surface_glb_with_metadata<P: AsRef<Path>>(
             instance_joints: Vec::new(),
             instance_weights: Vec::new(),
         };
-        return export_submeshes_glb(path, &[empty], &[], metadata);
+        return export_submeshes_glb_with_skins(path, &[empty], &[], metadata);
     }
-    export_submeshes_glb(path, &surface.submeshes, &surface.joints, metadata)
+    if !surface.skins.is_empty() {
+        export_submeshes_glb_with_skins(path, &surface.submeshes, &surface.skins, metadata)
+    } else if !surface.joints.is_empty() {
+        let skin = crate::surface::SkinDef {
+            name: None,
+            joints: surface.joints.clone(),
+            poses: Vec::new(),
+        };
+        export_submeshes_glb_with_skins(path, &surface.submeshes, &[skin], metadata)
+    } else {
+        export_submeshes_glb_with_skins(path, &surface.submeshes, &[], metadata)
+    }
+}
+
+/// Converts intrinsic YXZ Euler angles (yaw Y, pitch X, roll Z in degrees) to a glTF `[x, y, z, w]` quaternion,
+/// matching `glam::Quat::from_euler(EulerRot::YXZ, yaw, pitch, roll)`.
+fn quat_from_yxz_deg(yaw_deg: f32, pitch_deg: f32, roll_deg: f32) -> [f32; 4] {
+    let (sy, cy) = (yaw_deg.to_radians() * 0.5).sin_cos();
+    let (sp, cp) = (pitch_deg.to_radians() * 0.5).sin_cos();
+    let (sr, cr) = (roll_deg.to_radians() * 0.5).sin_cos();
+    let qy = [0.0, sy, 0.0, cy];
+    let qx = [sp, 0.0, 0.0, cp];
+    let qz = [0.0, 0.0, sr, cr];
+    quat_mul(quat_mul(qy, qx), qz)
+}
+
+fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+fn compute_joint_pose_rotation(poses: &[crate::surface::JointPoseOverride], joint_name: &str) -> Option<[f32; 4]> {
+    let target = joint_name.to_ascii_lowercase();
+    let mut acc: Option<[f32; 4]> = None;
+    for pose in poses {
+        if pose.joint.to_ascii_lowercase() == target {
+            let q = quat_from_yxz_deg(pose.yaw_deg, pose.pitch_deg, pose.roll_deg);
+            acc = Some(match acc {
+                Some(prev) => quat_mul(prev, q),
+                None => q,
+            });
+        }
+    }
+    acc
 }
 
 /// Decomposes a row-major `Mat4` into glTF `(translation, rotation_quat_xyzw, scale)`.
@@ -393,15 +442,35 @@ fn mat4_to_gltf_column_major(matrix: &[f32; 16]) -> [f32; 16] {
     ]
 }
 
+#[allow(dead_code)]
 fn export_submeshes_glb<P: AsRef<Path>>(
     path: P,
     submeshes: &[SubMesh],
     joints: &[JointDef],
     metadata: Option<&GlbMetadata>,
 ) -> io::Result<()> {
+    if joints.is_empty() {
+        export_submeshes_glb_with_skins(path, submeshes, &[], metadata)
+    } else {
+        let skin = crate::surface::SkinDef {
+            name: None,
+            joints: joints.to_vec(),
+            poses: Vec::new(),
+        };
+        export_submeshes_glb_with_skins(path, submeshes, &[skin], metadata)
+    }
+}
+
+fn export_submeshes_glb_with_skins<P: AsRef<Path>>(
+    path: P,
+    submeshes: &[SubMesh],
+    skins: &[crate::surface::SkinDef],
+    metadata: Option<&GlbMetadata>,
+) -> io::Result<()> {
     let mut bin_data = Vec::new();
     let mut materials_json = Vec::with_capacity(submeshes.len());
-    let mut uninstanced_primitives_json = Vec::with_capacity(submeshes.len());
+    let mut uninstanced_primitives_json: Vec<(Option<usize>, String)> =
+        Vec::with_capacity(submeshes.len());
     let mut instanced_submeshes: Vec<(
         String,
         &[crate::mat4::Mat4],
@@ -452,7 +521,7 @@ fn export_submeshes_glb<P: AsRef<Path>>(
         let has_tangents = !sm.tangents.is_empty() && sm.tangents.len() == sm.positions.len();
         let has_biome_weights =
             !sm.biome_weights.is_empty() && sm.biome_weights.len() == sm.positions.len();
-        let has_skin_attrs = !joints.is_empty()
+        let has_skin_attrs = !skins.is_empty()
             && sm.joints.len() == sm.positions.len()
             && sm.weights.len() == sm.positions.len();
 
@@ -933,7 +1002,12 @@ fn export_submeshes_glb<P: AsRef<Path>>(
             mat_idx
         );
         if sm.instance_transforms.is_empty() {
-            uninstanced_primitives_json.push(primitive_json);
+            let effective_skin = if skins.is_empty() {
+                None
+            } else {
+                sm.skin_index.or_else(|| has_skin_attrs.then_some(0))
+            };
+            uninstanced_primitives_json.push((effective_skin, primitive_json));
         } else {
             instanced_submeshes.push((
                 primitive_json,
@@ -961,13 +1035,24 @@ fn export_submeshes_glb<P: AsRef<Path>>(
             root_node_fields.push(format!(r#""name":"{}""#, escape_json_str(name)));
         }
     }
-    if !uninstanced_primitives_json.is_empty() {
+    let multi_skin = skins.len() > 1;
+    let static_primitives: Vec<String> = uninstanced_primitives_json
+        .iter()
+        .filter_map(|(si, p)| {
+            if multi_skin {
+                si.is_none().then(|| p.clone())
+            } else {
+                Some(p.clone())
+            }
+        })
+        .collect();
+    if !static_primitives.is_empty() {
         meshes_json.push(format!(
             r#"{{"primitives":[{}]}}"#,
-            uninstanced_primitives_json.join(",")
+            static_primitives.join(",")
         ));
         root_node_fields.push(r#""mesh":0"#.to_string());
-        if !joints.is_empty() {
+        if !multi_skin && !skins.is_empty() {
             root_node_fields.push(r#""skin":0"#.to_string());
         }
     }
@@ -979,16 +1064,19 @@ fn export_submeshes_glb<P: AsRef<Path>>(
     }
     let mut nodes_json = vec![format!("{{{}}}", root_node_fields.join(","))];
     let mut scene_nodes = vec!["0".to_string()];
-    let mut skins_chunk = String::new();
+    let mut skins_json_list = Vec::with_capacity(skins.len());
 
-    if !joints.is_empty() {
+    for (skin_idx, skin) in skins.iter().enumerate() {
+        if skin.joints.is_empty() {
+            continue;
+        }
         while bin_data.len() % 4 != 0 {
             bin_data.push(0x00);
         }
         let ibm_bv = buffer_views_json.len();
         let ibm_acc = accessors_json.len();
         let ibm_offset = bin_data.len();
-        for j in joints {
+        for j in &skin.joints {
             let [px, py, pz] = j.position;
             let mat = [
                 1.0f32, 0.0, 0.0, 0.0,
@@ -1008,16 +1096,17 @@ fn export_submeshes_glb<P: AsRef<Path>>(
         accessors_json.push(format!(
             r#"{{"bufferView":{},"byteOffset":0,"componentType":5126,"count":{},"type":"MAT4"}}"#,
             ibm_bv,
-            joints.len()
+            skin.joints.len()
         ));
 
-        let mut joint_node_indices = Vec::with_capacity(joints.len());
-        for (ji, j) in joints.iter().enumerate() {
-            let node_idx = 1 + ji;
+        let joint_node_base = nodes_json.len();
+        let mut joint_node_indices = Vec::with_capacity(skin.joints.len());
+        for (ji, j) in skin.joints.iter().enumerate() {
+            let node_idx = joint_node_base + ji;
             joint_node_indices.push(node_idx.to_string());
             let mut j_fields = vec![format!(r#""name":"{}""#, escape_json_str(&j.name))];
-            let local_t = if j.parent >= 0 && (j.parent as usize) < joints.len() {
-                let p = joints[j.parent as usize].position;
+            let local_t = if j.parent >= 0 && (j.parent as usize) < skin.joints.len() {
+                let p = skin.joints[j.parent as usize].position;
                 [j.position[0] - p[0], j.position[1] - p[1], j.position[2] - p[2]]
             } else {
                 scene_nodes.push(node_idx.to_string());
@@ -1027,10 +1116,17 @@ fn export_submeshes_glb<P: AsRef<Path>>(
                 r#""translation":[{},{},{}]"#,
                 local_t[0], local_t[1], local_t[2]
             ));
-            let children: Vec<String> = joints
+            if let Some(rot) = compute_joint_pose_rotation(&skin.poses, &j.name) {
+                j_fields.push(format!(
+                    r#""rotation":[{},{},{},{}]"#,
+                    rot[0], rot[1], rot[2], rot[3]
+                ));
+            }
+            let children: Vec<String> = skin
+                .joints
                 .iter()
                 .enumerate()
-                .filter_map(|(ci, cj)| (cj.parent == ji as i32).then(|| (1 + ci).to_string()))
+                .filter_map(|(ci, cj)| (cj.parent == ji as i32).then(|| (joint_node_base + ci).to_string()))
                 .collect();
             if !children.is_empty() {
                 j_fields.push(format!(r#""children":[{}]"#, children.join(",")));
@@ -1038,12 +1134,48 @@ fn export_submeshes_glb<P: AsRef<Path>>(
             nodes_json.push(format!("{{{}}}", j_fields.join(",")));
         }
 
-        skins_chunk = format!(
-            r#","skins":[{{"inverseBindMatrices":{},"joints":[{}]}}]"#,
+        let gltf_skin_idx = skins_json_list.len();
+        let skin_name_field = skin
+            .name
+            .as_deref()
+            .map(|n| format!(r#""name":"{}","#, escape_json_str(n)))
+            .unwrap_or_default();
+        skins_json_list.push(format!(
+            r#"{{{}"inverseBindMatrices":{},"joints":[{}]}}"#,
+            skin_name_field,
             ibm_acc,
             joint_node_indices.join(",")
-        );
+        ));
+
+        if multi_skin {
+            let skin_prims: Vec<String> = uninstanced_primitives_json
+                .iter()
+                .filter_map(|(si, p)| (*si == Some(skin_idx)).then(|| p.clone()))
+                .collect();
+            if !skin_prims.is_empty() {
+                let mesh_idx = meshes_json.len();
+                meshes_json.push(format!(r#"{{"primitives":[{}]}}"#, skin_prims.join(",")));
+                let skin_node_idx = nodes_json.len();
+                let node_name = skin
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("skin_{skin_idx}"));
+                nodes_json.push(format!(
+                    r#"{{"name":"{}","mesh":{},"skin":{}}}"#,
+                    escape_json_str(&node_name),
+                    mesh_idx,
+                    gltf_skin_idx
+                ));
+                scene_nodes.push(skin_node_idx.to_string());
+            }
+        }
     }
+
+    let skins_chunk = if skins_json_list.is_empty() {
+        String::new()
+    } else {
+        format!(r#","skins":[{}]"#, skins_json_list.join(","))
+    };
 
     // Emit instanced submeshes once each:
     // - with any per-instance attribute (`colors`, `normals`, `joints`, `weights`), emit a single node using `EXT_mesh_gpu_instancing`
@@ -1167,7 +1299,7 @@ fn export_submeshes_glb<P: AsRef<Path>>(
                 let w_acc = append_vec4_acc(&mut bin_data, &mut buffer_views_json, &mut accessors_json, inst_weights);
                 ext_attrs.push(format!(r#""_WEIGHTS_0":{}"#, w_acc));
             }
-            let skin_field = if !joints.is_empty() && (has_joints || has_weights) {
+            let skin_field = if !skins.is_empty() && (has_joints || has_weights) {
                 r#","skin":0"#
             } else {
                 ""
@@ -1525,6 +1657,7 @@ mod tests {
                 biome_weights: Vec::new(),
                 joints: Vec::new(),
                 weights: Vec::new(),
+                skin_index: None,
                 indices: vec![[0, 1, 2]],
                 material: PbrMaterial::default(),
                 texture: Some(tex),
@@ -1536,6 +1669,8 @@ mod tests {
                 instance_weights: Vec::new(),
             }],
             joints: Vec::new(),
+            skins: Vec::new(),
+            placements: Vec::new(),
         };
         export_surface_glb(&path, &surface).expect("tangent+occlusion export should succeed");
 
@@ -1598,6 +1733,7 @@ mod tests {
             biome_weights: Vec::new(),
             joints: Vec::new(),
             weights: Vec::new(),
+            skin_index: None,
             indices: vec![[0, 1, 2]],
             material: PbrMaterial::default(),
             texture: None,
@@ -1612,6 +1748,8 @@ mod tests {
         let single_surface = Surface {
             submeshes: vec![base_submesh.clone()],
             joints: Vec::new(),
+            skins: Vec::new(),
+            placements: Vec::new(),
         };
         export_surface_glb(&path_single, &single_surface).expect("single export should succeed");
 
@@ -1624,6 +1762,8 @@ mod tests {
         let instanced_surface = Surface {
             submeshes: vec![instanced_submesh.clone()],
             joints: Vec::new(),
+            skins: Vec::new(),
+            placements: Vec::new(),
         };
         export_surface_glb(&path_instanced, &instanced_surface)
             .expect("instanced export should succeed");
@@ -1657,6 +1797,8 @@ mod tests {
             &Surface {
                 submeshes: vec![gpu_submesh],
                 joints: Vec::new(),
+                skins: Vec::new(),
+                placements: Vec::new(),
             },
         )
         .expect("GPU instanced export should succeed");

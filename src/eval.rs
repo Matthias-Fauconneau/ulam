@@ -1,6 +1,25 @@
 pub mod error;
 pub mod trace;
+#[cfg(feature = "full")]
 pub mod jit;
+#[cfg(not(feature = "full"))]
+pub mod jit {
+	pub struct CompiledClosure;
+	impl CompiledClosure {
+		pub fn input_slots(&self) -> usize { unreachable!() }
+		pub fn float_output_slots(&self) -> Option<usize> { unreachable!() }
+		pub fn param_float_slot(&self, _: &str) -> Option<usize> { unreachable!() }
+		pub fn ret_record_float_slot(&self, _: &str, _: Option<&str>) -> Option<usize> { unreachable!() }
+		pub fn ret_record_int_slot(&self, _: &str, _: Option<&str>) -> Option<usize> { unreachable!() }
+		pub fn call_raw(&self, _: &mut [u64]) { unreachable!() }
+		pub fn call_f32(&self, _: &[f32]) -> f32 { unreachable!() }
+		pub fn call_buf(&self, _: &[f32], _: &mut [f32]) { unreachable!() }
+	}
+	pub fn compile_closure<'t>(_: &super::Value<'t>) -> Option<CompiledClosure> { None }
+	pub fn disabled() -> bool { true }
+	pub fn try_invoke<'t>(_: &super::Value<'t>, _: &[super::EvaluatedArg<'t>]) -> Option<super::Value<'t>> { None }
+}
+#[cfg(feature = "full")]
 pub mod interval;
 pub mod call;
 pub mod args;
@@ -70,6 +89,7 @@ impl<'t> Environment<'t> {
 				return_type: Rc::new(return_type.clone())/*.unwrap()*/,
 				body: Rc::new((**body).clone()),
 				captured_env: self.clone(),
+				is_asset: false,
 			}),
 
 			Expr::If {

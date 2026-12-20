@@ -101,12 +101,14 @@ impl<'t> FromValue<'t> for rgb3 {
 mod docs;
 mod gridmesh;
 mod noise;
+#[cfg(feature = "full")]
 mod sdf;
 #[cfg(test)]
 mod tests;
 
 pub use docs::format_builtins_markdown;
 pub use noise::{ulam_float_to_int, ulam_noise, ulam_worley, worley_core};
+#[cfg(feature = "full")]
 pub use sdf::ulam_sdf_capsule_chain;
 
 #[allow(unused_doc_comments)] // `///` lines above `register(...)` are extracted by `docs.rs` for `ulam --builtins`.
@@ -778,6 +780,61 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				});
 			}
 			Ok(Value::Surface(Rc::new(surface.skin(&joints, sharpness))))
+		},
+	);
+
+	/// Applies joint pose overrides (intrinsic YXZ yaw/pitch/roll in degrees, matching
+	/// `glbviewer --pose`) to every skin and scene-placement handle attached to `surface`.
+	register(
+		env,
+		"pose",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("poses"),
+				ty: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(Type::anonymous(
+					TypeKind::Record(vec![
+						("joint", nospan(Type::anonymous(TypeKind::String))),
+						("yaw", nospan(Type::anonymous(TypeKind::Float))),
+						("pitch", nospan(Type::anonymous(TypeKind::Float))),
+					]),
+				)))))),
+				default: None,
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let raw_poses = args.get::<Vec<Value>>("poses")?;
+			let mut poses = Vec::with_capacity(raw_poses.len());
+			for item in &raw_poses {
+				let Value::Record(fields) = item else {
+					return Err(TypeError::Mismatch {
+						expected: nospan(Type::anonymous(TypeKind::String)),
+						actual: Spanned::new(item.type_of(), args.call_span),
+					});
+				};
+				let joint = extract::<String>(fields, "joint", args.call_span)?;
+				let yaw_deg = extract::<f32>(fields, "yaw", args.call_span)?;
+				let pitch_deg = extract::<f32>(fields, "pitch", args.call_span)?;
+				let roll_deg = fields
+					.iter()
+					.find(|(k, _)| *k == "roll")
+					.map(|(_, v)| v.as_float(args.call_span))
+					.transpose()?
+					.unwrap_or(0.0);
+				poses.push(crate::surface::JointPoseOverride {
+					joint,
+					yaw_deg,
+					pitch_deg,
+					roll_deg,
+				});
+			}
+			Ok(Value::Surface(Rc::new(surface.with_pose(&poses))))
 		},
 	);
 
@@ -1719,6 +1776,8 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
+	/// Computes chart UVs for each submesh via `uvunwrap` or box projection.
+	#[cfg(feature = "full")]
 	register(
 		env,
 		"unwrap",
@@ -1863,6 +1922,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					biome_weights: Vec::new(),
 					joints: vert_joints,
 					weights: vert_weights,
+					skin_index: sm.skin_index,
 					indices,
 					material: sm.material.clone(),
 					texture: None,
@@ -1877,12 +1937,15 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			Ok(Value::Surface(Rc::new(Surface {
 				submeshes: out_submeshes,
 				joints: surface.joints.clone(),
+				skins: surface.skins.clone(),
+				placements: surface.placements.clone(),
 			})))
 		},
 	);
 
 	/// Writes a channel (`"rgba"`, `"rgb"`, `"color"`, `"alpha"`, `"normal"`, `"roughness"`,
 	/// `"metallic"`, or `"occlusion"`) of a procedural `Texture` to a PNG file and returns `path`.
+	#[cfg(feature = "full")]
 	register(
 		env,
 		"save_texture",
@@ -2382,6 +2445,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					biome_weights: Vec::new(),
 					joints,
 					weights,
+					skin_index: None,
 					indices,
 					material: crate::surface::PbrMaterial::default(),
 					texture: None,
@@ -2393,6 +2457,8 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					instance_weights: Vec::new(),
 				}],
 				joints: Vec::new(),
+				skins: Vec::new(),
+				placements: Vec::new(),
 			})))
 		},
 	);
@@ -2706,6 +2772,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					biome_weights: Vec::new(),
 					joints: Vec::new(),
 					weights: Vec::new(),
+					skin_index: None,
 					indices,
 					material: crate::surface::PbrMaterial::default(),
 					texture: None,
@@ -2717,6 +2784,8 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					instance_weights: Vec::new(),
 				}],
 				joints: Vec::new(),
+				skins: Vec::new(),
+				placements: Vec::new(),
 			})))
 		},
 	);
@@ -2791,10 +2860,13 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			Ok(Value::Surface(Rc::new(Surface {
 				submeshes: out_submeshes,
 				joints: surface.joints.clone(),
+				skins: surface.skins.clone(),
+				placements: surface.placements.clone(),
 			})))
 		},
 	);
 
 	gridmesh::register_gridmesh(env);
+	#[cfg(feature = "full")]
 	sdf::register_sdf(env);
 }

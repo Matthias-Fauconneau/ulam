@@ -50,6 +50,9 @@ fn mirror(surface: Surface, axis: string = "x") -> Surface
 fn noise(seed: int, x: float, y: float, z: float = 0.0) -> float
 /// Places `model` using `on` frame axes: `right` -> `+X`, `up` -> `+Y`, `forward` -> `+Z`.
 fn place(model: Surface, on: frame) -> Surface
+/// Applies joint pose overrides (intrinsic YXZ yaw/pitch/roll in degrees, matching
+/// `glbviewer --pose`) to every skin and scene-placement handle attached to `surface`.
+fn pose(surface: Surface, poses: [(joint: string, yaw: float, pitch: float)]) -> Surface
 fn rand(seed: int, x: int, y: int, z: int) -> float
 fn range(start: int, stop: int) -> [int]
 fn round(x: float) -> float

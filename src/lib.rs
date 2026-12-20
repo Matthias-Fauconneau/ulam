@@ -5,10 +5,13 @@ pub mod eval;
 pub mod builtins;
 pub mod spline;
 pub mod surface;
+#[cfg(feature = "full")]
 pub mod sdf;
 pub mod mat4;
 pub mod frame;
+#[cfg(feature = "full")]
 pub mod glb;
+#[cfg(feature = "full")]
 pub mod highlight;
 pub mod analysis;
 
@@ -148,5 +151,54 @@ impl Program {
 				})
 				.and_then(|v| Scalar::from_value(&v).ok_or_else(|| format!("non-scalar result from {name}")))
 		})
+	}
+}
+
+/// Evaluates a root `.ulam` scene file in lightweight scene-resolver mode:
+/// `@asset` function bodies are NOT executed; instead each call yields an
+/// [`surface::AssetPlacement`] pointing to `<assets_dir>/<asset_key>.glb`
+/// with accumulated `place(...)` transforms and `pose(...)` joint overrides.
+pub fn resolve_scene(
+	path: &std::path::Path,
+	assets_dir: Option<&std::path::Path>,
+) -> Result<Vec<surface::AssetPlacement>, String> {
+	let output_dir = assets_dir.map(PathBuf::from).unwrap_or_else(|| {
+		let stem = path
+			.file_stem()
+			.map(|s| s.to_string_lossy().into_owned())
+			.unwrap_or_else(|| "scene".to_string());
+		let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+		parent.join(format!("{stem}_assets"))
+	});
+	let input_paths = vec![path.to_path_buf()];
+	let resolved = text::resolve_input_paths(&input_paths)?;
+	let source_map = text::load_modules(&resolved)?;
+	let combined = source_map.combined().to_string();
+	let (program, parse_errors) = parser().parse(&combined).into_output_errors();
+	if !parse_errors.is_empty() {
+		for err in &parse_errors {
+			err.emit(&source_map);
+		}
+		return Err("parse failed".to_string());
+	}
+	let Some(program) = program else {
+		return Err("parse failed".to_string());
+	};
+	let mut env = eval::Environment::new_root();
+	*env.asset_mode.borrow_mut() = eval::env::AssetMode::Resolve { output_dir };
+	env.load_program(&program).map_err(|err| {
+		err.emit(&source_map);
+		"load_program failed".to_string()
+	})?;
+	builtins::register_std_builtins(&mut env);
+	let result = env
+		.invoke_entry("main", program.span, &[])
+		.map_err(|err| {
+			err.emit(&source_map);
+			"failed to evaluate scene `main()`".to_string()
+		})?;
+	match result {
+		eval::Value::Surface(surface) => Ok(surface.placements.clone()),
+		other => Err(format!("expected `main()` to return Surface, got {}", other.type_name())),
 	}
 }

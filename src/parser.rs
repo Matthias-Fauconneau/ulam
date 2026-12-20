@@ -559,9 +559,17 @@ pub fn parser<'t>() -> impl Parser<'t, &'t str, Program<'t>, Err<Rich<'t, char>>
 		.map(|block| Expr::Block(block))
 		.map_with(span!());
 
-	let fn_item = fn_header
+	let asset_attr = just('@')
+		.ignore_then(text::keyword("asset"))
+		.padded_by(ws)
+		.or_not()
+		.map(|opt| opt.is_some());
+
+	let fn_item = asset_attr
+		.then(fn_header)
 		.then(choice((expr_body, block)))
-		.map(|(((name, parameters), return_type), body)| Item::FunctionDef {
+		.map(|((is_asset, ((name, parameters), return_type)), body)| Item::FunctionDef {
+			is_asset,
 			name,
 			parameters,
 			return_type,

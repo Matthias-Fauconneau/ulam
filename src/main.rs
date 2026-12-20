@@ -14,7 +14,7 @@ use builtins::register_std_builtins;
 
 fn print_usage(program: &str) {
 	eprintln!(
-		"Usage: {} [--builtins] [--highlight] [--no-metadata] [--check] [--strip [-i|--in-place] [--bundle] [--entry <name>]...] <input.ulam>... [output.glb] [-o <output>] [--<param>[=<value>]]...",
+		"Usage: {} [--builtins] [--highlight] [--no-metadata] [--check] [--export-assets [--force]] [--strip [-i|--in-place] [--bundle] [--entry <name>]...] <input.ulam>... [output.glb] [-o <output>] [--<param>[=<value>]]...",
 		program
 	);
 }
@@ -35,6 +35,8 @@ struct CliArgs {
 	highlight: bool,
 	metadata: bool,
 	check: bool,
+	export_assets: bool,
+	force: bool,
 	strip: bool,
 	in_place: bool,
 	bundle: bool,
@@ -71,6 +73,8 @@ where
 	let mut highlight = false;
 	let mut metadata = true;
 	let mut check = false;
+	let mut export_assets = false;
+	let mut force = false;
 	let mut strip = false;
 	let mut in_place = false;
 	let mut bundle = false;
@@ -90,6 +94,10 @@ where
 			metadata = false;
 		} else if arg == "--check" {
 			check = true;
+		} else if arg == "--export-assets" {
+			export_assets = true;
+		} else if arg == "--force" {
+			force = true;
 		} else if arg == "--strip" {
 			strip = true;
 		} else if arg == "-i" || arg == "--in-place" {
@@ -169,6 +177,8 @@ where
 			highlight,
 			metadata,
 			check,
+			export_assets,
+			force,
 			strip,
 			in_place,
 			bundle,
@@ -204,6 +214,8 @@ where
 		highlight,
 		metadata,
 		check,
+		export_assets,
+		force,
 		strip,
 		in_place,
 		bundle,
@@ -393,6 +405,8 @@ fn main() -> ExitCode {
 		highlight,
 		metadata,
 		check,
+		export_assets,
+		force,
 		strip,
 		in_place,
 		bundle,
@@ -560,8 +574,33 @@ fn main() -> ExitCode {
 		return ExitCode::SUCCESS;
 	}
 
-	let (result, param_metadata) = {
+	let (result, param_metadata, export_summary) = {
 		let ref mut env = Environment::new_root();
+		let export_dir = if export_assets {
+			let dir = explicit_output.clone().unwrap_or_else(|| {
+				let stem = output_path
+					.file_stem()
+					.map(|s| s.to_string_lossy().into_owned())
+					.unwrap_or_else(|| "scene".to_string());
+				let parent = output_path.parent().unwrap_or_else(|| Path::new("."));
+				parent.join(format!("{stem}_assets"))
+			});
+			let newest_source = module_paths
+				.iter()
+				.filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+				.max();
+			*env.asset_mode.borrow_mut() = eval::env::AssetMode::Export {
+				output_dir: dir.clone(),
+				force,
+				newest_source,
+				exported: HashSet::new(),
+				written: 0,
+				skipped: 0,
+			};
+			Some(dir)
+		} else {
+			None
+		};
 		if let Err(err) = env.load_program(&program) {
 			err.emit(&source_map);
 			return ExitCode::FAILURE;
@@ -574,16 +613,34 @@ fn main() -> ExitCode {
 				return ExitCode::FAILURE;
 			},
 		};
-		match env.invoke_entry("main", program.span, &main_args) {
-			Ok(val) => (val, param_metadata),
+		let val = match env.invoke_entry("main", program.span, &main_args) {
+			Ok(val) => val,
 			Err(err) => {
 				err.emit(&source_map);
 				return ExitCode::FAILURE;
 			},
-		}
+		};
+		let summary = export_dir.map(|dir| {
+			let mode = env.asset_mode.borrow();
+			match &*mode {
+				eval::env::AssetMode::Export { written, skipped, .. } => (dir, *written, *skipped),
+				_ => (dir, 0, 0),
+			}
+		});
+		(val, param_metadata, summary)
 	};
 
 	eval::trace::print_report();
+
+	if let Some((dir, written, skipped)) = export_summary {
+		println!(
+			"Assets ready in '{}': {} exported, {} up-to-date",
+			dir.display(),
+			written,
+			skipped
+		);
+		return ExitCode::SUCCESS;
+	}
 
 	match result {
 		eval::Value::Surface(s) => {

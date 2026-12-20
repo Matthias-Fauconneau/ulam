@@ -1,0 +1,155 @@
+#!/usr/bin/env -S ulam common.ulam lotus.ulam frog.ulam frog_pond.ulam
+// Multi-Species Rigged Frog Pond Scene
+//
+// Works identically in three modes:
+//   1. Merged multi-skin GLB:   ./frog_pond.ulam
+//   2. Split unposed assets:    ulam --export-assets frog_pond.ulam
+//   3. Direct scene viewer:     glbviewer frog_pond.ulam
+
+@asset
+fn frog_asset(species: string, scale: float = 1.0) -> Surface =
+    build_frog(species, scale);
+
+@asset
+fn pond_lily_pad(radius: float = 1.0) -> Surface {
+    pad = lily_pad(6.5) |> material(roughness: 0.42, metallic: 0.0, clearcoat: 0.18, clearcoat_roughness: 0.35, name: "lily_pad");
+    place(pad, on: yaw_frame(v3(0.0, 0.0, 0.0), 0.0, radius / 6.5))
+}
+
+@asset
+fn pond_lotus(scale: float = 0.25) -> Surface {
+    pod = seed_pod(height: 0.95, top_radius: 0.68);
+    stamens = combine(range(0, 12) |>> fn(i: int) -> Surface {
+        angle = (i / 12.0) * 2.0 * pi;
+        stamen(height: 0.9) |> place(on: radial_frame(v3(cos(angle) * 0.68, 0.25, sin(angle) * 0.68), angle, 0.28, 1.0))
+    });
+    inner_p = lotus_petal(length: 2.0, max_width: 0.78, cup: 0.42);
+    outer_p = lotus_petal(length: 2.4, max_width: 0.92, cup: 0.34);
+    inner_petals = petal_ring(
+        petal: inner_p,
+        center: v3(0.0, 0.12, 0.0),
+        count: 8,
+        ring_radius: 0.55,
+        tilt_rad: 0.52,
+        angle_offset: 0.0,
+        scale_base: 1.0,
+        layer_id: 1,
+        seed: 7
+    );
+    outer_petals = petal_ring(
+        petal: outer_p,
+        center: v3(0.0, 0.04, 0.0),
+        count: 10,
+        ring_radius: 0.72,
+        tilt_rad: 1.02,
+        angle_offset: 0.31,
+        scale_base: 1.0,
+        layer_id: 2,
+        seed: 7
+    );
+    flower = combine([pod, stamens, inner_petals, outer_petals])
+        |> material(roughness: 0.36, metallic: 0.0, name: "lotus_flower");
+    place(flower, on: yaw_frame(v3(0.0, 0.0, 0.0), 0.0, scale))
+}
+
+@asset
+fn pond_water(radius: float = 3.2) -> Surface {
+    gridmesh(res_u: 24, res_v: 40, eval_point: fn(u: float, v: float) -> Vertex {
+        r = u * radius;
+        theta = v * 2.0 * pi;
+        x = cos(theta) * r;
+        z = sin(theta) * r;
+        ripple = 0.008 * sin(r * 7.0) * (1.0 - 0.5 * u);
+        c = mix_rgb(rgb(0.02, 0.09, 0.08), rgb(0.015, 0.06, 0.055), u);
+        (position: v3(x, ripple, z), color: c)
+    }) |> material(roughness: 0.05, metallic: 0.0, clearcoat: 0.9, clearcoat_roughness: 0.04, name: "pond_water")
+}
+
+/// Builds a coordinate frame with pitch (radians around local X) and yaw (radians around world Y).
+fn leap_frame(pos: Vec3, yaw: float, pitch: float, scale_val: float = 1.0) -> Frame {
+    cy = cos(yaw);
+    sy = sin(yaw);
+    cp = cos(pitch);
+    sp = sin(pitch);
+    right = norm3(v3(cy, 0.0, -sy));
+    forward = norm3(v3(sy * cp, sp, cy * cp));
+    up = norm3(cross3(forward, right));
+    (
+        position: pos,
+        right: right,
+        up: up,
+        forward: forward,
+        scale: v3(scale_val, scale_val, scale_val),
+    )
+}
+
+fn main() -> Surface {
+    water = pond_water(radius: 3.1);
+
+    // Parameterized lily pads: two pads share radius 0.95 (same cached .glb), two use 0.78 / 1.15.
+    pad_green  = pond_lily_pad(radius: 0.95) |> place(on: yaw_frame(v3(-1.05, 0.02,  0.55),  0.4, 1.0));
+    pad_pond   = pond_lily_pad(radius: 1.15) |> place(on: yaw_frame(v3( 0.95, 0.02,  0.45), -1.1, 1.0));
+    pad_launch = pond_lily_pad(radius: 0.95) |> place(on: yaw_frame(v3( 0.15, 0.02, -1.15),  2.2, 1.0));
+    pad_small  = pond_lily_pad(radius: 0.78) |> place(on: yaw_frame(v3(-1.55, 0.02, -0.95), -0.6, 1.0));
+
+    lotus_a = pond_lotus(scale: 0.18) |> place(on: yaw_frame(v3( 1.45, 0.08,  0.90),  0.3, 1.0));
+    lotus_b = pond_lotus(scale: 0.18) |> place(on: yaw_frame(v3(-1.45, 0.08, -0.95),  1.7, 1.0));
+
+    // 1. European green tree frog (Laubfrosch) — sitting calmly on left pad
+    green_frog = frog_asset(species: "green_tree", scale: 1.05)
+        |> pose([
+            (joint: "head", yaw: 12.0, pitch: -8.0),
+        ])
+        |> place(on: yaw_frame(v3(-1.05, 0.04, 0.55), 0.72, 1.0));
+
+    // 2. Common pond frog (Grasfrosch / Teichfrosch) — sitting low on right pad
+    pond_frog = frog_asset(species: "common_pond", scale: 1.18)
+        |> pose([
+            (joint: "head", yaw: -16.0, pitch: -5.0),
+            (joint: "l_elbow", yaw: 0.0, pitch: 8.0),
+            (joint: "r_elbow", yaw: 0.0, pitch: 8.0),
+        ])
+        |> place(on: yaw_frame(v3(0.88, 0.04, 0.42), -1.25, 1.0));
+
+    // 3. Red-eyed tree frog — mid-leap arcing above the pond toward center
+    red_eyed_frog = frog_asset(species: "red_eyed", scale: 1.02)
+        |> pose([
+            (joint: "spine",      yaw: 0.0, pitch: -8.0),
+            (joint: "l_hip",      yaw: 0.0, pitch: 28.0),
+            (joint: "r_hip",      yaw: 0.0, pitch: 28.0),
+            (joint: "l_knee",     yaw: 0.0, pitch: -32.0),
+            (joint: "r_knee",     yaw: 0.0, pitch: -32.0),
+            (joint: "l_ankle",    yaw: 0.0, pitch: 20.0),
+            (joint: "r_ankle",    yaw: 0.0, pitch: 20.0),
+            (joint: "l_shoulder", yaw: 0.0, pitch: -18.0),
+            (joint: "r_shoulder", yaw: 0.0, pitch: -18.0),
+        ])
+        |> place(on: leap_frame(v3(-0.08, 0.72, 0.12), 2.55, 0.34, 1.0));
+
+    // 4. Poison dart frog — smaller leap arcing off the back pad
+    dart_frog = frog_asset(species: "poison_dart", scale: 0.88)
+        |> pose([
+            (joint: "spine",   yaw: 0.0, pitch: -8.0),
+            (joint: "l_hip",   yaw: 0.0, pitch: 24.0),
+            (joint: "r_hip",   yaw: 0.0, pitch: 24.0),
+            (joint: "l_knee",  yaw: 0.0, pitch: -28.0),
+            (joint: "r_knee",  yaw: 0.0, pitch: -28.0),
+            (joint: "l_ankle", yaw: 0.0, pitch: 18.0),
+            (joint: "r_ankle", yaw: 0.0, pitch: 18.0),
+        ])
+        |> place(on: leap_frame(v3(0.05, 0.56, -0.78), 0.38, 0.28, 1.0));
+
+    combine([
+        water,
+        pad_green,
+        pad_pond,
+        pad_launch,
+        pad_small,
+        lotus_a,
+        lotus_b,
+        green_frog,
+        pond_frog,
+        red_eyed_frog,
+        dart_frog,
+    ])
+}

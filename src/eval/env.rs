@@ -133,12 +133,110 @@ impl<'t> Scope<'t> {
 	}
 }
 
+/// Controls how `@asset`-annotated functions returning `Surface` are evaluated.
+#[derive(Debug, Clone)]
+pub enum AssetMode {
+	/// Normal merged build: execute `@asset` bodies and tag their skins with the asset key.
+	Compile,
+	/// Makefile-like split exporter: write each unique `@asset` call as an unposed `.glb`.
+	Export {
+		output_dir: std::path::PathBuf,
+		force: bool,
+		newest_source: Option<std::time::SystemTime>,
+		exported: std::collections::HashSet<String>,
+		written: usize,
+		skipped: usize,
+	},
+	/// Scene-only resolver (used by `glbviewer`): skip `@asset` bodies and return placement handles.
+	Resolve {
+		output_dir: std::path::PathBuf,
+	},
+}
+
+/// Computes a stable, conflict-free asset key for an `@asset` function call.
+/// Parameters are sorted by name so argument order does not affect the key.
+pub fn compute_asset_key<'t>(fn_name: &str, args: &[(&'t str, &Value<'t>)]) -> String {
+	if args.is_empty() {
+		return fn_name.to_string();
+	}
+	let mut sorted: Vec<(&'t str, &Value<'t>)> = args.to_vec();
+	sorted.sort_by_key(|(name, _)| *name);
+
+	struct Fnv1a(u64);
+	impl Fnv1a {
+		fn write_bytes(&mut self, bytes: &[u8]) {
+			for &b in bytes {
+				self.0 ^= b as u64;
+				self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+			}
+		}
+		fn write_tag(&mut self, tag: u8) { self.write_bytes(&[tag]); }
+		fn write_value<'a>(&mut self, val: &Value<'a>) {
+			match val {
+				Value::Integer(i) => {
+					self.write_tag(1);
+					self.write_bytes(&i.to_le_bytes());
+				},
+				Value::Float(f) => {
+					self.write_tag(2);
+					let norm = if *f == 0.0 { 0.0f32 } else { *f };
+					self.write_bytes(&norm.to_bits().to_le_bytes());
+				},
+				Value::Bool(b) => {
+					self.write_tag(3);
+					self.write_tag(u8::from(*b));
+				},
+				Value::String(s) => {
+					self.write_tag(4);
+					self.write_bytes(&(s.len() as u64).to_le_bytes());
+					self.write_bytes(s.as_bytes());
+				},
+				Value::List(items) => {
+					self.write_tag(5);
+					self.write_bytes(&(items.len() as u64).to_le_bytes());
+					for item in items.iter() {
+						self.write_value(item);
+					}
+				},
+				Value::Record(fields) => {
+					self.write_tag(6);
+					let mut sfields: Vec<_> = fields.iter().collect();
+					sfields.sort_by_key(|(k, _)| *k);
+					self.write_bytes(&(sfields.len() as u64).to_le_bytes());
+					for (k, v) in sfields {
+						self.write_bytes(&(k.len() as u64).to_le_bytes());
+						self.write_bytes(k.as_bytes());
+						self.write_value(v);
+					}
+				},
+				other => {
+					self.write_tag(7);
+					let text = format!("{:?}", other.type_name());
+					self.write_bytes(text.as_bytes());
+				},
+			}
+		}
+	}
+
+	let mut hasher = Fnv1a(0xcbf2_9ce4_8422_2325);
+	hasher.write_bytes(fn_name.as_bytes());
+	for (name, val) in sorted {
+		hasher.write_bytes(name.as_bytes());
+		hasher.write_tag(b'=');
+		hasher.write_value(val);
+	}
+	let short = hasher.0 & 0x0000_FFFF_FFFF_FFFF;
+	format!("{fn_name}_{short:012x}")
+}
+
 /// The runtime environment holding the active lexical scope pointer.
 #[derive(Clone, Debug)]
 pub struct Environment<'t> {
 	pub current: Rc<RefCell<Scope<'t>>>,
 	/// Global type registry containing hoisted aliases and cyclic checking.
 	pub type_registry: Rc<RefCell<TypeRegistry<'t>>>,
+	/// Shared mode controlling `@asset` evaluation across all child scopes.
+	pub asset_mode: Rc<RefCell<AssetMode>>,
 }
 
 impl<'t> Environment<'t> {
@@ -147,6 +245,7 @@ impl<'t> Environment<'t> {
 		Self {
 			current: Rc::new(RefCell::new(Scope::new())),
 			type_registry: Rc::new(RefCell::new(TypeRegistry::new())),
+			asset_mode: Rc::new(RefCell::new(AssetMode::Compile)),
 		}
 	}
 
@@ -158,6 +257,7 @@ impl<'t> Environment<'t> {
 		Self {
 			current: Rc::new(RefCell::new(Scope::with_parent(Rc::clone(&self.current)))),
 			type_registry: Rc::clone(&self.type_registry),
+			asset_mode: Rc::clone(&self.asset_mode),
 		}
 	}
 
@@ -244,6 +344,7 @@ impl<'t> Environment<'t> {
 					self.bind(name.inner, Spanned::new(evaluated,expr.span));
 				},
 				Item::FunctionDef {
+					is_asset,
 					name,
 					parameters,
 					return_type,
@@ -255,6 +356,7 @@ impl<'t> Environment<'t> {
 						return_type: Rc::new(return_type.clone()),
 						body: Rc::new(body.clone()),
 						captured_env: self.clone(), // Snapshot lexical environment
+						is_asset: *is_asset,
 					};
 					self.bind(name.inner, Spanned::new(func_val, body.span));
 				},

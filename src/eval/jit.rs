@@ -2144,7 +2144,7 @@ pub fn try_invoke<'t>(callee: &Value<'t>, args: &[EvaluatedArg<'t>]) -> Option<V
 		return None;
 	}
 	let (parameters, return_type, body, captured, is_named) = match callee {
-		Value::Function { name, parameters, return_type, body, captured_env } => {
+		Value::Function { name, parameters, return_type, body, captured_env, .. } => {
 			if let Some(n) = name {
 				if excluded(n) {
 					return None;
@@ -2370,7 +2370,7 @@ pub fn compile_closure<'t>(callee: &Value<'t>) -> Option<CompiledClosure> {
 		return None;
 	}
 	let (parameters, return_type, body, captured) = match callee {
-		Value::Function { name, parameters, return_type, body, captured_env } => {
+		Value::Function { name, parameters, return_type, body, captured_env, .. } => {
 			if let Some(n) = name {
 				if excluded(n) {
 					return None;

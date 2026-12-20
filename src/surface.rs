@@ -82,6 +82,32 @@ pub struct JointDef {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct JointPoseOverride {
+	pub joint: String,
+	/// Yaw (Y), pitch (X), roll (Z) in degrees, matching `glbviewer --pose`.
+	pub yaw_deg: f32,
+	pub pitch_deg: f32,
+	pub roll_deg: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkinDef {
+	pub name: Option<String>,
+	pub joints: Vec<JointDef>,
+	pub poses: Vec<JointPoseOverride>,
+}
+
+/// Lightweight placement reference emitted when evaluating an `@asset` function
+/// in scene-resolver mode (consumed by `glbviewer` without running geometry generation).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AssetPlacement {
+	pub key: String,
+	pub path: std::path::PathBuf,
+	pub transform: Mat4,
+	pub poses: Vec<JointPoseOverride>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct SubMesh {
 	pub positions: Vec<[f32; 3]>,
 	pub normals: Vec<[f32; 3]>,
@@ -92,6 +118,8 @@ pub struct SubMesh {
 	pub biome_weights: Vec<f32>,
 	pub joints: Vec<[u16; 4]>,
 	pub weights: Vec<[f32; 4]>,
+	/// Index into `Surface::skins` when this submesh belongs to a specific skin.
+	pub skin_index: Option<usize>,
 	pub indices: Vec<[u32; 3]>,
 	pub material: PbrMaterial,
 	pub texture: Option<Rc<TextureData>>,
@@ -174,6 +202,11 @@ impl SurfaceSample {
 pub struct Surface {
 	pub submeshes: Vec<SubMesh>,
 	pub joints: Vec<JointDef>,
+	/// Distinct skeletons preserved across `combine(...)`. When empty and `joints` is
+	/// non-empty, callers should treat `joints` as a single unnamed skin at index 0.
+	pub skins: Vec<SkinDef>,
+	/// Lightweight `.glb` placement references populated in scene-resolver mode.
+	pub placements: Vec<AssetPlacement>,
 }
 
 impl<'t> FromValue<'t> for Rc<Surface> {
@@ -234,6 +267,7 @@ impl Surface {
 				biome_weights,
 				joints: Vec::new(),
 				weights: Vec::new(),
+				skin_index: None,
 				indices,
 				material: PbrMaterial::default(),
 				texture: None,
@@ -245,6 +279,8 @@ impl Surface {
 				instance_weights: Vec::new(),
 			}],
 			joints: Vec::new(),
+			skins: Vec::new(),
+			placements: Vec::new(),
 		}
 	}
 
@@ -264,6 +300,7 @@ impl Surface {
 				biome_weights: Vec::new(),
 				joints: Vec::new(),
 				weights: Vec::new(),
+				skin_index: None,
 				indices,
 				material: PbrMaterial::default(),
 				texture: Some(texture),
@@ -275,6 +312,23 @@ impl Surface {
 				instance_weights: Vec::new(),
 			}],
 			joints: Vec::new(),
+			skins: Vec::new(),
+			placements: Vec::new(),
+		}
+	}
+
+	/// Creates a lightweight placement-only surface referencing an exported `.glb` asset.
+	pub fn from_asset_placement(key: String, path: std::path::PathBuf) -> Self {
+		Self {
+			submeshes: Vec::new(),
+			joints: Vec::new(),
+			skins: Vec::new(),
+			placements: vec![AssetPlacement {
+				key,
+				path,
+				transform: Mat4::identity(),
+				poses: Vec::new(),
+			}],
 		}
 	}
 
@@ -420,6 +474,7 @@ impl Surface {
 						biome_weights: sm.biome_weights.clone(),
 						joints: sm.joints.clone(),
 						weights: sm.weights.clone(),
+						skin_index: sm.skin_index,
 						indices: sm.indices.clone(),
 						material: sm.material.clone(),
 						texture: Some(merged_texture),
@@ -433,6 +488,8 @@ impl Surface {
 				})
 				.collect(),
 			joints: self.joints.clone(),
+			skins: self.skins.clone(),
+			placements: self.placements.clone(),
 		}
 	}
 
@@ -531,6 +588,7 @@ impl Surface {
 					biome_weights,
 					joints,
 					weights,
+					skin_index: sm.skin_index,
 					indices: new_indices,
 					material: mat,
 					texture: sm.texture.clone(),
@@ -546,6 +604,8 @@ impl Surface {
 		Ok(Self {
 			submeshes: out_submeshes,
 			joints: self.joints.clone(),
+			skins: self.skins.clone(),
+			placements: self.placements.clone(),
 		})
 	}
 
@@ -782,12 +842,26 @@ impl Surface {
 				})
 				.collect(),
 			joints: self.joints.clone(),
+			skins: self.skins.clone(),
+			placements: self.placements.clone(),
 		}
+	}
+
+	#[cfg(not(feature = "full"))]
+	pub fn simplify(
+		&self,
+		_target_ratio: f32,
+		_target_tris: usize,
+		_max_error: f32,
+		_lock_border: bool,
+	) -> std::result::Result<Self, String> {
+		Err("`simplify` is not available in `scene`-only builds".to_string())
 	}
 
 	/// Simplifies each submesh using `meshoptimizer-rs`, preserving all vertex attributes
 	/// (`normals`, `tangents`, `colors`, `uvs`, `biome_weights`, `joints`, `weights`) by
 	/// compacting only the surviving referenced vertices.
+	#[cfg(feature = "full")]
 	pub fn simplify(
 		&self,
 		target_ratio: f32,
@@ -899,6 +973,7 @@ impl Surface {
 				biome_weights: new_biome,
 				joints: new_joints,
 				weights: new_weights,
+				skin_index: sm.skin_index,
 				indices: new_indices,
 				material: sm.material.clone(),
 				texture: sm.texture.clone(),
@@ -914,6 +989,8 @@ impl Surface {
 		Ok(Self {
 			submeshes: out_submeshes,
 			joints: self.joints.clone(),
+			skins: self.skins.clone(),
+			placements: self.placements.clone(),
 		})
 	}
 
@@ -1264,6 +1341,7 @@ impl Surface {
 						biome_weights: sm.biome_weights.clone(),
 						joints: sm.joints.clone(),
 						weights: sm.weights.clone(),
+						skin_index: sm.skin_index,
 						indices: sm.indices.clone(),
 						material: out_material,
 						texture: sm.texture.clone(),
@@ -1640,6 +1718,7 @@ impl Surface {
 						biome_weights: sm.biome_weights.clone(),
 						joints: sm.joints.clone(),
 						weights: sm.weights.clone(),
+						skin_index: sm.skin_index,
 						indices: sm.indices.clone(),
 						material: sm.material.clone(),
 						texture: Some(new_tex),
@@ -1657,6 +1736,8 @@ impl Surface {
 		Ok(Self {
 			submeshes: out_submeshes,
 			joints: self.joints.clone(),
+			skins: self.skins.clone(),
+			placements: self.placements.clone(),
 		})
 	}
 
@@ -1719,6 +1800,7 @@ impl Surface {
 					biome_weights: sm.biome_weights.clone(),
 					joints: sm.joints.clone(),
 					weights: sm.weights.clone(),
+					skin_index: sm.skin_index,
 					indices: sm.indices.clone(),
 					material: PbrMaterial {
 						name: name.clone(),
@@ -1744,6 +1826,8 @@ impl Surface {
 				})
 				.collect(),
 			joints: self.joints.clone(),
+			skins: self.skins.clone(),
+			placements: self.placements.clone(),
 		}
 	}
 
@@ -1883,6 +1967,7 @@ impl Surface {
 					biome_weights: sm.biome_weights.clone(),
 					joints: sm.joints.clone(),
 					weights: sm.weights.clone(),
+					skin_index: sm.skin_index,
 					material: sm.material.clone(),
 					texture: sm.texture.clone(),
 					sdf_info: sm.sdf_info,
@@ -1903,21 +1988,67 @@ impl Surface {
 					radius: j.radius,
 				})
 				.collect(),
+			skins: self
+				.skins
+				.iter()
+				.map(|skin| SkinDef {
+					name: skin.name.clone(),
+					joints: skin
+						.joints
+						.iter()
+						.map(|j| JointDef {
+							name: j.name.clone(),
+							parent: j.parent,
+							position: mat.transform_point(j.position),
+							radius: j.radius,
+						})
+						.collect(),
+					poses: skin.poses.clone(),
+				})
+				.collect(),
+			placements: self
+				.placements
+				.iter()
+				.map(|p| AssetPlacement {
+					key: p.key.clone(),
+					path: p.path.clone(),
+					transform: mat.mul(&p.transform),
+					poses: p.poses.clone(),
+				})
+				.collect(),
 		}
 	}
 
 	pub fn combine<'t>(surfaces: impl IntoIterator<Item = &'t Surface>) -> Self {
 		let mut grouped: Vec<SubMesh> = Vec::new();
-		let mut joints: Vec<JointDef> = Vec::new();
+		let mut skins: Vec<SkinDef> = Vec::new();
+		let mut placements: Vec<AssetPlacement> = Vec::new();
 
 		for s in surfaces.into_iter() {
-			if joints.is_empty() && !s.joints.is_empty() {
-				joints = s.joints.clone();
-			}
+			placements.extend(s.placements.iter().cloned());
+			let skin_offset = skins.len();
+			let surface_has_skins = if !s.skins.is_empty() {
+				skins.extend(s.skins.iter().cloned());
+				true
+			} else if !s.joints.is_empty() {
+				skins.push(SkinDef {
+					name: None,
+					joints: s.joints.clone(),
+					poses: Vec::new(),
+				});
+				true
+			} else {
+				false
+			};
 			for sm in &s.submeshes {
 				if sm.positions.is_empty() && sm.indices.is_empty() {
 					continue;
 				}
+				let sm_skin_index = match sm.skin_index {
+					Some(idx) if surface_has_skins => Some(skin_offset + idx),
+					None if surface_has_skins && !sm.joints.is_empty() => Some(skin_offset),
+					_ => None,
+				};
 				fn opt_f32_bits(v: Option<f32>) -> Option<u32> {
 					v.map(f32::to_bits)
 				}
@@ -1968,7 +2099,9 @@ impl Surface {
 					_ => false,
 				};
 				if let Some(target) = grouped.iter_mut().find(|g| {
-					mat_key(&g.material) == key && same_tex(&g.texture, &sm.texture)
+					g.skin_index == sm_skin_index
+						&& mat_key(&g.material) == key
+						&& same_tex(&g.texture, &sm.texture)
 				}) {
 					let base_offset = target.positions.len() as u32;
 					if !target.biome_weights.is_empty() || !sm.biome_weights.is_empty() {
@@ -2021,12 +2154,15 @@ impl Surface {
 						target.indices.push([tri[0] + base_offset, tri[1] + base_offset, tri[2] + base_offset]);
 					}
 				} else {
-					grouped.push(sm.clone());
+					let mut cloned = sm.clone();
+					cloned.skin_index = sm_skin_index;
+					grouped.push(cloned);
 				}
 			}
 		}
 
-		Self { submeshes: grouped, joints }
+		let joints = skins.first().map(|s| s.joints.clone()).unwrap_or_default();
+		Self { submeshes: grouped, joints, skins, placements }
 	}
 
 	/// Blends vertices of `self` within `radius` of `base` by flaring a smooth fillet
@@ -2223,7 +2359,7 @@ impl Surface {
 			})
 			.collect();
 
-		Self { submeshes: new_submeshes, joints: self.joints.clone() }
+		Self { submeshes: new_submeshes, joints: self.joints.clone(), skins: self.skins.clone(), placements: self.placements.clone() }
 	}
 
 	/// Computes area-weighted smooth vertex normals for a triangle mesh.
@@ -2605,7 +2741,7 @@ impl Surface {
 			})
 			.collect();
 
-		Self { submeshes: new_submeshes, joints: self.joints.clone() }
+		Self { submeshes: new_submeshes, joints: self.joints.clone(), skins: self.skins.clone(), placements: self.placements.clone() }
 	}
 
 	/// Binds `joints` to `self`, preserving any explicit per-vertex joint weights and
@@ -2691,6 +2827,7 @@ impl Surface {
 				}
 				out.joints = out_joints;
 				out.weights = out_weights;
+				out.skin_index = Some(0);
 				out
 			})
 			.collect();
@@ -2698,7 +2835,68 @@ impl Surface {
 		Self {
 			submeshes: new_submeshes,
 			joints: joints.to_vec(),
+			skins: vec![SkinDef {
+				name: None,
+				joints: joints.to_vec(),
+				poses: Vec::new(),
+			}],
+			placements: self.placements.clone(),
 		}
+	}
+
+	/// Appends joint pose overrides to every skin attached to this surface.
+	pub fn with_pose(&self, poses: &[JointPoseOverride]) -> Self {
+		if poses.is_empty() {
+			return self.clone();
+		}
+		let mut skins = if !self.skins.is_empty() {
+			self.skins.clone()
+		} else if !self.joints.is_empty() {
+			vec![SkinDef {
+				name: None,
+				joints: self.joints.clone(),
+				poses: Vec::new(),
+			}]
+		} else {
+			Vec::new()
+		};
+		for skin in &mut skins {
+			skin.poses.extend(poses.iter().cloned());
+		}
+		let mut placements = self.placements.clone();
+		for placement in &mut placements {
+			placement.poses.extend(poses.iter().cloned());
+		}
+		Self {
+			submeshes: self.submeshes.clone(),
+			joints: self.joints.clone(),
+			skins,
+			placements,
+		}
+	}
+
+	/// Assigns a name to this surface's skins (if unnamed), typically from an `@asset` function.
+	pub fn with_skin_name(&self, name: &str) -> Self {
+		let mut out = self.clone();
+		if out.skins.is_empty() && !out.joints.is_empty() {
+			out.skins.push(SkinDef {
+				name: Some(name.to_string()),
+				joints: out.joints.clone(),
+				poses: Vec::new(),
+			});
+			for sm in &mut out.submeshes {
+				if !sm.joints.is_empty() && sm.skin_index.is_none() {
+					sm.skin_index = Some(0);
+				}
+			}
+		} else {
+			for skin in &mut out.skins {
+				if skin.name.is_none() {
+					skin.name = Some(name.to_string());
+				}
+			}
+		}
+		out
 	}
 
 	/// Generates layered concentric shell geometry extruded from `self`.
@@ -2728,6 +2926,8 @@ impl Surface {
 			return Ok(Self {
 				submeshes: Vec::new(),
 				joints: self.joints.clone(),
+				skins: self.skins.clone(),
+				placements: self.placements.clone(),
 			});
 		}
 
@@ -2946,6 +3146,7 @@ impl Surface {
 					biome_weights,
 					joints,
 					weights,
+					skin_index: base_submesh.skin_index,
 					indices,
 					material,
 					texture: base_submesh.texture.clone(),
@@ -2962,6 +3163,8 @@ impl Surface {
 		Ok(Self {
 			submeshes: out_submeshes,
 			joints: self.joints.clone(),
+			skins: self.skins.clone(),
+			placements: self.placements.clone(),
 		})
 	}
 }

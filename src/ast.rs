@@ -219,6 +219,7 @@ pub enum Item<'t> {
 		expr: Spanned<Expr<'t>>,
 	},
 	FunctionDef {
+		is_asset: bool,
 		name: Spanned<&'t str>,
 		parameters: Vec<Parameter<'t>>,
 		return_type: Spanned<Type<'t>>,

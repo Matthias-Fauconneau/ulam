@@ -480,26 +480,29 @@ impl<'t> Environment<'t> {
 		}
 		match callee_value.inner {
 			Value::Function {
-				name: _,
+				name: fn_name,
 				parameters,
 				return_type,
 				body,
 				captured_env,
+				is_asset,
 			} => {
 				// Fast path: every parameter supplied exactly once — assert and
 				// bind directly, skipping slot-vector allocation in bind_parameters.
-				if let Some(mapping) = try_fast_param_mapping(&parameters, evaluated_args) {
-					for (param_idx, &arg_idx) in mapping.iter().enumerate() {
-						let arg = &evaluated_args[arg_idx];
-						self.assert_value_type(&arg.value.inner, arg.value.span, &parameters[param_idx].ty)?;
+				if !is_asset {
+					if let Some(mapping) = try_fast_param_mapping(&parameters, evaluated_args) {
+						for (param_idx, &arg_idx) in mapping.iter().enumerate() {
+							let arg = &evaluated_args[arg_idx];
+							self.assert_value_type(&arg.value.inner, arg.value.span, &parameters[param_idx].ty)?;
+						}
+						let mut child_env = captured_env.enter_scope();
+						for (param_idx, &arg_idx) in mapping.iter().enumerate() {
+							child_env.bind(parameters[param_idx].name.inner, evaluated_args[arg_idx].value.clone());
+						}
+						let return_val = child_env.eval_expr(&body)?;
+						self.assert_value_type(&return_val, body.span, &return_type)?;
+						return Ok(return_val);
 					}
-					let mut child_env = captured_env.enter_scope();
-					for (param_idx, &arg_idx) in mapping.iter().enumerate() {
-						child_env.bind(parameters[param_idx].name.inner, evaluated_args[arg_idx].value.clone());
-					}
-					let return_val = child_env.eval_expr(&body)?;
-					self.assert_value_type(&return_val, body.span, &return_type)?;
-					return Ok(return_val);
 				}
 
 				let fn_span = parameters
@@ -513,6 +516,84 @@ impl<'t> Environment<'t> {
 				// 2. Strict static check: every bound argument must match mandatory param.ty
 				for (bound, param) in bound_args.iter().zip(parameters.iter()) {
 					self.assert_value_type(&bound.value.inner, bound.value.span, &param.ty)?;
+				}
+
+				// Handle `@asset` interception for Resolve / Export / Compile modes.
+				if is_asset {
+					let asset_fn_name = fn_name.unwrap_or("asset");
+					let key_args: Vec<(&'t str, &Value<'t>)> = bound_args
+						.iter()
+						.map(|b| (b.param_name, &b.value.inner))
+						.collect();
+					let key = super::env::compute_asset_key(asset_fn_name, &key_args);
+					let mode_action = match &*self.asset_mode.borrow() {
+						super::env::AssetMode::Compile => (0u8, std::path::PathBuf::new(), false),
+						super::env::AssetMode::Resolve { output_dir } => {
+							(1u8, output_dir.join(format!("{key}.glb")), false)
+						},
+						super::env::AssetMode::Export { output_dir, force, newest_source, exported, .. } => {
+							let path = output_dir.join(format!("{key}.glb"));
+							let already_done = exported.contains(&key);
+							let up_to_date = !*force
+								&& path.exists()
+								&& match (std::fs::metadata(&path).and_then(|m| m.modified()).ok(), *newest_source) {
+									(Some(glb_mtime), Some(src_mtime)) => glb_mtime >= src_mtime,
+									_ => false,
+								};
+							(2u8, path, already_done || up_to_date)
+						},
+					};
+					if mode_action.0 == 1 {
+						// Resolve mode: never execute `@asset` body; return lightweight placement handle.
+						return Ok(Value::Surface(std::rc::Rc::new(
+							crate::surface::Surface::from_asset_placement(key, mode_action.1),
+						)));
+					}
+					if mode_action.0 == 2 && mode_action.2 {
+						// Export mode: skip up-to-date or already-exported asset.
+						let mut mode = self.asset_mode.borrow_mut();
+						if let super::env::AssetMode::Export { exported, skipped, .. } = &mut *mode {
+							if exported.insert(key.clone()) {
+								*skipped += 1;
+							}
+						}
+						return Ok(Value::Surface(std::rc::Rc::new(
+							crate::surface::Surface::from_asset_placement(key, mode_action.1),
+						)));
+					}
+					// Compile or Export (needs build): evaluate body and tag skin name with asset key.
+					let mut child_env = captured_env.enter_scope();
+					for bound in bound_args {
+						child_env.bind(bound.param_name, bound.value);
+					}
+					let return_val = child_env.eval_expr(&body)?;
+					self.assert_value_type(&return_val, body.span, &return_type)?;
+					if let Value::Surface(surf) = return_val {
+						let named = surf.with_skin_name(&key);
+						if mode_action.0 == 2 {
+							if let Some(parent) = mode_action.1.parent() {
+								let _ = std::fs::create_dir_all(parent);
+							}
+							#[cfg(feature = "full")]
+							if let Err(err) = crate::glb::export_surface_glb(&mode_action.1, &named) {
+								eprintln!("error: failed to export asset {}: {}", mode_action.1.display(), err);
+							} else {
+								println!("Exported {}", mode_action.1.display());
+								let mut mode = self.asset_mode.borrow_mut();
+								if let super::env::AssetMode::Export { exported, written, .. } = &mut *mode {
+									exported.insert(key.clone());
+									*written += 1;
+								}
+							}
+							#[cfg(not(feature = "full"))]
+							let _ = (&named, &key);
+							return Ok(Value::Surface(std::rc::Rc::new(
+								crate::surface::Surface::from_asset_placement(key, mode_action.1),
+							)));
+						}
+						return Ok(Value::Surface(std::rc::Rc::new(named)));
+					}
+					return Ok(return_val);
 				}
 
 				// 3. Spawn child scope rooted at closure's captured environment
