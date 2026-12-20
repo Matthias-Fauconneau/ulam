@@ -79,7 +79,7 @@ fn ellipsoid(
     joint: int = 0
 ) -> Surface {
     gridmesh(res_u: res_u, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
-        theta = u * 2.0 * pi;
+        theta = (1.0 - u) * 2.0 * pi;
         phi = (v - 0.5) * pi;
         cp = cos(phi);
         sp = sin(phi);
@@ -886,7 +886,7 @@ fn mane_belly_fringe(seed: int) -> Surface {
 fn lion_face_features(seed: int) -> Surface {
     // Deep triangular heart-shaped feline nose leather integrated into the snout tip with pebbled Worley texture
     nose = gridmesh(res_u: 28, res_v: 20, tex_res: 64, eval_point: fn(u: float, v: float) -> Vertex {
-        theta = u * 2.0 * pi;
+        theta = (1.0 - u) * 2.0 * pi;
         phi = (v - 0.5) * pi;
         cp = cos(phi);
         sp = sin(phi);
@@ -933,7 +933,7 @@ fn lion_face_features(seed: int) -> Surface {
         );
         // Round spherical iris dome (uses polar disc instead of a square quad so no corners ever show)
         iris_mesh = gridmesh(res_u: 28, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
-            theta = u * 2.0 * pi;
+            theta = (1.0 - u) * 2.0 * pi;
             r = v; // 0 center -> 1 limbal edge
             dx = r * cos(theta);
             dy = r * sin(theta);
@@ -1046,7 +1046,7 @@ fn lion_face_features(seed: int) -> Surface {
     // Rounded thick feline ears seated firmly into the cranium with recessed inner cavity & dark outer rim
     make_ear = fn(side: float) -> Surface {
         ear_base = gridmesh(res_u: 28, res_v: 18, eval_point: fn(u: float, v: float) -> Vertex {
-            theta = u * 2.0 * pi;
+            theta = (1.0 - u) * 2.0 * pi;
             h = v;
             ct = cos(theta);
             st = sin(theta); // +1 = front inner cup, -1 = convex outer back
