@@ -2219,6 +2219,14 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				ty: nospan(Type::anonymous(TypeKind::Any)),
 				default: Some(nospan(crate::ast::Expr::Bool(false))),
 			},
+			Parameter {
+				name: nospan("joint"),
+				ty: nospan(i64::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Unary {
+					op: crate::ast::UnaryOp::Neg,
+					operand: Box::new(nospan(crate::ast::Expr::Integer(1))),
+				})),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|env, args: &mut Args| {
@@ -2237,6 +2245,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let color_fn = args
 				.named::<Value>("color")?
 				.filter(|v| !matches!(v, Value::Bool(false)));
+			let joint_idx = args.get_or::<i64>("joint", -1)?;
 			let span = args.call_span;
 
 			let n_len_sq = root_normal[0] * root_normal[0]
@@ -2355,6 +2364,14 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				}
 			}
 
+			let (joints, weights) = if joint_idx >= 0 {
+				let j = joint_idx as u16;
+				let count = positions.len();
+				(vec![[j, 0, 0, 0]; count], vec![[1.0, 0.0, 0.0, 0.0]; count])
+			} else {
+				(Vec::new(), Vec::new())
+			};
+
 			Ok(Value::Surface(Rc::new(Surface {
 				submeshes: vec![crate::surface::SubMesh {
 					positions,
@@ -2363,8 +2380,8 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					colors,
 					uvs,
 					biome_weights: Vec::new(),
-					joints: Vec::new(),
-					weights: Vec::new(),
+					joints,
+					weights,
 					indices,
 					material: crate::surface::PbrMaterial::default(),
 					texture: None,

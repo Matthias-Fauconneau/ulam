@@ -2336,14 +2336,60 @@ impl Surface {
 			}
 		}
 
-		let closest_attrs = |p: [f32; 3], fallback_n: [f32; 3], fallback_c: [f32; 3]| -> ([f32; 3], [f32; 3]) {
+		let merge_barycentric_skin = |j0: [u16; 4], w0: [f32; 4], j1: [u16; 4], w1: [f32; 4], j2: [u16; 4], w2: [f32; 4], b0: f32, b1: f32, b2: f32| -> ([u16; 4], [f32; 4]) {
+			let mut accum: Vec<(u16, f32)> = Vec::with_capacity(12);
+			for (js, ws, b) in [(j0, w0, b0), (j1, w1, b1), (j2, w2, b2)] {
+				if b <= 1e-6 {
+					continue;
+				}
+				for (&j, &w) in js.iter().zip(ws.iter()) {
+					let contrib = w * b;
+					if contrib <= 1e-6 {
+						continue;
+					}
+					if let Some(entry) = accum.iter_mut().find(|(aj, _)| *aj == j) {
+						entry.1 += contrib;
+					} else {
+						accum.push((j, contrib));
+					}
+				}
+			}
+			accum.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+			let mut out_j = [0u16; 4];
+			let mut out_w = [0.0f32; 4];
+			let mut sum = 0.0f32;
+			for (slot, &(j, w)) in accum.iter().take(4).enumerate() {
+				out_j[slot] = j;
+				out_w[slot] = w;
+				sum += w;
+			}
+			if sum > 1e-6 {
+				let inv = 1.0 / sum;
+				for w in &mut out_w {
+					*w *= inv;
+				}
+			} else {
+				out_w[0] = 1.0;
+			}
+			(out_j, out_w)
+		};
+
+		let base_has_skin = base.submeshes.iter().any(|bsm| {
+			bsm.joints.len() == bsm.positions.len()
+				&& bsm.weights.len() == bsm.positions.len()
+				&& !bsm.positions.is_empty()
+		});
+
+		let closest_attrs = |p: [f32; 3], fallback_n: [f32; 3], fallback_c: [f32; 3]| -> ([f32; 3], [f32; 3], Option<([u16; 4], [f32; 4])>) {
 			let mut best_dist_sq = f32::INFINITY;
 			let mut best_normal = fallback_n;
 			let mut best_color = fallback_c;
+			let mut best_skin: Option<([u16; 4], [f32; 4])> = None;
 
 			for (bsm_idx, bsm) in base.submeshes.iter().enumerate() {
 				let bnorms = &base_normals[bsm_idx];
 				let has_colors = bsm.colors.len() == bsm.positions.len();
+				let has_skin = bsm.joints.len() == bsm.positions.len() && bsm.weights.len() == bsm.positions.len();
 				for tri in &bsm.indices {
 					let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
 					if i0 >= bsm.positions.len() || i1 >= bsm.positions.len() || i2 >= bsm.positions.len() {
@@ -2432,11 +2478,26 @@ impl Surface {
 							let cc = bsm.colors[i2];
 							best_color = add(mul(ca, b0), add(mul(cb, b1), mul(cc, b2)));
 						}
+						if has_skin {
+							best_skin = Some(merge_barycentric_skin(
+								bsm.joints[i0],
+								bsm.weights[i0],
+								bsm.joints[i1],
+								bsm.weights[i1],
+								bsm.joints[i2],
+								bsm.weights[i2],
+								b0,
+								b1,
+								b2,
+							));
+						} else {
+							best_skin = None;
+						}
 					}
 				}
 			}
 
-			(best_normal, best_color)
+			(best_normal, best_color, best_skin)
 		};
 
 		let new_submeshes = self
@@ -2471,7 +2532,7 @@ impl Surface {
 						} else {
 							[1.0, 1.0, 1.0]
 						};
-						let (best_normal, best_color) = closest_attrs(p, cur_n, cur_c);
+						let (best_normal, best_color, _) = closest_attrs(p, cur_n, cur_c);
 						if nw > 0.0 {
 							out_inst_normals.push(norm(add(mul(cur_n, 1.0 - nw), mul(best_normal, nw))));
 						}
@@ -2493,15 +2554,35 @@ impl Surface {
 						vec![[1.0, 1.0, 1.0]; sm.positions.len()]
 					};
 
+					let transfer_skin = base_has_skin && sm.joints.is_empty();
+					let mut out_joints = if transfer_skin {
+						vec![[0u16; 4]; sm.positions.len()]
+					} else {
+						Vec::new()
+					};
+					let mut out_weights = if transfer_skin {
+						vec![[1.0f32, 0.0, 0.0, 0.0]; sm.positions.len()]
+					} else {
+						Vec::new()
+					};
+					let mut any_skin_transferred = false;
+
 					for (vi, p) in sm.positions.iter().copied().enumerate() {
 						let cur_n = out_normals[vi];
 						let cur_c = out_colors[vi];
-						let (best_normal, best_color) = closest_attrs(p, cur_n, cur_c);
+						let (best_normal, best_color, best_skin) = closest_attrs(p, cur_n, cur_c);
 						if nw > 0.0 {
 							out_normals[vi] = norm(add(mul(cur_n, 1.0 - nw), mul(best_normal, nw)));
 						}
 						if cw > 0.0 {
 							out_colors[vi] = add(mul(cur_c, 1.0 - cw), mul(best_color, cw));
+						}
+						if transfer_skin {
+							if let Some((js, ws)) = best_skin {
+								out_joints[vi] = js;
+								out_weights[vi] = ws;
+								any_skin_transferred = true;
+							}
 						}
 					}
 
@@ -2511,6 +2592,10 @@ impl Surface {
 					}
 					if cw > 0.0 {
 						out.colors = out_colors;
+					}
+					if transfer_skin && any_skin_transferred {
+						out.joints = out_joints;
+						out.weights = out_weights;
 					}
 				}
 				if nw > 0.0 {

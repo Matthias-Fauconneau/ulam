@@ -92,7 +92,7 @@ fn sweep_profile(curve: Spline, profile: any, resolution_u: int = 12, resolution
 /// (`u` in `[0, 1]` across width, `v` in `[0, 1]` root-to-tip), optional transverse `camber`
 /// cupping, optional `width_fn(v)` taper, optional `twist(v)` roll in radians, and optional
 /// `root_normal` scalp alignment so cards lie tangential to the growth surface without flipping.
-fn sweep_ribbon(curve: Spline, res_u: int = 2, res_v: int = 10, width: float = 0.04, width_fn: any = false, camber: float = 0.0, twist: any = false, root_normal: vec3 = (x: 0.0, y: 0.0, z: 0.0), color: any = false) -> Surface
+fn sweep_ribbon(curve: Spline, res_u: int = 2, res_v: int = 10, width: float = 0.04, width_fn: any = false, camber: float = 0.0, twist: any = false, root_normal: vec3 = (x: 0.0, y: 0.0, z: 0.0), color: any = false, joint: int = ...) -> Surface
 fn tan(x: float) -> float
 fn texture(width: int = 128, height: int = 128, eval: fn(float, float) -> any) -> Texture
 /// Blends each vertex normal (by `weight`) and/or vertex color (by `color_weight`) toward
