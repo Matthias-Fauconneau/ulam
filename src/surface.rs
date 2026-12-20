@@ -1591,6 +1591,7 @@ impl Surface {
 						}
 					}
 
+					let baked_has_rgb = baked_rgb.is_some();
 					let new_tex = match same_size_existing {
 						Some(existing) => {
 							let mut cloned = existing.clone();
@@ -1620,11 +1621,18 @@ impl Surface {
 						}),
 					};
 
+					// Avoid double-multiplying vertex COLOR_0 * baseColorTexture when albedo is baked into the texture.
+					let out_colors = if baked_has_rgb {
+						Vec::new()
+					} else {
+						sm.colors.clone()
+					};
+
 					out_submeshes.push(SubMesh {
 						positions: sm.positions.clone(),
 						normals: sm.normals.clone(),
 						tangents: sm.tangents.clone(),
-						colors: sm.colors.clone(),
+						colors: out_colors,
 						uvs: sm.uvs.clone(),
 						biome_weights: sm.biome_weights.clone(),
 						joints: sm.joints.clone(),
@@ -2506,5 +2514,402 @@ impl Surface {
 			submeshes: new_submeshes,
 			joints: joints.to_vec(),
 		}
+	}
+
+	/// Generates layered concentric shell geometry extruded from `self`.
+	///
+	/// Uses per-layer height culling so variable-thickness surfaces (for example,
+	/// short body fur smoothly ramping into a long mane) automatically emit fewer
+	/// layers in thin regions and zero triangles where thickness stays below
+	/// `options.prune_threshold`.
+	pub fn extrude_shells<'t, C>(
+		&self,
+		options: &ShellOptions,
+		context: &mut C,
+		mut thickness_callback: Option<&mut (dyn FnMut(&mut C, [f32; 3], [f32; 3]) -> Result<'t, f32> + '_)>,
+		mut deform_callback: Option<
+			&mut (dyn FnMut(
+				&mut C,
+				[f32; 3],
+				[f32; 3],
+				[f32; 2],
+				f32,
+				f32,
+			) -> Result<'t, ShellVertexSample> + '_),
+		>,
+	) -> Result<'t, Self> {
+		let layer_count = options.layers;
+		if layer_count == 0 || self.submeshes.is_empty() {
+			return Ok(Self {
+				submeshes: Vec::new(),
+				joints: self.joints.clone(),
+			});
+		}
+
+		let add3 = |a: [f32; 3], b: [f32; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+		let mul3 = |a: [f32; 3], s: f32| [a[0] * s, a[1] * s, a[2] * s];
+		let dot3 = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+		let normalize3 = |v: [f32; 3]| {
+			let len = dot3(v, v).sqrt();
+			if len > 1e-8 { mul3(v, 1.0 / len) } else { [0.0, 1.0, 0.0] }
+		};
+		let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+		let normal_blend = options.normal_transfer.clamp(0.0, 1.0);
+		let prune_threshold = options.prune_threshold.max(0.0);
+
+		let mut out_submeshes = Vec::new();
+
+		for base_submesh in &self.submeshes {
+			let vertex_count = base_submesh.positions.len();
+			if vertex_count == 0 || base_submesh.indices.is_empty() {
+				continue;
+			}
+
+			let base_normals = if base_submesh.normals.len() == vertex_count {
+				base_submesh.normals.iter().map(|n| normalize3(*n)).collect::<Vec<_>>()
+			} else {
+				Self::compute_smooth_normals(&base_submesh.positions, &base_submesh.indices)
+			};
+
+			// Evaluate local shell height once per base vertex.
+			let mut vertex_heights = Vec::with_capacity(vertex_count);
+			let mut max_height = 0.0f32;
+			if let Some(callback) = thickness_callback.as_deref_mut() {
+				for vertex_index in 0..vertex_count {
+					let height = callback(context, base_submesh.positions[vertex_index], base_normals[vertex_index])?;
+					let clamped = height.max(0.0);
+					if clamped > max_height {
+						max_height = clamped;
+					}
+					vertex_heights.push(clamped);
+				}
+			} else {
+				let uniform_height = options.thickness.max(0.0);
+				max_height = uniform_height;
+				vertex_heights.resize(vertex_count, uniform_height);
+			}
+
+			if max_height <= prune_threshold && deform_callback.is_none() {
+				continue;
+			}
+
+			let has_uvs = base_submesh.uvs.len() == vertex_count;
+			let has_colors = base_submesh.colors.len() == vertex_count;
+			let has_color_texture = base_submesh
+				.texture
+				.as_ref()
+				.is_some_and(|texture| texture.rgb.is_some());
+			let has_tangents = base_submesh.tangents.len() == vertex_count;
+			let has_biome = base_submesh.biome_weights.len() == vertex_count;
+			let has_joints = base_submesh.joints.len() == vertex_count;
+			let has_weights = base_submesh.weights.len() == vertex_count;
+
+			for layer_index in 0..layer_count {
+				let layer_t = (layer_index + 1) as f32 / layer_count as f32;
+				let prev_layer_t = layer_index as f32 / layer_count as f32;
+				let layer_height = layer_t * max_height;
+				let prev_layer_height = prev_layer_t * max_height;
+
+				// Filter triangles whose local height reaches this layer.
+				let mut kept_triangles = Vec::new();
+				for triangle in &base_submesh.indices {
+					let i0 = triangle[0] as usize;
+					let i1 = triangle[1] as usize;
+					let i2 = triangle[2] as usize;
+					if i0 >= vertex_count || i1 >= vertex_count || i2 >= vertex_count {
+						continue;
+					}
+					let max_triangle_height = vertex_heights[i0].max(vertex_heights[i1]).max(vertex_heights[i2]);
+					if max_triangle_height > prune_threshold && max_triangle_height > prev_layer_height {
+						kept_triangles.push(*triangle);
+					}
+				}
+				if kept_triangles.is_empty() {
+					continue;
+				}
+
+				// Compact only vertices referenced by kept triangles.
+				let mut remap = vec![u32::MAX; vertex_count];
+				let mut positions = Vec::new();
+				let mut normals = Vec::new();
+				let mut tangents = if has_tangents { Vec::new() } else { Vec::new() };
+				let mut colors = Vec::new();
+				let mut uvs = if has_uvs { Vec::new() } else { Vec::new() };
+				let mut biome_weights = if has_biome { Vec::new() } else { Vec::new() };
+				let mut joints = if has_joints { Vec::new() } else { Vec::new() };
+				let mut weights = if has_weights { Vec::new() } else { Vec::new() };
+				let mut indices = Vec::with_capacity(kept_triangles.len());
+				let mut source_indices = Vec::new();
+
+				let ao_multiplier = lerp(options.ao_start, options.ao_end, layer_t);
+
+				for triangle in &kept_triangles {
+					let mut out_triangle = [0u32; 3];
+					for corner in 0..3 {
+						let base_index = triangle[corner] as usize;
+						let existing = remap[base_index];
+						if existing != u32::MAX {
+							out_triangle[corner] = existing;
+							continue;
+						}
+
+						let new_index = positions.len() as u32;
+						remap[base_index] = new_index;
+						out_triangle[corner] = new_index;
+						source_indices.push(base_index);
+
+						let base_position = base_submesh.positions[base_index];
+						let base_normal = base_normals[base_index];
+						let base_uv = if has_uvs { base_submesh.uvs[base_index] } else { [0.0, 0.0] };
+						let base_color = if has_colors && !has_color_texture {
+							base_submesh.colors[base_index]
+						} else {
+							[1.0, 1.0, 1.0]
+						};
+						let local_max_height = vertex_heights[base_index];
+						let clamped_height = local_max_height.min(layer_height);
+						let height_ratio = if max_height > 1e-6 {
+							(clamped_height / max_height).clamp(0.0, 1.0)
+						} else {
+							0.0
+						};
+						let local_t = if local_max_height > 1e-6 {
+							(clamped_height / local_max_height).clamp(0.0, 1.0)
+						} else {
+							0.0
+						};
+
+						let mut position = add3(
+							add3(base_position, mul3(base_normal, clamped_height)),
+							mul3(options.bias, height_ratio * height_ratio),
+						);
+						let mut normal = base_normal;
+						let mut color = mul3(base_color, ao_multiplier);
+
+						if let Some(callback) = deform_callback.as_deref_mut() {
+							let sample = callback(context, position, base_normal, base_uv, layer_t, local_t)?;
+							if let Some(sample_position) = sample.position {
+								position = sample_position;
+							}
+							if let Some(sample_normal) = sample.normal {
+								normal = normalize3(sample_normal);
+							}
+							if let Some(sample_color) = sample.color {
+								color = mul3(sample_color, ao_multiplier);
+							}
+						}
+
+						positions.push(position);
+						normals.push(normal);
+						colors.push(color);
+						if has_uvs {
+							uvs.push(base_uv);
+						}
+						if has_tangents {
+							tangents.push(base_submesh.tangents[base_index]);
+						}
+						if has_biome {
+							biome_weights.push(base_submesh.biome_weights[base_index]);
+						}
+						if has_joints {
+							joints.push(base_submesh.joints[base_index]);
+						}
+						if has_weights {
+							weights.push(base_submesh.weights[base_index]);
+						}
+					}
+					if options.flip_winding {
+						indices.push([out_triangle[0], out_triangle[2], out_triangle[1]]);
+					} else {
+						indices.push(out_triangle);
+					}
+				}
+
+				if normal_blend > 0.0 {
+					let shell_normals = Self::compute_smooth_normals(&positions, &indices);
+					for (vertex_index, shell_normal) in shell_normals.into_iter().enumerate() {
+						let target_normal = base_normals[source_indices[vertex_index]];
+						let blended = add3(
+							mul3(shell_normal, 1.0 - normal_blend),
+							mul3(target_normal, normal_blend),
+						);
+						normals[vertex_index] = normalize3(blended);
+					}
+				}
+
+				if options.flip_winding {
+					for normal in &mut normals {
+						*normal = mul3(*normal, -1.0);
+					}
+				}
+
+				let mut material = base_submesh.material.clone();
+				material.name = Some(format!("{}_{:02}", options.name_prefix, layer_index));
+				if let Some(alpha_mode) = options.alpha_mode {
+					material.alpha_mode = Some(alpha_mode);
+				}
+				if let (Some(cutoff_start), Some(cutoff_end)) = (options.cutoff_start, options.cutoff_end) {
+					material.alpha_cutoff = Some(lerp(cutoff_start, cutoff_end, layer_t).clamp(0.0, 1.0));
+				}
+
+				out_submeshes.push(SubMesh {
+					positions,
+					normals,
+					tangents,
+					colors,
+					uvs,
+					biome_weights,
+					joints,
+					weights,
+					indices,
+					material,
+					texture: base_submesh.texture.clone(),
+					sdf_info: None,
+					instance_transforms: Vec::new(),
+					instance_colors: Vec::new(),
+					instance_normals: Vec::new(),
+					instance_joints: Vec::new(),
+					instance_weights: Vec::new(),
+				});
+			}
+		}
+
+		Ok(Self {
+			submeshes: out_submeshes,
+			joints: self.joints.clone(),
+		})
+	}
+}
+
+#[derive(Debug, Clone)]
+pub struct ShellOptions {
+	pub layers: usize,
+	pub thickness: f32,
+	pub alpha_mode: Option<AlphaMode>,
+	pub cutoff_start: Option<f32>,
+	pub cutoff_end: Option<f32>,
+	pub ao_start: f32,
+	pub ao_end: f32,
+	pub normal_transfer: f32,
+	pub bias: [f32; 3],
+	pub flip_winding: bool,
+	pub name_prefix: String,
+	pub prune_threshold: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ShellVertexSample {
+	pub position: Option<[f32; 3]>,
+	pub normal: Option<[f32; 3]>,
+	pub color: Option<[f32; 3]>,
+}
+
+#[cfg(test)]
+mod extrude_shells_tests {
+	use super::*;
+
+	fn two_quad_surface() -> Surface {
+		// Two disjoint triangles: left at x < 0, right at x > 1
+		let positions = vec![
+			[-1.0, 0.0, 0.0],
+			[-0.5, 0.0, 0.0],
+			[-0.75, 0.0, 0.5],
+			[1.0, 0.0, 0.0],
+			[1.5, 0.0, 0.0],
+			[1.25, 0.0, 0.5],
+		];
+		let colors = vec![[1.0, 1.0, 1.0]; 6];
+		let indices = vec![[0, 1, 2], [3, 4, 5]];
+		let mut surface = Surface::from_mesh(positions, colors, indices);
+		surface.submeshes[0].normals = vec![[0.0, 1.0, 0.0]; 6];
+		surface.submeshes[0].uvs = vec![[0.0, 0.0]; 6];
+		surface
+	}
+
+	#[test]
+	fn uniform_extrusion_sets_material_and_offsets() {
+		let base = two_quad_surface();
+		let options = ShellOptions {
+			layers: 4,
+			thickness: 0.2,
+			alpha_mode: Some(AlphaMode::Mask),
+			cutoff_start: Some(0.2),
+			cutoff_end: Some(0.8),
+			ao_start: 0.5,
+			ao_end: 1.0,
+			normal_transfer: 0.0,
+			bias: [0.0, -0.04, 0.0],
+			flip_winding: false,
+			name_prefix: "fur_layer".to_string(),
+			prune_threshold: 0.0,
+		};
+		let result = base.extrude_shells(&options, &mut (), None, None).expect("extrude should succeed");
+		assert_eq!(result.submeshes.len(), 4);
+		assert_eq!(result.submeshes[0].material.name.as_deref(), Some("fur_layer_00"));
+		assert_eq!(result.submeshes[3].material.name.as_deref(), Some("fur_layer_03"));
+		assert_eq!(result.submeshes[0].material.alpha_mode, Some(AlphaMode::Mask));
+		// layer_t = 0.25 -> offset 0.05 + bias * 0.0625 = 0.0475
+		assert!((result.submeshes[0].positions[0][1] - 0.0475).abs() < 1e-5);
+		// layer_t = 1.0 -> offset 0.20 + bias * 1.0 = 0.16
+		assert!((result.submeshes[3].positions[0][1] - 0.16).abs() < 1e-5);
+		assert!((result.submeshes[0].material.alpha_cutoff.unwrap() - 0.35).abs() < 1e-5);
+		assert!((result.submeshes[3].material.alpha_cutoff.unwrap() - 0.80).abs() < 1e-5);
+	}
+
+	#[test]
+	fn per_layer_height_culling_reduces_thin_region_layers() {
+		let base = two_quad_surface();
+		let options = ShellOptions {
+			layers: 4,
+			thickness: 0.0,
+			alpha_mode: Some(AlphaMode::Mask),
+			cutoff_start: Some(0.1),
+			cutoff_end: Some(0.9),
+			ao_start: 1.0,
+			ao_end: 1.0,
+			normal_transfer: 0.0,
+			bias: [0.0, 0.0, 0.0],
+			flip_winding: false,
+			name_prefix: "coat".to_string(),
+			prune_threshold: 0.001,
+		};
+		// Left triangle height = 0.04 (1st layer reaches 0.05 -> emitted only on layer 0).
+		// Right triangle height = 0.20 (emitted on all 4 layers).
+		let mut height_fn = |_: &mut (), pos: [f32; 3], _normal: [f32; 3]| -> Result<'_, f32> {
+			Ok(if pos[0] < 0.0 { 0.04 } else { 0.20 })
+		};
+		let result = base
+			.extrude_shells(&options, &mut (), Some(&mut height_fn), None)
+			.expect("extrude with thickness_map should succeed");
+		assert_eq!(result.submeshes.len(), 4);
+		assert_eq!(result.submeshes[0].indices.len(), 2);
+		assert_eq!(result.submeshes[0].positions.len(), 6);
+		// Layers 1..3 only contain the right triangle and compact down to 3 vertices.
+		assert_eq!(result.submeshes[1].indices.len(), 1);
+		assert_eq!(result.submeshes[1].positions.len(), 3);
+		assert_eq!(result.submeshes[3].indices.len(), 1);
+		assert_eq!(result.submeshes[3].positions.len(), 3);
+	}
+
+	#[test]
+	fn flip_winding_inverts_triangles_and_normals_for_outlines() {
+		let base = two_quad_surface();
+		let options = ShellOptions {
+			layers: 1,
+			thickness: 0.02,
+			alpha_mode: None,
+			cutoff_start: None,
+			cutoff_end: None,
+			ao_start: 1.0,
+			ao_end: 1.0,
+			normal_transfer: 0.0,
+			bias: [0.0, 0.0, 0.0],
+			flip_winding: true,
+			name_prefix: "outline".to_string(),
+			prune_threshold: 0.0,
+		};
+		let result = base.extrude_shells(&options, &mut (), None, None).expect("outline should succeed");
+		assert_eq!(result.submeshes[0].indices[0], [0, 2, 1]);
+		assert!((result.submeshes[0].normals[0][1] + 1.0).abs() < 1e-5);
 	}
 }

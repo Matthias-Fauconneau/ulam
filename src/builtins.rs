@@ -411,6 +411,304 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 
 	register(
 		env,
+		"extrude_shells",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("layers"),
+				ty: nospan(Type::anonymous(TypeKind::Integer)),
+				default: Some(nospan(crate::Expr::Integer(8))),
+			},
+			Parameter {
+				name: nospan("thickness"),
+				ty: nospan(Type::anonymous(TypeKind::Float)),
+				default: Some(nospan(crate::Expr::Float(0.02))),
+			},
+			Parameter {
+				name: nospan("cutoff_start"),
+				ty: nospan(Type::anonymous(TypeKind::Float)),
+				default: Some(nospan(crate::Expr::Float(-1.0))),
+			},
+			Parameter {
+				name: nospan("cutoff_end"),
+				ty: nospan(Type::anonymous(TypeKind::Float)),
+				default: Some(nospan(crate::Expr::Float(-1.0))),
+			},
+			Parameter {
+				name: nospan("alpha_mode"),
+				ty: nospan(Type::anonymous(TypeKind::String)),
+				default: Some(nospan(crate::Expr::String(String::new()))),
+			},
+			Parameter {
+				name: nospan("ao_start"),
+				ty: nospan(Type::anonymous(TypeKind::Float)),
+				default: Some(nospan(crate::Expr::Float(1.0))),
+			},
+			Parameter {
+				name: nospan("ao_end"),
+				ty: nospan(Type::anonymous(TypeKind::Float)),
+				default: Some(nospan(crate::Expr::Float(1.0))),
+			},
+			Parameter {
+				name: nospan("normal_transfer"),
+				ty: nospan(Type::anonymous(TypeKind::Float)),
+				default: Some(nospan(crate::Expr::Float(0.0))),
+			},
+			Parameter {
+				name: nospan("bias"),
+				ty: nospan(vec3::expected_type()),
+				default: Some(nospan(crate::Expr::Record(vec![
+					("x", nospan(crate::Expr::Float(0.0))),
+					("y", nospan(crate::Expr::Float(0.0))),
+					("z", nospan(crate::Expr::Float(0.0))),
+				]))),
+			},
+			Parameter {
+				name: nospan("flip_winding"),
+				ty: nospan(Type::anonymous(TypeKind::Bool)),
+				default: Some(nospan(crate::Expr::Bool(false))),
+			},
+			Parameter {
+				name: nospan("name_prefix"),
+				ty: nospan(Type::anonymous(TypeKind::String)),
+				default: Some(nospan(crate::Expr::String("shell".to_string()))),
+			},
+			Parameter {
+				name: nospan("prune_threshold"),
+				ty: nospan(Type::anonymous(TypeKind::Float)),
+				default: Some(nospan(crate::Expr::Float(0.0))),
+			},
+			Parameter {
+				name: nospan("thickness_map"),
+				ty: nospan(Type {
+					kind: TypeKind::Function {
+						parameter_types: vec![nospan(vec3::expected_type()), nospan(vec3::expected_type())],
+						return_type: Box::new(nospan(Type::anonymous(TypeKind::Float))),
+					},
+					alias: None,
+				}),
+				default: Some(nospan(crate::Expr::Bool(false))),
+			},
+			Parameter {
+				name: nospan("deform"),
+				ty: nospan(Type {
+					kind: TypeKind::Function {
+						parameter_types: vec![
+							nospan(vec3::expected_type()),
+							nospan(vec3::expected_type()),
+							nospan(Type::anonymous(TypeKind::Record(vec![
+								("u", nospan(Type::anonymous(TypeKind::Float))),
+								("v", nospan(Type::anonymous(TypeKind::Float))),
+							]))),
+							nospan(Type::anonymous(TypeKind::Float)),
+							nospan(Type::anonymous(TypeKind::Float)),
+						],
+						return_type: Box::new(nospan(Type::anonymous(TypeKind::Record(vec![])))),
+					},
+					alias: None,
+				}),
+				default: Some(nospan(crate::Expr::Bool(false))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|evaluator, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let layers = args.get_or::<i64>("layers", 8)?.max(0) as usize;
+			let thickness = args.get_or::<f32>("thickness", 0.02)?;
+			let cutoff_start_raw = args.get_or::<f32>("cutoff_start", -1.0)?;
+			let cutoff_end_raw = args.get_or::<f32>("cutoff_end", -1.0)?;
+			let alpha_mode_str = args.get_or::<String>("alpha_mode", String::new())?;
+			let ao_start = args.get_or::<f32>("ao_start", 1.0)?;
+			let ao_end = args.get_or::<f32>("ao_end", 1.0)?;
+			let normal_transfer = args.get_or::<f32>("normal_transfer", 0.0)?;
+			let bias = args.get_or::<vec3>("bias", vec3([0.0, 0.0, 0.0]))?.0;
+			let flip_winding = args.get_or::<bool>("flip_winding", false)?;
+			let name_prefix = args.get_or::<String>("name_prefix", "shell".to_string())?;
+			let prune_threshold = args.get_or::<f32>("prune_threshold", 0.0)?;
+			let thickness_value = args
+				.named::<Value>("thickness_map")?
+				.filter(|value| !matches!(value, Value::Bool(false)));
+			let deform_value = args
+				.named::<Value>("deform")?
+				.filter(|value| !matches!(value, Value::Bool(false)));
+			let span = args.call_span;
+
+			let alpha_mode = match alpha_mode_str.as_str() {
+				"" => None,
+				"opaque" => Some(crate::surface::AlphaMode::Opaque),
+				"mask" => Some(crate::surface::AlphaMode::Mask),
+				"blend" => Some(crate::surface::AlphaMode::Blend),
+				_ => {
+					return Err(TypeError::Mismatch {
+						expected: Spanned::new(
+							Type {
+								kind: TypeKind::String,
+								alias: Some("alpha_mode (\"\" | \"opaque\" | \"mask\" | \"blend\")"),
+							},
+							span,
+						),
+						actual: Spanned::new(Type::anonymous(TypeKind::String), span),
+					});
+				},
+			};
+
+			let (cutoff_start, cutoff_end) = if cutoff_start_raw >= 0.0 && cutoff_end_raw >= 0.0 {
+				(Some(cutoff_start_raw), Some(cutoff_end_raw))
+			} else if cutoff_start_raw >= 0.0 {
+				(Some(cutoff_start_raw), Some(cutoff_start_raw))
+			} else {
+				(None, None)
+			};
+
+			let options = crate::surface::ShellOptions {
+				layers,
+				thickness,
+				alpha_mode,
+				cutoff_start,
+				cutoff_end,
+				ao_start,
+				ao_end,
+				normal_transfer,
+				bias,
+				flip_winding,
+				name_prefix,
+				prune_threshold,
+			};
+
+			let make_vec3 = |v: [f32; 3]| {
+				Value::Record(Rc::new(vec![
+					("x", Value::Float(v[0])),
+					("y", Value::Float(v[1])),
+					("z", Value::Float(v[2])),
+				]))
+			};
+			let make_uv = |uv: [f32; 2]| {
+				Value::Record(Rc::new(vec![
+					("u", Value::Float(uv[0])),
+					("v", Value::Float(uv[1])),
+				]))
+			};
+
+			let mut invoke_thickness = |env: &mut Environment<'t>,
+			                            position: [f32; 3],
+			                            normal: [f32; 3]|
+			 -> Result<'t, f32> {
+				let thickness_fn = thickness_value.as_ref().expect("thickness_map checked");
+				let result = env.invoke_callable(
+					Spanned::new(thickness_fn.clone(), span),
+					&[
+						EvaluatedArg {
+							name: None,
+							value: Spanned::new(make_vec3(position), span),
+							span,
+						},
+						EvaluatedArg {
+							name: None,
+							value: Spanned::new(make_vec3(normal), span),
+							span,
+						},
+					],
+					span,
+				)?;
+				f32::from_value(&result, span)
+			};
+
+			let mut invoke_deform = |env: &mut Environment<'t>,
+			                         position: [f32; 3],
+			                         normal: [f32; 3],
+			                         uv: [f32; 2],
+			                         layer_t: f32,
+			                         local_t: f32|
+			 -> Result<'t, crate::surface::ShellVertexSample> {
+				let deform_fn = deform_value.as_ref().expect("deform checked");
+				let result = env.invoke_callable(
+					Spanned::new(deform_fn.clone(), span),
+					&[
+						EvaluatedArg {
+							name: None,
+							value: Spanned::new(make_vec3(position), span),
+							span,
+						},
+						EvaluatedArg {
+							name: None,
+							value: Spanned::new(make_vec3(normal), span),
+							span,
+						},
+						EvaluatedArg {
+							name: None,
+							value: Spanned::new(make_uv(uv), span),
+							span,
+						},
+						EvaluatedArg {
+							name: None,
+							value: Spanned::new(Value::Float(layer_t), span),
+							span,
+						},
+						EvaluatedArg {
+							name: None,
+							value: Spanned::new(Value::Float(local_t), span),
+							span,
+						},
+					],
+					span,
+				)?;
+
+				let mut sample = crate::surface::ShellVertexSample::default();
+				match &result {
+					Value::Record(fields) => {
+						if let Some((_, position_val)) = fields.iter().find(|(k, _)| *k == "position") {
+							sample.position = Some(vec3::from_value(position_val, span)?.0);
+						}
+						if let Some((_, normal_val)) = fields.iter().find(|(k, _)| *k == "normal") {
+							sample.normal = Some(vec3::from_value(normal_val, span)?.0);
+						}
+						if let Some((_, color_val)) = fields.iter().find(|(k, _)| *k == "color") {
+							sample.color = Some(rgb3::from_value(color_val, span)?.0);
+						}
+					},
+					other => {
+						return Err(TypeError::Mismatch {
+							expected: Spanned::new(Type::anonymous(TypeKind::Record(vec![])), span),
+							actual: Spanned::new(other.type_of(), span),
+						});
+					},
+				}
+				Ok(sample)
+			};
+
+			let thickness_arg: Option<
+				&mut (dyn FnMut(&mut Environment<'t>, [f32; 3], [f32; 3]) -> Result<'t, f32> + '_),
+			> = if thickness_value.is_some() {
+				Some(&mut invoke_thickness)
+			} else {
+				None
+			};
+			let deform_arg: Option<
+				&mut (dyn FnMut(
+					&mut Environment<'t>,
+					[f32; 3],
+					[f32; 3],
+					[f32; 2],
+					f32,
+					f32,
+				) -> Result<'t, crate::surface::ShellVertexSample> + '_),
+			> = if deform_value.is_some() {
+				Some(&mut invoke_deform)
+			} else {
+				None
+			};
+
+			let extruded = surface.extrude_shells(&options, evaluator, thickness_arg, deform_arg)?;
+			Ok(Value::Surface(Rc::new(extruded)))
+		},
+	);
+
+	register(
+		env,
 		"skin",
 		vec![
 			Parameter {
