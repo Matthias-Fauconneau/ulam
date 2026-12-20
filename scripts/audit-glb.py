@@ -428,6 +428,100 @@ def check_primitive_overlaps(
             )
 
 
+def check_component_overlaps(
+    component_names: list[str],
+    triangles_by_name: dict[str, list[tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float], tuple[float, float, float, float, float, float]]]],
+    hard_errors: list[str],
+    info_messages: list[str],
+) -> None:
+    """Split each named merged primitive into connected components and report intersecting pairs."""
+    for name in component_names:
+        tris = triangles_by_name.get(name)
+        if not tris:
+            hard_errors.append(
+                f"WARNING: --check-self-overlap {name} could not find geometry"
+            )
+            continue
+
+        parent = list(range(len(tris)))
+
+        def find(i: int) -> int:
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        def union(a: int, b: int) -> None:
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                parent[rb] = ra
+
+        vert_owner: dict[tuple[int, int, int], int] = {}
+        for ti, (a0, a1, a2, _) in enumerate(tris):
+            for p in (a0, a1, a2):
+                key = (round(p[0] * 10000), round(p[1] * 10000), round(p[2] * 10000))
+                prev = vert_owner.get(key)
+                if prev is None:
+                    vert_owner[key] = ti
+                else:
+                    union(prev, ti)
+
+        comps_map: dict[int, list[int]] = {}
+        for ti in range(len(tris)):
+            comps_map.setdefault(find(ti), []).append(ti)
+        comp_lists = [[tris[i] for i in idxs] for idxs in comps_map.values() if len(idxs) >= 4]
+        comp_boxes = [
+            (
+                min(t[3][0] for t in c),
+                min(t[3][1] for t in c),
+                min(t[3][2] for t in c),
+                max(t[3][3] for t in c),
+                max(t[3][4] for t in c),
+                max(t[3][5] for t in c),
+            )
+            for c in comp_lists
+        ]
+
+        clip_pairs = 0
+        for ci in range(len(comp_lists)):
+            box_a = comp_boxes[ci]
+            for cj in range(ci + 1, len(comp_lists)):
+                box_b = comp_boxes[cj]
+                if not _aabbs_overlap(box_a, box_b):
+                    continue
+                filt_a = [t for t in comp_lists[ci] if _aabbs_overlap(t[3], box_b)]
+                filt_b = [t for t in comp_lists[cj] if _aabbs_overlap(t[3], box_a)]
+                hits = 0
+                sample_hit: tuple[float, float, float] | None = None
+                for a0, a1, a2, ba in filt_a:
+                    for b0, b1, b2, bb in filt_b:
+                        if not _aabbs_overlap(ba, bb):
+                            continue
+                        hit = (
+                            _segment_intersects_triangle(a0, a1, b0, b1, b2)
+                            or _segment_intersects_triangle(a1, a2, b0, b1, b2)
+                            or _segment_intersects_triangle(a2, a0, b0, b1, b2)
+                            or _segment_intersects_triangle(b0, b1, a0, a1, a2)
+                            or _segment_intersects_triangle(b1, b2, a0, a1, a2)
+                            or _segment_intersects_triangle(b2, b0, a0, a1, a2)
+                        )
+                        if hit is not None:
+                            hits += 1
+                            if sample_hit is None:
+                                sample_hit = hit
+                if hits > 0:
+                    clip_pairs += 1
+                    sx, sy, sz = sample_hit if sample_hit is not None else (0.0, 0.0, 0.0)
+                    hard_errors.append(
+                        f"WARNING: self-overlap detected in '{name}' between component {ci} and component {cj}: "
+                        f"{hits} intersecting triangle pair(s) (sample at {sx:.4f}, {sy:.4f}, {sz:.4f})"
+                    )
+        if clip_pairs == 0:
+            info_messages.append(
+                f"Info: no self-overlap among {len(comp_lists)} component(s) in '{name}'"
+            )
+
+
 def _weight_total_variation(weights_a: dict[int, float], weights_b: dict[int, float]) -> float:
     """Total-variation distance in [0, 1] between two normalized joint weight maps."""
     keys = set(weights_a) | set(weights_b)
@@ -526,6 +620,7 @@ def audit_glb(
     quiet: bool = False,
     strict: bool = False,
     overlap_pairs: list[tuple[str, str]] | None = None,
+    self_overlap_names: list[str] | None = None,
     skin_radius: float = 0.025,
 ) -> int:
     """Inspect a GLB file; return 1 on hard errors (or soft warnings when strict=True)."""
@@ -593,7 +688,7 @@ def audit_glb(
     checked_material_indices: set[int] = set()
     requested_overlap_names: set[str] = {
         name for pair in (overlap_pairs or []) for name in pair
-    }
+    } | set(self_overlap_names or [])
     triangles_by_name: dict[str, list] = {}
 
     for mesh_index, mesh in enumerate(meshes):
@@ -787,6 +882,9 @@ def audit_glb(
     if overlap_pairs:
         check_primitive_overlaps(overlap_pairs, triangles_by_name, hard_errors, info_messages)
 
+    if self_overlap_names:
+        check_component_overlaps(self_overlap_names, triangles_by_name, hard_errors, info_messages)
+
     if unused_uv_primitives:
         names_preview = ", ".join(unused_uv_primitives)
         if strict:
@@ -833,6 +931,13 @@ def main() -> int:
         help="Check two named primitives for intersecting triangles (repeatable; exits non-zero on overlap)",
     )
     parser.add_argument(
+        "--check-self-overlap",
+        action="append",
+        default=[],
+        metavar="PART",
+        help="Check disconnected components inside a merged primitive for intersecting triangles (repeatable; exits non-zero on overlap)",
+    )
+    parser.add_argument(
         "--skin-radius",
         type=float,
         default=0.025,
@@ -851,6 +956,7 @@ def main() -> int:
         quiet=args.quiet,
         strict=args.strict,
         overlap_pairs=overlap_pairs,
+        self_overlap_names=args.check_self_overlap,
         skin_radius=args.skin_radius,
     )
 

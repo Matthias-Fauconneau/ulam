@@ -205,11 +205,11 @@ fn frog_eyeball(center: Vec3, radius: float, species: string) -> Surface {
 fn build_frog(species: string, scale: float = 1.0) -> Surface {
     roughness = if species == "poison_dart" { 0.14 } else if species == "common_pond" { 0.34 } else { 0.22 };
     body = sdf_mesh(
-        min: v3(-0.38, -0.02, -0.28),
+        min: v3(-0.38, -0.02, -0.36),
         max: v3( 0.38,  0.42,  0.45),
         res_x: 34,
         res_y: 26,
-        res_z: 36,
+        res_z: 38,
         eval_sdf: frog_body_sdf,
         shade: fn(point: Vec3, normal: Vec3) -> Color { frog_skin_color(species, point, normal) }
     ) |> material(roughness: roughness, metallic: 0.0, clearcoat: 0.55, clearcoat_roughness: 0.12, name: "frog_skin");

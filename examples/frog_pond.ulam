@@ -11,9 +11,26 @@ fn frog_asset(species: string, scale: float = 1.0) -> Surface =
     build_frog(species, scale);
 
 @asset
-fn pond_lily_pad(radius: float = 1.0) -> Surface {
-    pad = lily_pad(6.5) |> material(roughness: 0.42, metallic: 0.0, clearcoat: 0.18, clearcoat_roughness: 0.35, name: "lily_pad");
-    place(pad, on: yaw_frame(v3(0.0, 0.0, 0.0), 0.0, radius / 6.5))
+fn pond_lily_pad(radius: float = 1.0, rim_height: float = 0.032) -> Surface {
+    notch = 0.22;
+    gridmesh(res_u: 28, res_v: 64, eval_point: fn(u: float, v: float) -> Vertex {
+        theta = notch + v * (2.0 * pi - 2.0 * notch);
+        vein = cos(theta * 14.0);
+        edge_wave = 1.0 + 0.03 * cos(theta * 7.0) + 0.015 * vein;
+        r = u * radius * edge_wave;
+
+        rim = u * u * u * u * rim_height;
+        vein_ridge = vein * (rim_height * 0.10) * u * (1.0 - 0.5 * u);
+        y = rim + vein_ridge;
+
+        deep_green = rgb(0.08, 0.28, 0.14);
+        mid_green = rgb(0.16, 0.48, 0.20);
+        rim_tint = rgb(0.42, 0.46, 0.16);
+        c = mix_rgb(deep_green, mid_green, u * 1.1);
+        c = mix_rgb(c, rim_tint, clamp((u - 0.82) / 0.18, 0.0, 1.0));
+        c = rgb(c.r + vein * 0.02 * u, c.g + vein * 0.03 * u, c.b);
+        (position: v3(cos(theta) * r, y, sin(theta) * r), color: c)
+    }) |> material(roughness: 0.42, metallic: 0.0, clearcoat: 0.18, clearcoat_roughness: 0.35, name: "lily_pad")
 }
 
 @asset
@@ -86,70 +103,72 @@ fn leap_frame(pos: Vec3, yaw: float, pitch: float, scale_val: float = 1.0) -> Fr
 fn main() -> Surface {
     water = pond_water(radius: 3.1);
 
-    // Parameterized lily pads: two pads share radius 0.95 (same cached .glb), two use 0.78 / 1.15.
-    pad_green  = pond_lily_pad(radius: 0.95) |> place(on: yaw_frame(v3(-1.05, 0.02,  0.55),  0.4, 1.0));
-    pad_pond   = pond_lily_pad(radius: 1.15) |> place(on: yaw_frame(v3( 0.95, 0.02,  0.45), -1.1, 1.0));
-    pad_launch = pond_lily_pad(radius: 0.95) |> place(on: yaw_frame(v3( 0.15, 0.02, -1.15),  2.2, 1.0));
-    pad_small  = pond_lily_pad(radius: 0.78) |> place(on: yaw_frame(v3(-1.55, 0.02, -0.95), -0.6, 1.0));
+    // Parameterized lily pads layered physically by height so overlapping edges rest cleanly
+    // one above another with zero triangle clipping (verified by `audit-glb.py --check-self-overlap lily_pad`).
+    pad_green   = pond_lily_pad(radius: 0.92, rim_height: 0.026) |> place(on: yaw_frame(v3(-1.35, 0.014,  0.65),  0.4, 1.0));
+    pad_launch  = pond_lily_pad(radius: 0.80, rim_height: 0.026) |> place(on: yaw_frame(v3(-0.78, 0.014, -1.25),  2.2, 1.0));
+    pad_dart    = pond_lily_pad(radius: 0.78, rim_height: 0.026) |> place(on: yaw_frame(v3( 1.48, 0.014, -1.12), -0.6, 1.0));
+    pad_pond    = pond_lily_pad(radius: 0.96, rim_height: 0.026) |> place(on: yaw_frame(v3( 1.48, 0.048,  0.72), -1.1, 1.0));
+    pad_landing = pond_lily_pad(radius: 0.80, rim_height: 0.026) |> place(on: yaw_frame(v3( 0.42, 0.082, -0.02), -0.3, 1.0));
 
-    lotus_a = pond_lotus(scale: 0.18) |> place(on: yaw_frame(v3( 1.45, 0.08,  0.90),  0.3, 1.0));
-    lotus_b = pond_lotus(scale: 0.18) |> place(on: yaw_frame(v3(-1.45, 0.08, -0.95),  1.7, 1.0));
+    lotus_a = pond_lotus(scale: 0.16) |> place(on: yaw_frame(v3( 2.02, 0.072,  1.12),  0.3, 1.0));
+    lotus_b = pond_lotus(scale: 0.16) |> place(on: yaw_frame(v3(-1.82, 0.040, -0.80),  1.7, 1.0));
 
-    // 1. European green tree frog (Laubfrosch) — sitting calmly on left pad
+    // 1. European green tree frog (Laubfrosch) — grounded firmly on left front pad
     green_frog = frog_asset(species: "green_tree", scale: 1.05)
         |> pose([
-            (joint: "head", yaw: 12.0, pitch: -8.0),
+            (joint: "head", yaw: 14.0, pitch: -6.0),
         ])
-        |> place(on: yaw_frame(v3(-1.05, 0.04, 0.55), 0.72, 1.0));
+        |> place(on: yaw_frame(v3(-1.32, 0.013, 0.62), 0.75, 1.0));
 
-    // 2. Common pond frog (Grasfrosch / Teichfrosch) — sitting low on right pad
-    pond_frog = frog_asset(species: "common_pond", scale: 1.18)
+    // 2. Common pond frog (Grasfrosch / Teichfrosch) — grounded firmly on right front pad (layer 1)
+    pond_frog = frog_asset(species: "common_pond", scale: 1.15)
         |> pose([
-            (joint: "head", yaw: -16.0, pitch: -5.0),
-            (joint: "l_elbow", yaw: 0.0, pitch: 8.0),
-            (joint: "r_elbow", yaw: 0.0, pitch: 8.0),
+            (joint: "head", yaw: -16.0, pitch: -4.0),
+            (joint: "l_elbow", yaw: 0.0, pitch: 6.0),
+            (joint: "r_elbow", yaw: 0.0, pitch: 6.0),
         ])
-        |> place(on: yaw_frame(v3(0.88, 0.04, 0.42), -1.25, 1.0));
+        |> place(on: yaw_frame(v3(1.42, 0.047, 0.70), -1.40, 1.0));
 
-    // 3. Red-eyed tree frog — mid-leap arcing above the pond toward center
-    red_eyed_frog = frog_asset(species: "red_eyed", scale: 1.02)
-        |> pose([
-            (joint: "spine",      yaw: 0.0, pitch: -8.0),
-            (joint: "l_hip",      yaw: 0.0, pitch: 28.0),
-            (joint: "r_hip",      yaw: 0.0, pitch: 28.0),
-            (joint: "l_knee",     yaw: 0.0, pitch: -32.0),
-            (joint: "r_knee",     yaw: 0.0, pitch: -32.0),
-            (joint: "l_ankle",    yaw: 0.0, pitch: 20.0),
-            (joint: "r_ankle",    yaw: 0.0, pitch: 20.0),
-            (joint: "l_shoulder", yaw: 0.0, pitch: -18.0),
-            (joint: "r_shoulder", yaw: 0.0, pitch: -18.0),
-        ])
-        |> place(on: leap_frame(v3(-0.08, 0.72, 0.12), 2.55, 0.34, 1.0));
-
-    // 4. Poison dart frog — smaller leap arcing off the back pad
+    // 3. Poison dart frog (Dendrobates) — grounded firmly on back-right pad
     dart_frog = frog_asset(species: "poison_dart", scale: 0.88)
         |> pose([
-            (joint: "spine",   yaw: 0.0, pitch: -8.0),
-            (joint: "l_hip",   yaw: 0.0, pitch: 24.0),
-            (joint: "r_hip",   yaw: 0.0, pitch: 24.0),
-            (joint: "l_knee",  yaw: 0.0, pitch: -28.0),
-            (joint: "r_knee",  yaw: 0.0, pitch: -28.0),
-            (joint: "l_ankle", yaw: 0.0, pitch: 18.0),
-            (joint: "r_ankle", yaw: 0.0, pitch: 18.0),
+            (joint: "head", yaw: -22.0, pitch: -6.0),
         ])
-        |> place(on: leap_frame(v3(0.05, 0.56, -0.78), 0.38, 0.28, 1.0));
+        |> place(on: yaw_frame(v3(1.45, 0.013, -1.08), -2.45, 1.0));
+
+    // 4. Red-eyed tree frog — the ONLY leaping frog, arcing cleanly from pad_launch to pad_landing
+    //    with hind legs fully extended backward in mid-flight.
+    red_eyed_frog = frog_asset(species: "red_eyed", scale: 1.05)
+        |> pose([
+            (joint: "spine",      yaw:  0.0, pitch: -10.0),
+            (joint: "head",       yaw:  0.0, pitch:  -8.0),
+            (joint: "l_shoulder", yaw:  0.0, pitch:  25.0),
+            (joint: "r_shoulder", yaw:  0.0, pitch:  25.0),
+            (joint: "l_elbow",    yaw:  0.0, pitch: -20.0),
+            (joint: "r_elbow",    yaw:  0.0, pitch: -20.0),
+            // Extended hind legs: sweep thigh, shin, and webbed foot into one straight trailing line
+            (joint: "l_hip",      yaw:  10.0, pitch:  150.0),
+            (joint: "r_hip",      yaw: -10.0, pitch:  150.0),
+            (joint: "l_knee",     yaw:   0.0, pitch: -160.0),
+            (joint: "r_knee",     yaw:   0.0, pitch: -160.0),
+            (joint: "l_ankle",    yaw:   0.0, pitch:  155.0),
+            (joint: "r_ankle",    yaw:   0.0, pitch:  155.0),
+        ])
+        |> place(on: leap_frame(v3(-0.08, 0.54, -0.52), 0.78, 0.24, 1.0));
 
     combine([
         water,
         pad_green,
         pad_pond,
         pad_launch,
-        pad_small,
+        pad_landing,
+        pad_dart,
         lotus_a,
         lotus_b,
         green_frog,
         pond_frog,
-        red_eyed_frog,
         dart_frog,
+        red_eyed_frog,
     ])
 }
