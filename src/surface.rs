@@ -118,6 +118,7 @@ pub struct AssetPlacement {
 	pub path: std::path::PathBuf,
 	pub transform: Mat4,
 	pub poses: Vec<JointPoseOverride>,
+	pub ik_targets: Vec<JointIkTarget>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -341,6 +342,7 @@ impl Surface {
 				path,
 				transform: Mat4::identity(),
 				poses: Vec::new(),
+				ik_targets: Vec::new(),
 			}],
 		}
 	}
@@ -2028,6 +2030,7 @@ impl Surface {
 					path: p.path.clone(),
 					transform: mat.mul(&p.transform),
 					poses: p.poses.clone(),
+					ik_targets: p.ik_targets.clone(),
 				})
 				.collect(),
 		}
@@ -2917,11 +2920,15 @@ impl Surface {
 				skin.poses.extend(overrides);
 			}
 		}
+		let mut placements = self.placements.clone();
+		for placement in &mut placements {
+			placement.ik_targets.extend(targets.iter().cloned());
+		}
 		Self {
 			submeshes: self.submeshes.clone(),
 			joints: self.joints.clone(),
 			skins,
-			placements: self.placements.clone(),
+			placements,
 		}
 	}
 
@@ -3534,7 +3541,7 @@ fn eval_fk_joints(joints: &[JointDef], poses: &[JointPoseOverride]) -> (Vec<[f32
 }
 
 /// Closed-form analytical 2-bone IK solver returning root and middle `JointPoseOverride` deltas.
-fn solve_two_bone_ik(
+pub fn solve_two_bone_ik(
 	joints: &[JointDef],
 	poses: &[JointPoseOverride],
 	ik_target: &JointIkTarget,

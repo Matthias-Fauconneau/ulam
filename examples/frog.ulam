@@ -64,11 +64,12 @@ fn frog_body_sdf(point: Vec3) -> float {
     mouth_side = sdf_capsule(symmetric, v3(0.092, 0.186, 0.366), v3(0.158, 0.194, 0.210), 0.009);
     head = smax(smin(upper_jaw, throat, 0.022), -min_f(mouth_front, mouth_side), 0.008);
 
-    // Raised orbital brow turret with a clean front-lateral eye socket bowl
-    eye_turret = sdf_sphere(symmetric, v3(0.104, 0.290, 0.226), 0.064);
+    // Raised orbital brow turret with a clean concentric front-lateral eye socket bowl
+    // giving generous clearance around the protruding eyeball (zero skin/eye clipping).
+    eye_turret = sdf_sphere(symmetric, v3(0.104, 0.294, 0.226), 0.068);
     head = smin(head, eye_turret, 0.026);
-    eye_socket = sdf_sphere(symmetric, v3(0.124, 0.302, 0.250), 0.051);
-    head = smax(head, -eye_socket, 0.011);
+    eye_socket = sdf_sphere(symmetric, v3(0.118, 0.302, 0.244), 0.0585);
+    head = smax(head, -eye_socket, 0.008);
 
     // Subtle tympanum (circular eardrum disc behind each eye)
     tympanum_rim = sdf_sphere(symmetric, v3(0.156, 0.236, 0.150), 0.026);
@@ -331,8 +332,8 @@ fn frog_eyeball(center: Vec3, radius: float, species: string) -> Surface {
     layer_gap = 0.00055;
     iris_r = radius + layer_gap;
     pupil_r = iris_r + layer_gap;
-    lid_inner_r = pupil_r + 0.0014;
-    lid_outer_r = lid_inner_r + 0.0055;
+    lid_inner_r = pupil_r + 0.0010;
+    lid_outer_r = lid_inner_r + 0.0032;
 
     iris_outer = if species == "red_eyed" {
         rgb(0.62, 0.015, 0.015)
@@ -375,7 +376,7 @@ fn frog_eyeball(center: Vec3, radius: float, species: string) -> Surface {
     }) |> material(roughness: 0.06, metallic: 0.0, clearcoat: 0.95, clearcoat_roughness: 0.02, name: "frog_eye_sclera");
 
     // 2. Textured radial frog iris dome with metallic flecks and dark limbal ring
-    iris_angle = 1.02;
+    iris_angle = 1.12;
     iris = gridmesh(res_u: 32, res_v: 14, eval_point: fn(u: float, v: float) -> Vertex {
         az = (1.0 - u) * 2.0 * pi;
         polar = v * iris_angle;
@@ -420,21 +421,20 @@ fn frog_eyeball(center: Vec3, radius: float, species: string) -> Surface {
         (position: frog_eye_world(center, gaze_right, gaze_up, look_dir, local), color: pupil_color, joint: 3)
     }) |> material(roughness: 0.015, metallic: 0.0, clearcoat: 1.0, clearcoat_roughness: 0.01, name: "frog_eye_pupil");
 
-    // 4. Sculpted curved upper and lower eyelid cuffs hugging the eyeball and
-    //    blending cleanly back into the brow/cheek dome (no floating gap)
+    // 4. Sculpted curved upper and lower eyelid cuffs hugging the eyeball tightly
+    //    inside the carved socket bowl (zero turret wall intersection).
     make_lid = fn(is_upper: bool) -> Surface {
         sign_y = if is_upper { 1.0 } else { -1.0 };
-        arch = if is_upper { 0.58 } else { -0.52 };
-        half_w = 1.15;
+        arch = if is_upper { 0.56 } else { -0.50 };
+        half_w = 1.02;
         gridmesh(res_u: 28, res_v: 8, eval_point: fn(u: float, v: float) -> Vertex {
             t = u * 2.0 - 1.0;
             az = t * half_w;
             taper = clamp(1.0 - t * t * 0.65, 0.30, 1.0);
-            // v=0 tucks right onto the globe surface; v=0.35 rounds outward; v=1 meets brow dome
             rim_elev = arch * (1.0 - 0.36 * t * t);
-            elev = rim_elev + sign_y * v * 0.56 * taper;
+            elev = rim_elev + sign_y * v * 0.48 * taper;
             lip_swell = sin(clamp(v, 0.0, 0.5) * pi);
-            rr = lerp(radius + 0.0008, lid_outer_r, smoothstep(0.0, 0.40, v)) + lip_swell * 0.0018;
+            rr = lerp(radius + 0.0007, lid_outer_r, smoothstep(0.0, 0.40, v)) + lip_swell * 0.0010;
             ce = cos(elev);
             local = v3(rr * ce * sin(az), rr * sin(elev), rr * ce * cos(az));
             edge_dark = smoothstep(0.24, 0.0, v);
@@ -484,8 +484,8 @@ fn build_frog(species: string, scale: float = 1.0) -> Surface {
         }
     ) |> material(roughness: 0.34, metallic: 0.0, clearcoat: 0.28, clearcoat_roughness: 0.18, name: "frog_skin");
 
-    eye_l = frog_eyeball(v3( 0.116, 0.302, 0.240), 0.050, species);
-    eye_r = frog_eyeball(v3(-0.116, 0.302, 0.240), 0.050, species);
+    eye_l = frog_eyeball(v3( 0.118, 0.302, 0.244), 0.048, species);
+    eye_r = frog_eyeball(v3(-0.118, 0.302, 0.244), 0.048, species);
 
     assembled = combine([body_baked, eye_l, eye_r]);
     rigged = skin(assembled, FROG_JOINTS, sharpness: 6.0);

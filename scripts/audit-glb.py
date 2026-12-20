@@ -686,9 +686,35 @@ def audit_glb(
         print(f"GLB audit: {model_path} ({len(materials)} materials, {len(meshes)} meshes{skin_summary})")
 
     checked_material_indices: set[int] = set()
+    overlap_pairs = list(overlap_pairs or [])
     requested_overlap_names: set[str] = {
-        name for pair in (overlap_pairs or []) for name in pair
+        name for pair in overlap_pairs for name in pair
     } | set(self_overlap_names or [])
+    # Automatically check eye/socket overlaps against body/skin/head primitives
+    # when both exist in the same GLB so clipping cannot pass silently.
+    auto_eye_keywords = ("eye", "iris", "pupil", "sclera", "eyelid")
+    auto_host_keywords = ("skin", "body", "head")
+    all_material_names: set[str] = set()
+    for mesh in meshes:
+        for primitive in mesh.get("primitives", []):
+            mat_index = primitive.get("material")
+            if mat_index is not None and 0 <= mat_index < len(materials):
+                all_material_names.add(materials[mat_index].get("name", f"mat_{mat_index}"))
+    eye_names = sorted(n for n in all_material_names if any(k in n.lower() for k in auto_eye_keywords))
+    host_names = sorted(
+        n
+        for n in all_material_names
+        if n not in eye_names and any(k in n.lower() for k in auto_host_keywords)
+    )
+    existing_pairs = set(overlap_pairs)
+    for host_name in host_names:
+        for eye_name in eye_names:
+            pair = (host_name, eye_name)
+            if pair not in existing_pairs and (eye_name, host_name) not in existing_pairs:
+                overlap_pairs.append(pair)
+                existing_pairs.add(pair)
+                requested_overlap_names.add(host_name)
+                requested_overlap_names.add(eye_name)
     triangles_by_name: dict[str, list] = {}
 
     for mesh_index, mesh in enumerate(meshes):
