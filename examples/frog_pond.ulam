@@ -1,4 +1,4 @@
-#!/usr/bin/env -S ulam common.ulam lotus.ulam frog.ulam frog_pond.ulam
+#!/usr/bin/env -S ulam common.ulam lotus.ulam frog.ulam pond_turtle.ulam frog_pond.ulam
 // Multi-Species Rigged Frog Pond Scene
 //
 // Works identically in three modes:
@@ -9,6 +9,10 @@
 @asset
 fn frog_asset(species: string, scale: float = 1.0) -> Surface =
     build_frog(species, scale);
+
+@asset
+fn turtle_asset(scale: float = 1.0) -> Surface =
+    build_pond_turtle(scale);
 
 @asset
 fn pond_lily_pad(radius: float = 1.0, rim_height: float = 0.032) -> Surface {
@@ -171,6 +175,10 @@ fn main() -> Surface {
         ])
         |> place(on: leap_frame(v3(-0.08, 0.54, -0.52), 0.78, 0.24, 1.0));
 
+    // 5. Painted pond turtle — swimming partially submerged in open water between pad_green and pad_pond
+    swimming_turtle = turtle_asset(scale: 0.92)
+        |> place(on: yaw_frame(v3(0.05, -0.022, 1.48), 2.55, 1.0));
+
     combine([
         water,
         pad_green,
@@ -184,5 +192,6 @@ fn main() -> Surface {
         pond_frog,
         dart_frog,
         red_eyed_frog,
+        swimming_turtle,
     ])
 }

@@ -3,6 +3,7 @@ Cargo.lock
 *.glb
 *.png
 *.jpg
+*.jpeg
 *.webp
 gh-assets
 glbviewer

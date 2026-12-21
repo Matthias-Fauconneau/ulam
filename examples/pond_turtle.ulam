@@ -1,0 +1,317 @@
+#!/usr/bin/env -S ulam common.ulam pond_turtle.ulam
+// Freshwater Painted Pond Turtle (Chrysemys picta)
+// Low-profile olive-slate carapace with painted crimson-orange marginal bars,
+// yellow-striped head and neck, golden-ringed eyes, and clawed webbed swimming legs.
+//
+// Canonical object space: +Z forward, +Y up, waterline near y = 0.0.
+// Scale 1.0 yields carapace length ~0.92, carapace width ~0.70, total length ~1.32.
+
+fn pond_turtle_carapace() -> Surface {
+    gridmesh(res_u: 64, res_v: 64, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+        // Smooth square-to-disk parametrization (avoids polar pinch and UV seam)
+        sx = (v - 0.5) * 2.0;
+        sz = (u - 0.5) * 2.0;
+        dx = sx * sqrt(max_f(0.0, 1.0 - 0.5 * sz * sz));
+        dz = sz * sqrt(max_f(0.0, 1.0 - 0.5 * sx * sx));
+
+        r2 = dx * dx + dz * dz;
+        r = sqrt(r2);
+        inv_r = if r > 0.000001 { 1.0 / r } else { 0.0 };
+        ct = if r > 0.000001 { dx * inv_r } else { 1.0 };
+        st = if r > 0.000001 { dz * inv_r } else { 0.0 };
+
+        // Broad smooth oval painted-turtle planform, slightly wider behind center
+        rear_flare = 1.0 + 0.07 * smoothstep(0.15, -0.75, st);
+        front_neck_notch = 1.0 - 0.045 * exp(-18.0 * (1.0 - st) * (1.0 - st));
+        r_scale = rear_flare * front_neck_notch;
+
+        x = dx * 0.35 * r_scale;
+        z = dz * 0.46 * r_scale;
+
+        // Low, sleek aquatic dome with smooth gently flared marginal rim sealing onto plastron
+        dome = sqrt(max_f(0.0, 1.0 - r2 * 0.97));
+        skirt = 0.006 * smoothstep(0.74, 0.90, r) - 0.032 * smoothstep(0.90, 1.0, r);
+        keel = 0.009 * exp(-160.0 * x * x) * (1.0 - smoothstep(0.70, 0.86, r));
+
+        // Scute geometry in normalized carapace space
+        abs_x = abs(x);
+        // Width of the central vertebral row (5 hexagonal plates down the spine)
+        vert_half_w = 0.098 + 0.022 * sin(z * 16.0);
+        // Outer boundary of costal row before the marginal ring
+        marginal_start = 0.82;
+
+        in_vert = 1.0 - smoothstep(vert_half_w - 0.008, vert_half_w + 0.006, abs_x);
+        in_marginal = smoothstep(marginal_start - 0.015, marginal_start + 0.015, r);
+        in_costal = (1.0 - in_vert) * (1.0 - in_marginal);
+
+        // Crisp, narrow scute seam grooves (use s*s directly; common.ulam pow() clamps negative bases to 0)
+        marginal_seam = exp(-2200.0 * (r - marginal_start) * (r - marginal_start));
+        vert_edge_seam = exp(-3600.0 * (abs_x - vert_half_w) * (abs_x - vert_half_w)) * (1.0 - smoothstep(marginal_start - 0.03, marginal_start + 0.01, r));
+        // Transverse seams dividing 5 vertebral scutes and 4 costal pairs
+        sv = sin((z + 0.02) * 16.0);
+        sc = sin((z - 0.06 + abs_x * 0.35) * 14.2);
+        vert_cross = exp(-260.0 * sv * sv) * in_vert * (1.0 - in_marginal);
+        costal_cross = exp(-220.0 * sc * sc) * in_costal;
+        // Radial ticks dividing marginal scutes around the rim (seam-free trig)
+        marg_phase = atan2(dz, dx);
+        sm = sin(marg_phase * 12.0);
+        marg_tick = exp(-180.0 * sm * sm) * smoothstep(marginal_start - 0.01, marginal_start + 0.03, r);
+
+        seam = clamp(marginal_seam + vert_edge_seam + vert_cross * 0.9 + costal_cross * 0.9 + marg_tick * 0.75, 0.0, 1.0);
+
+        // Subtle pillowed curvature inside each scute
+        scute_puff = 0.004 * (1.0 - seam);
+        y = 0.195 * dome + skirt + keel + scute_puff - 0.004 * seam;
+
+        // Subtle organic mottling
+        mottle = 0.65 * noise(41, x * 9.0, z * 9.0, y * 9.0) + 0.35 * noise(47, x * 19.0, z * 19.0, y * 19.0);
+
+        // Deep glossy olive-charcoal carapace base (linear RGB PBR albedo)
+        base_olive = rgb(0.018, 0.028, 0.016);
+        warm_olive = rgb(0.044, 0.056, 0.022);
+        shell_color = lerp_color(base_olive, warm_olive, smoothstep(0.25, 0.78, mottle) * (1.0 - r * 0.45));
+
+        // Slender golden-olive midline stripe along the vertebral keel
+        midline = exp(-4800.0 * x * x) * (1.0 - in_marginal) * (1.0 - seam * 0.7);
+        shell_color = lerp_color(shell_color, rgb(0.46, 0.30, 0.06), midline * 0.55);
+
+        // Crisp slender amber-yellow transverse borders along the costal/vertebral scute edges
+        costal_band = (vert_cross + costal_cross) * (1.0 - in_marginal);
+        shell_color = lerp_color(shell_color, rgb(0.56, 0.42, 0.10), clamp(costal_band * 0.85, 0.0, 0.85));
+
+        // Classic painted-turtle crimson-orange crescent bars on dark marginal scutes
+        dr_marg = r - 0.915;
+        marg_center = exp(-420.0 * dr_marg * dr_marg);
+        marg_bar = pow(max_f(0.0, abs(sm)), 3.0) * marg_center * smoothstep(marginal_start + 0.02, marginal_start + 0.06, r);
+        painted_red = rgb(0.68, 0.10, 0.02);
+        shell_color = lerp_color(shell_color, painted_red, clamp(marg_bar * 0.95, 0.0, 0.95));
+
+        // Subtle dark crease in the deepest seam lines
+        shell_color = lerp_color(shell_color, rgb(0.010, 0.012, 0.009), clamp(marginal_seam * 0.85 + vert_edge_seam * 0.75 + marg_tick * 0.65, 0.0, 0.9));
+
+        (
+            position: v3(x, y, z),
+            color: shell_color,
+        )
+    }) |> material(roughness: 0.24, metallic: 0.0, clearcoat: 0.45, clearcoat_roughness: 0.18, name: "turtle_carapace")
+}
+
+fn pond_turtle_plastron() -> Surface {
+    gridmesh(res_u: 24, res_v: 44, eval_point: fn(u: float, v: float) -> Vertex {
+        theta = v * 2.0 * pi;
+        ct = cos(theta);
+        st = sin(theta);
+
+        rear_flare = 1.0 + 0.06 * smoothstep(0.15, -0.75, st);
+        x = u * 0.32 * ct * rear_flare;
+        z = u * 0.42 * st * rear_flare;
+
+        belly = 0.075 * sqrt(max_f(0.0, 1.0 - u * u * 0.94));
+        y = -belly;
+
+        // Warm amber-yellow plastron with a subtle dark central figure
+        base = rgb(0.68, 0.46, 0.12);
+        center_mark = exp(-28.0 * x * x - 18.0 * z * z);
+        color = lerp_color(base, rgb(0.14, 0.11, 0.05), center_mark * 0.55);
+
+        (position: v3(x, y, z), color: color)
+    }) |> material(roughness: 0.42, metallic: 0.0, name: "turtle_plastron")
+}
+
+fn pond_turtle_eye(radius: float, side: float) -> Surface {
+    gridmesh(res_u: 14, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
+        phi = u * pi;
+        theta = (1.0 - v) * 2.0 * pi;
+        sin_p = sin(phi);
+        x = radius * sin_p * cos(theta);
+        y = radius * cos(phi);
+        z = radius * sin_p * sin(theta);
+
+        // Gaze outward and slightly forward
+        gaze = (x * side * 0.80 + y * 0.14 + z * 0.58) / radius;
+        pupil = smoothstep(0.62, 0.78, gaze);
+        iris = smoothstep(0.18, 0.52, gaze) * (1.0 - pupil);
+        dark_line = exp(-120.0 * (y / radius) * (y / radius)) * iris;
+
+        base = rgb(0.015, 0.015, 0.015);
+        gold = rgb(0.68, 0.52, 0.08);
+        color = lerp_color(base, gold, iris * 0.88);
+        color = lerp_color(color, rgb(0.012, 0.012, 0.010), clamp(pupil + dark_line * 0.85, 0.0, 1.0));
+        (position: v3(x, y, z), color: color)
+    }) |> material(roughness: 0.05, metallic: 0.0, clearcoat: 0.9, clearcoat_roughness: 0.04, name: "turtle_eye")
+}
+
+fn pond_turtle_head_and_neck() -> Surface {
+    gridmesh(res_u: 52, res_v: 32, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+        // Smooth S-curved swimming neck extending from under carapace (z=0.30) to snout (z=0.73)
+        cz = lerp(0.30, 0.73, u);
+        cy = 0.005 + 0.095 * smoothstep(0.0, 0.80, u) - 0.014 * smoothstep(0.75, 1.0, u);
+        // Approximate tangent in the YZ plane so cross-sections stay perpendicular to the neck
+        dy_du = 0.095 * bump(u, 0.40, 0.45) - 0.025 * smoothstep(0.75, 1.0, u);
+        dz_du = 0.43;
+        tangent = norm3(v3(0.0, dy_du, dz_du));
+        side = v3(1.0, 0.0, 0.0);
+        local_up = norm3(cross3(tangent, side));
+        center = v3(0.0, cy, cz);
+
+        theta = (1.0 - v) * 2.0 * pi;
+        ct = cos(theta);
+        st = sin(theta);
+
+        neck_fold = 1.0 + 0.04 * sin(u * 46.0) * smoothstep(0.45, 0.10, u);
+        neck_r = (0.064 - 0.006 * sin(u * pi * 2.0)) * neck_fold;
+        skull = 0.028 * bump(u, 0.68, 0.15);
+        snout_u = clamp((u - 0.72) / 0.28, 0.0, 1.0);
+        snout_taper = sqrt(max_f(0.0, 1.0 - snout_u * snout_u));
+
+        brow = 0.009 * bump(u, 0.70, 0.08) * smoothstep(0.25, 0.65, st);
+        socket = -0.010 * bump(u, 0.72, 0.06) * smoothstep(0.55, 0.92, abs(ct)) * bump(st, 0.16, 0.35);
+
+        rx = (neck_r + skull + socket) * (1.0 - 0.42 * snout_u) * snout_taper;
+        ry = (neck_r * 0.84 + skull * 0.72 + brow) * (1.0 - 0.34 * snout_u) * snout_taper;
+        beak_dip = -0.012 * smoothstep(0.84, 1.0, u);
+
+        pos = add3(
+            center,
+            add3(
+                scale3(side, ct * rx),
+                scale3(local_up, st * ry + beak_dip),
+            ),
+        );
+
+        // Dark olive-slate head & neck with signature painted-turtle yellow/red stripes
+        base_skin = rgb(0.028, 0.036, 0.028);
+        ds1 = st - 0.12;
+        ds2 = st + 0.36;
+        ds_spot = st - 0.28;
+        ds_mouth = st + 0.10;
+        stripe_y1 = exp(-140.0 * ds1 * ds1) * smoothstep(0.25, 0.75, abs(ct));
+        stripe_y2 = exp(-150.0 * ds2 * ds2) * smoothstep(0.15, 0.65, abs(ct));
+        throat_stripe = exp(-90.0 * ct * ct) * smoothstep(-0.35, -0.78, st);
+        post_eye_spot = bump(u, 0.56, 0.085) * exp(-60.0 * ds_spot * ds_spot) * smoothstep(0.55, 0.90, abs(ct));
+
+        color = lerp_color(base_skin, rgb(0.72, 0.58, 0.10), clamp((stripe_y1 + stripe_y2 * 0.9 + throat_stripe * 0.85) * 0.95, 0.0, 0.95));
+        color = lerp_color(color, rgb(0.68, 0.14, 0.04), clamp(post_eye_spot * 0.9, 0.0, 0.9));
+
+        // Subtle dark beak line near snout tip
+        mouth_line = exp(-420.0 * ds_mouth * ds_mouth) * smoothstep(0.72, 0.90, u);
+        color = lerp_color(color, rgb(0.012, 0.012, 0.010), mouth_line * 0.8);
+
+        (position: pos, color: color)
+    }) |> material(roughness: 0.36, metallic: 0.0, clearcoat: 0.28, clearcoat_roughness: 0.24, name: "turtle_head")
+}
+
+fn pond_turtle_tail() -> Surface {
+    gridmesh(res_u: 14, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+        theta = v * 2.0 * pi;
+        r = 0.036 * (1.0 - 0.88 * u);
+        center = v3(0.0, lerp(-0.01, -0.026, u), lerp(-0.36, -0.59, u));
+        offset = v3(cos(theta) * r, sin(theta) * r, 0.0);
+        st_t = sin(theta);
+        stripe = exp(-25.0 * st_t * st_t) * smoothstep(0.0, 0.5, cos(theta * 2.0));
+        color = lerp_color(rgb(0.028, 0.034, 0.026), rgb(0.62, 0.46, 0.09), stripe * 0.45);
+        (position: add3(center, offset), color: color)
+    }) |> material(roughness: 0.38, metallic: 0.0, name: "turtle_tail")
+}
+
+fn pond_turtle_leg_sdf(point: Vec3, is_front: bool) -> float {
+    // Evaluate in symmetric +X space (x >= 0) so both left/right legs match cleanly
+    s = v3(abs(point.x), point.y, point.z);
+
+    if is_front {
+        // Swimming front leg sweeping outward and slightly forward
+        hip = v3(0.21, -0.015, 0.24);
+        elbow = v3(0.36, -0.035, 0.30);
+        wrist = v3(0.47, -0.030, 0.39);
+        upper = sdf_tapered_capsule(s, hip, elbow, 0.048, 0.042);
+        fore = sdf_tapered_capsule(s, elbow, wrist, 0.042, 0.034);
+        // Flared webbed hand pad
+        palm = sdf_ellipsoid_rot(s, v3(0.51, -0.028, 0.425), v3(0.056, 0.018, 0.058), v3(0.08, -0.68, 0.0));
+        // Five short spread toes + claws
+        t0 = sdf_tapered_capsule(s, v3(0.48, -0.028, 0.44), v3(0.47, -0.032, 0.51), 0.013, 0.005);
+        t1 = sdf_tapered_capsule(s, v3(0.50, -0.028, 0.45), v3(0.52, -0.032, 0.53), 0.013, 0.004);
+        t2 = sdf_tapered_capsule(s, v3(0.52, -0.028, 0.44), v3(0.57, -0.032, 0.515), 0.013, 0.004);
+        t3 = sdf_tapered_capsule(s, v3(0.535, -0.028, 0.42), v3(0.60, -0.032, 0.485), 0.012, 0.004);
+        t4 = sdf_tapered_capsule(s, v3(0.54, -0.028, 0.395), v3(0.61, -0.032, 0.445), 0.011, 0.004);
+        toes = min_f(min_f(t0, t1), min_f(t2, min_f(t3, t4)));
+        smin(smin(smin(upper, fore, 0.026), palm, 0.024), toes, 0.012)
+    } else {
+        // Broader webbed hind swimming leg trailing outward and backward
+        hip = v3(0.20, -0.018, -0.22);
+        knee = v3(0.36, -0.038, -0.30);
+        ankle = v3(0.46, -0.034, -0.42);
+        upper = sdf_tapered_capsule(s, hip, knee, 0.056, 0.048);
+        lower = sdf_tapered_capsule(s, knee, ankle, 0.048, 0.038);
+        paddle = sdf_ellipsoid_rot(s, v3(0.505, -0.034, -0.47), v3(0.068, 0.016, 0.072), v3(-0.08, 0.62, 0.0));
+        t0 = sdf_tapered_capsule(s, v3(0.465, -0.034, -0.49), v3(0.445, -0.036, -0.565), 0.013, 0.005);
+        t1 = sdf_tapered_capsule(s, v3(0.49, -0.034, -0.50), v3(0.50, -0.036, -0.58), 0.013, 0.004);
+        t2 = sdf_tapered_capsule(s, v3(0.515, -0.034, -0.49), v3(0.555, -0.036, -0.565), 0.013, 0.004);
+        t3 = sdf_tapered_capsule(s, v3(0.535, -0.034, -0.47), v3(0.59, -0.036, -0.53), 0.012, 0.004);
+        toes = min_f(min_f(t0, t1), min_f(t2, t3));
+        smin(smin(smin(upper, lower, 0.028), paddle, 0.024), toes, 0.012)
+    }
+}
+
+fn pond_turtle_limbs() -> Surface {
+    color_limb = fn(p: Vec3, is_front: bool) -> Color {
+        abs_x = abs(p.x);
+        base_skin = rgb(0.020, 0.028, 0.020);
+        // Slender painted-turtle red-orange pinstripe running along the dark outer edge of each leg
+        axis_offset = if is_front {
+            p.z - (0.24 + (abs_x - 0.21) * 0.58)
+        } else {
+            p.z - (-0.22 - (abs_x - 0.20) * 0.76)
+        };
+        da = axis_offset - 0.030;
+        db = axis_offset + 0.032;
+        stripe_a = exp(-12000.0 * da * da);
+        stripe_b = exp(-14000.0 * db * db);
+        red_stripe = clamp((stripe_a + stripe_b * 0.85) * smoothstep(-0.045, 0.005, p.y), 0.0, 1.0);
+        claw_tip = if is_front {
+            smoothstep(0.485, 0.525, p.z)
+        } else {
+            smoothstep(-0.525, -0.565, p.z)
+        };
+        c = lerp_color(base_skin, rgb(0.68, 0.14, 0.03), red_stripe * 0.85);
+        lerp_color(c, rgb(0.54, 0.48, 0.30), claw_tip * 0.85)
+    };
+
+    front = sdf_mesh(
+        min: v3(-0.66, -0.11, 0.14),
+        max: v3(0.66, 0.06, 0.57),
+        res: 64,
+        eval_sdf: fn(p: Vec3) -> float { pond_turtle_leg_sdf(p, true) },
+        shade: fn(p: Vec3, n: Vec3) -> Color { color_limb(p, true) },
+    ) |> material(roughness: 0.36, metallic: 0.0, clearcoat: 0.25, clearcoat_roughness: 0.25, name: "turtle_front_limbs");
+
+    rear = sdf_mesh(
+        min: v3(-0.64, -0.11, -0.62),
+        max: v3(0.64, 0.06, -0.12),
+        res: 64,
+        eval_sdf: fn(p: Vec3) -> float { pond_turtle_leg_sdf(p, false) },
+        shade: fn(p: Vec3, n: Vec3) -> Color { color_limb(p, false) },
+    ) |> material(roughness: 0.36, metallic: 0.0, clearcoat: 0.25, clearcoat_roughness: 0.25, name: "turtle_rear_limbs");
+
+    combine([front, rear])
+}
+
+/// Builds a complete freshwater painted pond turtle in canonical space (+Z forward, +Y up).
+fn build_pond_turtle(scale: float = 1.0) -> Surface {
+    shell_top = pond_turtle_carapace();
+    shell_bot = pond_turtle_plastron();
+    head_neck = pond_turtle_head_and_neck();
+    tail = pond_turtle_tail();
+    limbs = pond_turtle_limbs();
+
+    eye_l = pond_turtle_eye(radius: 0.017, side:  1.0) |> place(on: yaw_frame(v3( 0.056, 0.112, 0.650), 0.0, 1.0));
+    eye_r = pond_turtle_eye(radius: 0.017, side: -1.0) |> place(on: yaw_frame(v3(-0.056, 0.112, 0.650), 0.0, 1.0));
+
+    turtle = combine([shell_top, shell_bot, head_neck, tail, limbs, eye_l, eye_r]);
+    if scale == 1.0 {
+        turtle
+    } else {
+        place(turtle, on: yaw_frame(v3(0.0, 0.0, 0.0), 0.0, scale))
+    }
+}
+
+fn main() -> Surface = build_pond_turtle(1.0);
