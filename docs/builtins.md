@@ -45,7 +45,7 @@ fn exp(x: float) -> float
 fn extrude_shells(surface: Surface, layers: int = 8, thickness: float = 0.02, cutoff_start: float = -1.0, cutoff_end: float = -1.0, alpha_mode: string = "", ao_start: float = 1.0, ao_end: float = 1.0, normal_transfer: float = 0.0, bias: vec3 = (x: 0.0, y: 0.0, z: 0.0), flip_winding: bool = false, name_prefix: string = "shell", prune_threshold: float = 0.0, thickness_map: fn(vec3, vec3) -> float = false, deform: fn(vec3, vec3, (u: float, v: float), float, float) -> () = false) -> Surface
 fn floor(x: float) -> float
 fn fract(x: float) -> float
-fn gridmesh(res_u: int = 4, res_v: int = 4, eval_point: fn(float, float) -> float, tex_res: int = 0) -> Surface
+fn gridmesh(eval_point: fn(float, float) -> Vertex, res_u: int = 4, res_v: int = 4, tex_res: int = 0) -> Surface
 /// Solves analytical 2-bone inverse kinematics for each `(joint, target, pole[, aim])` entry
 /// on `surface`'s skeleton, appending intrinsic YXZ joint pose overrides that compose cleanly
 /// with `pose(...)` and `place(...)`. `joint` is the end-effector (e.g. `"l_hand"` or

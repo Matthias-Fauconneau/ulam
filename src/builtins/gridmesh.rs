@@ -20,6 +20,23 @@ pub(super) fn register_gridmesh<'t>(env: &mut Environment<'t>) {
 		"gridmesh",
 		vec![
 			Parameter {
+				name: nospan("eval_point"),
+				ty: nospan(Type {
+					kind: TypeKind::Function {
+						parameter_types: vec![nospan(f32::expected_type()), nospan(f32::expected_type())],
+						return_type: Box::new(nospan(Type {
+							kind: TypeKind::Record(vec![
+								("position", nospan(vec3::expected_type())),
+								("color", nospan(rgb3::expected_type())),
+							]),
+							alias: Some("Vertex"),
+						})),
+					},
+					alias: None,
+				}),
+				default: None,
+			},
+			Parameter {
 				name: nospan("res_u"),
 				ty: nospan(usize::expected_type()),
 				default: Some(nospan(crate::ast::Expr::Integer(4))),
@@ -28,17 +45,6 @@ pub(super) fn register_gridmesh<'t>(env: &mut Environment<'t>) {
 				name: nospan("res_v"),
 				ty: nospan(usize::expected_type()),
 				default: Some(nospan(crate::ast::Expr::Integer(4))),
-			},
-			Parameter {
-				name: nospan("eval_point"),
-				ty: nospan(Type {
-					kind: TypeKind::Function {
-						parameter_types: vec![nospan(f32::expected_type()), nospan(f32::expected_type())],
-						return_type: Box::new(nospan(f32::expected_type())),
-					},
-					alias: None,
-				}),
-				default: None,
 			},
 			Parameter {
 				name: nospan("tex_res"),
