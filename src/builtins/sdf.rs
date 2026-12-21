@@ -13,7 +13,7 @@ use crate::{
 	},
 };
 use super::{vec3, rgb3};
-use crate::{spline::Spline, surface::Surface};
+use crate::{cubic_path::CubicPath, surface::Surface};
 
 /// Evaluates minimum signed distance from `p` to a piecewise-linear capsule chain
 /// defined by `pts[0..len]` and per-point `radii[0..len]`.
@@ -53,7 +53,7 @@ pub(crate) fn sdf_capsule_chain_core(p: [f32; 3], pts: &[[f32; 3]], radii: &[f32
 	best
 }
 
-/// C ABI entry for JIT-compiled `sdf_spline`: evaluates minimum distance to a
+/// C ABI entry for JIT-compiled `sdf_tube`: evaluates minimum distance to a
 /// pre-sampled capsule chain `pts[0..len]` with per-point `radii[0..len]`.
 #[unsafe(no_mangle)]
 pub extern "C" fn ulam_sdf_capsule_chain(
@@ -1274,7 +1274,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 	/// tapered capsule segments, with radius `radius(t)` evaluated along `t` in `[0, 1]`.
 	register(
 		env,
-		"sdf_spline",
+		"sdf_tube",
 		vec![
 			Parameter {
 				name: nospan("p"),
@@ -1283,7 +1283,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 			},
 			Parameter {
 				name: nospan("curve"),
-				ty: nospan(Rc::<Spline>::expected_type()),
+				ty: nospan(Rc::<CubicPath>::expected_type()),
 				default: None,
 			},
 			Parameter {
@@ -1306,7 +1306,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 		f32::expected_type(),
 		|env, args: &mut Args| {
 			let vec3(p) = args.get::<vec3>("p")?;
-			let curve = args.get::<Rc<Spline>>("curve")?;
+			let curve = args.get::<Rc<CubicPath>>("curve")?;
 			let radius_fn = args.get::<Value>("radius")?;
 			let segments = args.get_or("segments", 8usize)?.clamp(1, 128);
 			let span = args.call_span;

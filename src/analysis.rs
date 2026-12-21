@@ -184,7 +184,7 @@ fn collect_type_refs<'t>(ty: &Type<'t>, type_refs: &mut Vec<&'t str>) {
 		| TypeKind::Integer
 		| TypeKind::Float
 		| TypeKind::String
-		| TypeKind::Spline
+		| TypeKind::CubicPath
 		| TypeKind::Surface
 		| TypeKind::Texture
 		| TypeKind::Any => {},
@@ -1413,7 +1413,7 @@ fn main() -> int {
 				n2 = noise(1, 0.5, 0.5);
 				n3 = noise(1, 0.5, 0.5, 0.5);
 				w2 = worley(1, 0.5, 0.5);
-				s = spline([(x: 0.0, y: 0.0, z: 0.0), (x: 1.0, y: 0.0, z: 0.0)]);
+				s = catmull_rom([(x: 0.0, y: 0.0, z: 0.0), (x: 1.0, y: 0.0, z: 0.0)]);
 				d + n2 + n3 + w2.d1 + e[0] + float(a + b + c) + eval_frame(s, 0.5).p.x
 			}
 		"#;

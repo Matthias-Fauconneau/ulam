@@ -403,7 +403,7 @@ pub(crate) struct FnInfo<'t> {
 	pub(crate) ret: JType<'t>,
 	pub(crate) body: Rc<Spanned<Expr<'t>>>,
 	pub(crate) globals: HashMap<&'t str, (JType<'t>, Vec<SVal>)>,
-	pub(crate) spline_globals: HashMap<&'t str, Rc<crate::spline::Spline>>,
+	pub(crate) spline_globals: HashMap<&'t str, Rc<crate::cubic_path::CubicPath>>,
 }
 
 const SCALAR_BUILTINS: [&str; 15] = [
@@ -426,7 +426,7 @@ impl<'t> Walker<'t> {
 				}
 			},
 			Expr::Call { callee, args } => {
-				let is_sdf_spline = matches!(&callee.inner, Expr::Ident("sdf_spline"));
+				let is_sdf_tube = matches!(&callee.inner, Expr::Ident("sdf_tube"));
 				let is_sdf_bounded = matches!(&callee.inner, Expr::Ident("sdf_bounded" | "sdf_bounded_box"));
 				match &callee.inner {
 					Expr::Ident(name) => {
@@ -445,7 +445,7 @@ impl<'t> Walker<'t> {
 				}
 				let mut pos_idx = 0usize;
 				for arg in args {
-					let is_radius_arg = is_sdf_spline
+					let is_radius_arg = is_sdf_tube
 						&& (matches!(arg.name.as_ref().map(|n| n.inner), Some("radius"))
 							|| (arg.name.is_none() && pos_idx == 2));
 					let is_eval_arg = is_sdf_bounded
@@ -570,7 +570,7 @@ fn resolve_globals<'t>(
 			continue;
 		}
 		let value = captured.get(free_name)?;
-		if let Value::Spline(spline) = &value.inner {
+		if let Value::CubicPath(spline) = &value.inner {
 			info.spline_globals.insert(free_name, spline.clone());
 			continue;
 		}
@@ -624,7 +624,7 @@ pub(crate) fn collect_fn_inner<'t>(
 	let callees: Vec<&'t str> = walker.callees.iter().copied().collect();
 	for callee_name in callees {
 		if SCALAR_BUILTINS.contains(&callee_name)
-			|| matches!(callee_name, "worley" | "noise" | "sdf_spline" | "sdf_bounded" | "sdf_bounded_box")
+			|| matches!(callee_name, "worley" | "noise" | "sdf_tube" | "sdf_bounded" | "sdf_bounded_box")
 		{
 			continue;
 		}
@@ -1472,7 +1472,7 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 			},
 			"worley" => self.gen_worley(args, frames, info, module),
 			"noise" => self.gen_noise(args, frames, info, module),
-			"sdf_spline" => self.gen_sdf_spline(args, frames, info, module),
+			"sdf_tube" => self.gen_sdf_spline(args, frames, info, module),
 			"sdf_bounded" => self.gen_sdf_bounded(args, frames, info, module),
 			"sdf_bounded_box" => self.gen_sdf_bounded_box(args, frames, info, module),
 			_ => {
@@ -2810,13 +2810,13 @@ mod tests {
 	fn test_jit_sdf_spline() {
 		let src = r#"
 			fn make_fn() -> fn((x: float, y: float, z: float)) -> float {
-				c = spline([
+				c = catmull_rom([
 					(x: 0.0, y: 0.0, z: 0.0),
 					(x: 0.2, y: 0.5, z: -0.3),
 					(x: 0.0, y: 1.0, z: -0.6),
 				]);
 				fn(p: (x: float, y: float, z: float)) -> float {
-					sdf_spline(p, c, fn(t: float) -> float { 0.2 - 0.15 * t + 0.04 * sin(t * 3.14159) }, 6)
+					sdf_tube(p, c, fn(t: float) -> float { 0.2 - 0.15 * t + 0.04 * sin(t * 3.14159) }, 6)
 				}
 			}
 		"#;

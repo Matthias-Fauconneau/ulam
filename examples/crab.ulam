@@ -4,7 +4,7 @@
 // stalked glossy eyes, articulated chelipeds (pincers with serrated teeth),
 // and four pairs of jointed walking legs resting on the ground plane.
 
-fn upright_frame(curve: Spline, t: float) -> Frame {
+fn upright_frame(curve: CubicPath, t: float) -> Frame {
     f = eval_frame(curve, t);
     world_up = (x: 0.0, y: 1.0, z: 0.0);
     // Fallback if tangent is nearly vertical
@@ -199,9 +199,9 @@ fn eye_assembly(side: float) -> Surface {
     ])
 }
 
-// --- Articulated Tube Sweep along a Spline ---
+// --- Articulated Tube Sweep along a CubicPath ---
 fn crab_limb_tube(
-    curve: Spline,
+    curve: CubicPath,
     res_u: int,
     res_v: int,
     rx_fn: fn(float) -> float,
@@ -238,7 +238,7 @@ fn walking_leg(
     base_rad: float,
     seed: int
 ) -> Surface {
-    leg_curve = spline([hip, knee, ankle, foot]);
+    leg_curve = catmull_rom([hip, knee, ankle, foot]);
 
     tube = crab_limb_tube(
         curve: leg_curve,
@@ -284,7 +284,7 @@ fn walking_leg(
 // --- Cheliped (Front Arm + Plump Palm + Fixed Finger + Movable Dactylus Pincer) ---
 fn cheliped(side: float, size_scale: float, seed: int) -> Surface {
     // 1. Arm (merus + carpus) emerging from front-side thorax and curving forward
-    arm_curve = spline([
+    arm_curve = catmull_rom([
         (x: side * 0.72, y: 0.48, z: 0.50),
         (x: side * 1.24, y: 0.52, z: 0.72),
         (x: side * 1.38, y: 0.56, z: 1.06),
@@ -318,7 +318,7 @@ fn cheliped(side: float, size_scale: float, seed: int) -> Surface {
     );
 
     // 2. Palm (propodus) + lower fixed finger curving inward in front of the face
-    palm_curve = spline([
+    palm_curve = catmull_rom([
         (x: side * 1.24, y: 0.52, z: 1.20),
         (x: side * 0.96, y: 0.46, z: 1.48),
         (x: side * 0.56, y: 0.38, z: 1.56),
@@ -365,7 +365,7 @@ fn cheliped(side: float, size_scale: float, seed: int) -> Surface {
     );
 
     // 3. Movable upper finger (dactylus) hinged on upper palm, slightly open for clear pincer silhouette
-    dactyl_curve = spline([
+    dactyl_curve = catmull_rom([
         (x: side * 0.82, y: 0.64, z: 1.44),
         (x: side * 0.60, y: 0.71, z: 1.54),
         (x: side * 0.36, y: 0.67, z: 1.53),

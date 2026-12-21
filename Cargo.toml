@@ -29,16 +29,17 @@ required-features = ["full"]
 chumsky = '*'
 ariadne = '*'
 strsim = '*'
+vector= { git='https://github.com/Matthias-Fauconneau/vector' }
 image = { version = '*', default-features = false, features = ['png'] }
 ouroboros = "*"
 syntect = { version = '*', optional = true, default-features = false, features = ['parsing', 'yaml-load', 'default-themes', 'regex-fancy'] }
-cranelift-jit = { version = "*", optional = true }
-cranelift-codegen = { version = "*", optional = true }
-cranelift-frontend = { version = "*", optional = true }
-cranelift-module = { version = "*", optional = true }
-rayon = "*"
-uvunwrap = { version = "0.3.0", optional = true }
-meshoptimizer-rs = { version = "0.2.20", optional = true, features = ["parallel"] }
+cranelift-jit = { version = '*', optional = true }
+cranelift-codegen = { version = '*', optional = true }
+cranelift-frontend = { version = '*', optional = true }
+cranelift-module = { version = '*', optional = true }
+rayon = '*'
+uvunwrap = { version = '*', optional = true }
+meshoptimizer-rs = { version = '*', optional = true, features = ["parallel"] }
 
 [profile.profile]
 inherits = "release"

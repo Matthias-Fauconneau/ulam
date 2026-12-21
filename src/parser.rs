@@ -98,7 +98,7 @@ pub fn parser<'t>() -> impl Parser<'t, &'t str, Program<'t>, Err<Rich<'t, char>>
 				text::keyword("int").to(TypeKind::Integer),
 				text::keyword("float").to(TypeKind::Float),
 				text::keyword("string").to(TypeKind::String),
-				text::keyword("Spline").to(TypeKind::Spline),
+				text::keyword("CubicPath").to(TypeKind::CubicPath),
 				text::keyword("Surface").to(TypeKind::Surface),
 				text::keyword("Texture").to(TypeKind::Texture),
 				//text::keyword("volume").to(Type::Volume),

@@ -6,7 +6,7 @@
 
 // --- Primitives ---
 
-fn swept_tube(curve: Spline, radius: float, res_u: int, color: Color) -> Surface {
+fn swept_tube(curve: CubicPath, radius: float, res_u: int, color: Color) -> Surface {
     gridmesh(res_u: res_u, res_v: 8, eval_point: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
@@ -83,7 +83,7 @@ fn high_gain_dish() -> Surface {
         ang = i * (2.0 * pi / 3.0) + 0.3;
         ca = cos(ang);
         sa = sin(ang);
-        c = spline([
+        c = catmull_rom([
             v3(ca * 1.45, 2.18, sa * 1.45),
             v3(ca * 0.72, 2.66, sa * 0.72),
             v3(ca * 0.14, 3.12, sa * 0.14),
@@ -106,7 +106,7 @@ fn solar_wing(side: float) -> Surface {
     x1 = if side > 0.0 { x_out } else { x_in };
 
     // Pivot boom connecting bus to solar wing
-    boom = swept_tube(spline([v3(side * 1.12, 0.82, 0.0), v3(x_in, 0.82, 0.0)]), 0.065, 8, frame_col)
+    boom = swept_tube(catmull_rom([v3(side * 1.12, 0.82, 0.0), v3(x_in, 0.82, 0.0)]), 0.065, 8, frame_col)
         |> material(roughness: 0.28, metallic: 0.88);
 
     // Solar panel substrate frame
@@ -154,15 +154,15 @@ fn instruments() -> Surface {
 
     // Long magnetometer boom extending along -Z
     mag_boom = combine([
-        swept_tube(spline([v3(-0.12, 0.95, -1.12), v3(-0.06, 0.95, -4.65)]), 0.025, 16, titanium),
-        swept_tube(spline([v3( 0.12, 0.95, -1.12), v3( 0.06, 0.95, -4.65)]), 0.025, 16, titanium),
-        swept_tube(spline([v3( 0.0,  0.75, -1.12), v3( 0.0,  0.85, -4.65)]), 0.025, 16, titanium),
+        swept_tube(catmull_rom([v3(-0.12, 0.95, -1.12), v3(-0.06, 0.95, -4.65)]), 0.025, 16, titanium),
+        swept_tube(catmull_rom([v3( 0.12, 0.95, -1.12), v3( 0.06, 0.95, -4.65)]), 0.025, 16, titanium),
+        swept_tube(catmull_rom([v3( 0.0,  0.75, -1.12), v3( 0.0,  0.85, -4.65)]), 0.025, 16, titanium),
         box_mesh(-0.16, 0.16, 0.78, 1.08, -4.95, -4.60, gold),
     ]) |> material(roughness: 0.26, metallic: 0.88);
 
     // Science optical scan platform on +Z
     scan = combine([
-        swept_tube(spline([v3(0.0, 0.82, 1.12), v3(0.0, 0.82, 1.65)]), 0.06, 8, titanium),
+        swept_tube(catmull_rom([v3(0.0, 0.82, 1.12), v3(0.0, 0.82, 1.65)]), 0.06, 8, titanium),
         box_mesh(-0.28, 0.28, 0.62, 1.05, 1.65, 2.10, gold),
         cyl_y(0.0, 1.05, 1.25, 1.88, 0.15, 0.15, 16, titanium),
     ]) |> material(roughness: 0.24, metallic: 0.90);

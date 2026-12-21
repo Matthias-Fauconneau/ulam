@@ -97,7 +97,7 @@ fn oral_disc() -> Surface {
     })
 }
 
-// --- Single Spline-Swept Tentacle ---
+// --- Single CubicPath-Swept Tentacle ---
 fn tentacle(
     angle: float,
     ring_r: float,
@@ -139,7 +139,7 @@ fn tentacle(
         z: sin(sway_ang) * (ring_r + outward * 1.06 * len_var),
     );
 
-    curve = spline([p0, p1, p2, p3]);
+    curve = catmull_rom([p0, p1, p2, p3]);
 
     gridmesh(res_u: 32, res_v: 10, eval_point: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);

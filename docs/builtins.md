@@ -13,18 +13,26 @@ fn abs(x: float) -> float
 fn acos(x: float) -> float
 /// Integrates a continuous 3D vector field `field(position, t)` from `origin` along `direction`
 /// for `steps` arc-length segments of size `step_size`, optionally deflecting outside a signed
-/// distance `collider(position)` by `clearance`. Returns the resulting `Spline`.
-fn advect_curve(origin: vec3, direction: vec3, field: fn(vec3, float) -> vec3, steps: int = 8, step_size: float = 0.04, collider: any = false, clearance: float = 0.005, stiffness: float = 0.0) -> Spline
+/// distance `collider(position)` by `clearance`. Returns the resulting `CubicPath`.
+fn advect_curve(origin: vec3, direction: vec3, field: fn(vec3, float) -> vec3, steps: int = 8, step_size: float = 0.04, collider: any = false, clearance: float = 0.005, stiffness: float = 0.0) -> CubicPath
 fn asin(x: float) -> float
 fn atan2(y: float, x: float) -> float
 fn bake(surface: Surface, against: [Surface] = [], self_occlude: bool = true, rays: int = 16, radius: float = 0.25, strength: float = 1.0, bias: float = 0.002, target: string = "vertex", shade: fn(vec3, vec3) -> any = false, resolution: int = 0) -> Surface
+/// Constructs a piecewise cubic Bezier path from chained control points
+/// `[p0, h0_out, h1_in, p1, h1_out, h2_in, p2, ...]`. When `closed` is true and the point
+/// count is a multiple of 3 (at least 3), the final segment closes back to `points[0]`.
+fn bezier(points: [vec3], closed: bool = false) -> CubicPath
 fn blend_seam(surface: Surface, base: Surface, radius: float = 0.08, flare: float = 0.025) -> Surface
 fn bounds(surface: Surface) -> (min: vec3, max: vec3, center: vec3, size: vec3)
+/// Constructs a Catmull-Rom cubic spline passing through `points`. `alpha` controls the
+/// parameterization (`0.0` uniform, `0.5` centripetal, `1.0` chordal); `closed` wraps the
+/// path back to the first point.
+fn catmull_rom(points: [vec3], alpha: float = 0.5, closed: bool = false) -> CubicPath
 fn ceil(x: float) -> float
 fn combine(surfaces: [Surface]) -> Surface
 fn cos(x: float) -> float
-fn eval_frame(curve: Spline, t: float) -> frame
-fn eval_tangent_frame(curve: Spline, t: float) -> frame
+fn eval_frame(curve: CubicPath, t: float) -> frame
+fn eval_tangent_frame(curve: CubicPath, t: float) -> frame
 fn exp(x: float) -> float
 /// Extrudes `layers` concentric shell copies of `surface` along vertex normals up to `thickness`
 /// (or per-vertex height from `thickness_map(position, normal)`), ramping alpha cutoff from
@@ -84,12 +92,11 @@ fn sdf_mesh(min: vec3, max: vec3, res: int | (x, y, z) = 64, eval_sdf: fn(vec3) 
 fn sdf_slice(eval_sdf: fn(vec3) -> float, plane: string, offset: float, min: vec3, max: vec3, res: int = 256, path: string = "slice.png") -> string
 /// Evaluates the signed distance from `p` to a tubular `curve` sampled into `segments`
 /// tapered capsule segments, with radius `radius(t)` evaluated along `t` in `[0, 1]`.
-fn sdf_spline(p: vec3, curve: Spline, radius: fn(float) -> float, segments: int = 8) -> float
+fn sdf_tube(p: vec3, curve: CubicPath, radius: fn(float) -> float, segments: int = 8) -> float
 fn simplify(surface: Surface, target_ratio: float = 0.5, target_tris: int = 0, max_error: float = 0.01, lock_border: bool = false) -> Surface
 fn sin(x: float) -> float
 fn skin(surface: Surface, joints: [(name: string, parent: int, position: vec3, radius: float)], sharpness: float = 4.0) -> Surface
 fn snap_to(surface: Surface, point: vec3) -> frame
-fn spline(points: [vec3]) -> Spline
 /// Splits each submesh into separate named submeshes by evaluating `region(centroid)` per triangle,
 /// preserving original smooth welded normals, tangents, colors, UVs, and skin weights across seams.
 fn split_by_region(surface: Surface, region: fn(vec3) -> string) -> Surface
@@ -97,12 +104,12 @@ fn sqrt(x: float) -> float
 /// Sweeps a closed 2D cross-section `profile(u, v)` returning `(x: float, y: float)` along
 /// `curve` using twist-free parallel-transport (RMF) frames. `u` wraps `[0, 1]` around the
 /// closed loop and `v` runs `[0, 1]` from root to tip.
-fn sweep_profile(curve: Spline, profile: any, resolution_u: int = 12, resolution_v: int = 12, twist: any = false, root_normal: vec3 = (x: 0.0, y: 0.0, z: 0.0), color: any = false, cap_ends: bool = true) -> Surface
+fn sweep_profile(curve: CubicPath, profile: any, resolution_u: int = 12, resolution_v: int = 12, twist: any = false, root_normal: vec3 = (x: 0.0, y: 0.0, z: 0.0), color: any = false, cap_ends: bool = true) -> Surface
 /// Sweeps a twist-free parallel-transport (RMF) ribbon mesh along `curve` with flat card UVs
 /// (`u` in `[0, 1]` across width, `v` in `[0, 1]` root-to-tip), optional transverse `camber`
 /// cupping, optional `width_fn(v)` taper, optional `twist(v)` roll in radians, and optional
 /// `root_normal` scalp alignment so cards lie tangential to the growth surface without flipping.
-fn sweep_ribbon(curve: Spline, res_u: int = 2, res_v: int = 10, width: float = 0.04, width_fn: any = false, camber: float = 0.0, twist: any = false, root_normal: vec3 = (x: 0.0, y: 0.0, z: 0.0), color: any = false, joint: int = ...) -> Surface
+fn sweep_ribbon(curve: CubicPath, res_u: int = 2, res_v: int = 10, width: float = 0.04, width_fn: any = false, camber: float = 0.0, twist: any = false, root_normal: vec3 = (x: 0.0, y: 0.0, z: 0.0), color: any = false, joint: int = ...) -> Surface
 fn tan(x: float) -> float
 fn texture(width: int = 128, height: int = 128, eval: fn(float, float) -> any) -> Texture
 /// Blends each vertex normal (by `weight`) and/or vertex color (by `color_weight`) toward

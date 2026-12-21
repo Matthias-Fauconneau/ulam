@@ -16,7 +16,7 @@ fn sphere_mesh(cx: float, cy: float, cz: float, r: float, res_u: int, res_v: int
     })
 }
 
-fn swept_tube(curve: Spline, radius: float, res_u: int, color: Color) -> Surface {
+fn swept_tube(curve: CubicPath, radius: float, res_u: int, color: Color) -> Surface {
     gridmesh(res_u: res_u, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
@@ -36,7 +36,7 @@ fn backbone_strand(phase_offset: float, r_helix: float, height: float, turns: fl
         ang = t * turns * 2.0 * pi + phase_offset;
         v3(cos(ang) * r_helix, (t - 0.5) * height, sin(ang) * r_helix)
     };
-    swept_tube(spline(pts), 0.145, 140, color)
+    swept_tube(catmull_rom(pts), 0.145, 140, color)
 }
 
 // --- Base-Pair Rung with Phosphate Nodes & Central H-Bond Collar ---
@@ -91,9 +91,9 @@ fn base_pair_rung(
     p1_in = v3(lerp(p1_raw.x, mid_raw.x, 0.86), y, lerp(p1_raw.z, mid_raw.z, 0.86));
     p2_in = v3(lerp(p2_raw.x, mid_raw.x, 0.86), y, lerp(p2_raw.z, mid_raw.z, 0.86));
 
-    half1 = swept_tube(spline([p1, p1_in]), 0.11, 10, c1);
-    half2 = swept_tube(spline([p2, p2_in]), 0.11, 10, c2);
-    h_bond = swept_tube(spline([p1_in, p2_in]), 0.065, 6, bond_col);
+    half1 = swept_tube(catmull_rom([p1, p1_in]), 0.11, 10, c1);
+    half2 = swept_tube(catmull_rom([p2, p2_in]), 0.11, 10, c2);
+    h_bond = swept_tube(catmull_rom([p1_in, p2_in]), 0.065, 6, bond_col);
 
     combine([ph1, ph2, half1, half2, h_bond])
 }

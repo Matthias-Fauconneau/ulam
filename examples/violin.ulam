@@ -13,7 +13,7 @@ fn violin_half_w(t: float) -> float {
 }
 
 // --- Primitives ---
-fn swept_taper(curve: Spline, r0: float, r1: float, res_u: int, color: Color) -> Surface {
+fn swept_taper(curve: CubicPath, r0: float, r1: float, res_u: int, color: Color) -> Surface {
     gridmesh(res_u: res_u, res_v: 10, eval_point: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
@@ -86,7 +86,7 @@ fn violin_body() -> Surface {
 // --- Carved F-Holes ---
 fn f_hole(side: float) -> Surface {
     dark = rgb(0.03, 0.02, 0.02);
-    c = spline([
+    c = catmull_rom([
         v3(side * 0.30, 0.56,  0.22),
         v3(side * 0.36, 0.58, -0.05),
         v3(side * 0.42, 0.57, -0.35),
@@ -180,7 +180,7 @@ fn fittings_and_strings() -> Surface {
         x_br = t_s * 0.30;
         x_tp = t_s * 0.20;
         x_nt = t_s * 0.18;
-        c = spline([
+        c = catmull_rom([
             v3(x_tp, 0.63, -0.98),
             v3(x_br, 0.83, -0.35),
             v3(x_nt, 0.65,  3.75),
@@ -198,7 +198,7 @@ fn violin_bow() -> Surface {
     hair  = rgb(0.94, 0.92, 0.86);
 
     bx = 1.75;
-    stick_c = spline([
+    stick_c = catmull_rom([
         v3(bx, 0.28, -2.35),
         v3(bx, 0.22,  0.80),
         v3(bx, 0.28,  4.25),

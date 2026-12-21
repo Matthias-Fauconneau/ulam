@@ -3,7 +3,7 @@ pub mod ast;
 pub mod parser;
 pub mod eval;
 pub mod builtins;
-pub mod spline;
+pub mod cubic_path;
 pub mod surface;
 #[cfg(feature = "full")]
 pub mod sdf;
@@ -18,7 +18,7 @@ pub mod analysis;
 pub use ast::*;
 pub use parser::parser;
 pub use text::{expand_shebang_dependencies, load_modules, resolve_input_paths};
-pub use spline::Spline;
+pub use cubic_path::CubicPath;
 pub use surface::Surface;
 
 use std::path::PathBuf;

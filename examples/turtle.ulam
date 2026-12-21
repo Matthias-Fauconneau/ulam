@@ -3,7 +3,7 @@
 // Uses native 3D `worley` cellular noise for polygonal scales,
 // swept downward swimming flippers, overhanging carapace rim, and sculpted head.
 
-fn upright_frame(curve: Spline, t: float) -> Frame {
+fn upright_frame(curve: CubicPath, t: float) -> Frame {
     f = eval_frame(curve, t);
     world_up = (x: 0.0, y: 1.0, z: 0.0);
     side = norm3(cross3(f.up, world_up));
@@ -118,7 +118,7 @@ fn plastron() -> Surface {
 
 // --- Neck & Sculpted Head with Polygonal Dark-Brown/Cream Scales ---
 fn head_and_neck(seed: int) -> Surface {
-    curve = spline([
+    curve = catmull_rom([
         (x: 0.0, y: 0.04, z: 1.38),
         (x: 0.0, y: 0.12, z: 1.78),
         (x: 0.0, y: 0.28, z: 2.18),
@@ -269,7 +269,7 @@ fn flipper_mesh(
 
 // --- Short Tapered Tail ---
 fn tail_mesh() -> Surface {
-    curve = spline([
+    curve = catmull_rom([
         (x: 0.0, y: 0.02,  z: -1.38),
         (x: 0.0, y: -0.02, z: -1.65),
         (x: 0.0, y: -0.04, z: -1.94),

@@ -248,7 +248,7 @@ fn quad_face(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, color: Color) -> Surface {
 }
 
 /// Flat ribbon surface swept along `curve` with total `width` along each frame's `right` axis.
-fn ribbon(curve: Spline, width: float, res_u: int, res_v: int, color: Color) -> Surface {
+fn ribbon(curve: CubicPath, width: float, res_u: int, res_v: int, color: Color) -> Surface {
     half_width = width * 0.5;
     gridmesh(res_u: res_u, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
         frame = eval_frame(curve: curve, t: u);

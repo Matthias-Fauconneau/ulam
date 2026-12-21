@@ -14,7 +14,7 @@ use crate::{
 };
 use super::{
 	frame::Frame,
-	spline::Spline,
+	cubic_path::CubicPath,
 	surface::{AlphaMode, Surface},
 };
 
@@ -141,19 +141,61 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
+	/// Constructs a Catmull-Rom cubic spline passing through `points`. `alpha` controls the
+	/// parameterization (`0.0` uniform, `0.5` centripetal, `1.0` chordal); `closed` wraps the
+	/// path back to the first point.
 	register(
 		env,
-		"spline",
-		vec![Parameter {
-			name: nospan("points"),
-			ty: nospan(Vec::<vec3>::expected_type()),
-			default: None,
-		}],
-		Rc::<Spline>::expected_type(),
+		"catmull_rom",
+		vec![
+			Parameter {
+				name: nospan("points"),
+				ty: nospan(Vec::<vec3>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("alpha"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.5))),
+			},
+			Parameter {
+				name: nospan("closed"),
+				ty: nospan(bool::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Bool(false))),
+			},
+		],
+		Rc::<CubicPath>::expected_type(),
 		|_, args: &mut Args| {
-			Ok(Value::Spline(Rc::new(Spline(
-				args.get::<Vec<_>>("points")?.into_iter().map(|vec3(p)| p).collect(),
-			))))
+			let points: Vec<[f32; 3]> = args.get::<Vec<vec3>>("points")?.into_iter().map(|vec3(p)| p).collect();
+			let alpha = args.get_or::<f32>("alpha", 0.5)?;
+			let closed = args.get_or::<bool>("closed", false)?;
+			Ok(Value::CubicPath(Rc::new(CubicPath::catmull_rom(&points, alpha, closed))))
+		},
+	);
+
+	/// Constructs a piecewise cubic Bezier path from chained control points
+	/// `[p0, h0_out, h1_in, p1, h1_out, h2_in, p2, ...]`. When `closed` is true and the point
+	/// count is a multiple of 3 (at least 3), the final segment closes back to `points[0]`.
+	register(
+		env,
+		"bezier",
+		vec![
+			Parameter {
+				name: nospan("points"),
+				ty: nospan(Vec::<vec3>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("closed"),
+				ty: nospan(bool::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Bool(false))),
+			},
+		],
+		Rc::<CubicPath>::expected_type(),
+		|_, args: &mut Args| {
+			let points: Vec<[f32; 3]> = args.get::<Vec<vec3>>("points")?.into_iter().map(|vec3(p)| p).collect();
+			let closed = args.get_or::<bool>("closed", false)?;
+			Ok(Value::CubicPath(Rc::new(CubicPath::bezier(&points, closed))))
 		},
 	);
 
@@ -163,7 +205,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		vec![
 			Parameter {
 				name: nospan("curve"),
-				ty: nospan(Rc::<Spline>::expected_type()),
+				ty: nospan(Rc::<CubicPath>::expected_type()),
 				default: None,
 			},
 			Parameter {
@@ -174,7 +216,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		],
 		Frame::expected_type(),
 		|_, args: &mut Args| {
-			let f = args.get::<Rc<Spline>>("curve")?.eval_tangent_frame(args.get("t")?);
+			let f = args.get::<Rc<CubicPath>>("curve")?.eval_tangent_frame(args.get("t")?);
 			Ok(f.to_value())
 		},
 	);
@@ -307,7 +349,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		vec![
 			Parameter {
 				name: nospan("curve"),
-				ty: nospan(Rc::<Spline>::expected_type()),
+				ty: nospan(Rc::<CubicPath>::expected_type()),
 				default: None,
 			},
 			Parameter {
@@ -318,7 +360,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		],
 		Frame::expected_type(),
 		|_, args: &mut Args| {
-			let spline = args.get::<Rc<Spline>>("curve")?;
+			let spline = args.get::<Rc<CubicPath>>("curve")?;
 			let t = args.get::<f32>("t")?;
 			Ok(spline.eval_frame(t).to_value())
 		},
@@ -2233,7 +2275,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 
 	/// Integrates a continuous 3D vector field `field(position, t)` from `origin` along `direction`
 	/// for `steps` arc-length segments of size `step_size`, optionally deflecting outside a signed
-	/// distance `collider(position)` by `clearance`. Returns the resulting `Spline`.
+	/// distance `collider(position)` by `clearance`. Returns the resulting `CubicPath`.
 	register(
 		env,
 		"advect_curve",
@@ -2282,7 +2324,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				default: Some(nospan(crate::ast::Expr::Float(0.0))),
 			},
 		],
-		Rc::<Spline>::expected_type(),
+		Rc::<CubicPath>::expected_type(),
 		|env, args: &mut Args| {
 			let vec3(origin) = args.get::<vec3>("origin")?;
 			let vec3(direction) = args.get::<vec3>("direction")?;
@@ -2399,7 +2441,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				points.push(pos);
 			}
 
-			Ok(Value::Spline(Rc::new(Spline(points))))
+			Ok(Value::CubicPath(Rc::new(CubicPath::catmull_rom(&points, 0.5, false))))
 		},
 	);
 
@@ -2413,7 +2455,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		vec![
 			Parameter {
 				name: nospan("curve"),
-				ty: nospan(Rc::<Spline>::expected_type()),
+				ty: nospan(Rc::<CubicPath>::expected_type()),
 				default: None,
 			},
 			Parameter {
@@ -2471,7 +2513,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		],
 		Rc::<Surface>::expected_type(),
 		|env, args: &mut Args| {
-			let curve = args.get::<Rc<Spline>>("curve")?;
+			let curve = args.get::<Rc<CubicPath>>("curve")?;
 			let res_u = args.get_or::<i64>("res_u", 2)?.max(2) as usize;
 			let res_v = args.get_or::<i64>("res_v", 10)?.max(2) as usize;
 			let width = args.get_or::<f32>("width", 0.04)?;
@@ -2650,7 +2692,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		vec![
 			Parameter {
 				name: nospan("curve"),
-				ty: nospan(Rc::<Spline>::expected_type()),
+				ty: nospan(Rc::<CubicPath>::expected_type()),
 				default: None,
 			},
 			Parameter {
@@ -2695,7 +2737,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		],
 		Rc::<Surface>::expected_type(),
 		|env, args: &mut Args| {
-			let curve = args.get::<Rc<Spline>>("curve")?;
+			let curve = args.get::<Rc<CubicPath>>("curve")?;
 			let profile_fn = args.get::<Value>("profile")?;
 			let resolution_u = args.get_or::<i64>("resolution_u", 12)?.max(3) as usize;
 			let resolution_v = args.get_or::<i64>("resolution_v", 12)?.max(2) as usize;

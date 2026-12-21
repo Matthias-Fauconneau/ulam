@@ -130,7 +130,7 @@ fn hex_water(apothem: float) -> Surface {
 }
 
 // --- Smooth Pale-Grey Bark Tube ---
-fn bark_tube(curve: Spline, r0: float, r1: float, res_u: int, res_v: int) -> Surface {
+fn bark_tube(curve: CubicPath, r0: float, r1: float, res_u: int, res_v: int) -> Surface {
     gridmesh(res_u: res_u, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
@@ -220,7 +220,7 @@ fn build_branch(
         bx = (rand(seed, depth, id, 10) - 0.5) * length * 0.42;
         bz = (rand(seed, depth, id, 11) - 0.5) * length * 0.42;
 
-        c = spline([
+        c = catmull_rom([
             (x: 0.0, y: 0.0, z: 0.0),
             (x: bx * 0.45, y: length * 0.40, z: bz * 0.45),
             (x: bx, y: length, z: bz),
@@ -263,7 +263,7 @@ fn mangrove_tree(seed: int, tree_idx: int, leaf: Surface) -> Surface {
     lean_z = (rand(t_seed, 2, 0, 0) - 0.5) * 0.28;
     h_trunk = 1.25 + rand(t_seed, 3, 0, 0) * 0.45;
 
-    trunk_c = spline([
+    trunk_c = catmull_rom([
         (x: 0.0, y: -0.15, z: 0.0),
         (x: lean_x * 0.4, y: h_trunk * 0.5, z: lean_z * 0.4),
         (x: lean_x, y: h_trunk, z: lean_z),
@@ -275,7 +275,7 @@ fn mangrove_tree(seed: int, tree_idx: int, leaf: Surface) -> Surface {
         ang = (i / 5.0) * 2.0 * pi + (rand(t_seed, i, 10, 0) - 0.5) * 0.45;
         reach = 0.70 + rand(t_seed, i, 11, 0) * 0.40;
         attach_y = 0.40 + rand(t_seed, i, 12, 0) * 0.35;
-        rc = spline([
+        rc = catmull_rom([
             (x: cos(ang) * 0.10, y: attach_y, z: sin(ang) * 0.10),
             (x: cos(ang) * reach * 0.58, y: attach_y * 0.45, z: sin(ang) * reach * 0.58),
             (x: cos(ang) * reach, y: -0.22, z: sin(ang) * reach),
@@ -315,7 +315,7 @@ fn pneumatophore_field(seed: int, count: int, apothem: float) -> Surface {
             h = 0.30 + rand(seed, i, 33, 0) * 0.48;
             lean_x = (rand(seed, i, 34, 0) - 0.5) * 0.07;
             lean_z = (rand(seed, i, 35, 0) - 0.5) * 0.07;
-            c = spline([
+            c = catmull_rom([
                 (x: bx, y: by - 0.05, z: bz),
                 (x: bx + lean_x * 0.5, y: by + h * 0.5, z: bz + lean_z * 0.5),
                 (x: bx + lean_x, y: by + h, z: bz + lean_z),

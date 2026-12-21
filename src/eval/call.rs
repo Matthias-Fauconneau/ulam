@@ -245,7 +245,7 @@ impl<'t> Environment<'t> {
 					| TypeKind::Integer
 					| TypeKind::Float
 					| TypeKind::String
-					| TypeKind::Spline
+					| TypeKind::CubicPath
 					| TypeKind::Surface
 					| TypeKind::Texture
 					| TypeKind::Any
@@ -265,7 +265,7 @@ impl<'t> Environment<'t> {
 			| (TypeKind::Integer, TypeKind::Integer)
 			| (TypeKind::Float, TypeKind::Float)
 			| (TypeKind::String, TypeKind::String)
-			| (TypeKind::Spline, TypeKind::Spline)
+			| (TypeKind::CubicPath, TypeKind::CubicPath)
 			| (TypeKind::Surface, TypeKind::Surface)
 			| (TypeKind::Texture, TypeKind::Texture) => true,
 			(TypeKind::List(e_elem), TypeKind::List(a_elem)) => {
@@ -308,7 +308,7 @@ impl<'t> Environment<'t> {
 			(TypeKind::Integer, Value::Integer(_)) => Ok(true),
 			(TypeKind::Bool, Value::Bool(_)) => Ok(true),
 			(TypeKind::String, Value::String(_)) => Ok(true),
-			(TypeKind::Spline, Value::Spline(_)) => Ok(true),
+			(TypeKind::CubicPath, Value::CubicPath(_)) => Ok(true),
 			(TypeKind::Surface, Value::Surface(_)) => Ok(true),
 			(TypeKind::Texture, Value::Texture(_)) => Ok(true),
 			(TypeKind::Any, _) => Ok(true),

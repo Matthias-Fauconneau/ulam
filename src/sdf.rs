@@ -84,30 +84,30 @@ const CUBE_EDGES: [[usize; 2]; 12] = [
 
 #[inline]
 fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-	[a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+	(vector::vec3::from(a) - vector::vec3::from(b)).into()
 }
 
 #[inline]
 fn add3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-	[a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+	(vector::vec3::from(a) + vector::vec3::from(b)).into()
 }
 
 #[inline]
 fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
-	a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+	vector::dot(vector::vec3::from(a), vector::vec3::from(b))
 }
 
 #[inline]
 fn dist_sq(a: [f32; 3], b: [f32; 3]) -> f32 {
-	let d = sub3(a, b);
-	dot3(d, d)
+	vector::sq(vector::vec3::from(a) - vector::vec3::from(b))
 }
 
 #[inline]
 fn normalize3(v: [f32; 3]) -> [f32; 3] {
-	let len = dot3(v, v).sqrt();
+	let v = vector::vec3::from(v);
+	let len = vector::norm(v);
 	if len > 1e-12 {
-		[v[0] / len, v[1] / len, v[2] / len]
+		(v / len).into()
 	} else {
 		[0.0, 1.0, 0.0]
 	}

@@ -63,7 +63,7 @@ fn forest_floor(seed: int, radius: float) -> Surface {
 }
 
 // --- Tapered Bark Tube ---
-fn bark_tube(curve: Spline, r0: float, r1: float, res_u: int, res_v: int, color: Color) -> Surface {
+fn bark_tube(curve: CubicPath, r0: float, r1: float, res_u: int, res_v: int, color: Color) -> Surface {
     gridmesh(res_u: res_u, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
@@ -110,7 +110,7 @@ fn pine_tree(seed: int, idx: int) -> Surface {
     lean_z = (rand(seed, idx, 3, 0) - 0.5) * 0.18;
     tint = rand(seed, idx, 4, 0) - 0.5;
 
-    trunk_c = spline([
+    trunk_c = catmull_rom([
         (x: 0.0, y: -0.1, z: 0.0),
         (x: lean_x * 0.4, y: h_tot * 0.45, z: lean_z * 0.4),
         (x: lean_x, y: h_tot * 0.92, z: lean_z),
@@ -173,7 +173,7 @@ fn broadleaf_tree(seed: int, idx: int) -> Surface {
         (r: 0.16, g: 0.11, b: 0.07)
     };
 
-    trunk_c = spline([
+    trunk_c = catmull_rom([
         (x: 0.0, y: -0.1, z: 0.0),
         (x: 0.06, y: h_trunk * 0.5, z: -0.04),
         (x: -0.02, y: h_trunk, z: 0.02),
@@ -188,7 +188,7 @@ fn broadleaf_tree(seed: int, idx: int) -> Surface {
 
         ex = cos(ang) * reach;
         ez = sin(ang) * reach;
-        lc = spline([
+        lc = catmull_rom([
             (x: 0.0, y: h_trunk * 0.88, z: 0.0),
             (x: ex * 0.5, y: h_trunk + 0.35, z: ez * 0.5),
             (x: ex, y: top_y, z: ez),

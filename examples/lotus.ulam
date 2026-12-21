@@ -66,8 +66,8 @@ fn lily_pad(radius: float = 6.5) -> Surface {
     })
 }
 
-// --- 2. Curved Stem swept along a Spline ---
-fn stem_surface(curve: Spline, base_r: float = 0.24, tip_r: float = 0.16) -> Surface {
+// --- 2. Curved Stem swept along a CubicPath ---
+fn stem_surface(curve: CubicPath, base_r: float = 0.24, tip_r: float = 0.16) -> Surface {
     gridmesh(res_u: 40, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
@@ -223,7 +223,7 @@ fn petal_ring(
 // --- Entry Point ---
 fn main(seed: int) -> Surface {
     // Graceful S-curved stem rising from beneath the lily pad
-    stem_curve = spline([
+    stem_curve = catmull_rom([
         (x: -1.8, y: -1.6, z: -0.8),
         (x: -0.9, y: 0.2,  z: -0.4),
         (x:  0.3, y: 2.0,  z:  0.2),

@@ -5,7 +5,7 @@
 // ventral belly scutes, eyes, and a forked tongue.
 
 // Build a twist-free anatomical frame using world +Y as dorsal reference
-fn upright_frame(curve: Spline, t: float) -> Frame {
+fn upright_frame(curve: CubicPath, t: float) -> Frame {
     f = eval_frame(curve, t);
     world_up = (x: 0.0, y: 1.0, z: 0.0);
     side = norm3(cross3(f.up, world_up));
@@ -19,11 +19,11 @@ fn upright_frame(curve: Spline, t: float) -> Frame {
     )
 }
 
-// --- Serpentine Spine Spline (Tail -> S-Curve -> Raised Head) ---
-fn build_spine(seed: int) -> Spline {
+// --- Serpentine Spine CubicPath (Tail -> S-Curve -> Raised Head) ---
+fn build_spine(seed: int) -> CubicPath {
     w1 = (rand(seed, 1, 0, 0) - 0.5) * 0.4;
     w2 = (rand(seed, 2, 0, 0) - 0.5) * 0.4;
-    spline([
+    catmull_rom([
         (x: -1.6 + w1, y: 0.05, z: -4.2),
         (x: -2.4,      y: 0.14, z: -2.8),
         (x: -0.4,      y: 0.28, z: -1.6),
@@ -37,7 +37,7 @@ fn build_spine(seed: int) -> Spline {
 }
 
 // --- Sculpted Body & Head Mesh ---
-fn snake_body(curve: Spline, seed: int) -> Surface {
+fn snake_body(curve: CubicPath, seed: int) -> Surface {
     gridmesh(res_u: 220, res_v: 32, eval_point: fn(u: float, v: float) -> Vertex {
         f = upright_frame(curve, u);
         theta = v * 2.0 * pi;
@@ -135,7 +135,7 @@ fn eye_sphere(radius: float) -> Surface {
 
 // --- Forked Crimson Tongue ---
 fn tongue_prong(side: float) -> Surface {
-    curve = spline([
+    curve = catmull_rom([
         (x: 0.0,         y: 0.0,  z: 0.0),
         (x: 0.0,         y: 0.25, z: -0.02),
         (x: side * 0.05, y: 0.46, z: -0.04),

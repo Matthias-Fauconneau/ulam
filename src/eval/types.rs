@@ -47,7 +47,7 @@ fn structural_type_hash(ty: &Type) -> u64 {
 			TypeKind::Integer => hasher.write_u8(6),
 			TypeKind::Float => hasher.write_u8(7),
 			TypeKind::String => hasher.write_u8(8),
-			TypeKind::Spline => hasher.write_u8(9),
+			TypeKind::CubicPath => hasher.write_u8(9),
 			TypeKind::Surface => hasher.write_u8(10),
 			TypeKind::Texture => hasher.write_u8(12),
 			TypeKind::Any => hasher.write_u8(11),
@@ -164,7 +164,7 @@ impl<'t> Type<'t> {
 	}
 }
 
-#[allow(unused)] pub const BUILTIN_TYPES: &[&str] = &["bool", "int", "float", "Spline", "Surface"];*/
+#[allow(unused)] pub const BUILTIN_TYPES: &[&str] = &["bool", "int", "float", "CubicPath", "Surface"];*/
 
 #[derive(Clone, Debug, Default)]
 pub struct TypeRegistry<'t> {
@@ -209,7 +209,7 @@ impl<'t> TypeRegistry<'t> {
 				| TypeKind::Integer
 				| TypeKind::Float
 				| TypeKind::String
-				| TypeKind::Spline
+				| TypeKind::CubicPath
 				| TypeKind::Surface
 				| TypeKind::Texture
 				| TypeKind::Any

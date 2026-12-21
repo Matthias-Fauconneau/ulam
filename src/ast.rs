@@ -28,7 +28,7 @@ pub enum TypeKind<'t> {
 	Integer,
 	Float,
 	String,
-	Spline,
+	CubicPath,
 	Surface,
 	Texture,
 	Any,
@@ -68,7 +68,7 @@ impl<'t> fmt::Display for TypeKind<'t> {
 				}
 				write!(f, " }}")
 			},
-			Spline => write!(f, "spline"),
+			CubicPath => write!(f, "CubicPath"),
 			Surface => write!(f, "Surface"),
 			Texture => write!(f, "Texture"),
 		}

@@ -76,7 +76,7 @@ type Vertex = ( position: Vec3, color: Color );
 Stateful entropy sources like system random are disabled. Procedural variations rely on stateless integer coordinate hashing:
 
 ```ulam
-fn varied_frame(curve: Spline, i: int, seed: int = 1337) -> Frame {
+fn varied_frame(curve: CubicPath, i: int, seed: int = 1337) -> Frame {
     // rand produces identical float values in [0.0, 1.0) on every build
     t = i / 8.0;
     f = eval_frame(curve, t);

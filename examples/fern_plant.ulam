@@ -78,7 +78,7 @@ fn build_fiddlehead(
         }
     };
 
-    curve = spline(pts);
+    curve = catmull_rom(pts);
 
     gridmesh(res_u: 52, res_v: 10, eval_point: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
@@ -108,7 +108,7 @@ fn build_rachis_spline(
     arch_height: float,
     reach: float,
     droop_tip: float
-) -> Spline {
+) -> CubicPath {
     s = length / 13.5;
     nz = idx * 1.73;
     w1 = noise(seed + 11, 0.5, nz) * 1.4;
@@ -117,7 +117,7 @@ fn build_rachis_spline(
     h_jit1 = 1.0 + noise(seed + 12, 0.7, nz) * 0.12;
     h_jit2 = 1.0 + noise(seed + 12, 1.6, nz) * 0.12;
 
-    spline([
+    catmull_rom([
         v3(0.0,      0.15,                                  0.0),
         v3(w1 * 0.3, arch_height * 0.42 * h_jit1,           reach * 0.12),
         v3(w1 * 0.9, arch_height * 0.80 * h_jit2,           reach * 0.34),
@@ -127,7 +127,7 @@ fn build_rachis_spline(
     ])
 }
 
-fn rachis_tube(curve: Spline, base_radius: float, green_tint: float) -> Surface {
+fn rachis_tube(curve: CubicPath, base_radius: float, green_tint: float) -> Surface {
     gridmesh(res_u: 40, res_v: 9, eval_point: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;

@@ -59,7 +59,7 @@ contexts:
       scope: support.function.builtin.ulam
 
   types:
-    - match: \b(bool|int|float|Spline|Surface)\b
+    - match: \b(bool|int|float|CubicPath|Surface)\b
       scope: support.type.primitive.ulam
     - match: \b[A-Z][a-zA-Z0-9_]*\b
       scope: entity.name.type.ulam

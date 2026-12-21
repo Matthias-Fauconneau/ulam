@@ -1,7 +1,7 @@
 use super::{
 	Result,
 	ast::{*, span::Span},
-	nospan, EvaluatedArg, Rc, Environment, Spline, Surface, TypeError, FromValue,
+	nospan, EvaluatedArg, Rc, Environment, CubicPath, Surface, TypeError, FromValue,
 };
 
 #[derive(Clone)]
@@ -68,7 +68,7 @@ pub enum Value<'t> {
 	String(String),
 
 	// --- Geometric Kernel Handles ---
-	Spline(Rc</*CatmullRom*/ Spline>),
+	CubicPath(Rc<CubicPath>),
 	Surface(Rc<Surface /*Mesh*/>),
 	Texture(Rc<crate::surface::TextureData>),
 	//Volume(Rc<Volume/*Mesh*/>),
@@ -85,7 +85,7 @@ impl<'t> Value<'t> {
 			Self::Record(_) => "Record",
 			Self::Function { .. } => "fn",
 			Self::Builtin { .. } => "builtin",
-			Self::Spline(_) => "spline",
+			Self::CubicPath(_) => "CubicPath",
 			Self::Surface(_) => "Surface",
 			Self::Texture(_) => "Texture",
 		}
@@ -106,7 +106,7 @@ impl<'t> Value<'t> {
 			(Value::String(_), TypeKind::String) => true,
 
 			// CAD Kernel primitives
-			(Value::Spline(_), TypeKind::Spline) => true,
+			(Value::CubicPath(_), TypeKind::CubicPath) => true,
 			(Value::Surface(_), TypeKind::Surface) => true,
 			(Value::Texture(_), TypeKind::Texture) => true,
 
@@ -331,9 +331,9 @@ impl<'t> Value<'t> {
 					return_type: Box::new((*builtin.return_type).clone()),
 				},
 			},
-			Value::Spline(_) => Type {
-				alias: Some("Spline"),
-				kind: TypeKind::Spline,
+			Value::CubicPath(_) => Type {
+				alias: Some("CubicPath"),
+				kind: TypeKind::CubicPath,
 			},
 			Value::Surface(_) => Type {
 				alias: Some("Surface"),

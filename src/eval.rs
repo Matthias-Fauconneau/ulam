@@ -39,7 +39,7 @@ pub use error::{Result, TypeError};
 pub use env::Environment;
 pub use args::{FromValue, extract};
 pub use call::EvaluatedArg;
-pub(crate) use super::{Spline, Surface}; // for Value (fixme: dynamic register of pluggable opaque types)
+pub(crate) use super::{CubicPath, Surface}; // for Value (fixme: dynamic register of pluggable opaque types)
 
 impl<'t> Environment<'t> {
 	pub fn eval_expr(&mut self, Spanned { inner, span }: &Spanned<Expr<'t>>) -> Result<'t> {

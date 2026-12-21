@@ -144,7 +144,7 @@ fn stepping_stone_path(seed: int) -> Surface {
 // --- 5. Lotus Blossom & Lily Pad Variants ---
 fn lotus_blossom_unit(seed: int, open_amount: float) -> Surface {
     // Graceful curved stem rising from below the water
-    stem_curve = spline([
+    stem_curve = catmull_rom([
         (x: -0.6, y: -1.4, z: -0.3),
         (x: -0.3, y: 0.1,  z: -0.15),
         (x:  0.1, y: 1.5,  z:  0.08),
@@ -248,7 +248,7 @@ fn reed_clump(seed: int, center: Vec3, count: int) -> Surface {
         lx = cos(angle) * lean;
         lz = sin(angle) * lean;
 
-        curve = spline([
+        curve = catmull_rom([
             v3(bx, center.y - 0.15, bz),
             v3(bx + lx * 0.3, center.y + height * 0.45, bz + lz * 0.3),
             v3(bx + lx, center.y + height, bz + lz),

@@ -62,7 +62,7 @@ fn format_builtin_type<'t>(ty: &Type<'t>) -> String {
 		TypeKind::Bool => "bool".to_string(),
 		TypeKind::String => "string".to_string(),
 		TypeKind::Any => "any".to_string(),
-		TypeKind::Spline => "Spline".to_string(),
+		TypeKind::CubicPath => "CubicPath".to_string(),
 		TypeKind::Surface => "Surface".to_string(),
 		TypeKind::Texture => "Texture".to_string(),
 		TypeKind::List(inner) => format!("[{}]", format_builtin_type(&inner.inner)),

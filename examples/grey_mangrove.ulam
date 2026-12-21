@@ -19,7 +19,7 @@ fn frame_at(pos: Vec3, tan: Vec3, norm: Vec3, scl: float) -> Frame {
 }
 
 // --- Smooth Pale-Grey Bark Tube ---
-fn bark_tube(curve: Spline, r0: float, r1: float, res_u: int, res_v: int) -> Surface {
+fn bark_tube(curve: CubicPath, r0: float, r1: float, res_u: int, res_v: int) -> Surface {
     gridmesh(res_u: res_u, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
@@ -113,7 +113,7 @@ fn build_branch(
         bz = (rand(seed, depth, id, 11) - 0.5) * length * 0.45;
         sag = (rand(seed, depth, id, 12) - 0.5) * length * 0.15;
 
-        c = spline([
+        c = catmull_rom([
             (x: 0.0, y: 0.0, z: 0.0),
             (x: bx * 0.4, y: length * 0.36, z: bz * 0.35 + sag),
             (x: bx * 0.8, y: length * 0.72, z: bz * 0.80 - sag),
@@ -156,7 +156,7 @@ fn buttress_roots(seed: int, count: int) -> Surface {
     roots = range(0, count) |>> fn(i: int) -> Surface {
         ang = (i / (count * 1.0)) * 2.0 * pi + (rand(seed, i, 20, 0) - 0.5) * 0.35;
         reach = 0.95 + rand(seed, i, 21, 0) * 0.45;
-        c = spline([
+        c = catmull_rom([
             (x: cos(ang) * 0.14, y: 0.72, z: sin(ang) * 0.14),
             (x: cos(ang) * reach * 0.48, y: 0.28, z: sin(ang) * reach * 0.48),
             (x: cos(ang) * reach, y: 0.0, z: sin(ang) * reach),
@@ -181,7 +181,7 @@ fn pneumatophores(seed: int, count: int) -> Surface {
         lean_x = (rand(seed, i, 34, 0) - 0.5) * 0.09;
         lean_z = (rand(seed, i, 35, 0) - 0.5) * 0.09;
 
-        c = spline([
+        c = catmull_rom([
             (x: bx, y: 0.0, z: bz),
             (x: bx + lean_x * 0.5, y: h * 0.5, z: bz + lean_z * 0.5),
             (x: bx + lean_x, y: h, z: bz + lean_z),
@@ -237,7 +237,7 @@ fn main(seed: int) -> Surface {
     leaf = mangrove_leaf(length: 0.42, half_width: 0.14);
 
     // Lower trunk
-    trunk_curve = spline([
+    trunk_curve = catmull_rom([
         (x: 0.0, y: 0.0, z: 0.0),
         (x: 0.04, y: 0.55, z: -0.02),
         (x: -0.02, y: 1.15, z: 0.03),

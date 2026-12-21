@@ -51,7 +51,7 @@ fn ring_collar(cx: float, cz: float, y0: float, y1: float, r_in: float, r_out: f
 }
 
 // Swept elliptical/arched strut along a spline
-fn swept_strut(curve: Spline, rx: float, ry: float, res_u: int, color: Color) -> Surface {
+fn swept_strut(curve: CubicPath, rx: float, ry: float, res_u: int, color: Color) -> Surface {
     gridmesh(res_u: res_u, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
@@ -201,14 +201,14 @@ fn harp_plate() -> Surface {
     // 5. Iconic Model B Radiating Struts + 2 Vertical Treble Struts
     // Left-most strut from junction (-0.58, 1.00) to tail-left corner (-1.12, -2.02)
     strut_tail_left = swept_strut(
-        spline([v3(-0.58, 0.14, 1.00), v3(-0.88, 0.15, -0.52), v3(-1.12, 0.14, -2.02)]),
+        catmull_rom([v3(-0.58, 0.14, 1.00), v3(-0.88, 0.15, -0.52), v3(-1.12, 0.14, -2.02)]),
         0.036, 0.038, 28, bronze_hi
     );
     tail_boss = cyl_y(-1.12, 0.02, 0.19, -2.02, 0.052, 0.050, 14, bronze_hi);
 
     // Middle-left strut from junction (-0.58, 1.00) up to right of tail hole (-0.72, -2.18)
     strut_mid_tail = swept_strut(
-        spline([v3(-0.58, 0.14, 1.00), v3(-0.74, 0.15, -0.55), v3(-0.72, 0.13, -2.18)]),
+        catmull_rom([v3(-0.58, 0.14, 1.00), v3(-0.74, 0.15, -0.55), v3(-0.72, 0.13, -2.18)]),
         0.036, 0.038, 28, bronze_hi
     );
 
@@ -217,17 +217,17 @@ fn harp_plate() -> Surface {
     x_cross_end = lerp(bentside_inner_x(t_cross_end), bentside_x(t_cross_end), 0.18);
     z_cross_end = z_at(t_cross_end);
     strut_cross_bentside = swept_strut(
-        spline([v3(-0.56, 0.14, 0.98), v3(-0.18, 0.15, 0.40), v3(x_cross_end, 0.125, z_cross_end)]),
+        catmull_rom([v3(-0.56, 0.14, 0.98), v3(-0.18, 0.15, 0.40), v3(x_cross_end, 0.125, z_cross_end)]),
         0.036, 0.038, 24, bronze_hi
     );
 
     // Two vertical/longitudinal treble struts from front cross-bar (z=1.00) back to diagonal/bentside
     strut_treble_mid = swept_strut(
-        spline([v3(0.06, 0.14, 1.00), v3(0.06, 0.145, 0.42), v3(0.06, 0.13, -0.02)]),
+        catmull_rom([v3(0.06, 0.14, 1.00), v3(0.06, 0.145, 0.42), v3(0.06, 0.13, -0.02)]),
         0.028, 0.030, 16, bronze_hi
     );
     strut_treble_right = swept_strut(
-        spline([v3(0.50, 0.14, 1.00), v3(0.50, 0.145, 0.56), v3(0.50, 0.125, 0.16)]),
+        catmull_rom([v3(0.50, 0.14, 1.00), v3(0.50, 0.145, 0.56), v3(0.50, 0.125, 0.16)]),
         0.028, 0.030, 16, bronze_hi
     );
 
@@ -266,13 +266,13 @@ fn harp_plate() -> Surface {
 
     // 7. Curved Bass Hitch-Pin Bridge/Ledge (inside the rear-mid cavity, well inside bentside)
     bass_bridge = swept_strut(
-        spline([v3(-0.58, 0.125, -1.86), v3(-0.26, 0.125, -1.52), v3(0.02, 0.125, -1.16)]),
+        catmull_rom([v3(-0.58, 0.125, -1.86), v3(-0.26, 0.125, -1.52), v3(0.02, 0.125, -1.16)]),
         0.022, 0.020, 20, rgb(0.28, 0.16, 0.06)
     );
 
     // Curved Maple/Ebony-Capped Soundboard Treble Bridge (underneath treble/tenor strings)
     treble_bridge = swept_strut(
-        spline([
+        catmull_rom([
             v3(-0.62, 0.095, -1.85),
             v3(-0.18, 0.095, -0.75),
             v3( 0.36, 0.095,  0.18),
@@ -304,7 +304,7 @@ fn pins_and_strings() -> Surface {
 
     // Rear red felt hitch-pin braid hugging the inner bentside & tail flange
     rear_felt = swept_strut(
-        spline([
+        catmull_rom([
             v3(bentside_inner_x(0.07) + 0.03, 0.105, z_at(0.07)),
             v3(bentside_inner_x(0.14) + 0.03, 0.105, z_at(0.14)),
             v3(bentside_inner_x(0.22) + 0.03, 0.105, z_at(0.22)),

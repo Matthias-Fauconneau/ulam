@@ -149,8 +149,8 @@ fn spur_gear(cx: float, y0: float, thick: float, cz: float, r_base: float, tooth
     combine([rim_out, rim_in, cap_top, cap_bot, hub, combine(spoke_meshes)])
 }
 
-// --- Swept Tube Along Spline ---
-fn swept_tube(curve: Spline, radius: float, res_u: int, color: Color) -> Surface {
+// --- Swept Tube Along CubicPath ---
+fn swept_tube(curve: CubicPath, radius: float, res_u: int, color: Color) -> Surface {
     gridmesh(res_u: res_u, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
@@ -196,7 +196,7 @@ fn pedestal_base() -> Surface {
         ang = i * (pi * 0.5) + pi * 0.25;
         ca = cos(ang);
         sa = sin(ang);
-        c = spline([
+        c = catmull_rom([
             v3(ca * 1.95, 0.62, sa * 1.95),
             v3(ca * 2.55, 0.95, sa * 2.55),
             v3(ca * 3.10, 1.75, sa * 3.10),
@@ -212,7 +212,7 @@ fn pedestal_base() -> Surface {
 fn planet_arm(angle: float, orbit_r: float, arm_y: float, planet_y: float, planet_r: float, color: Color, brass: Color) -> Surface {
     ca = cos(angle);
     sa = sin(angle);
-    curve = spline([
+    curve = catmull_rom([
         v3(ca * 0.14, arm_y, sa * 0.14),
         v3(ca * (orbit_r * 0.55), arm_y + 0.05, sa * (orbit_r * 0.55)),
         v3(ca * orbit_r, lerp(arm_y, planet_y, 0.45), sa * orbit_r),
@@ -260,7 +260,7 @@ fn main(seed: int) -> Surface {
     earth_r = 2.02;
     ex = cos(earth_ang) * earth_r;
     ez = sin(earth_ang) * earth_r;
-    earth_arm = swept_tube(spline([
+    earth_arm = swept_tube(catmull_rom([
         v3(cos(earth_ang) * 0.14, 2.85, sin(earth_ang) * 0.14),
         v3(cos(earth_ang) * 1.15, 2.95, sin(earth_ang) * 1.15),
         v3(ex, 3.45, ez),
@@ -278,7 +278,7 @@ fn main(seed: int) -> Surface {
         color = rgb(lerp(0.14, 0.24, land), lerp(0.38, 0.64, land), lerp(0.78, 0.28, land));
         (position: v3(ex + lx, 4.02 + ly, ez + lz), color: color)
     }) |> material(roughness: 0.30, metallic: 0.0);
-    moon_arm = swept_tube(spline([
+    moon_arm = swept_tube(catmull_rom([
         v3(ex, 3.75, ez),
         v3(ex + 0.24, 3.85, ez + 0.18),
         v3(ex + 0.34, 4.08, ez + 0.24),

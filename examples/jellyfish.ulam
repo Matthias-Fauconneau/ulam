@@ -131,7 +131,7 @@ fn trailing_tentacle(angle: float, r_start: float, y_start: float, length: float
         sa * (r_start + drift_r) + tz * helix_amp * sin(helix_ph + 4.4),
     );
 
-    curve = spline([p0, p1, p2, p3]);
+    curve = catmull_rom([p0, p1, p2, p3]);
 
     gridmesh(res_u: 36, res_v: 8, eval_point: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);

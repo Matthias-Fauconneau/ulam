@@ -51,7 +51,7 @@ fn mossy_twig(seed: int) -> Surface {
 }
 
 // --- Swept Tapered Tube ---
-fn swept_taper(curve: Spline, r0: float, r1: float, res_u: int, col_fn: Color) -> Surface {
+fn swept_taper(curve: CubicPath, r0: float, r1: float, res_u: int, col_fn: Color) -> Surface {
     gridmesh(res_u: res_u, res_v: 10, eval_point: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
@@ -159,7 +159,7 @@ fn head_capsule() -> Surface {
 // --- Antler Mandible with Inner Teeth ---
 fn mandible(side: float) -> Surface {
     mand_col = rgb(0.32, 0.08, 0.10);
-    curve = spline([
+    curve = catmull_rom([
         v3(side * 0.24, 1.04, 1.30),
         v3(side * 0.48, 1.12, 1.85),
         v3(side * 0.42, 1.24, 2.45),
@@ -178,8 +178,8 @@ fn mandible(side: float) -> Surface {
     });
 
     // Two inner serrated teeth
-    t1 = swept_taper(spline([v3(side * 0.44, 1.15, 1.98), v3(side * 0.20, 1.17, 2.05)]), 0.045, 0.008, 10, mand_col);
-    t2 = swept_taper(spline([v3(side * 0.36, 1.26, 2.45), v3(side * 0.14, 1.28, 2.52)]), 0.038, 0.008, 10, mand_col);
+    t1 = swept_taper(catmull_rom([v3(side * 0.44, 1.15, 1.98), v3(side * 0.20, 1.17, 2.05)]), 0.045, 0.008, 10, mand_col);
+    t2 = swept_taper(catmull_rom([v3(side * 0.36, 1.26, 2.45), v3(side * 0.14, 1.28, 2.52)]), 0.038, 0.008, 10, mand_col);
 
     combine([main_horn, t1, t2])
 }
@@ -192,8 +192,8 @@ fn beetle_leg(side: float, root_z: float, knee_x: float, knee_z: float, foot_z: 
     ankle = v3(side * (knee_x * 0.82), 0.58, foot_z);
     foot = v3(side * 0.68, 0.24, foot_z + 0.08);
 
-    femur = swept_taper(spline([root, lerp_v3(root, knee, 0.5), knee]), 0.078, 0.055, 14, leg_col);
-    tibia = swept_taper(spline([knee, ankle, foot]), 0.052, 0.022, 16, leg_col);
+    femur = swept_taper(catmull_rom([root, lerp_v3(root, knee, 0.5), knee]), 0.078, 0.055, 14, leg_col);
+    tibia = swept_taper(catmull_rom([knee, ankle, foot]), 0.052, 0.022, 16, leg_col);
     combine([femur, tibia])
 }
 
@@ -202,7 +202,7 @@ fn lerp_v3(a: Vec3, b: Vec3, t: float) -> Vec3 = v3(lerp(a.x, b.x, t), lerp(a.y,
 // --- Elbowed Antenna ---
 fn antenna(side: float) -> Surface {
     ant_col = rgb(0.12, 0.10, 0.14);
-    c = spline([
+    c = catmull_rom([
         v3(side * 0.42, 1.02, 1.26),
         v3(side * 0.82, 1.06, 1.48),
         v3(side * 0.96, 1.00, 1.82),

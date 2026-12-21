@@ -9,7 +9,7 @@
 
 // --- Smooth Silvery-Grey Beech Bark ---
 fn beech_bark_tube(
-    curve: Spline,
+    curve: CubicPath,
     r0: float,
     r1: float,
     res_u: int,
@@ -101,7 +101,7 @@ fn max_0(x: float) -> float = if x > 0.0 { x } else { 0.0 };
 // --- Flat Distichous (Alternate) Beech Leaf Spray ---
 fn leaf_spray(leaf_inner: Surface, leaf_outer: Surface, seed: int, depth: int, id: int) -> Surface {
     twig_len = 0.46;
-    twig_curve = spline([
+    twig_curve = catmull_rom([
         (x: 0.0, y: 0.0, z: 0.0),
         (x: 0.02, y: twig_len * 0.5, z: -0.02),
         (x: -0.01, y: twig_len, z: -0.05),
@@ -171,7 +171,7 @@ fn build_branch(
         bz = (rand(seed, depth, id, 11) - 0.5) * length * zig;
         arch = (0.08 + rand(seed, depth, id, 12) * 0.14) * length;
 
-        c = spline([
+        c = catmull_rom([
             (x: 0.0, y: 0.0, z: 0.0),
             (x: bx * 0.35 + arch * 0.4, y: length * 0.35, z: bz * 0.35),
             (x: bx * 0.75 - arch * 0.2, y: length * 0.72, z: bz * 0.75),
@@ -237,7 +237,7 @@ fn surface_roots(seed: int, count: int) -> Surface {
         perp_x = -sin(ang);
         perp_z = cos(ang);
 
-        c = spline([
+        c = catmull_rom([
             (x: cos(ang) * 0.12, y: 0.76, z: sin(ang) * 0.12),
             (x: cos(ang) * reach * 0.36 + perp_x * wiggle * 0.4, y: 0.22, z: sin(ang) * reach * 0.36 + perp_z * wiggle * 0.4),
             (x: cos(ang) * reach * 0.72 - perp_x * wiggle * 0.3, y: 0.05, z: sin(ang) * reach * 0.72 - perp_z * wiggle * 0.3),
@@ -286,7 +286,7 @@ fn main(seed: int) -> Surface {
     leaf_copper = beech_leaf(length: 0.21, half_width: 0.088, tint: 0.50, copper: 1.0);
 
     // Tall, stately, gently sinuous silvery-grey trunk
-    trunk_curve = spline([
+    trunk_curve = catmull_rom([
         (x: 0.0, y: -0.04, z: 0.0),
         (x: 0.05, y: 0.85, z: -0.03),
         (x: -0.04, y: 1.75, z: 0.04),

@@ -74,7 +74,7 @@ fn place_head_surface(s: Surface) -> Surface {
 fn vec3_add3(a: Vec3, b: Vec3, c: Vec3) -> Vec3 = add3(add3(a, b), c);
 
 /// Twist-free orthonormal frame for limbs/neck/tail lying near the Y-Z plane.
-fn eval_yz_frame(curve: Spline, t: float) -> (pos: Vec3, side: Vec3, fwd: Vec3) {
+fn eval_yz_frame(curve: CubicPath, t: float) -> (pos: Vec3, side: Vec3, fwd: Vec3) {
     f = eval_frame(curve, t);
     ref_x = v3(1.0, 0.0, 0.0);
     fwd = norm3(cross3(ref_x, f.up));
@@ -451,8 +451,8 @@ fn lion_hindleg_sdf(p: Vec3, side: float, stride_z: float) -> float {
     smin(d_leg, lion_paw_sdf(p, paw), 0.022)
 }
 
-fn lion_tail_spline() -> Spline {
-    spline([
+fn lion_tail_spline() -> CubicPath {
+    catmull_rom([
         v3(0.0,  0.84, -0.88),
         v3(0.04, 0.60, -1.16),
         v3(0.07, 0.28, -1.42),
@@ -712,7 +712,7 @@ fn lion_body_sdf_mesh(seed: int) -> Surface {
             d_body = smin(d_body, min_f(d_hl_r, d_hl_l), 0.080);
 
             // 5. Tail shaft (thicker, longer, lower sweep matching reference)
-            smin(d_body, sdf_spline(p, tail_c, fn(t: float) -> float { lerp(0.062, 0.038, t) }, 10), 0.048)
+            smin(d_body, sdf_tube(p, tail_c, fn(t: float) -> float { lerp(0.062, 0.038, t) }, 10), 0.048)
         },
         shade: fn(p: Vec3, n: Vec3) -> (
             color: Color,
@@ -1077,7 +1077,7 @@ fn mane_hybrid_cards(seed: int, collar: Surface) -> Surface {
     ruff_feathers_n = transfer_attributes(ruff_feathers, collar, weight: 0.86, color_weight: 0.96);
 
     // --- Layer A: Staggered guide-curve dark crown-crest locks erupting behind the amber forehead ruff ---
-    guides = range(0, 20) |>> fn(g: int) -> Spline {
+    guides = range(0, 20) |>> fn(g: int) -> CubicPath {
         u = (g / 19.0) * 2.0 - 1.0;
         z_jit = (rand(seed, g, 31, 0) - 0.5) * 0.11;
         y_jit = (rand(seed, g, 32, 0) - 0.5) * 0.032;
@@ -1112,7 +1112,7 @@ fn mane_hybrid_cards(seed: int, collar: Surface) -> Surface {
                 fan = lerp(0.55, 1.45, t);
                 add3(gf.position, v3(spread_x * fan, 0.0, spread_z * fan))
             };
-            child_curve = spline(pts);
+            child_curve = catmull_rom(pts);
             tw = (rand(seed, g, k, 25) - 0.5) * 0.48;
             sweep_ribbon(
                 child_curve,
@@ -1296,7 +1296,7 @@ fn mane_belly_fringe(seed: int) -> Surface {
         len_t = (0.075 + 0.045 * rand(seed, i, 42, 0)) * (0.45 + 0.55 * cluster);
         drop = (0.032 + 0.024 * rand(seed, i, 43, 0)) * cluster;
         w_card = 0.056 + 0.028 * rand(seed, i, 44, 0);
-        c = spline([
+        c = catmull_rom([
             v3(x0, y0 + 0.032, z0 + 0.025),
             v3(x0 * 1.04, y0 - drop * 0.35, z0 - len_t * 0.55),
             v3(x0 * 1.08, y0 - drop * 0.62, z0 - len_t * 1.02),
@@ -1400,7 +1400,7 @@ fn lion_face_features(seed: int) -> Surface {
             len = 0.130 + 0.048 * rand(seed, i, 31, 0);
             droop = 0.038 + row * 0.034 + (rand(seed, i, 32, 0) - 0.5) * 0.040;
             sweep_z = -0.048 + (rand(seed, i, 33, 0) - 0.5) * 0.046;
-            c = spline([
+            c = catmull_rom([
                 root_pos,
                 v3(root_pos.x + side * len * 0.52, root_pos.y - droop * 0.30, root_pos.z + sweep_z * 0.34),
                 v3(root_pos.x + side * len, root_pos.y - droop, root_pos.z + sweep_z),
@@ -1430,7 +1430,7 @@ fn lion_face_features(seed: int) -> Surface {
         tuft_count: 7,
     );
 
-    ear_helix_curve = spline([
+    ear_helix_curve = catmull_rom([
         v3(-0.028, 0.006,  0.002),
         v3(-0.030, 0.044,  0.007),
         v3( 0.000, 0.064,  0.009),
@@ -1443,7 +1443,7 @@ fn lion_face_features(seed: int) -> Surface {
         // Broad rounded cup body (bear-like stubby semicircular lion pinna)
         cup = sdf_ellipsoid(p, v3(0.002, 0.034, -0.004), v3(ear_params.cup_radius_x, ear_params.cup_radius_y, ear_params.cup_thickness));
         // Thick rolled outer helix rim with variable thickness along the arch
-        rim = sdf_spline(
+        rim = sdf_tube(
             p,
             ear_helix_curve,
             fn(t: float) -> float {
@@ -1513,7 +1513,7 @@ fn lion_face_features(seed: int) -> Surface {
         fan_y = lerp(-0.012, 0.010, t) + j2 * 0.007;
         arch_z = 0.006 + abs(j1) * 0.006;
         base_twist = j2 * 0.45;
-        tuft_curve = spline([
+        tuft_curve = catmull_rom([
             v3(-0.025, y0, z0),
             v3(-0.025 + len * 0.52, y0 + fan_y * 0.35 + 0.002, z0 + arch_z),
             v3(-0.025 + len, y0 + fan_y, z0 + arch_z * 0.45),
@@ -1565,7 +1565,7 @@ fn lion_claws() -> Surface {
             front_z = t.tip.z + t.tip_r * 0.84;
             sheath_y = t.tip.y + t.tip_r * 0.12;
             // Matte dark claw-sheath slit/pocket on the front face of each toe tip
-            sheath_spline = spline([
+            sheath_spline = catmull_rom([
                 v3(t.tip.x, sheath_y + t.tip_r * 0.56, front_z - t.tip_r * 0.14),
                 v3(t.tip.x, sheath_y, front_z + t.tip_r * 0.08),
                 v3(t.tip.x, max_f(0.004, sheath_y - t.tip_r * 0.52), front_z + t.tip_r * 0.02),
@@ -1578,7 +1578,7 @@ fn lion_claws() -> Surface {
                 (position: p, color: rgb(0.018, 0.013, 0.010), joint: joint_idx)
             });
             // Retracted dark-horn claw tip tucked discreetly inside the lower sheath pocket
-            tip_spline = spline([
+            tip_spline = catmull_rom([
                 v3(t.tip.x, max_f(0.008, t.tip.y - t.tip_r * 0.02), front_z - 0.004),
                 v3(t.tip.x, max_f(0.004, t.tip.y - t.tip_r * 0.34), front_z + 0.003 * paw.length_scale),
                 v3(t.tip.x, max_f(0.002, t.tip.y - t.tip_r * 0.60), front_z + 0.004 * paw.length_scale),

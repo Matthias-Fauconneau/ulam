@@ -81,28 +81,20 @@ impl Frame {
 
 	/// Derives an orthonormal reference basis given a position and tangent direction
 	pub fn from_tangent(position: [f32; 3], tangent: [f32; 3], scale: [f32; 3]) -> Self {
+		let t = vector::vec3::from(tangent);
 		// Reference up vector for parallel transport / rotation minimization
-		let ref_up = if tangent[0].abs() < 0.9 { [1., 0., 0.] } else { [0., 0., 1.] };
+		let ref_up = vector::vec3::from(if t.x.abs() < 0.9 { [1., 0., 0.] } else { [0., 0., 1.] });
 
-		// binormal = normalize(tangent x ref_up)
-		let bx = tangent[1] * ref_up[2] - tangent[2] * ref_up[1];
-		let by = tangent[2] * ref_up[0] - tangent[0] * ref_up[2];
-		let bz = tangent[0] * ref_up[1] - tangent[1] * ref_up[0];
-		let b_len = (bx * bx + by * by + bz * bz).sqrt().max(1e-6);
-		let binormal = [bx / b_len, by / b_len, bz / b_len];
-
-		// normal = binormal x tangent
-		let normal = [
-			binormal[1] * tangent[2] - binormal[2] * tangent[1],
-			binormal[2] * tangent[0] - binormal[0] * tangent[2],
-			binormal[0] * tangent[1] - binormal[1] * tangent[0],
-		];
+		let raw_binormal = vector::cross(t, ref_up);
+		let b_len = vector::norm(raw_binormal).max(1e-6);
+		let binormal = raw_binormal / b_len;
+		let normal = vector::cross(binormal, t);
 
 		Self {
 			position,
-			right: normal,
+			right: normal.into(),
 			up: tangent,
-			forward: binormal,
+			forward: binormal.into(),
 			scale,
 		}
 	}

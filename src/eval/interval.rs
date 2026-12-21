@@ -18,7 +18,7 @@ use crate::{
 		jit::{collect_fn_inner, compile_multi_module, excluded, FnInfo, JType, MultiCompiledFn, SVal},
 		Value,
 	},
-	spline::Spline,
+	cubic_path::CubicPath,
 };
 
 /// 3D affine form: `c + dx*ex + dy*ey + dz*ez + err*er`, with `|ei| <= 1`.
@@ -443,7 +443,7 @@ fn collect_free_idents_block<'t>(block: &Block<'t>, bound: &mut HashSet<&'t str>
 
 struct Pruner<'a, 't> {
 	infos: &'a HashMap<String, FnInfo<'t>>,
-	spline_globals: &'a mut HashMap<&'t str, Rc<Spline>>,
+	spline_globals: &'a mut HashMap<&'t str, Rc<CubicPath>>,
 	inline_depth: usize,
 }
 
@@ -985,7 +985,7 @@ impl<'a, 't> Pruner<'a, 't> {
 			"worley" => {
 				return (AVal::Float(Aff::from_interval(0.0, 2.0)), rebuild_call(arg_exprs));
 			},
-			"sdf_spline" if arg_vals.len() >= 3 && arg_vals.len() <= 4 => {
+			"sdf_tube" if arg_vals.len() >= 3 && arg_vals.len() <= 4 => {
 				if let (_, Expr::Ident(sp_name)) = (arg_vals.first(), &arg_exprs[1].expr.inner) {
 					if let Some(spline) = info.spline_globals.get(sp_name) {
 						self.spline_globals.insert(sp_name, spline.clone());

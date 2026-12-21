@@ -121,7 +121,7 @@ fn beta_strand(
     n0 = norm3(sheet_normal);
     chord = sub3(p_end, p_start);
     mid = add3(lerp3(p_start, p_end, 0.5), arch_offset);
-    curve = spline([p_start, lerp3(p_start, mid, 0.5), mid, lerp3(mid, p_end, 0.5), p_end]);
+    curve = catmull_rom([p_start, lerp3(p_start, mid, 0.5), mid, lerp3(mid, p_end, 0.5), p_end]);
 
     gridmesh(res_u: 56, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
@@ -183,7 +183,7 @@ fn loop_tube(
     col_b: Color,
     res_u: int = 64
 ) -> Surface {
-    curve = spline(points);
+    curve = catmull_rom(points);
     r_dir = norm3(ref_dir);
     gridmesh(res_u: res_u, res_v: 14, eval_point: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);

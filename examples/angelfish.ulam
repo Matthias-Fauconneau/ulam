@@ -159,7 +159,7 @@ fn tail_fin(seed: int) -> Surface {
 
 // --- Long Delicate Pelvic Feeler Filament ---
 fn pelvic_filament(side: float) -> Surface {
-    curve = spline([
+    curve = catmull_rom([
         v3(side * 0.05, -0.44,  0.40),
         v3(side * 0.09, -0.98,  0.14),
         v3(side * 0.11, -1.58, -0.32),

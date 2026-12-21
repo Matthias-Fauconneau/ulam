@@ -52,7 +52,7 @@ Defined in [`examples/common.ulam`](../examples/common.ulam) (`#!/usr/bin/env -S
 
 ## Mesh Primitives
 - [`quad_face`](../examples/common.ulam#L241-L248)`(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, color: Color) -> Surface` — Bilinear quad surface from four corner points `p0`, `p1`, `p2`, `p3`.
-- [`ribbon`](../examples/common.ulam#L251-L258)`(curve: Spline, width: float, res_u: int, res_v: int, color: Color) -> Surface` — Flat ribbon surface swept along `curve` with total `width` along each frame's `right` axis.
+- [`ribbon`](../examples/common.ulam#L251-L258)`(curve: CubicPath, width: float, res_u: int, res_v: int, color: Color) -> Surface` — Flat ribbon surface swept along `curve` with total `width` along each frame's `right` axis.
 - [`loft`](../examples/common.ulam#L261-L267)`(profile_a: fn(float) -> Vec3, profile_b: fn(float) -> Vec3, res_u: int, res_v: int, color: Color) -> Surface` — Ruled loft surface interpolating linearly between `profile_a(u)` and `profile_b(u)`.
 - [`box_mesh`](../examples/common.ulam#L270-L287)`(x0: float, x1: float, y0: float, y1: float, z0: float, z1: float, color: Color) -> Surface` — Axis-aligned closed box spanning `[x0, x1] × [y0, y1] × [z0, z1]`.
 - [`cyl`](../examples/common.ulam#L291-L306)`(p0: Vec3, p1: Vec3, u_axis: Vec3, v_axis: Vec3, r0: float, r1: float, res_u: int, color: Color) -> Surface` — Tapered, capped cylinder from `p0` (radius `r0`) to `p1` (radius `r1`) in the radial plane spanned by `u_axis` and `v_axis` with `res_u` radial segments.
