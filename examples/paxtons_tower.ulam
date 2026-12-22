@@ -111,7 +111,7 @@ fn gothic_arch_wall(
     res_v = 8;
 
     face_mesh = fn(z_val: float) -> Surface {
-        gridmesh(res_u: res_u, res_v: res_v, tex_res: 64, eval_point: fn(u: float, v: float) -> Vertex {
+        gridmesh(res_u: res_u, res_v: res_v, tex_res: 64, field: fn(u: float, v: float) -> Vertex {
             inner = arch_profile(u, w_arch, y0, y_spring, y_apex);
             outer = outer_profile(u, x_edge, y0, y_spring, y_top);
             px = lerp(inner.x, outer.x, v);
@@ -122,7 +122,7 @@ fn gothic_arch_wall(
     };
 
     // Arch intrados (reveal connecting front and back faces)
-    intrados = gridmesh(res_u: res_u, res_v: 3, tex_res: 32, eval_point: fn(u: float, v: float) -> Vertex {
+    intrados = gridmesh(res_u: res_u, res_v: 3, tex_res: 32, field: fn(u: float, v: float) -> Vertex {
         inner = arch_profile(u, w_arch, y0, y_spring, y_apex);
         pz = lerp(z_front, z_back, v);
         pos = v3(inner.x, inner.y, pz);
@@ -132,7 +132,7 @@ fn gothic_arch_wall(
     });
 
     // Raised stone hood-mould / archivolt trim around the pointed arch above springing line
-    hood = gridmesh(res_u: 32, res_v: 4, eval_point: fn(u: float, v: float) -> Vertex {
+    hood = gridmesh(res_u: 32, res_v: 4, field: fn(u: float, v: float) -> Vertex {
         s = lerp(0.2, 0.8, u);
         inner = arch_profile(s, w_arch, y0, y_spring, y_apex);
         outer = arch_profile(s, w_arch + 0.075, y0, y_spring, y_apex + 0.085);
@@ -167,7 +167,7 @@ fn main_facade(seed: int, z_outer: float, x_half: float) -> Surface {
     );
 
     // Recessed Gothic window glass + stone sill + mullions in the upper arch
-    win_glass = gridmesh(res_u: 16, res_v: 4, eval_point: fn(u: float, v: float) -> Vertex {
+    win_glass = gridmesh(res_u: 16, res_v: 4, field: fn(u: float, v: float) -> Vertex {
         // Fill the pointed arch profile
         p = arch_profile(u, 0.48, 3.28, 3.95, 4.65);
         px = lerp(0.0, p.x, v);
@@ -224,7 +224,7 @@ fn corner_turret(seed: int, cx: float, cz: float, angle_out: float) -> Surface {
     r_turret = 0.70;
 
     // Main cylindrical stone shaft (y = 0.0 .. 5.75)
-    shaft = gridmesh(res_u: 32, res_v: 24, tex_res: 64, eval_point: fn(u: float, v: float) -> Vertex {
+    shaft = gridmesh(res_u: 32, res_v: 24, tex_res: 64, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         y = lerp(0.0, 5.75, v);
         // Subtle plinth flare at the very bottom
@@ -275,13 +275,13 @@ fn corner_turret(seed: int, cx: float, cz: float, angle_out: float) -> Surface {
 fn interior_slabs(r_tri: float) -> Surface {
     // Triangular slabs (using 3-sided radial fan)
     tri_slab = fn(y0: float, y1: float, rad: float, col: Color) -> Surface {
-        side = gridmesh(res_u: 3, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+        side = gridmesh(res_u: 3, res_v: 2, field: fn(u: float, v: float) -> Vertex {
             a = u * 2.0 * pi + pi / 6.0;
             y = lerp(y0, y1, v);
             (position: v3(cos(a) * rad, y, sin(a) * rad), color: col)
         });
         cap = fn(y_val: float) -> Surface {
-            gridmesh(res_u: 3, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+            gridmesh(res_u: 3, res_v: 2, field: fn(u: float, v: float) -> Vertex {
                 a = u * 2.0 * pi + pi / 6.0;
                 r = v * rad;
                 (position: v3(cos(a) * r, y_val, sin(a) * r), color: col)
@@ -318,7 +318,7 @@ fn hexagonal_prospect_room(seed: int) -> Surface {
         );
 
         // Bricked-up infill inside the pointed arch (iconic detail of Paxton's Tower)
-        infill = gridmesh(res_u: 16, res_v: 4, eval_point: fn(u: float, v: float) -> Vertex {
+        infill = gridmesh(res_u: 16, res_v: 4, field: fn(u: float, v: float) -> Vertex {
             p = arch_profile(u, 0.34, 5.45, 6.05, 6.65);
             px = lerp(0.0, p.x, v);
             py = lerp(5.45, p.y, v);
@@ -364,7 +364,7 @@ fn hexagonal_prospect_room(seed: int) -> Surface {
 
 /// Grassy Carmarthenshire hilltop mound beneath the tower.
 fn hilltop_mound(seed: int) -> Surface {
-    gridmesh(res_u: 56, res_v: 28, tex_res: 96, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 56, res_v: 28, tex_res: 96, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         r = v * 5.20;
         px = cos(a) * r;

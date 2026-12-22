@@ -7,7 +7,7 @@
 
 // --- Laterally Compressed Angelfish Body ---
 fn fish_body(seed: int) -> Surface {
-    gridmesh(res_u: 64, res_v: 44, tex_res: 256, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 64, res_v: 44, tex_res: 256, field: fn(u: float, v: float) -> Vertex {
         // u in [0, 1]: tail peduncle (0) -> snout tip (1)
         // v in [0, 1]: cross-section angle theta = v * 2 * pi (v=0/1 on ventral ridge)
         theta = v * 2.0 * pi - pi * 0.5;
@@ -80,7 +80,7 @@ fn veil_fin(seed: int, is_dorsal: bool) -> Surface {
 
     // u in [0, 1]: body attachment (0) -> trailing filament tip (1)
     // v in [0, 1]: leading edge (0) -> rear peduncle margin (1)
-    gridmesh(res_u: 32, res_v: 28, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 32, res_v: 28, tex_res: 128, field: fn(u: float, v: float) -> Vertex {
         z_base = lerp(z_front, -1.12, v);
         u_body = (z_base + 1.25) / 2.60;
         body_arch = sin(clamp(u_body * 0.92 + 0.04, 0.0, 1.0) * pi);
@@ -125,7 +125,7 @@ fn veil_fin(seed: int, is_dorsal: bool) -> Surface {
 
 // --- Lyre-Shaped Caudal (Tail) Fin ---
 fn tail_fin(seed: int) -> Surface {
-    gridmesh(res_u: 20, res_v: 28, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 20, res_v: 28, tex_res: 128, field: fn(u: float, v: float) -> Vertex {
         // u in [0, 1]: peduncle (0) -> trailing edge (1)
         // v in [0, 1]: bottom tip (0) -> top tip (1)
         s = (v - 0.5) * 2.0; // [-1, 1]
@@ -165,7 +165,7 @@ fn pelvic_filament(side: float) -> Surface {
         v3(side * 0.11, -1.58, -0.32),
         v3(side * 0.08, -2.02, -0.94),
     ]);
-    gridmesh(res_u: 26, res_v: 6, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 26, res_v: 6, field: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi - pi * 0.5;
         // Narrow webbed base tapering into a fine trailing filament
@@ -188,7 +188,7 @@ fn pelvic_filament(side: float) -> Surface {
 
 // --- Small Fanned Pectoral Fin ---
 fn pectoral_fin(side: float) -> Surface {
-    gridmesh(res_u: 12, res_v: 14, tex_res: 64, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 12, res_v: 14, tex_res: 64, field: fn(u: float, v: float) -> Vertex {
         s = (v - 0.5) * 2.0;
         z = 0.46 - u * 0.38;
         y = -0.10 + s * lerp(0.04, 0.18, u) - 0.06 * u;
@@ -203,7 +203,7 @@ fn pectoral_fin(side: float) -> Surface {
 
 // --- Golden-Iris Eye ---
 fn eye_sphere(radius: float) -> Surface {
-    gridmesh(res_u: 14, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 14, res_v: 16, field: fn(u: float, v: float) -> Vertex {
         phi = u * pi;
         theta = v * 2.0 * pi - pi * 0.5;
         sp = sin(phi);

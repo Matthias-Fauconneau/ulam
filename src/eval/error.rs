@@ -195,7 +195,7 @@ pub enum TypeError<'t> {
 		collection_span: Span,
 	},
 	/// A shader/generator callback passed to a hot builtin (`bake`, `sdf_mesh`,
-	/// `gridmesh`, `texture`) failed to JIT-compile.
+	/// `bandmesh`, `texture`) failed to JIT-compile.
 	JitCompileError {
 		context: &'static str,
 		reason: String,

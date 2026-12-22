@@ -17,7 +17,7 @@ fn turtle_asset(scale: float = 1.0) -> Surface =
 @asset
 fn pond_lily_pad(radius: float = 1.0, rim_height: float = 0.032) -> Surface {
     notch = 0.22;
-    gridmesh(res_u: 28, res_v: 64, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 28, res_v: 64, field: fn(u: float, v: float) -> Vertex {
         theta = notch + v * (2.0 * pi - 2.0 * notch);
         vein = cos(theta * 14.0);
         edge_wave = 1.0 + 0.03 * cos(theta * 7.0) + 0.015 * vein;
@@ -75,7 +75,7 @@ fn pond_lotus(scale: float = 0.25) -> Surface {
 
 @asset
 fn pond_water(radius: float = 3.2) -> Surface {
-    gridmesh(res_u: 24, res_v: 40, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 24, res_v: 40, field: fn(u: float, v: float) -> Vertex {
         r = u * radius;
         theta = v * 2.0 * pi;
         x = cos(theta) * r;

@@ -18,6 +18,7 @@ fn advect_curve(origin: vec3, direction: vec3, field: fn(vec3, float) -> vec3, s
 fn asin(x: float) -> float
 fn atan2(y: float, x: float) -> float
 fn bake(surface: Surface, against: [Surface] = [], self_occlude: bool = true, rays: int = 16, radius: float = 0.25, strength: float = 1.0, bias: float = 0.002, target: string = "vertex", shade: fn(vec3, vec3) -> any = false, resolution: int = 0) -> Surface
+fn bandmesh(bands: [Band], res_u: int = 4, tex_res: int = 0) -> Surface
 /// Constructs a piecewise cubic Bezier path from chained control points
 /// `[p0, h0_out, h1_in, p1, h1_out, h2_in, p2, ...]`. When `closed` is true and the point
 /// count is a multiple of 3 (at least 3), the final segment closes back to `points[0]`.
@@ -45,7 +46,6 @@ fn exp(x: float) -> float
 fn extrude_shells(surface: Surface, layers: int = 8, thickness: float = 0.02, cutoff_start: float = -1.0, cutoff_end: float = -1.0, alpha_mode: string = "", ao_start: float = 1.0, ao_end: float = 1.0, normal_transfer: float = 0.0, bias: vec3 = (x: 0.0, y: 0.0, z: 0.0), flip_winding: bool = false, name_prefix: string = "shell", prune_threshold: float = 0.0, thickness_map: fn(vec3, vec3) -> float = false, deform: fn(vec3, vec3, (u: float, v: float), float, float) -> () = false) -> Surface
 fn floor(x: float) -> float
 fn fract(x: float) -> float
-fn gridmesh(eval_point: fn(float, float) -> Vertex, res_u: int = 4, res_v: int = 4, tex_res: int = 0) -> Surface
 /// Solves analytical 2-bone inverse kinematics for each `(joint, target, pole[, aim])` entry
 /// on `surface`'s skeleton, appending intrinsic YXZ joint pose overrides that compose cleanly
 /// with `pose(...)` and `place(...)`. `joint` is the end-effector (e.g. `"l_hand"` or

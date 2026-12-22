@@ -17,7 +17,7 @@ fn beech_bark_tube(
     flute_amp: float,
     moss_base: float
 ) -> Surface {
-    gridmesh(res_u: res_u, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: res_u, res_v: res_v, field: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
 
@@ -55,7 +55,7 @@ fn beech_bark_tube(
 // --- Pleated, Wavy-Margined Beech Leaf (Fagus sylvatica) ---
 // tint = 0.0 (deep woodland green) .. 1.0 (sunlit chartreuse-emerald)
 fn beech_leaf(length: float, half_width: float, tint: float, copper: float) -> Surface {
-    gridmesh(res_u: 14, res_v: 10, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 14, res_v: 10, field: fn(u: float, v: float) -> Vertex {
         s = (v - 0.5) * 2.0; // -1..1 across width
         abs_s = abs(s);
 

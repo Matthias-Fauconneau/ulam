@@ -7,7 +7,7 @@
 // --- Primitives ---
 
 fn swept_tube(curve: CubicPath, radius: float, res_u: int, color: Color) -> Surface {
-    gridmesh(res_u: res_u, res_v: 8, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: res_u, res_v: 8, field: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
         offset = add3(
@@ -25,7 +25,7 @@ fn gold_mli_bus(seed: int) -> Surface {
     dark   = rgb(0.18, 0.20, 0.24);
 
     // 10-sided bus body (y = 0.0..1.55, r ~ 1.15)
-    body = gridmesh(res_u: 50, res_v: 24, tex_res: 64, eval_point: fn(u: float, v: float) -> Vertex {
+    body = gridmesh(res_u: 50, res_v: 24, tex_res: 64, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         y = lerp(0.0, 1.55, v);
         // Subtle crinkled Kapton foil via Worley facets + trig waves
@@ -59,7 +59,7 @@ fn high_gain_dish() -> Surface {
     gold       = rgb(0.88, 0.68, 0.22);
 
     // Parabolic reflector (y = 1.85..2.65, r = 0..2.15)
-    dish_top = gridmesh(res_u: 64, res_v: 20, eval_point: fn(u: float, v: float) -> Vertex {
+    dish_top = gridmesh(res_u: 64, res_v: 20, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         r = v * 2.15;
         y = 1.85 + 0.16 * r * r;
@@ -68,7 +68,7 @@ fn high_gain_dish() -> Surface {
         (position: v3(cos(a) * r, y, sin(a) * r), color: c)
     }) |> material(roughness: 0.30, metallic: 0.20);
 
-    dish_back = gridmesh(res_u: 64, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
+    dish_back = gridmesh(res_u: 64, res_v: 16, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         r = v * 2.15;
         y = 1.79 + 0.16 * r * r;
@@ -114,7 +114,7 @@ fn solar_wing(side: float) -> Surface {
         |> material(roughness: 0.35, metallic: 0.85);
 
     // Top photovoltaic cells with silver busbar grid
-    cells = gridmesh(res_u: 48, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
+    cells = gridmesh(res_u: 48, res_v: 16, field: fn(u: float, v: float) -> Vertex {
         x = lerp(x0 + 0.06, x1 - 0.06, u);
         z = lerp(-0.72, 0.72, v);
         // 4 hinged sub-panels along X, 6 cells along Z
@@ -136,7 +136,7 @@ fn solar_wing(side: float) -> Surface {
 // --- Ribbed Main Thruster Bell ---
 fn thruster_bell() -> Surface {
     metal = rgb(0.32, 0.34, 0.38);
-    gridmesh(res_u: 36, res_v: 18, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 36, res_v: 18, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         y = lerp(-0.06, -0.88, v);
         r_base = 0.22 + 0.36 * sqrt(v);

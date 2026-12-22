@@ -359,7 +359,7 @@ fn frog_eyeball(center: Vec3, radius: float, species: string) -> Surface {
 
     // 1. Textured radial frog iris dome with metallic flecks and dark limbal ring
     iris_angle = 1.08;
-    iris = gridmesh(res_u: 32, res_v: 14, eval_point: fn(u: float, v: float) -> Vertex {
+    iris = gridmesh(res_u: 32, res_v: 14, field: fn(u: float, v: float) -> Vertex {
         az = (1.0 - u) * 2.0 * pi;
         polar = v * iris_angle;
         sp = sin(polar);
@@ -387,7 +387,7 @@ fn frog_eyeball(center: Vec3, radius: float, species: string) -> Surface {
     }) |> material(roughness: 0.025, metallic: 0.0, clearcoat: 1.0, clearcoat_roughness: 0.015, name: "frog_eye_iris");
 
     // 3. Crisp pupil cap: vertical cat-slit for red_eyed, horizontal oval for others
-    pupil = gridmesh(res_u: 24, res_v: 8, eval_point: fn(u: float, v: float) -> Vertex {
+    pupil = gridmesh(res_u: 24, res_v: 8, field: fn(u: float, v: float) -> Vertex {
         az = (1.0 - u) * 2.0 * pi;
         ca = cos(az);
         sa = sin(az);

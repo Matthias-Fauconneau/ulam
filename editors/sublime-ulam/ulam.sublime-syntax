@@ -55,7 +55,7 @@ contexts:
       scope: constant.numeric.integer.ulam
 
   builtins:
-    - match: \b(sin|cos|tan|asin|acos|atan2|sqrt|abs|exp|ln|floor|ceil|round|fract|int|range|len|rand|noise|worley|place|spline|eval_frame|eval_tangent_frame|material|combine|gridmesh)\b(?=\s*\()
+    - match: \b(sin|cos|tan|asin|acos|atan2|sqrt|abs|exp|ln|floor|ceil|round|fract|int|range|len|rand|noise|worley|place|spline|eval_frame|eval_tangent_frame|material|combine|bandmesh)\b(?=\s*\()
       scope: support.function.builtin.ulam
 
   types:

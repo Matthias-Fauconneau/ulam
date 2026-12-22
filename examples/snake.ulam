@@ -38,7 +38,7 @@ fn build_spine(seed: int) -> CubicPath {
 
 // --- Sculpted Body & Head Mesh ---
 fn snake_body(curve: CubicPath, seed: int) -> Surface {
-    gridmesh(res_u: 220, res_v: 32, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 220, res_v: 32, field: fn(u: float, v: float) -> Vertex {
         f = upright_frame(curve, u);
         theta = v * 2.0 * pi;
         ct = cos(theta);
@@ -112,7 +112,7 @@ fn snake_body(curve: CubicPath, seed: int) -> Surface {
 
 // --- Sphere Primitive for Eyes ---
 fn eye_sphere(radius: float) -> Surface {
-    gridmesh(res_u: 14, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 14, res_v: 16, field: fn(u: float, v: float) -> Vertex {
         phi = u * pi;
         theta = v * 2.0 * pi;
         sin_p = sin(phi);
@@ -141,7 +141,7 @@ fn tongue_prong(side: float) -> Surface {
         (x: side * 0.05, y: 0.46, z: -0.04),
         (x: side * 0.13, y: 0.62, z: -0.01),
     ]);
-    gridmesh(res_u: 16, res_v: 8, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 16, res_v: 8, field: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
         r = 0.022 * (1.0 - 0.85 * u);

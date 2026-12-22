@@ -99,7 +99,7 @@ impl<'t> FromValue<'t> for rgb3 {
 /// Spatial-hash mixing used by `rand`/`hash`/Worley noise (module level so
 /// the JIT extern helpers below can share it).
 mod docs;
-mod gridmesh;
+mod bandmesh;
 mod noise;
 #[cfg(feature = "full")]
 mod sdf;
@@ -3086,7 +3086,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
-	gridmesh::register_gridmesh(env);
+	bandmesh::register_bandmesh(env);
 	#[cfg(feature = "full")]
 	sdf::register_sdf(env);
 }

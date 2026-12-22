@@ -15,7 +15,7 @@ fn hex_radius(theta: float) -> float {
 // --- Chamfered Slate-Basalt Hexagonal Body & Rim ---
 fn hex_body(seed: int, size: float, height: float) -> Surface {
     // u in [0, 1] profile: bottom center -> bottom edge -> side wall -> bevel -> top rim -> inner lip
-    gridmesh(res_u: 18, res_v: 72, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 18, res_v: 72, field: fn(u: float, v: float) -> Vertex {
         theta = v * 2.0 * pi;
         hr = hex_radius(theta) * size;
         ct = cos(theta);
@@ -70,7 +70,7 @@ fn hex_body(seed: int, size: float, height: float) -> Surface {
 
 // --- Metallic Brass Hex Border Ring ---
 fn brass_inlay_ring(size: float, height: float) -> Surface {
-    gridmesh(res_u: 8, res_v: 72, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 8, res_v: 72, field: fn(u: float, v: float) -> Vertex {
         theta = v * 2.0 * pi;
         hr = hex_radius(theta) * size;
         // Thin raised ring from 0.745*hr to 0.785*hr
@@ -87,7 +87,7 @@ fn brass_inlay_ring(size: float, height: float) -> Surface {
 
 // --- Glazed Ceramic 6-Fold Rosette & Star Inlay (seamless square-to-hex parametrization) ---
 fn ceramic_inlay(seed: int, size: float, height: float) -> Surface {
-    gridmesh(res_u: 44, res_v: 44, tex_res: 192, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 44, res_v: 44, tex_res: 192, field: fn(u: float, v: float) -> Vertex {
         sx = (u - 0.5) * 2.0;
         sz = (v - 0.5) * 2.0;
         dx = sx * sqrt(max_f(0.0, 1.0 - 0.5 * sz * sz));

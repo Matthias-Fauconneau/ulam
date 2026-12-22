@@ -1055,7 +1055,7 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 				}
 			} else if is_entry && is_record_superset(&ret_ty, &info.ret) {
 				// Preserve superset fields (e.g. Vertex + alpha/bump/roughness)
-				// for the entry boundary so consumers like gridmesh receive them.
+				// for the entry boundary so consumers like bandmesh receive them.
 				(ret_ty, ret_vals)
 			} else {
 				if trace_jit_enabled() {
@@ -2230,9 +2230,9 @@ pub fn try_invoke<'t>(callee: &Value<'t>, args: &[EvaluatedArg<'t>]) -> Option<V
 		},
 		_ => return None,
 	};
-	// Per-instance anonymous closures (pebble/canopy eval_points) are tiny
+	// Per-instance anonymous closures (pebble/canopy field callbacks) are tiny
 	// and numerous: compiling each costs more than interpreting it. Only
-	// substantial closures (gridmesh eval_points) are worth JIT attempts.
+	// substantial closures (bandmesh fields) are worth JIT attempts.
 	if !is_named && count_exprs_capped(&body, 40) < 40 {
 		return None;
 	}
@@ -2366,6 +2366,18 @@ impl CompiledClosure {
 		for (pname, pty) in self._keepalive.param_names.iter().zip(&self._keepalive.param_tys) {
 			if pname == name && *pty == OwnedJType::Float {
 				return Some(offset);
+			}
+			offset += pty.flat_arity();
+		}
+		None
+	}
+
+	/// Returns the flat slot index for a scalar `float` parameter at `param_idx`.
+	pub fn param_float_slot_at(&self, param_idx: usize) -> Option<usize> {
+		let mut offset = 0usize;
+		for (idx, pty) in self._keepalive.param_tys.iter().enumerate() {
+			if idx == param_idx {
+				return (*pty == OwnedJType::Float).then_some(offset);
 			}
 			offset += pty.flat_arity();
 		}

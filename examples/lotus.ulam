@@ -33,7 +33,7 @@ fn radial_frame(pos: Vec3, theta: float, tilt: float, s: float) -> Frame {
 // --- 1. Lily Pad ---
 fn lily_pad(radius: float = 6.5) -> Surface {
     notch = 0.22;
-    gridmesh(res_u: 28, res_v: 64, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 28, res_v: 64, field: fn(u: float, v: float) -> Vertex {
         theta = notch + v * (2.0 * pi - 2.0 * notch);
 
         // Gentle organic edge undulation and radial vein ripples
@@ -68,7 +68,7 @@ fn lily_pad(radius: float = 6.5) -> Surface {
 
 // --- 2. Curved Stem swept along a CubicPath ---
 fn stem_surface(curve: CubicPath, base_r: float = 0.24, tip_r: float = 0.16) -> Surface {
-    gridmesh(res_u: 40, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 40, res_v: 16, field: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
         r = lerp(base_r, tip_r, u);
@@ -97,7 +97,7 @@ fn stem_surface(curve: CubicPath, base_r: float = 0.24, tip_r: float = 0.16) -> 
 
 // --- 3. Lotus Petal ---
 fn lotus_petal(length: float = 2.6, max_width: float = 0.95, cup: float = 0.45) -> Surface {
-    gridmesh(res_u: 28, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 28, res_v: 16, field: fn(u: float, v: float) -> Vertex {
         // s in [-1, 1] across width, u in [0, 1] from base to pointed tip
         s = (v - 0.5) * 2.0;
 
@@ -129,7 +129,7 @@ fn lotus_petal(length: float = 2.6, max_width: float = 0.95, cup: float = 0.45) 
 
 // --- 4. Seed Pod Receptacle ---
 fn seed_pod(height: float = 0.95, top_radius: float = 0.72) -> Surface {
-    gridmesh(res_u: 24, res_v: 32, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 24, res_v: 32, field: fn(u: float, v: float) -> Vertex {
         theta = v * 2.0 * pi;
 
         // Inverted bell profile closing to a flat-domed crown at u = 1.0
@@ -168,7 +168,7 @@ fn seed_pod(height: float = 0.95, top_radius: float = 0.72) -> Surface {
 
 // --- 5. Stamen ---
 fn stamen(height: float = 0.95) -> Surface {
-    gridmesh(res_u: 12, res_v: 8, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 12, res_v: 8, field: fn(u: float, v: float) -> Vertex {
         theta = v * 2.0 * pi;
         // Thin filament widening into an anther at the tip
         anther = exp(-60.0 * (u - 0.88) * (u - 0.88));

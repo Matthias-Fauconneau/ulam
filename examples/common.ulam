@@ -7,8 +7,17 @@
 type Vec3   = (x: float, y: float, z: float);
 /// Linear RGB color with channels typically in [0.0, 1.0].
 type Color  = (r: float, g: float, b: float);
-/// Mesh vertex expected by `gridmesh` generators.
+/// Mesh vertex expected by `bandmesh` and `gridmesh` generators.
 type Vertex = (position: Vec3, color: Color);
+/// Parametric surface band consumed by `bandmesh`.
+type Band = (
+    field: fn(float, float) -> Vertex,
+    res_v: int,
+    v0: float,
+    v1: float,
+    crease: bool,
+    u_closed: bool,
+);
 /// Orthonormal coordinate frame with per-axis scale, as returned by `eval_frame` and consumed by `place`.
 type Frame  = (
     position: Vec3,
@@ -237,12 +246,18 @@ fn rotate_y_at(s: Surface, pivot: Vec3, yaw: float) -> Surface {
 
 // --- Mesh Primitives ---
 
+/// Builds a single-band parametric surface over `u, t in [0, 1]`.
+fn gridmesh(field: fn(float, float) -> Vertex, res_u: int, res_v: int, tex_res: int = 0) -> Surface {
+    [(field: fn(u: float, t: float) -> Vertex { field(u,t) }, res_v: res_v, v0: 0.0, v1: 1.0, crease: false, u_closed: false)] 
+	|> bandmesh(res_u: res_u, tex_res: tex_res)
+}
+
 /// Bilinear quad surface from four corner points `p0`, `p1`, `p2`, `p3`.
 fn quad_face(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, color: Color) -> Surface {
-    gridmesh(res_u: 2, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
-        x = lerp(lerp(p0.x, p1.x, u), lerp(p3.x, p2.x, u), v);
-        y = lerp(lerp(p0.y, p1.y, u), lerp(p3.y, p2.y, u), v);
-        z = lerp(lerp(p0.z, p1.z, u), lerp(p3.z, p2.z, u), v);
+    gridmesh(res_u: 2, res_v: 2, field: fn(u: float, t: float) -> Vertex {
+        x = lerp(lerp(p0.x, p1.x, u), lerp(p3.x, p2.x, u), t);
+        y = lerp(lerp(p0.y, p1.y, u), lerp(p3.y, p2.y, u), t);
+        z = lerp(lerp(p0.z, p1.z, u), lerp(p3.z, p2.z, u), t);
         (position: v3(x, y, z), color: color)
     })
 }
@@ -250,19 +265,10 @@ fn quad_face(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, color: Color) -> Surface {
 /// Flat ribbon surface swept along `curve` with total `width` along each frame's `right` axis.
 fn ribbon(curve: CubicPath, width: float, res_u: int, res_v: int, color: Color) -> Surface {
     half_width = width * 0.5;
-    gridmesh(res_u: res_u, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: res_u, res_v: res_v, field: fn(u: float, t: float) -> Vertex {
         frame = eval_frame(curve: curve, t: u);
-        offset = scale3(frame.right, (v - 0.5) * 2.0 * half_width);
+        offset = scale3(frame.right, (t - 0.5) * 2.0 * half_width);
         (position: add3(frame.position, offset), color: color)
-    })
-}
-
-/// Ruled loft surface interpolating linearly between `profile_a(u)` and `profile_b(u)`.
-fn loft(profile_a: fn(float) -> Vec3, profile_b: fn(float) -> Vec3, res_u: int, res_v: int, color: Color) -> Surface {
-    gridmesh(res_u: res_u, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
-        point_a = profile_a(u);
-        point_b = profile_b(u);
-        (position: lerp3(point_a, point_b, v), color: color)
     })
 }
 
@@ -292,14 +298,14 @@ fn cyl(p0: Vec3, p1: Vec3, u_axis: Vec3, v_axis: Vec3, r0: float, r1: float, res
     ring_pt = fn(center: Vec3, a: float, r: float) -> Vec3 {
         add3(center, add3(scale3(u_axis, cos(a) * r), scale3(v_axis, sin(a) * r)))
     };
-    body = gridmesh(res_u: res_u, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    body = gridmesh(res_u: res_u, res_v: 2, field: fn(u: float, t: float) -> Vertex {
         a = u * 2.0 * pi;
-        r = lerp(r0, r1, v);
-        (position: ring_pt(lerp3(p0, p1, v), a, r), color: color)
+        r = lerp(r0, r1, t);
+        (position: ring_pt(lerp3(p0, p1, t), a, r), color: color)
     });
     cap = fn(center: Vec3, radius: float) -> Surface {
-        gridmesh(res_u: res_u, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
-            (position: ring_pt(center, u * 2.0 * pi, v * radius), color: color)
+        gridmesh(res_u: res_u, res_v: 2, field: fn(u: float, t: float) -> Vertex {
+            (position: ring_pt(center, u * 2.0 * pi, t * radius), color: color)
         })
     };
     combine([body, cap(p0, r0), cap(p1, r1)])

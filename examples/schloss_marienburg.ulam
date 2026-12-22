@@ -67,7 +67,7 @@ fn stone_box(seed: int, x0: float, x1: float, y0: float, y1: float, z0: float, z
     c011 = v3(x0, y1, z1);
 
     quad = fn(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3) -> Surface {
-        gridmesh(res_u: 6, res_v: 6, tex_res: 32, eval_point: fn(u: float, v: float) -> Vertex {
+        gridmesh(res_u: 6, res_v: 6, tex_res: 32, field: fn(u: float, v: float) -> Vertex {
             px = lerp(lerp(p0.x, p1.x, u), lerp(p3.x, p2.x, u), v);
             py = lerp(lerp(p0.y, p1.y, u), lerp(p3.y, p2.y, u), v);
             pz = lerp(lerp(p0.z, p1.z, u), lerp(p3.z, p2.z, u), v);
@@ -91,7 +91,7 @@ fn pitched_roof(seed: int, x0: float, x1: float, z0: float, z1: float, y0: float
     xm = (x0 + x1) * 0.5;
     zm = (z0 + z1) * 0.5;
     slope = fn(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3) -> Surface {
-        gridmesh(res_u: 8, res_v: 6, tex_res: 32, eval_point: fn(u: float, v: float) -> Vertex {
+        gridmesh(res_u: 8, res_v: 6, tex_res: 32, field: fn(u: float, v: float) -> Vertex {
             px = lerp(lerp(p0.x, p1.x, u), lerp(p3.x, p2.x, u), v);
             py = lerp(lerp(p0.y, p1.y, u), lerp(p3.y, p2.y, u), v);
             pz = lerp(lerp(p0.z, p1.z, u), lerp(p3.z, p2.z, u), v);
@@ -133,7 +133,7 @@ fn stepped_gable(seed: int, cx: float, y_base: float, cz: float, half_w: float, 
 
 /// Slender Neo-Gothic turret with corbelled eaves, crenellations, and tall slate spire.
 fn fairy_turret(seed: int, cx: float, cz: float, y0: float, y_top: float, rad: float, spire_h: float, sides: int) -> Surface {
-    shaft = gridmesh(res_u: sides, res_v: 12, tex_res: 32, eval_point: fn(u: float, v: float) -> Vertex {
+    shaft = gridmesh(res_u: sides, res_v: 12, tex_res: 32, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         y = lerp(y0, y_top, v);
         pos = v3(cx + cos(a) * rad, y, cz + sin(a) * rad);
@@ -154,7 +154,7 @@ fn fairy_turret(seed: int, cx: float, cz: float, y0: float, y_top: float, rad: f
     }) |> material(roughness: 0.82, metallic: 0.0);
 
     // Steep slate spire
-    spire = gridmesh(res_u: sides, res_v: 6, eval_point: fn(u: float, v: float) -> Vertex {
+    spire = gridmesh(res_u: sides, res_v: 6, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         r = lerp(rad + 0.04, 0.015, v);
         y = lerp(y_top + 0.06, y_top + spire_h, v);
@@ -196,7 +196,7 @@ fn window_row_x(z_start: float, z_end: float, count: int, y0: float, y1: float, 
 // --- Marienberg Hilltop & Forest ---
 
 fn marienberg_hill(seed: int) -> Surface {
-    mound = gridmesh(res_u: 52, res_v: 26, tex_res: 80, eval_point: fn(u: float, v: float) -> Vertex {
+    mound = gridmesh(res_u: 52, res_v: 26, tex_res: 80, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         r = v * 6.2;
         px = cos(a) * r;

@@ -6,22 +6,22 @@
 // --- Hard-Surface Primitives ---
 
 fn ring_z(cx: float, cy: float, z0: float, z1: float, r_in: float, r_out: float, res_u: int, color: Color) -> Surface {
-    outer = gridmesh(res_u: res_u, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    outer = gridmesh(res_u: res_u, res_v: 2, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         z = lerp(z0, z1, v);
         (position: v3(cx + cos(a) * r_out, cy + sin(a) * r_out, z), color: color)
     });
-    inner = gridmesh(res_u: res_u, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    inner = gridmesh(res_u: res_u, res_v: 2, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         z = lerp(z0, z1, v);
         (position: v3(cx + cos(a) * r_in, cy + sin(a) * r_in, z), color: color)
     });
-    face0 = gridmesh(res_u: res_u, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    face0 = gridmesh(res_u: res_u, res_v: 2, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         r = lerp(r_in, r_out, v);
         (position: v3(cx + cos(a) * r, cy + sin(a) * r, z0), color: color)
     });
-    face1 = gridmesh(res_u: res_u, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    face1 = gridmesh(res_u: res_u, res_v: 2, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         r = lerp(r_in, r_out, v);
         (position: v3(cx + cos(a) * r, cy + sin(a) * r, z1), color: color)
@@ -53,7 +53,7 @@ fn wheel(
 
     spokes = range(0, spoke_count) |>> fn(i: int) -> Surface {
         ang = (i / (spoke_count * 1.0)) * 2.0 * pi;
-        gridmesh(res_u: 8, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+        gridmesh(res_u: 8, res_v: 2, field: fn(u: float, v: float) -> Vertex {
             theta = u * 2.0 * pi;
             sr = r * 0.048;
             dist = lerp(r * 0.18, r * 0.83, v);
@@ -77,7 +77,7 @@ fn wheel_pair(x: float, r: float, width: float, spoke_count: int, gauge: float, 
 // --- Ballasted Railway Track ---
 fn rail_track(x_min: float, x_max: float, gauge: float) -> Surface {
     // Tapered gravel ballast bed
-    ballast = gridmesh(res_u: 32, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+    ballast = gridmesh(res_u: 32, res_v: 12, field: fn(u: float, v: float) -> Vertex {
         x = lerp(x_min, x_max, u);
         // Cross-section from z = -2.35 to +2.35
         t = v * 2.0 - 1.0;
@@ -155,7 +155,7 @@ fn locomotive(gauge: float) -> Surface {
         z = i * 0.20;
         x_tip = 7.35 - abs(z) * 0.45;
         x_top = 6.35 - abs(z) * 0.25;
-        gridmesh(res_u: 2, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+        gridmesh(res_u: 2, res_v: 2, field: fn(u: float, v: float) -> Vertex {
             px = lerp(x_tip, x_top, v);
             py = lerp(0.16, 0.86, v);
             pz = z + (u - 0.5) * 0.07;
@@ -224,7 +224,7 @@ fn locomotive(gauge: float) -> Surface {
     cab_win_pos = box_mesh(-2.95, -1.35, 2.80, 3.82, 1.12, 1.18, glass);
     cab_win_neg = box_mesh(-2.95, -1.35, 2.80, 3.82, -1.18, -1.12, glass);
 
-    cab_roof = gridmesh(res_u: 2, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
+    cab_roof = gridmesh(res_u: 2, res_v: 16, field: fn(u: float, v: float) -> Vertex {
         x = lerp(-3.58, -0.88, u);
         z = lerp(-1.36, 1.36, v);
         arch = 0.28 * cos((v - 0.5) * pi);
@@ -263,7 +263,7 @@ fn tender(gauge: float) -> Surface {
     rear_buf = box_mesh(-9.25, -9.05, 0.88, 1.38, -1.28, 1.28, crimson);
 
     // Mounded procedural coal pile
-    coal = gridmesh(res_u: 28, res_v: 20, eval_point: fn(u: float, v: float) -> Vertex {
+    coal = gridmesh(res_u: 28, res_v: 20, field: fn(u: float, v: float) -> Vertex {
         x = lerp(-8.95, -4.30, u);
         z = lerp(-1.08, 1.08, v);
         dome = sin(u * pi) * sin(v * pi);

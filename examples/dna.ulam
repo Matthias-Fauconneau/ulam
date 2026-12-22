@@ -5,7 +5,7 @@
 
 // --- Primitives ---
 fn sphere_mesh(cx: float, cy: float, cz: float, r: float, res_u: int, res_v: int, color: Color) -> Surface {
-    gridmesh(res_u: res_u, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: res_u, res_v: res_v, field: fn(u: float, v: float) -> Vertex {
         theta = u * 2.0 * pi;
         phi = v * pi;
         sp = sin(phi);
@@ -17,7 +17,7 @@ fn sphere_mesh(cx: float, cy: float, cz: float, r: float, res_u: int, res_v: int
 }
 
 fn swept_tube(curve: CubicPath, radius: float, res_u: int, color: Color) -> Surface {
-    gridmesh(res_u: res_u, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: res_u, res_v: 12, field: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
         offset = add3(

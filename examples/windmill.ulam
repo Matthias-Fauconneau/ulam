@@ -7,7 +7,7 @@
 
 // --- Terraced Grassy Hill with Cobblestone Path ---
 fn grassy_hill(seed: int) -> Surface {
-    gridmesh(res_u: 64, res_v: 32, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 64, res_v: 32, tex_res: 128, field: fn(u: float, v: float) -> Vertex {
         theta = u * 2.0 * pi;
         lobe = 1.0 + 0.08 * sin(theta * 3.0 + 0.5) + 0.05 * cos(theta * 5.0 - 0.7);
         r = v * 4.65 * lobe;
@@ -42,7 +42,7 @@ fn mill_tower() -> Surface {
     win_col = rgb(0.96, 0.82, 0.44);
 
     // Lower brick stage (y = 1.05..3.50)
-    brick_base = gridmesh(res_u: 32, res_v: 20, eval_point: fn(u: float, v: float) -> Vertex {
+    brick_base = gridmesh(res_u: 32, res_v: 20, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         r = lerp(1.62, 1.38, v);
         y = lerp(1.05, 3.50, v);
@@ -57,14 +57,14 @@ fn mill_tower() -> Surface {
         ang = (i / 16.0) * 2.0 * pi;
         cyl_y(cos(ang) * 1.88, 3.58, 4.02, sin(ang) * 1.88, 0.035, 0.035, 6, white)
     }) |> material(roughness: 0.65, metallic: 0.0);
-    rail = gridmesh(res_u: 16, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    rail = gridmesh(res_u: 16, res_v: 2, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         y = lerp(3.96, 4.04, v);
         (position: v3(cos(a) * 1.88, y, sin(a) * 1.88), color: white)
     }) |> material(roughness: 0.65, metallic: 0.0);
 
     // Upper thatched smock (y = 3.50..6.05)
-    smock = gridmesh(res_u: 24, res_v: 20, eval_point: fn(u: float, v: float) -> Vertex {
+    smock = gridmesh(res_u: 24, res_v: 20, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         r = lerp(1.38, 0.96, v);
         y = lerp(3.50, 6.05, v);
@@ -73,7 +73,7 @@ fn mill_tower() -> Surface {
     }) |> material(roughness: 0.90, metallic: 0.0);
 
     // Boat-shaped rotating cap (y = 6.00..7.05)
-    cap = gridmesh(res_u: 32, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
+    cap = gridmesh(res_u: 32, res_v: 16, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         phi = v * pi * 0.52;
         r = 1.06 * cos(phi);
@@ -102,7 +102,7 @@ fn windmill_sails() -> Surface {
     ct = cos(tilt);
     st = sin(tilt);
 
-    shaft = gridmesh(res_u: 16, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    shaft = gridmesh(res_u: 16, res_v: 2, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         lz = lerp(-0.55, 0.35, v);
         lx = cos(a) * 0.18;
@@ -118,7 +118,7 @@ fn windmill_sails() -> Surface {
         sa = sin(ang);
 
         // Main wooden stock + canvas sail sheet + lattice bars
-        stock = gridmesh(res_u: 8, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+        stock = gridmesh(res_u: 8, res_v: 2, field: fn(u: float, v: float) -> Vertex {
             theta = u * 2.0 * pi;
             dist = lerp(0.0, 3.65, v);
             lx = ca * dist - sa * cos(theta) * 0.06;
@@ -129,7 +129,7 @@ fn windmill_sails() -> Surface {
             (position: v3(lx, wy, wz), color: wood)
         }) |> material(roughness: 0.72, metallic: 0.0);
 
-        canvas_sheet = gridmesh(res_u: 16, res_v: 8, eval_point: fn(u: float, v: float) -> Vertex {
+        canvas_sheet = gridmesh(res_u: 16, res_v: 8, field: fn(u: float, v: float) -> Vertex {
             dist = lerp(0.75, 3.55, u);
             w = lerp(0.06, 0.78, v);
             // Slight aerodynamic twist along sail

@@ -9,7 +9,7 @@
 // --- Sitka Spruce Soundboard (visible beneath the harp & through lightening holes) ---
 fn soundboard(y_top: float) -> Surface {
     spruce = rgb(0.68, 0.44, 0.18);
-    gridmesh(res_u: 56, res_v: 6, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 56, res_v: 6, field: fn(u: float, v: float) -> Vertex {
         z = z_at(u);
         x_r = bentside_x(u) - 0.02;
         x = lerp(-1.20, x_r, v);
@@ -29,7 +29,7 @@ fn piano_case(y_base: float) -> Surface {
     y_rim = y_base + 0.36; // 1.84
 
     // Curved bentside outer rim with thickness (wraps from tail z=-2.50 to front cheek z=+1.45)
-    rim_right = gridmesh(res_u: 64, res_v: 5, eval_point: fn(u: float, v: float) -> Vertex {
+    rim_right = gridmesh(res_u: 64, res_v: 5, field: fn(u: float, v: float) -> Vertex {
         z = lerp(-2.50, 1.46, u);
         x_in = bentside_x(u) - 0.01;
         x_out = bentside_x(u) + 0.055;
@@ -53,7 +53,7 @@ fn piano_case(y_base: float) -> Surface {
     // Straight left spine rim + bottom plate
     rim_left = box_mesh(-1.29, -1.21, y_bot, y_rim, -2.50, 1.46, lacquer);
     // Warm mahogany inner rim liner along the bentside & tail
-    inner_liner = gridmesh(res_u: 56, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    inner_liner = gridmesh(res_u: 56, res_v: 2, field: fn(u: float, v: float) -> Vertex {
         z = lerp(-2.48, 1.44, u);
         x = bentside_x(u) - 0.012;
         y = lerp(y_base + 0.08, y_rim - 0.01, v);
@@ -64,7 +64,7 @@ fn piano_case(y_base: float) -> Surface {
         box_mesh(-1.30, -1.22, y_rim - 0.02, y_rim + 0.01, -1.82, -1.68, brass),
         box_mesh(-1.30, -1.22, y_rim - 0.02, y_rim + 0.01,  0.32,  0.46, brass),
     ]) |> material(roughness: 0.24, metallic: 0.90);
-    bottom_plate = gridmesh(res_u: 56, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    bottom_plate = gridmesh(res_u: 56, res_v: 2, field: fn(u: float, v: float) -> Vertex {
         z = lerp(-2.50, 1.46, u);
         x = lerp(-1.28, bentside_x(u) + 0.05, v);
         (position: v3(x, y_bot, z), color: lacquer)
@@ -139,30 +139,30 @@ fn piano_lid(y_base: float) -> Surface {
     nx = -st;
     ny = ct;
 
-    lid_bot = gridmesh(res_u: 56, res_v: 4, eval_point: fn(u: float, v: float) -> Vertex {
+    lid_bot = gridmesh(res_u: 56, res_v: 4, field: fn(u: float, v: float) -> Vertex {
         z = lerp(-2.50, 1.46, u);
         lx = lerp(0.0, bentside_x(u) + 0.05 - x_hinge, v);
         (position: v3(x_hinge + lx * ct, y_hinge + lx * st, z), color: lacquer)
     });
 
-    lid_top = gridmesh(res_u: 56, res_v: 4, eval_point: fn(u: float, v: float) -> Vertex {
+    lid_top = gridmesh(res_u: 56, res_v: 4, field: fn(u: float, v: float) -> Vertex {
         z = lerp(-2.50, 1.46, u);
         lx = lerp(0.0, bentside_x(u) + 0.05 - x_hinge, v);
         (position: v3(x_hinge + lx * ct + nx * lid_t, y_hinge + lx * st + ny * lid_t, z), color: lacquer)
     });
 
-    edge_right = gridmesh(res_u: 56, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    edge_right = gridmesh(res_u: 56, res_v: 2, field: fn(u: float, v: float) -> Vertex {
         z = lerp(-2.50, 1.46, u);
         lx = bentside_x(u) + 0.05 - x_hinge;
         (position: v3(x_hinge + lx * ct + nx * lid_t * v, y_hinge + lx * st + ny * lid_t * v, z), color: lacquer)
     });
 
-    edge_left = gridmesh(res_u: 4, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    edge_left = gridmesh(res_u: 4, res_v: 2, field: fn(u: float, v: float) -> Vertex {
         z = lerp(-2.50, 1.46, u);
         (position: v3(x_hinge + nx * lid_t * v, y_hinge + ny * lid_t * v, z), color: lacquer)
     });
 
-    edge_front = gridmesh(res_u: 4, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    edge_front = gridmesh(res_u: 4, res_v: 2, field: fn(u: float, v: float) -> Vertex {
         lx = lerp(0.0, bentside_x(1.0) + 0.05 - x_hinge, u);
         (position: v3(x_hinge + lx * ct + nx * lid_t * v, y_hinge + lx * st + ny * lid_t * v, 1.46), color: lacquer)
     });

@@ -6,7 +6,7 @@
 // --- Primitives ---
 
 fn sphere_mesh(cx: float, cy: float, cz: float, r: float, res_u: int, res_v: int, color: Color) -> Surface {
-    gridmesh(res_u: res_u, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: res_u, res_v: res_v, field: fn(u: float, v: float) -> Vertex {
         theta = u * 2.0 * pi;
         phi = v * pi;
         sp = sin(phi);
@@ -36,7 +36,7 @@ fn tilted_ring(
     sz_t = sin(tilt_z);
 
     // Rectangular cross-section ring (outer, inner, top, bottom)
-    outer = gridmesh(res_u: 96, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    outer = gridmesh(res_u: 96, res_v: 2, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         y0 = (v - 0.5) * 2.0 * half_w;
         x0 = cos(a) * (r_major + thick);
@@ -51,7 +51,7 @@ fn tilted_ring(
         (position: v3(cx + x2, cy + y2, cz + z1), color: c)
     });
 
-    inner = gridmesh(res_u: 96, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    inner = gridmesh(res_u: 96, res_v: 2, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         y0 = (v - 0.5) * 2.0 * half_w;
         x0 = cos(a) * (r_major - thick);
@@ -63,7 +63,7 @@ fn tilted_ring(
         (position: v3(cx + x2, cy + y2, cz + z1), color: color)
     });
 
-    top_f = gridmesh(res_u: 96, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    top_f = gridmesh(res_u: 96, res_v: 2, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         r = lerp(r_major - thick, r_major + thick, v);
         y0 = half_w;
@@ -76,7 +76,7 @@ fn tilted_ring(
         (position: v3(cx + x2, cy + y2, cz + z1), color: color)
     });
 
-    bot_f = gridmesh(res_u: 96, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    bot_f = gridmesh(res_u: 96, res_v: 2, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         r = lerp(r_major - thick, r_major + thick, v);
         y0 = -half_w;
@@ -98,7 +98,7 @@ fn spur_gear(cx: float, y0: float, thick: float, cz: float, r_base: float, tooth
     y1 = y0 + thick;
 
     // Toothed outer rim
-    rim_out = gridmesh(res_u: res, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    rim_out = gridmesh(res_u: res, res_v: 2, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         wave = clamp(sin(a * teeth) * 2.2, -1.0, 1.0) * 0.5 + 0.5;
         r = r_base + tooth_h * wave;
@@ -106,21 +106,21 @@ fn spur_gear(cx: float, y0: float, thick: float, cz: float, r_base: float, tooth
         (position: v3(cx + cos(a) * r, y, cz + sin(a) * r), color: color)
     });
 
-    rim_in = gridmesh(res_u: res, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    rim_in = gridmesh(res_u: res, res_v: 2, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         r = r_base * 0.74;
         y = lerp(y0, y1, v);
         (position: v3(cx + cos(a) * r, y, cz + sin(a) * r), color: color)
     });
 
-    cap_top = gridmesh(res_u: res, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    cap_top = gridmesh(res_u: res, res_v: 2, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         wave = clamp(sin(a * teeth) * 2.2, -1.0, 1.0) * 0.5 + 0.5;
         r = lerp(r_base * 0.74, r_base + tooth_h * wave, v);
         (position: v3(cx + cos(a) * r, y1, cz + sin(a) * r), color: color)
     });
 
-    cap_bot = gridmesh(res_u: res, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    cap_bot = gridmesh(res_u: res, res_v: 2, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         wave = clamp(sin(a * teeth) * 2.2, -1.0, 1.0) * 0.5 + 0.5;
         r = lerp(r_base * 0.74, r_base + tooth_h * wave, v);
@@ -136,7 +136,7 @@ fn spur_gear(cx: float, y0: float, thick: float, cz: float, r_base: float, tooth
         tx = -sa;
         tz = ca;
         hw = r_base * 0.065;
-        gridmesh(res_u: 8, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+        gridmesh(res_u: 8, res_v: 2, field: fn(u: float, v: float) -> Vertex {
             theta = u * 2.0 * pi;
             dist = lerp(r_base * 0.20, r_base * 0.76, v);
             px = cx + ca * dist + tx * cos(theta) * hw;
@@ -151,7 +151,7 @@ fn spur_gear(cx: float, y0: float, thick: float, cz: float, r_base: float, tooth
 
 // --- Swept Tube Along CubicPath ---
 fn swept_tube(curve: CubicPath, radius: float, res_u: int, color: Color) -> Surface {
-    gridmesh(res_u: res_u, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: res_u, res_v: 12, field: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
         offset = add3(
@@ -169,7 +169,7 @@ fn pedestal_base() -> Surface {
     dial_col = rgb(0.92, 0.85, 0.64);
 
     // Turned wooden plinth
-    wood_plinth = gridmesh(res_u: 64, res_v: 20, eval_point: fn(u: float, v: float) -> Vertex {
+    wood_plinth = gridmesh(res_u: 64, res_v: 20, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         // Stepped ogee profile
         r = 2.65 - 0.35 * smoothstep(0.0, 0.45, v) - 0.15 * sin(v * pi * 2.0) - 0.20 * smoothstep(0.65, 1.0, v);
@@ -178,7 +178,7 @@ fn pedestal_base() -> Surface {
     }) |> material(roughness: 0.36, metallic: 0.0);
 
     // Engraved brass dial plate on top of plinth
-    dial = gridmesh(res_u: 96, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
+    dial = gridmesh(res_u: 96, res_v: 16, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         r = v * 2.08;
         tick = smoothstep(0.94, 0.99, cos(a * 24.0)) * smoothstep(0.70, 0.95, v);
@@ -266,7 +266,7 @@ fn main(seed: int) -> Surface {
         v3(ex, 3.45, ez),
         v3(ex, 3.82, ez),
     ]), 0.045, 22, brass) |> material(roughness: 0.22, metallic: 0.92);
-    earth_sphere = gridmesh(res_u: 32, res_v: 20, tex_res: 64, eval_point: fn(u: float, v: float) -> Vertex {
+    earth_sphere = gridmesh(res_u: 32, res_v: 20, tex_res: 64, field: fn(u: float, v: float) -> Vertex {
         theta = u * 2.0 * pi;
         phi = v * pi;
         sp = sin(phi);

@@ -19,7 +19,7 @@ fn upright_frame(curve: CubicPath, t: float) -> Frame {
 
 // --- Carapace (Warm Amber-Chestnut Dome with Polygonal Scutes & Cream Seams) ---
 fn carapace(seed: int) -> Surface {
-    gridmesh(res_u: 56, res_v: 56, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 56, res_v: 56, tex_res: 128, field: fn(u: float, v: float) -> Vertex {
         // Smooth square-to-disk dome parametrization (no pole singularity or UV seam)
         sx = (u - 0.5) * 2.0;
         sz = (v - 0.5) * 2.0;
@@ -85,7 +85,7 @@ fn carapace(seed: int) -> Surface {
 
 // --- Plastron (Pale Cream-Sand Underside with Dark Bridge Mottling) ---
 fn plastron() -> Surface {
-    gridmesh(res_u: 32, res_v: 60, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 32, res_v: 60, field: fn(u: float, v: float) -> Vertex {
         theta = v * 2.0 * pi;
         ct = cos(theta);
         st = sin(theta);
@@ -126,7 +126,7 @@ fn head_and_neck(seed: int) -> Surface {
         (x: 0.0, y: 0.28, z: 2.98),
     ]);
 
-    gridmesh(res_u: 56, res_v: 32, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 56, res_v: 32, tex_res: 128, field: fn(u: float, v: float) -> Vertex {
         f = upright_frame(curve, u);
         theta = v * 2.0 * pi;
         ct = cos(theta);
@@ -182,7 +182,7 @@ fn head_and_neck(seed: int) -> Surface {
 }
 
 fn eye_sphere(radius: float, side: float) -> Surface {
-    gridmesh(res_u: 16, res_v: 18, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 16, res_v: 18, field: fn(u: float, v: float) -> Vertex {
         phi = u * pi;
         theta = v * 2.0 * pi;
         sin_p = sin(phi);
@@ -219,7 +219,7 @@ fn flipper_mesh(
     tex_res: int,
     seed: int
 ) -> Surface {
-    gridmesh(res_u: res_u, res_v: res_v, tex_res: tex_res, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: res_u, res_v: res_v, tex_res: tex_res, field: fn(u: float, v: float) -> Vertex {
         theta = v * 2.0 * pi;
         ct = cos(theta);
         st = sin(theta);
@@ -274,7 +274,7 @@ fn tail_mesh() -> Surface {
         (x: 0.0, y: -0.02, z: -1.65),
         (x: 0.0, y: -0.04, z: -1.94),
     ]);
-    gridmesh(res_u: 14, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 14, res_v: 12, field: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
         r = 0.12 * (1.0 - u);

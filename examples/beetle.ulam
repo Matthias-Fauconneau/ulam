@@ -16,7 +16,7 @@ fn irid_color(nx: float, ny: float, u_bias: float) -> Color {
 
 // --- Mossy Bark Twig ---
 fn mossy_twig(seed: int) -> Surface {
-    gridmesh(res_u: 64, res_v: 32, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 64, res_v: 32, tex_res: 128, field: fn(u: float, v: float) -> Vertex {
         z = lerp(-4.2, 4.2, u);
         theta = v * 2.0 * pi;
         ct = cos(theta);
@@ -52,7 +52,7 @@ fn mossy_twig(seed: int) -> Surface {
 
 // --- Swept Tapered Tube ---
 fn swept_taper(curve: CubicPath, r0: float, r1: float, res_u: int, col_fn: Color) -> Surface {
-    gridmesh(res_u: res_u, res_v: 10, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: res_u, res_v: 10, field: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
         r = lerp(r0, r1, u);
@@ -66,7 +66,7 @@ fn swept_taper(curve: CubicPath, r0: float, r1: float, res_u: int, col_fn: Color
 
 // --- Abdomen / Elytra (Split Wing Covers) ---
 fn elytra() -> Surface {
-    gridmesh(res_u: 44, res_v: 40, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 44, res_v: 40, field: fn(u: float, v: float) -> Vertex {
         // u: posterior (-2.25) to anterior (-0.05)
         z = lerp(-2.25, -0.05, u);
         theta = v * 2.0 * pi;
@@ -95,7 +95,7 @@ fn elytra() -> Surface {
 
 // --- Pronotum (Thorax Shield) ---
 fn pronotum() -> Surface {
-    gridmesh(res_u: 28, res_v: 32, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 28, res_v: 32, field: fn(u: float, v: float) -> Vertex {
         z = lerp(-0.12, 0.78, u);
         theta = v * 2.0 * pi;
         ct = cos(theta);
@@ -120,7 +120,7 @@ fn pronotum() -> Surface {
 
 // --- Head Capsule & Compound Eyes ---
 fn head_capsule() -> Surface {
-    head = gridmesh(res_u: 24, res_v: 28, eval_point: fn(u: float, v: float) -> Vertex {
+    head = gridmesh(res_u: 24, res_v: 28, field: fn(u: float, v: float) -> Vertex {
         z = lerp(0.72, 1.38, u);
         theta = v * 2.0 * pi;
         ct = cos(theta);
@@ -140,13 +140,13 @@ fn head_capsule() -> Surface {
     });
 
     eye_col = rgb(0.03, 0.03, 0.04);
-    eye_l = gridmesh(res_u: 14, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+    eye_l = gridmesh(res_u: 14, res_v: 12, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         p = v * pi;
         r = 0.11;
         (position: v3(-0.50 + r * sin(p) * cos(a), 1.08 + r * cos(p), 1.02 + r * sin(p) * sin(a)), color: eye_col)
     }) |> material(roughness: 0.06, metallic: 0.1);
-    eye_r = gridmesh(res_u: 14, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+    eye_r = gridmesh(res_u: 14, res_v: 12, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         p = v * pi;
         r = 0.11;
@@ -165,7 +165,7 @@ fn mandible(side: float) -> Surface {
         v3(side * 0.42, 1.24, 2.45),
         v3(side * 0.14, 1.38, 2.88),
     ]);
-    main_horn = gridmesh(res_u: 32, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+    main_horn = gridmesh(res_u: 32, res_v: 12, field: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
         r = 0.095 * (1.0 - 0.72 * u);

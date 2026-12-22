@@ -120,7 +120,7 @@ fn main() -> Surface {
         sin(t)
     };
     s = spline(points: [(x: 0.0, y: 0.0, z: 0.0)], closed: false);
-    gridmesh(profile: fn (u: float, v: float) -> Vec3 (x: u, y: v, z: 0.0))
+    gridmesh(field: fn (u: float, t: float) -> Vec3 (x: u, y: t, z: 0.0))
         |> combine
 }
 

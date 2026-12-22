@@ -29,7 +29,7 @@ fn z_at(t: float) -> float = lerp(-2.45, 1.45, t);
 
 // Raised circular ring / collar (annulus with thickness)
 fn ring_collar(cx: float, cz: float, y0: float, y1: float, r_in: float, r_out: float, res_u: int, color: Color) -> Surface {
-    gridmesh(res_u: res_u, res_v: 5, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: res_u, res_v: 5, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         // Cross-section profile: inner wall -> beveled top -> outer wall
         r = if v < 0.25 {
@@ -52,7 +52,7 @@ fn ring_collar(cx: float, cz: float, y0: float, y1: float, r_in: float, r_out: f
 
 // Swept elliptical/arched strut along a spline
 fn swept_strut(curve: CubicPath, rx: float, ry: float, res_u: int, color: Color) -> Surface {
-    gridmesh(res_u: res_u, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: res_u, res_v: 12, field: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
         // Taper slightly in the middle, flare subtly at ends
@@ -92,7 +92,7 @@ fn rod_between(p0: Vec3, p1: Vec3, r: float, res_v: int, color: Color) -> Surfac
         bx = ty * nz - tz * ny;
         by = tz * nx - tx * nz;
         bz = tx * ny - ty * nx;
-        gridmesh(res_u: 2, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
+        gridmesh(res_u: 2, res_v: res_v, field: fn(u: float, v: float) -> Vertex {
             theta = v * 2.0 * pi;
             ct = cos(theta) * r;
             st = sin(theta) * r;
@@ -115,7 +115,7 @@ fn harp_plate() -> Surface {
     spine_top_lip = box_mesh(-1.21, -1.15, 0.14, 0.17, -2.45, 1.48, bronze_hi);
 
     // 2. Curved Bentside Flange (solid cast-iron plate with thickness + raised outer rim)
-    bentside_plate = gridmesh(res_u: 64, res_v: 6, eval_point: fn(u: float, v: float) -> Vertex {
+    bentside_plate = gridmesh(res_u: 64, res_v: 6, field: fn(u: float, v: float) -> Vertex {
         z = z_at(u);
         x_in = bentside_inner_x(u);
         x_out = bentside_x(u);
@@ -142,7 +142,7 @@ fn harp_plate() -> Surface {
     });
 
     // Raised outer rim molding along the bentside & tail
-    bentside_rim = gridmesh(res_u: 64, res_v: 5, eval_point: fn(u: float, v: float) -> Vertex {
+    bentside_rim = gridmesh(res_u: 64, res_v: 5, field: fn(u: float, v: float) -> Vertex {
         z = z_at(u);
         x_out = bentside_x(u) + 0.015;
         x_in = x_out - 0.055;

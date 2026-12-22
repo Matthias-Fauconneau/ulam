@@ -7,7 +7,7 @@
 // Scale 1.0 yields carapace length ~0.92, carapace width ~0.70, total length ~1.32.
 
 fn pond_turtle_carapace() -> Surface {
-    gridmesh(res_u: 64, res_v: 64, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 64, res_v: 64, tex_res: 128, field: fn(u: float, v: float) -> Vertex {
         // Smooth square-to-disk parametrization (avoids polar pinch and UV seam)
         sx = (v - 0.5) * 2.0;
         sz = (u - 0.5) * 2.0;
@@ -97,7 +97,7 @@ fn pond_turtle_carapace() -> Surface {
 }
 
 fn pond_turtle_plastron() -> Surface {
-    gridmesh(res_u: 24, res_v: 44, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 24, res_v: 44, field: fn(u: float, v: float) -> Vertex {
         theta = v * 2.0 * pi;
         ct = cos(theta);
         st = sin(theta);
@@ -119,7 +119,7 @@ fn pond_turtle_plastron() -> Surface {
 }
 
 fn pond_turtle_eye(radius: float, side: float) -> Surface {
-    gridmesh(res_u: 14, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 14, res_v: 16, field: fn(u: float, v: float) -> Vertex {
         phi = u * pi;
         theta = (1.0 - v) * 2.0 * pi;
         sin_p = sin(phi);
@@ -142,7 +142,7 @@ fn pond_turtle_eye(radius: float, side: float) -> Surface {
 }
 
 fn pond_turtle_head_and_neck() -> Surface {
-    gridmesh(res_u: 52, res_v: 32, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 52, res_v: 32, tex_res: 128, field: fn(u: float, v: float) -> Vertex {
         // Smooth S-curved swimming neck extending from under carapace (z=0.30) to snout (z=0.73)
         cz = lerp(0.30, 0.73, u);
         cy = 0.005 + 0.095 * smoothstep(0.0, 0.80, u) - 0.014 * smoothstep(0.75, 1.0, u);
@@ -202,7 +202,7 @@ fn pond_turtle_head_and_neck() -> Surface {
 }
 
 fn pond_turtle_tail() -> Surface {
-    gridmesh(res_u: 14, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 14, res_v: 12, field: fn(u: float, v: float) -> Vertex {
         theta = v * 2.0 * pi;
         r = 0.036 * (1.0 - 0.88 * u);
         center = v3(0.0, lerp(-0.01, -0.026, u), lerp(-0.36, -0.59, u));

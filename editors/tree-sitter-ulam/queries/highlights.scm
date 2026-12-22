@@ -25,7 +25,7 @@
   function: (identifier) @function.call)
 ((call_expression
   function: (identifier) @function.builtin)
- (#match? @function.builtin "^(sin|cos|tan|asin|acos|atan2|sqrt|abs|exp|ln|floor|ceil|round|fract|int|range|len|rand|noise|worley|place|spline|eval_frame|eval_tangent_frame|material|combine|gridmesh)$"))
+ (#match? @function.builtin "^(sin|cos|tan|asin|acos|atan2|sqrt|abs|exp|ln|floor|ceil|round|fract|int|range|len|rand|noise|worley|place|spline|eval_frame|eval_tangent_frame|material|combine|bandmesh)$"))
 
 ; Parameters, fields, and bindings
 (parameter name: (identifier) @variable.parameter)

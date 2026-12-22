@@ -1,0 +1,81 @@
+// Lofting helpers layered over `bandmesh` (requires `common.ulam` for `Vec3`, `Color`, `Vertex`, `Band`).
+
+type Station = (v: float, profile: fn(float) -> Vec3, color: Color);
+
+type LoftBand = (
+    a: Station,
+    b: Station,
+    res_v: int,
+    v0: float,
+    v1: float,
+    ease: fn(float) -> float,
+    blend: fn(Color, Color, float) -> Color,
+    crease: bool,
+    u_closed: bool
+);
+
+fn linear(t: float) -> float = t;
+fn smooth(t: float) -> float = smoothstep(0.0, 1.0, t);
+
+fn step_color(a: Color, b: Color, t: float) -> Color {
+    if t < 0.5 { a } else { b }
+}
+
+fn loft_band(
+    a: Station,
+    b: Station,
+    ease: fn(float) -> float = linear,
+    blend: fn(Color, Color, float) -> Color = step_color
+) -> fn(float, float) -> Vertex {
+    fn(u: float, t: float) -> Vertex {
+        s = ease(t);
+        (position: lerp3(a.profile(u), b.profile(u), s), color: blend(a.color, b.color, t))
+    }
+}
+
+fn loft_bands(res_u: int, bands: [LoftBand]) -> Surface {
+    mapped_bands = bands |>> fn(s: LoftBand) -> Band {
+        (
+            field: loft_band(s.a, s.b, ease: s.ease, blend: s.blend),
+            res_v: s.res_v,
+            v0: s.v0,
+            v1: s.v1,
+            crease: s.crease,
+            u_closed: s.u_closed,
+        )
+    };
+    mapped_bands |> bandmesh(res_u: res_u)
+}
+
+fn loft(
+    stations: [Station],
+    res_u: int,
+    res_v: [int],
+    v0: float = 0.0,
+    v1: float = 1.0,
+    ease: fn(float) -> float = linear,
+    blend: fn(Color, Color, float) -> Color = step_color,
+    creases: [bool] = [],
+    u_closed: [bool] = []
+) -> Surface {
+    n = len(stations) - 1;
+    total_dv = v1 - v0;
+    v_start = stations[0].v;
+    v_end = stations[n].v;
+    span_total = v_end - v_start;
+    mapped_bands = range(0, n) |>> fn(i: int) -> Band {
+        a = stations[i];
+        b = stations[i + 1];
+        t0 = (a.v - v_start) / span_total;
+        t1 = (b.v - v_start) / span_total;
+        (
+            field: loft_band(a, b, ease: ease, blend: blend),
+            res_v: res_v[i],
+            v0: v0 + t0 * total_dv,
+            v1: v0 + t1 * total_dv,
+            crease: if i < len(creases) { creases[i] } else { false },
+            u_closed: if i < len(u_closed) { u_closed[i] } else { false },
+        )
+    };
+    mapped_bands |> bandmesh(res_u: res_u)
+}

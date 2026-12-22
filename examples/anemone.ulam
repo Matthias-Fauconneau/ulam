@@ -6,7 +6,7 @@
 
 // --- Coralline Reef Rock Base ---
 fn reef_rock(seed: int) -> Surface {
-    gridmesh(res_u: 64, res_v: 36, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 64, res_v: 36, tex_res: 128, field: fn(u: float, v: float) -> Vertex {
         theta = u * 2.0 * pi;
         // Organic asymmetric reef mound footprint
         lobe = 1.0 + 0.16 * sin(theta * 3.0 + 0.7) + 0.09 * cos(theta * 5.0 - 1.1);
@@ -37,7 +37,7 @@ fn reef_rock(seed: int) -> Surface {
 
 // --- Muscular Basal Column with Verrucae ---
 fn column_stalk(seed: int) -> Surface {
-    gridmesh(res_u: 64, res_v: 40, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 64, res_v: 40, tex_res: 128, field: fn(u: float, v: float) -> Vertex {
         theta = u * 2.0 * pi;
         // Flared pedal disc gripping rock (v=0), pinched waist, flared parapet at top (v=1)
         flare_base = 0.78 * exp(-12.0 * v * v);
@@ -73,7 +73,7 @@ fn column_stalk(seed: int) -> Surface {
 
 // --- Sculpted Oral Disc & Central Mouth ---
 fn oral_disc() -> Surface {
-    gridmesh(res_u: 64, res_v: 24, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 64, res_v: 24, field: fn(u: float, v: float) -> Vertex {
         theta = u * 2.0 * pi;
         // v = 0 collapses to center; v = 1 meets top of column
         r = v * 2.18;
@@ -141,7 +141,7 @@ fn tentacle(
 
     curve = catmull_rom([p0, p1, p2, p3]);
 
-    gridmesh(res_u: 32, res_v: 10, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 32, res_v: 10, field: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
 

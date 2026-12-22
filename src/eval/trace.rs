@@ -51,7 +51,7 @@ pub fn is_tracked_builtin(name: &str) -> bool {
 			| "transfer_attributes"
 			| "with_texture"
 			| "texture"
-			| "gridmesh"
+			| "bandmesh"
 	)
 }
 

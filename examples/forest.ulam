@@ -25,7 +25,7 @@ fn terrain_height(x: float, z: float) -> float {
 
 // --- Undulating Mossy Forest Floor ---
 fn forest_floor(seed: int, radius: float) -> Surface {
-    gridmesh(res_u: 48, res_v: 48, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 48, res_v: 48, tex_res: 128, field: fn(u: float, v: float) -> Vertex {
         sx = (u - 0.5) * 2.0;
         sz = (v - 0.5) * 2.0;
         dx = sx * sqrt(max_f(0.0, 1.0 - 0.5 * sz * sz));
@@ -64,7 +64,7 @@ fn forest_floor(seed: int, radius: float) -> Surface {
 
 // --- Tapered Bark Tube ---
 fn bark_tube(curve: CubicPath, r0: float, r1: float, res_u: int, res_v: int, color: Color) -> Surface {
-    gridmesh(res_u: res_u, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: res_u, res_v: res_v, field: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
         r = lerp(r0, r1, u) * (1.0 + 0.12 * (1.0 - u) * (1.0 - u));
@@ -82,7 +82,7 @@ fn bark_tube(curve: CubicPath, r0: float, r1: float, res_u: int, res_v: int, col
 
 // --- Evergreen Pine Tree (Trunk + 5 Scalloped Bough Tiers) ---
 fn pine_bough_tier(radius: float, height: float, phase: float, tint: float) -> Surface {
-    gridmesh(res_u: 14, res_v: 28, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 14, res_v: 28, field: fn(u: float, v: float) -> Vertex {
         theta = v * 2.0 * pi;
         // Scalloped 7-bough star silhouette
         bough = 0.78 + 0.22 * cos(theta * 7.0 + phase);
@@ -134,7 +134,7 @@ fn pine_tree(seed: int, idx: int) -> Surface {
 
 // --- Broadleaf Tree (Forking Limbs + Organic Leafy Canopy Clusters) ---
 fn canopy_cluster(radius: float, hue: float) -> Surface {
-    gridmesh(res_u: 14, res_v: 18, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 14, res_v: 18, field: fn(u: float, v: float) -> Vertex {
         phi = u * pi;
         theta = v * 2.0 * pi;
         sp = sin(phi);
@@ -212,7 +212,7 @@ fn broadleaf_tree(seed: int, idx: int) -> Surface {
 
 // --- Mossy Granite Boulder ---
 fn boulder(seed: int, idx: int) -> Surface {
-    gridmesh(res_u: 14, res_v: 18, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 14, res_v: 18, field: fn(u: float, v: float) -> Vertex {
         phi = u * pi;
         theta = v * 2.0 * pi;
         sp = sin(phi);
@@ -242,7 +242,7 @@ fn boulder(seed: int, idx: int) -> Surface {
 
 // --- Forest Mushroom ---
 fn mushroom(cap_r: float, stem_h: float) -> Surface {
-    stem = gridmesh(res_u: 8, res_v: 10, eval_point: fn(u: float, v: float) -> Vertex {
+    stem = gridmesh(res_u: 8, res_v: 10, field: fn(u: float, v: float) -> Vertex {
         theta = v * 2.0 * pi;
         r = lerp(0.04, 0.025, u);
         (
@@ -250,7 +250,7 @@ fn mushroom(cap_r: float, stem_h: float) -> Surface {
             color: (r: 0.68, g: 0.62, b: 0.48),
         )
     });
-    cap = gridmesh(res_u: 10, res_v: 14, eval_point: fn(u: float, v: float) -> Vertex {
+    cap = gridmesh(res_u: 10, res_v: 14, field: fn(u: float, v: float) -> Vertex {
         theta = v * 2.0 * pi;
         r = u * cap_r;
         y = stem_h + 0.08 * (1.0 - u * u) - 0.04 * u * u;

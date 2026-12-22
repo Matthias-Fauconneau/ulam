@@ -98,19 +98,19 @@ use chumsky::Parser;
 	fn test_vertex_normal_and_transfer_attributes() {
 		let src = r#"
 			fn main() -> Surface {
-				base = gridmesh(res_u: 4, res_v: 4, eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float), normal: (x: float, y: float, z: float)) {
+				base = bandmesh(res_u: 4, bands: [(res_v: 4, v0: 0.0, v1: 1.0, crease: false, u_closed: false, field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float), normal: (x: float, y: float, z: float)) {
 					(
-						position: (x: u, y: 0.0, z: v),
+						position: (x: u, y: 0.0, z: t),
 						color: (r: 1.0, g: 1.0, b: 1.0),
 						normal: (x: 0.0, y: 1.0, z: 0.0),
 					)
-				});
-				card = gridmesh(res_u: 2, res_v: 2, eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+				})]);
+				card = bandmesh(res_u: 2, bands: [(res_v: 2, v0: 0.0, v1: 1.0, crease: false, u_closed: false, field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
 					(
-						position: (x: u, y: v, z: 0.5),
+						position: (x: u, y: t, z: 0.5),
 						color: (r: 1.0, g: 0.0, b: 0.0),
 					)
-				});
+				})]);
 				transferred = transfer_attributes(card, base, 1.0);
 				sdf_custom = sdf_mesh(
 					min: (x: -1.0, y: -1.0, z: -1.0),
@@ -154,13 +154,13 @@ use chumsky::Parser;
 					(name: "root", parent: -1, position: (x: 0.0, y: 0.0, z: 0.0), radius: 0.5),
 					(name: "head", parent: 0, position: (x: 0.0, y: 1.0, z: 0.0), radius: 0.5),
 				];
-				rigid = gridmesh(res_u: 2, res_v: 2, eval_point: fn(u: float, v: float) -> (
+				rigid = bandmesh(res_u: 2, bands: [(res_v: 2, v0: 0.0, v1: 1.0, crease: false, u_closed: false, field: fn(u: float, t: float) -> (
 					position: (x: float, y: float, z: float),
 					color: (r: float, g: float, b: float),
 					joint: int,
 				) {
-					(position: (x: u, y: 1.0, z: v), color: (r: 1.0, g: 1.0, b: 1.0), joint: 1)
-				});
+					(position: (x: u, y: 1.0, z: t), color: (r: 1.0, g: 1.0, b: 1.0), joint: 1)
+				})]);
 				blended = sdf_mesh(
 					min: (x: -0.6, y: -0.6, z: -0.6),
 					max: (x: 0.6, y: 1.6, z: 0.6),
@@ -259,15 +259,21 @@ use chumsky::Parser;
 	}
 
 	#[test]
-	fn test_gridmesh_auto_and_explicit_tangents() {
+	fn test_bandmesh_auto_and_explicit_tangents() {
 		let auto_src = r#"
 fn main() -> Surface {
-    gridmesh(
+    bandmesh(
         res_u: 4,
-        res_v: 4,
-        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
-            (position: (x: u, y: 0.0, z: v), color: (r: 1.0, g: 1.0, b: 1.0))
-        }
+        bands: [(
+            res_v: 4,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+                (position: (x: u, y: 0.0, z: t), color: (r: 1.0, g: 1.0, b: 1.0))
+            }
+        )]
     )
 }
 "#;
@@ -282,22 +288,28 @@ fn main() -> Surface {
 
 		let explicit_src = r#"
 fn main() -> Surface {
-    gridmesh(
+    bandmesh(
         res_u: 2,
-        res_v: 2,
-        eval_point: fn(u: float, v: float) -> (
-            position: (x: float, y: float, z: float),
-            color: (r: float, g: float, b: float),
-            normal: (x: float, y: float, z: float),
-            tangent: (x: float, y: float, z: float),
-        ) {
-            (
-                position: (x: u, y: 0.0, z: v),
-                color: (r: 1.0, g: 1.0, b: 1.0),
-                normal: (x: 0.0, y: 1.0, z: 0.0),
-                tangent: (x: 0.0, y: 0.5, z: 1.0),
-            )
-        }
+        bands: [(
+            res_v: 2,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (
+                position: (x: float, y: float, z: float),
+                color: (r: float, g: float, b: float),
+                normal: (x: float, y: float, z: float),
+                tangent: (x: float, y: float, z: float),
+            ) {
+                (
+                    position: (x: u, y: 0.0, z: t),
+                    color: (r: 1.0, g: 1.0, b: 1.0),
+                    normal: (x: 0.0, y: 1.0, z: 0.0),
+                    tangent: (x: 0.0, y: 0.5, z: 1.0),
+                )
+            }
+        )]
     )
 }
 "#;
@@ -353,13 +365,19 @@ fn main() -> Surface {
 	fn test_sample_surface_enriched_density_and_flow() {
 		let src = r#"
 fn main() -> Surface {
-    plane = gridmesh(
+    plane = bandmesh(
         res_u: 4,
-        res_v: 4,
         tex_res: 4,
-        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
-            (position: (x: u, y: 0.0, z: v), color: (r: u, g: v, b: 0.5))
-        }
+        bands: [(
+            res_v: 4,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+                (position: (x: u, y: 0.0, z: t), color: (r: u, g: t, b: 0.5))
+            }
+        )]
     );
     samples = sample_surface(
         plane,
@@ -384,20 +402,32 @@ fn main() -> Surface {
 	fn test_unified_bake_vertex_and_texture() {
 		let src = r#"
 fn main() -> Surface {
-    plane = gridmesh(
+    plane = bandmesh(
         res_u: 4,
-        res_v: 4,
         tex_res: 16,
-        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
-            (position: (x: v, y: 0.0, z: u), color: (r: 1.0, g: 1.0, b: 1.0))
-        }
+        bands: [(
+            res_v: 4,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+                (position: (x: t, y: 0.0, z: u), color: (r: 1.0, g: 1.0, b: 1.0))
+            }
+        )]
     );
-    blocker = gridmesh(
+    blocker = bandmesh(
         res_u: 2,
-        res_v: 2,
-        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
-            (position: (x: u, y: 0.1, z: v), color: (r: 1.0, g: 1.0, b: 1.0))
-        }
+        bands: [(
+            res_v: 2,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+                (position: (x: u, y: 0.1, z: t), color: (r: 1.0, g: 1.0, b: 1.0))
+            }
+        )]
     );
     bake(
         plane,
@@ -422,19 +452,31 @@ fn main() -> Surface {
 	fn test_bake_shade_texture_and_resolution() {
 		let src = r#"
 fn main() -> Surface {
-    plane = gridmesh(
+    plane = bandmesh(
         res_u: 4,
-        res_v: 4,
-        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
-            (position: (x: v, y: 0.0, z: u), color: (r: 1.0, g: 1.0, b: 1.0))
-        }
+        bands: [(
+            res_v: 4,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+                (position: (x: t, y: 0.0, z: u), color: (r: 1.0, g: 1.0, b: 1.0))
+            }
+        )]
     );
-    blocker = gridmesh(
+    blocker = bandmesh(
         res_u: 2,
-        res_v: 2,
-        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
-            (position: (x: u, y: 0.1, z: v), color: (r: 1.0, g: 1.0, b: 1.0))
-        }
+        bands: [(
+            res_v: 2,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+                (position: (x: u, y: 0.1, z: t), color: (r: 1.0, g: 1.0, b: 1.0))
+            }
+        )]
     );
     bake(
         plane,
@@ -511,14 +553,20 @@ fn main() -> Surface {
 	fn test_simplify_preserves_attributes() {
 		let src = r#"
 fn main() -> Surface {
-    mesh = gridmesh(
+    mesh = bandmesh(
         res_u: 16,
-        res_v: 16,
         tex_res: 8,
-        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
-            h = sin(u * 6.2831853) * cos(v * 6.2831853) * 0.15;
-            (position: (x: u, y: h, z: v), color: (r: u, g: v, b: 0.5))
-        }
+        bands: [(
+            res_v: 16,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+                h = sin(u * 6.2831853) * cos(t * 6.2831853) * 0.15;
+                (position: (x: u, y: h, z: t), color: (r: u, g: t, b: 0.5))
+            }
+        )]
     );
     simplify(mesh, target_ratio: 0.35, max_error: 0.2)
 }
@@ -536,23 +584,35 @@ fn main() -> Surface {
 	fn test_instance_normals_and_transfer_attributes() {
 		let src = r#"
 fn main() -> Surface {
-    base = gridmesh(
+    base = bandmesh(
         res_u: 4,
-        res_v: 4,
-        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float), normal: (x: float, y: float, z: float)) {
-            (
-                position: (x: u, y: 0.0, z: v),
-                color: (r: 1.0, g: 1.0, b: 1.0),
-                normal: (x: 0.0, y: 1.0, z: 0.0),
-            )
-        }
+        bands: [(
+            res_v: 4,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float), normal: (x: float, y: float, z: float)) {
+                (
+                    position: (x: u, y: 0.0, z: t),
+                    color: (r: 1.0, g: 1.0, b: 1.0),
+                    normal: (x: 0.0, y: 1.0, z: 0.0),
+                )
+            }
+        )]
     );
-    card = gridmesh(
+    card = bandmesh(
         res_u: 2,
-        res_v: 2,
-        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
-            (position: (x: u * 0.1, y: v * 0.1, z: 0.0), color: (r: 1.0, g: 0.5, b: 0.2))
-        }
+        bands: [(
+            res_v: 2,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+                (position: (x: u * 0.1, y: t * 0.1, z: 0.0), color: (r: 1.0, g: 0.5, b: 0.2))
+            }
+        )]
     );
     frames = sample_surface(base, count: 2, seed: 7);
     explicit = instance(
@@ -565,23 +625,35 @@ fn main() -> Surface {
 "#;
 		let explicit_src = r#"
 fn main() -> Surface {
-    base = gridmesh(
+    base = bandmesh(
         res_u: 4,
-        res_v: 4,
-        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float), normal: (x: float, y: float, z: float)) {
-            (
-                position: (x: u, y: 0.0, z: v),
-                color: (r: 1.0, g: 1.0, b: 1.0),
-                normal: (x: 0.0, y: 1.0, z: 0.0),
-            )
-        }
+        bands: [(
+            res_v: 4,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float), normal: (x: float, y: float, z: float)) {
+                (
+                    position: (x: u, y: 0.0, z: t),
+                    color: (r: 1.0, g: 1.0, b: 1.0),
+                    normal: (x: 0.0, y: 1.0, z: 0.0),
+                )
+            }
+        )]
     );
-    card = gridmesh(
+    card = bandmesh(
         res_u: 2,
-        res_v: 2,
-        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
-            (position: (x: u * 0.1, y: v * 0.1, z: 0.0), color: (r: 1.0, g: 0.5, b: 0.2))
-        }
+        bands: [(
+            res_v: 2,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+                (position: (x: u * 0.1, y: t * 0.1, z: 0.0), color: (r: 1.0, g: 0.5, b: 0.2))
+            }
+        )]
     );
     frames = sample_surface(base, count: 2, seed: 7);
     instance(
@@ -613,13 +685,19 @@ fn main() -> Surface {
 	fn test_texture_pbr_channels_and_with_texture_merge() {
 		let src = r#"
 fn main() -> Surface {
-    base = gridmesh(
+    base = bandmesh(
         res_u: 2,
-        res_v: 2,
         tex_res: 4,
-        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
-            (position: (x: u, y: 0.0, z: v), color: (r: 0.8, g: 0.6, b: 0.4))
-        }
+        bands: [(
+            res_v: 2,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+                (position: (x: u, y: 0.0, z: t), color: (r: 0.8, g: 0.6, b: 0.4))
+            }
+        )]
     );
     occluded = bake(base, rays: 4, radius: 0.5, target: "texture");
     pbr_tex = texture(
@@ -641,13 +719,19 @@ fn main() -> Surface {
 			let base_only = eval_surface(
 				r#"
 fn main() -> Surface {
-    gridmesh(
+    bandmesh(
         res_u: 2,
-        res_v: 2,
         tex_res: 4,
-        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
-            (position: (x: u, y: 0.0, z: v), color: (r: 0.8, g: 0.6, b: 0.4))
-        }
+        bands: [(
+            res_v: 2,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+                (position: (x: u, y: 0.0, z: t), color: (r: 0.8, g: 0.6, b: 0.4))
+            }
+        )]
     )
 }
 "#,
@@ -682,13 +766,19 @@ fn main() -> Surface {
 	fn test_split_by_region_and_unwrap_seam_and_with_texture_modes() {
 		let src = r#"
 fn main() -> Surface {
-    mesh = gridmesh(
+    mesh = bandmesh(
         res_u: 4,
-        res_v: 4,
         tex_res: 4,
-        eval_point: fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
-            (position: (x: u - 0.5, y: 0.0, z: v - 0.5), color: (r: 0.8, g: 0.6, b: 0.4))
-        }
+        bands: [(
+            res_v: 4,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+                (position: (x: u - 0.5, y: 0.0, z: t - 0.5), color: (r: 0.8, g: 0.6, b: 0.4))
+            }
+        )]
     );
     parts = split_by_region(mesh, region: fn(p: (x: float, y: float, z: float)) -> string {
         if p.z >= 0.0 { "front" } else { "back" }
@@ -864,4 +954,120 @@ fn main() -> string {
 		assert!(env.invoke_entry("main", bad_program.span, &[]).is_err());
 
 		let _ = std::fs::remove_dir_all(&temp_dir);
+	}
+
+	#[test]
+	fn test_bandmesh_crease_and_smooth_seams() {
+		let make_src = |crease: bool| {
+			format!(
+				r#"
+fn main() -> Surface {{
+    bandmesh(
+        res_u: 4,
+        bands: [
+            (
+                res_v: 2,
+                v0: 0.0,
+                v1: 0.5,
+                crease: false,
+                u_closed: false,
+                field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {{
+                    (position: (x: u, y: t * 0.5, z: 0.0), color: (r: 1.0, g: 0.0, b: 0.0))
+                }}
+            ),
+            (
+                res_v: 2,
+                v0: 0.5,
+                v1: 1.0,
+                crease: {crease},
+                u_closed: false,
+                field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {{
+                    (position: (x: u, y: 0.5 + t * 0.5, z: 0.0), color: (r: 0.0, g: 0.0, b: 1.0))
+                }}
+            ),
+        ]
+    )
+}}
+"#
+			)
+		};
+		let smooth = eval_surface(&make_src(false));
+		let creased = eval_surface(&make_src(true));
+		// Smooth shares the seam row (5 * 3 + 5 * 2 = 25 vertices); creased splits it (5 * 3 + 5 * 3 = 30).
+		assert_eq!(smooth.submeshes[0].positions.len(), 25);
+		assert_eq!(creased.submeshes[0].positions.len(), 30);
+		assert_eq!(smooth.submeshes[0].indices.len(), creased.submeshes[0].indices.len());
+	}
+
+	#[test]
+	fn test_bandmesh_u_closed_wraps_when_untextured() {
+		let make_src = |tex_res: usize| {
+			format!(
+				r#"
+fn main() -> Surface {{
+    bandmesh(
+        res_u: 4,
+        tex_res: {tex_res},
+        bands: [(
+            res_v: 2,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: true,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {{
+                a = u * 6.2831853;
+                (position: (x: cos(a), y: t, z: sin(a)), color: (r: 1.0, g: 1.0, b: 1.0))
+            }}
+        )]
+    )
+}}
+"#
+			)
+		};
+		let untextured = eval_surface(&make_src(0));
+		let textured = eval_surface(&make_src(4));
+		assert_eq!(untextured.submeshes[0].positions.len(), 12);
+		assert_eq!(textured.submeshes[0].positions.len(), 15);
+	}
+
+	#[test]
+	fn test_bandmesh_multiband_texture_baking() {
+		let src = r#"
+fn main() -> Surface {
+    bandmesh(
+        res_u: 2,
+        tex_res: 8,
+        bands: [
+            (
+                res_v: 2,
+                v0: 0.0,
+                v1: 0.5,
+                crease: false,
+                u_closed: false,
+                field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {{
+                    (position: (x: u, y: t * 0.5, z: 0.0), color: (r: 1.0, g: 0.0, b: 0.0))
+                }}
+            ),
+            (
+                res_v: 2,
+                v0: 0.5,
+                v1: 1.0,
+                crease: false,
+                u_closed: false,
+                field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {{
+                    (position: (x: u, y: 0.5 + t * 0.5, z: 0.0), color: (r: 0.0, g: 0.0, b: 1.0))
+                }}
+            ),
+        ]
+    )
+}
+"#;
+		let surf = eval_surface(src);
+		let tex = surf.submeshes[0].texture.as_ref().expect("baked texture");
+		let rgb = tex.rgb.as_ref().expect("rgb channel");
+		assert_eq!((tex.width, tex.height), (8, 8));
+		// Top row (v in [0, 0.5]) -> red; bottom row (v in [0.5, 1.0]) -> blue.
+		assert_eq!(&rgb[0..3], &[255, 0, 0]);
+		let last_row = (7 * 8) * 3;
+		assert_eq!(&rgb[last_row..last_row + 3], &[0, 0, 255]);
 	}

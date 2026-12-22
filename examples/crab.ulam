@@ -48,7 +48,7 @@ fn shell_color(x: float, y: float, z: float, groove: float, seed: int) -> Color 
 // --- Carapace (Dorsal Shell + Ventral Sternum) ---
 fn carapace(seed: int) -> Surface {
     // Dorsal carapace
-    dorsal = gridmesh(res_u: 64, res_v: 64, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+    dorsal = gridmesh(res_u: 64, res_v: 64, tex_res: 128, field: fn(u: float, v: float) -> Vertex {
         sx = (u - 0.5) * 2.0;
         sz = (v - 0.5) * 2.0;
         dx = sx * sqrt(max_f(0.0, 1.0 - 0.5 * sz * sz));
@@ -107,7 +107,7 @@ fn carapace(seed: int) -> Surface {
     });
 
     // Ventral sternum / underside (warm cream-sand)
-    ventral = gridmesh(res_u: 36, res_v: 36, tex_res: 64, eval_point: fn(u: float, v: float) -> Vertex {
+    ventral = gridmesh(res_u: 36, res_v: 36, tex_res: 64, field: fn(u: float, v: float) -> Vertex {
         sx = (u - 0.5) * 2.0;
         sz = (v - 0.5) * 2.0;
         dx = sx * sqrt(max_f(0.0, 1.0 - 0.5 * sz * sz));
@@ -148,7 +148,7 @@ fn carapace(seed: int) -> Surface {
 // --- Stalked Eyes & Antennules ---
 fn eye_assembly(side: float) -> Surface {
     // Eyestalk
-    stalk = gridmesh(res_u: 10, res_v: 14, eval_point: fn(u: float, v: float) -> Vertex {
+    stalk = gridmesh(res_u: 10, res_v: 14, field: fn(u: float, v: float) -> Vertex {
         theta = v * 2.0 * pi;
         r = 0.036 * (1.0 - 0.22 * u);
         lx = cos(theta) * r;
@@ -165,7 +165,7 @@ fn eye_assembly(side: float) -> Surface {
     });
 
     // Glossy black cornea sphere
-    cornea = gridmesh(res_u: 14, res_v: 18, eval_point: fn(u: float, v: float) -> Vertex {
+    cornea = gridmesh(res_u: 14, res_v: 18, field: fn(u: float, v: float) -> Vertex {
         phi = u * pi;
         theta = v * 2.0 * pi;
         rad = 0.048;
@@ -180,7 +180,7 @@ fn eye_assembly(side: float) -> Surface {
     });
 
     // Small antennule feeler near center rostrum
-    antenna = gridmesh(res_u: 12, res_v: 8, eval_point: fn(u: float, v: float) -> Vertex {
+    antenna = gridmesh(res_u: 12, res_v: 8, field: fn(u: float, v: float) -> Vertex {
         theta = v * 2.0 * pi;
         r = 0.014 * (1.0 - 0.82 * u);
         ax = side * (0.06 + u * 0.12) + cos(theta) * r;
@@ -208,7 +208,7 @@ fn crab_limb_tube(
     rz_fn: fn(float) -> float,
     col_fn: fn(float, float) -> Color
 ) -> Surface {
-    gridmesh(res_u: res_u, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: res_u, res_v: res_v, field: fn(u: float, v: float) -> Vertex {
         f = upright_frame(curve, u);
         theta = v * 2.0 * pi;
         rx = rx_fn(u);

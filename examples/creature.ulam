@@ -163,7 +163,7 @@ fn predator_eye(
     pupil_radius = iris_radius + layer_gap;
     lid_inner_radius = pupil_radius + lid_clearance;
 
-    sclera_mesh = gridmesh(res_u: 22, res_v: 14, eval_point: fn(u: float, v: float) -> Vertex {
+    sclera_mesh = gridmesh(res_u: 22, res_v: 14, field: fn(u: float, v: float) -> Vertex {
         theta = u * 2.0 * pi;
         phi = (v - 0.5) * pi;
         cp = cos(phi);
@@ -177,7 +177,7 @@ fn predator_eye(
         name: "eye_sclera"
     );
 
-    iris_mesh = gridmesh(res_u: 28, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+    iris_mesh = gridmesh(res_u: 28, res_v: 12, field: fn(u: float, v: float) -> Vertex {
         azimuth = (1.0 - u) * 2.0 * pi;
         polar = v * iris_angle;
         sp = sin(polar);
@@ -210,7 +210,7 @@ fn predator_eye(
         clearcoat_roughness: 0.025
     );
 
-    pupil_mesh = gridmesh(res_u: 22, res_v: 8, eval_point: fn(u: float, v: float) -> Vertex {
+    pupil_mesh = gridmesh(res_u: 22, res_v: 8, field: fn(u: float, v: float) -> Vertex {
         azimuth = (1.0 - u) * 2.0 * pi;
         dx = v * cos(azimuth) * pupil_aspect_x;
         dy = v * sin(azimuth) * pupil_aspect_y;
@@ -237,7 +237,7 @@ fn predator_eye(
         height_angle = if is_upper { upper_height_angle } else { lower_height_angle };
         arch_power = if is_upper { 0.72 } else { 0.92 };
         skin_color = if is_upper { upper_lid_skin_color } else { lower_lid_skin_color };
-        gridmesh(res_u: 28, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+        gridmesh(res_u: 28, res_v: 12, field: fn(u: float, v: float) -> Vertex {
             t = (u - 0.5) * 2.0; // -1 to +1 across eye width
             medial_t = t * side; // -1 medial (toward nose), +1 lateral (toward temple)
             profile = sqrt(max_f(0.0, 1.0 - t * t));

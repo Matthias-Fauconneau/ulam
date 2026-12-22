@@ -7,7 +7,7 @@
 
 // --- Ocean Waves & Basalt Sea Cliff ---
 fn sea_and_cliff(seed: int) -> Surface {
-    ocean = gridmesh(res_u: 56, res_v: 56, eval_point: fn(u: float, v: float) -> Vertex {
+    ocean = gridmesh(res_u: 56, res_v: 56, field: fn(u: float, v: float) -> Vertex {
         px = lerp(-6.2, 6.2, u);
         pz = lerp(-6.2, 6.2, v);
         r = sqrt(px * px + pz * pz);
@@ -23,7 +23,7 @@ fn sea_and_cliff(seed: int) -> Surface {
         (position: v3(px, swell, pz), color: color)
     }) |> material(roughness: 0.18, metallic: 0.05);
 
-    cliff = gridmesh(res_u: 64, res_v: 36, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+    cliff = gridmesh(res_u: 64, res_v: 36, tex_res: 128, field: fn(u: float, v: float) -> Vertex {
         theta = u * 2.0 * pi;
         lobe = 1.0 + 0.18 * sin(theta * 3.0 + 0.6) + 0.10 * cos(theta * 5.0 - 0.8);
         r = v * 3.85 * lobe;
@@ -61,7 +61,7 @@ fn lighthouse_tower() -> Surface {
     tz = -0.25;
 
     // Tapered striped masonry shaft (y = 1.40..7.05)
-    shaft = gridmesh(res_u: 48, res_v: 40, eval_point: fn(u: float, v: float) -> Vertex {
+    shaft = gridmesh(res_u: 48, res_v: 40, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         y = lerp(1.40, 7.05, v);
         r = lerp(1.12, 0.68, v);
@@ -82,7 +82,7 @@ fn lighthouse_tower() -> Surface {
         ang = (i / 12.0) * 2.0 * pi;
         cyl_y(tx + cos(ang) * 0.94, 7.50, 7.88, tz + sin(ang) * 0.94, 0.025, 0.025, 8, dark)
     }) |> material(roughness: 0.45, metallic: 0.7);
-    rail = gridmesh(res_u: 32, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    rail = gridmesh(res_u: 32, res_v: 2, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         y = lerp(7.84, 7.90, v);
         (position: v3(tx + cos(a) * 0.94, y, tz + sin(a) * 0.94), color: dark)
@@ -96,7 +96,7 @@ fn lighthouse_tower() -> Surface {
     }) |> material(roughness: 0.25, metallic: 0.88);
 
     // Verdigris copper cupola dome & finial
-    dome = gridmesh(res_u: 32, res_v: 14, eval_point: fn(u: float, v: float) -> Vertex {
+    dome = gridmesh(res_u: 32, res_v: 14, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         phi = v * pi * 0.52;
         r = 0.66 * cos(phi);
@@ -122,7 +122,7 @@ fn keepers_cottage() -> Surface {
         |> material(roughness: 0.82, metallic: 0.0);
 
     // Pitched red-tile gable roof
-    roof = gridmesh(res_u: 12, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+    roof = gridmesh(res_u: 12, res_v: 12, field: fn(u: float, v: float) -> Vertex {
         x = lerp(cx - 0.84, cx + 0.84, u);
         s = v * 2.0 - 1.0;
         z = cz + s * 0.72;

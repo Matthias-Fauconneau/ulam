@@ -21,7 +21,7 @@ fn translate_surface(surface: Surface, offset: Vec3) -> Surface {
 
 // --- 1. Sculpted Pond Basin & Mossy Garden Bank ---
 fn pond_basin(seed: int, pond_radius: float) -> Surface {
-    gridmesh(res_u: 72, res_v: 44, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 72, res_v: 44, tex_res: 128, field: fn(u: float, v: float) -> Vertex {
         theta = u * 2.0 * pi;
         // Organic shore undulation
         shore_wave = 1.0 + 0.07 * sin(theta * 3.0 + 0.5) + 0.04 * cos(theta * 5.0 - 1.1);
@@ -53,7 +53,7 @@ fn pond_basin(seed: int, pond_radius: float) -> Surface {
 
 // --- 2. Reflective Pond Water ---
 fn pond_water(pond_radius: float) -> Surface {
-    gridmesh(res_u: 64, res_v: 36, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 64, res_v: 36, field: fn(u: float, v: float) -> Vertex {
         theta = u * 2.0 * pi;
         shore_wave = 1.0 + 0.07 * sin(theta * 3.0 + 0.5) + 0.04 * cos(theta * 5.0 - 1.1);
         r = v * pond_radius * 0.89 * shore_wave;
@@ -70,7 +70,7 @@ fn pond_water(pond_radius: float) -> Surface {
 
 // --- 3. Sculpted Garden Boulders ---
 fn garden_boulder(seed: int, radius_x: float, radius_y: float, radius_z: float) -> Surface {
-    gridmesh(res_u: 20, res_v: 14, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 20, res_v: 14, field: fn(u: float, v: float) -> Vertex {
         theta = u * 2.0 * pi;
         phi = v * pi;
         sp = sin(phi);
@@ -95,7 +95,7 @@ fn garden_boulder(seed: int, radius_x: float, radius_y: float, radius_z: float) 
 
 // --- 4. Stepping Stones (Tobi-ishi) ---
 fn stepping_stone(seed: int, radius: float, height: float) -> Surface {
-    gridmesh(res_u: 24, res_v: 12, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 24, res_v: 12, field: fn(u: float, v: float) -> Vertex {
         theta = u * 2.0 * pi;
         lobe = 1.0 + 0.12 * sin(theta * 3.0 + seed * 0.7) + 0.06 * cos(theta * 5.0 - seed * 0.4);
         // Profile: flat top with beveled side down into water

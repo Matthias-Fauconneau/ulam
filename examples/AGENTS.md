@@ -8,7 +8,7 @@
 ## Language & Builtin Gotchas
 - **Source-of-truth files**: `docs/builtins.md` (or `ulam --builtins`) for builtin signatures, `src/parser.rs` (grammar), `src/glb.rs` (glTF export), and `examples/common.ulam` (shared types & helpers).
 - **Syntax**: `let` is top-level only (inside `{ ... }`, omit `let`: `x = expr;`, immutable shadowing allowed, and blocks end with a tail expression). Records use `(...)`, closures require `-> Type`, `if` requires `else`, `/` always returns `float`, `x |> f(b)` passes `x` as first arg, and `xs |>> f` maps `f`.
-- **`gridmesh` callback**: `eval_point` is invoked with **named** arguments `u` and `v`, so its parameters must be named `u` and `v`.
+- **`bandmesh` / `gridmesh` callback**: `field` is invoked positionally with `(u, t)` and warns on stderr if a named declaration does not use `(u, t)`.
 - **`place` axis convention**: `place(model, on: frame)` maps `right` → `+X`, `up` → `+Y`, `forward` → `+Z`. (`eval_frame` is twist-free RMF; `eval_tangent_frame` is stateless.)
 - **Instancing & textures**: `instance()` accepts optional `normals: [vec3] = []`, and `transfer_attributes()` supports instanced surfaces directly via `_NORMAL_0` (and optional `color_weight`). `texture()` accepts optional `color`, `alpha`, `normal`, `roughness`, and `metallic`; `with_texture()` merges only `Some(...)` channels (`rgb`, `alpha`, `normal_rgb`, `metallic_roughness_rgb`, `biome_mask`, `occlusion`) when dimensions match.
 - **`extrude_shells` ordering**: Always call `material(...)` **before** `extrude_shells(...)` (calling `material(...)` afterward overwrites the per-layer `name`, `alpha_mode`, and `alpha_cutoff`). When using `thickness_map`, triangles are culled per layer once local height is reached and unreferenced vertices are compacted.

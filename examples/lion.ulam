@@ -109,7 +109,7 @@ fn ellipsoid(
     res_v: int = 16,
     joint: int = 0
 ) -> Surface {
-    gridmesh(res_u: res_u, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: res_u, res_v: res_v, field: fn(u: float, v: float) -> Vertex {
         theta = (1.0 - u) * 2.0 * pi;
         phi = (v - 0.5) * pi;
         cp = cos(phi);
@@ -792,7 +792,7 @@ fn mane_collar_point(seed: int, u: float, v: float, shell_t: float) -> (pos: Vec
 
 fn lion_mane_collar(seed: int) -> Surface {
     // Solid dark undercoat core inside the concentric `Mask` fur shells so the mane is never see-through
-    gridmesh(res_u: 96, res_v: 64, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 96, res_v: 64, field: fn(u: float, v: float) -> Vertex {
         mp = mane_collar_point(seed, u, v, 0.0);
         p_collar = mp.pos;
         mf = mane_depth_field(p_collar);
@@ -1339,7 +1339,7 @@ fn lion_face_features(seed: int) -> Surface {
     };
 
     // Flush SDF-projected triangular feline nose leather (cannot float or bury when bridge changes)
-    nose = gridmesh(res_u: 24, res_v: 18, tex_res: 64, eval_point: fn(u: float, v: float) -> Vertex {
+    nose = gridmesh(res_u: 24, res_v: 18, tex_res: 64, field: fn(u: float, v: float) -> Vertex {
         // Map (u, v) in [0,1] onto a flat inverted-triangle nose pad centered on HEAD_LANDMARKS.nose_y
         nx_unit = (u - 0.5) * 2.0; // -1 left -> +1 right
         ny_unit = (v - 0.5) * 2.0; // -1 bottom -> +1 top
@@ -1405,7 +1405,7 @@ fn lion_face_features(seed: int) -> Surface {
                 v3(root_pos.x + side * len * 0.52, root_pos.y - droop * 0.30, root_pos.z + sweep_z * 0.34),
                 v3(root_pos.x + side * len, root_pos.y - droop, root_pos.z + sweep_z),
             ]);
-            gridmesh(res_u: 5, res_v: 7, eval_point: fn(u: float, v: float) -> Vertex {
+            gridmesh(res_u: 5, res_v: 7, field: fn(u: float, v: float) -> Vertex {
                 lf = eval_yz_frame(c, v);
                 r = 0.00072 * (1.0 - 0.85 * v);
                 p = limb_ring_point(lf, v, u * 2.0 * pi, r, r);
@@ -1570,7 +1570,7 @@ fn lion_claws() -> Surface {
                 v3(t.tip.x, sheath_y, front_z + t.tip_r * 0.08),
                 v3(t.tip.x, max_f(0.004, sheath_y - t.tip_r * 0.52), front_z + t.tip_r * 0.02),
             ]);
-            sheath = gridmesh(res_u: 6, res_v: 6, eval_point: fn(u: float, v: float) -> Vertex {
+            sheath = gridmesh(res_u: 6, res_v: 6, field: fn(u: float, v: float) -> Vertex {
                 lf = eval_yz_frame(sheath_spline, v);
                 rx = 0.0048 * paw.width_scale * (0.50 + 0.50 * sin(v * pi));
                 rz = 0.0038 * paw.length_scale * (0.65 + 0.35 * sin(v * pi));
@@ -1583,7 +1583,7 @@ fn lion_claws() -> Surface {
                 v3(t.tip.x, max_f(0.004, t.tip.y - t.tip_r * 0.34), front_z + 0.003 * paw.length_scale),
                 v3(t.tip.x, max_f(0.002, t.tip.y - t.tip_r * 0.60), front_z + 0.004 * paw.length_scale),
             ]);
-            horn = gridmesh(res_u: 6, res_v: 6, eval_point: fn(u: float, v: float) -> Vertex {
+            horn = gridmesh(res_u: 6, res_v: 6, field: fn(u: float, v: float) -> Vertex {
                 lf = eval_yz_frame(tip_spline, v);
                 r = 0.0038 * paw.width_scale * (1.0 - 0.80 * v);
                 p = limb_ring_point(lf, v, u * 2.0 * pi, r, r * 1.15);
@@ -1605,7 +1605,7 @@ fn lion_paw_pads() -> Surface {
         ls = paw.length_scale;
         // Central metacarpal/metatarsal pad
         central_z = paw.z + 0.020 * ls;
-        central = gridmesh(res_u: 14, res_v: 8, eval_point: fn(u: float, v: float) -> Vertex {
+        central = gridmesh(res_u: 14, res_v: 8, field: fn(u: float, v: float) -> Vertex {
             ang = u * 2.0 * pi;
             rad = v;
             // Subtle trilobed feline heart-pad contour
@@ -1618,7 +1618,7 @@ fn lion_paw_pads() -> Surface {
         // Four oval digital pads under each toe tip
         digital = combine(toe_indices |>> fn(i: int) -> Surface {
             t = lion_toe_spec(paw, i);
-            gridmesh(res_u: 10, res_v: 6, eval_point: fn(u: float, v: float) -> Vertex {
+            gridmesh(res_u: 10, res_v: 6, field: fn(u: float, v: float) -> Vertex {
                 ang = u * 2.0 * pi;
                 rad = v;
                 px = t.tip.x + cos(ang) * t.tip_r * 0.58 * rad;
@@ -1637,7 +1637,7 @@ fn lion_paw_pads() -> Surface {
 fn lion_tail_tuft() -> Surface {
     tip = eval_frame(lion_tail_spline(), 0.95);
     // Soft organic paintbrush tail tuft with richer dark-brown-to-black tip gradient
-    tuft_local = gridmesh(res_u: 24, res_v: 18, eval_point: fn(u: float, v: float) -> Vertex {
+    tuft_local = gridmesh(res_u: 24, res_v: 18, field: fn(u: float, v: float) -> Vertex {
         theta = u * 2.0 * pi;
         y = v * 0.185;
         n_lock = noise(77, cos(theta) * 2.5, sin(theta) * 2.5, v * 3.0);

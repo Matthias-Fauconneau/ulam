@@ -11,7 +11,7 @@ fn shell_wall(turns: float, growth: float, scale_a: float, tube_aspect: float) -
     nacre = rgb(0.88, 0.90, 0.92);
 
     // Outer surface: phi in [-pi, 0.05*pi] (back half + rim)
-    outer = gridmesh(res_u: 140, res_v: 28, eval_point: fn(u: float, v: float) -> Vertex {
+    outer = gridmesh(res_u: 140, res_v: 28, field: fn(u: float, v: float) -> Vertex {
         theta = u * max_theta;
         // Cutaway leaves the -Z half and curls over the top rim
         phi = lerp(-pi * 0.95, pi * 0.08, v);
@@ -41,7 +41,7 @@ fn shell_wall(turns: float, growth: float, scale_a: float, tube_aspect: float) -
     }) |> material(roughness: 0.16, metallic: 0.05);
 
     // Inner pearlescent nacre lining
-    inner = gridmesh(res_u: 120, res_v: 20, eval_point: fn(u: float, v: float) -> Vertex {
+    inner = gridmesh(res_u: 120, res_v: 20, field: fn(u: float, v: float) -> Vertex {
         theta = u * max_theta;
         phi = lerp(-pi * 0.95, pi * 0.08, v);
 
@@ -83,7 +83,7 @@ fn chamber_septa(turns: float, growth: float, scale_a: float, tube_aspect: float
         rx = cos(theta);
         ry = sin(theta);
 
-        gridmesh(res_u: 14, res_v: 8, eval_point: fn(u: float, v: float) -> Vertex {
+        gridmesh(res_u: 14, res_v: 8, field: fn(u: float, v: float) -> Vertex {
             phi = lerp(-pi * 0.95, pi * 0.08, u);
             r_frac = v;
             // Concave bowl curving backward along -tangent

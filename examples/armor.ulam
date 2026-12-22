@@ -1,800 +1,323 @@
-#!/usr/bin/env -S ulam common.ulam armor.ulam
-// High-detail Crystalline Ice Armor Cuirass
-// Sculpted hourglass cuirass with gem-cut faceted breastplates, glowing iridescent
-// center fissure seam, overlapping faceted chevron abdomen plates (mirrored front & back),
-// high flared collar with wing fins, dome-hugging four-tier scalloped shoulder pauldrons
-// with riveted trim, dark cobalt flank armor, and buckled leather harness straps.
+#!/usr/bin/env -S ulam common.ulam loft.ulam armor.ulam
 
-// --- Shared Anatomical Torso Envelope ---
-// Canonical coordinates: +Y up, +Z front, +X armor's left (symmetric across X=0).
-// Waist pinch at y = 0.04, bottom tip at y = -0.44, bust at y = 0.36, shoulders at y = 0.58.
+// Single-loft torso silhouette proxy matching examples/armor.png and examples/loft.jpeg:
+// 7 anatomical control stations:
+//   hem (with sculpted points/waves) -> waist -> underbust -> bust -> clavicle -> collar_base -> collar_rim.
+// Smoothly resampled vertically via Catmull-Rom interpolation so the single `loft(...)`
+// call produces a continuous C1 S-curve silhouette without horizontal shelf creases.
+// Distinct linear-RGB band colors mark each anatomical station region.
 
-fn torso_half_width(y: float) -> float {
-    t = clamp((y + 0.38) / 0.96, 0.0, 1.0);
-    hip = 0.242 * exp(-((y + 0.25) / 0.19) * ((y + 0.25) / 0.19));
-    waist_pinch = -0.056 * exp(-((y - 0.04) / 0.15) * ((y - 0.04) / 0.15));
-    chest_flare = 0.056 * smoothstep(0.08, 0.44, y);
-    shoulder_cap = 0.020 * smoothstep(0.42, 0.58, y);
-    0.192 + hip * 0.20 + waist_pinch + chest_flare + shoulder_cap - 0.022 * (1.0 - t) * smoothstep(-0.28, -0.44, y)
+type TorsoParams = (
+    y: float,
+    radius_x: float,
+    front_depth: float,
+    back_depth: float,
+    center_z: float,
+    front_flatten: float,
+    bust_projection: float,
+    sternum_indent: float,
+    scapula_projection: float,
+    hem_weight: float,
+    clavicle_weight: float,
+    collar_base_weight: float,
+    collar_rim_weight: float,
+    color: Color,
+);
+
+// Symmetric angular distance from 0 (front, +Z) wrapped to [-pi, pi].
+fn wrap_angle(angle: float) -> float {
+    if angle > pi { angle - 2.0 * pi } else if angle < -pi { angle + 2.0 * pi } else { angle }
 }
 
-fn torso_depth(y: float) -> float {
-    hip = 0.146 + 0.022 * exp(-((y + 0.24) / 0.18) * ((y + 0.24) / 0.18));
-    waist = -0.036 * exp(-((y - 0.04) / 0.14) * ((y - 0.04) / 0.14));
-    chest = 0.068 * exp(-((y - 0.35) / 0.19) * ((y - 0.35) / 0.19));
-    upper_taper = -0.028 * smoothstep(0.46, 0.62, y);
-    hip + waist + chest + upper_taper
-}
-
-// theta = 0 is exact front (+Z), pi/2 is side (+X), pi is exact back (-Z).
-fn torso_surface_point(theta: float, y: float, radial_offset: float) -> Vec3 {
-    hw = torso_half_width(y) + radial_offset;
-    dp = torso_depth(y) + radial_offset * 0.92;
-    sn = sin(theta);
-    cs = cos(theta);
-    p_x = (if sn >= 0.0 { 1.0 } else { -1.0 }) * pow(abs(sn), 0.92) * hw;
-    p_z = (if cs >= 0.0 { 1.0 } else { -1.0 }) * pow(abs(cs), 0.94) * dp;
-    center_groove = exp(-pow(abs(sn) / 0.10, 2.0)) * smoothstep(-0.38, -0.10, y) * (1.0 - smoothstep(0.48, 0.60, y));
-    z_groove = p_z * (1.0 - 0.08 * center_groove);
-    v3(p_x, y, z_groove)
-}
-
-fn torso_normal_approx(theta: float, y: float) -> Vec3 {
-    eps_t = 0.02;
-    eps_y = 0.015;
-    p0 = torso_surface_point(theta, y, 0.0);
-    pt = sub3(torso_surface_point(theta + eps_t, y, 0.0), p0);
-    py = sub3(torso_surface_point(theta, y + eps_y, 0.0), p0);
-    norm3(cross3(py, pt))
-}
-
-// --- Linear-RGB Color Palette ---
-fn ice_deep() -> Color = rgb(0.022, 0.115, 0.34);
-fn ice_mid() -> Color = rgb(0.075, 0.36, 0.78);
-fn ice_bright() -> Color = rgb(0.36, 0.76, 1.0);
-fn ice_frost() -> Color = rgb(0.84, 0.95, 1.0);
-fn steel_dark() -> Color = rgb(0.068, 0.10, 0.16);
-fn steel_trim() -> Color = rgb(0.30, 0.38, 0.48);
-fn steel_bright() -> Color = rgb(0.56, 0.64, 0.74);
-fn cobalt_dark() -> Color = rgb(0.020, 0.050, 0.15);
-fn cobalt_mid() -> Color = rgb(0.048, 0.14, 0.36);
-fn leather_dark() -> Color = rgb(0.042, 0.048, 0.064);
-fn leather_edge() -> Color = rgb(0.11, 0.13, 0.17);
-fn lining_black() -> Color = rgb(0.012, 0.015, 0.022);
-
-fn iridescent_color(t: float) -> Color {
-    wave = 0.5 + 0.5 * sin(t * 26.0);
-    wave2 = 0.5 + 0.5 * cos(t * 15.0 + 0.9);
-    base = lerp_color(rgb(0.42, 0.86, 1.0), rgb(0.84, 0.62, 1.0), wave);
-    lerp_color(base, rgb(1.0, 0.92, 0.98), 0.42 * wave2)
-}
-
-// --- Sharp Flat-Normal Facet & Beveled Trim Helpers ---
-fn flat_tri(p0: Vec3, p1: Vec3, p2: Vec3, color: Color) -> Surface {
-    mid = lerp3(p0, p2, 0.5);
-    quad_face(p0, p1, p2, mid, color)
-}
-
-// Oriented solid chamfered bar between `a` and `b` using explicit frame axes (zero sweep winding quirks).
-fn solid_bar(a: Vec3, b: Vec3, out_dir: Vec3, half_width: float, half_thick: float, color: Color) -> Surface {
-    d = norm3(sub3(b, a));
-    n = norm3(sub3(out_dir, scale3(d, dot3(out_dir, d))));
-    side = norm3(cross3(d, n));
-    c00 = add3(a, add3(scale3(side, -half_width), scale3(n, -half_thick)));
-    c10 = add3(a, add3(scale3(side,  half_width), scale3(n, -half_thick)));
-    c11 = add3(a, add3(scale3(side,  half_width), scale3(n,  half_thick)));
-    c01 = add3(a, add3(scale3(side, -half_width), scale3(n,  half_thick)));
-    d00 = add3(b, add3(scale3(side, -half_width), scale3(n, -half_thick)));
-    d10 = add3(b, add3(scale3(side,  half_width), scale3(n, -half_thick)));
-    d11 = add3(b, add3(scale3(side,  half_width), scale3(n,  half_thick)));
-    d01 = add3(b, add3(scale3(side, -half_width), scale3(n,  half_thick)));
-    combine([
-        quad_face(c01, c11, d11, d01, color), // top
-        quad_face(c10, c00, d00, d10, color), // bottom
-        quad_face(c11, c10, d10, d11, color), // right
-        quad_face(c00, c01, d01, d00, color), // left
-        quad_face(c00, c10, c11, c01, color), // cap a
-        quad_face(d10, d00, d01, d11, color), // cap b
-    ])
-}
-
-// Smooth beveled trim ribbon swept directly along a parametric curve `eval_pos(t)` with outward normal `eval_nrm(t)`.
-fn edge_trim(
-    eval_pos: fn(float) -> Vec3,
-    eval_nrm: fn(float) -> Vec3,
-    res_u: int,
-    half_width: float,
-    half_thick: float,
-    color: Color
-) -> Surface {
-    gridmesh(res_u: res_u, res_v: 6, eval_point: fn(u: float, v: float) -> Vertex {
-        p = eval_pos(u);
-        n = norm3(eval_nrm(u));
-        eps = 0.01;
-        u0 = max_f(0.0, u - eps);
-        u1 = min_f(1.0, u + eps);
-        t_dir = norm3(sub3(eval_pos(u1), eval_pos(u0)));
-        side = norm3(cross3(n, t_dir));
-        // Rounded hexagonal/beveled cross-section wrapping seamlessly around the plate edge
-        ang = v * 2.0 * pi;
-        off_s = cos(ang) * half_width;
-        off_n = sin(ang) * half_thick;
-        shade = 0.84 + 0.24 * max_f(0.0, sin(ang));
-        pos = add3(p, add3(scale3(side, off_s), scale3(n, off_n)));
-        (position: pos, color: rgb(color.r * shade, color.g * shade, color.b * shade))
-    })
-}
-
-// Small domed rivet seated at `pos` oriented along `normal`
-fn rivet_at(pos: Vec3, normal: Vec3, radius: float, height: float, color: Color) -> Surface {
-    n = norm3(normal);
-    ref = if abs(n.y) > 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) };
-    right = norm3(cross3(ref, n));
-    forward = norm3(cross3(n, right));
-    gridmesh(res_u: 10, res_v: 4, eval_point: fn(u: float, v: float) -> Vertex {
-        a = u * 2.0 * pi;
-        r = radius * cos(v * pi * 0.5);
-        h = height * sin(v * pi * 0.5);
-        p = add3(pos, add3(scale3(n, h), add3(scale3(right, cos(a) * r), scale3(forward, sin(a) * r))));
-        shade = lerp(0.84, 1.15, v);
-        (position: p, color: rgb(color.r * shade, color.g * shade, color.b * shade))
-    })
-}
-
-// --- Procedural PBR Textures ---
-fn crystal_ice_texture(seed: int) -> Texture {
-    texture(width: 256, height: 256, eval: fn(u: float, v: float) -> (color: Color, normal: Vec3, roughness: float, metallic: float) {
-        // Sharp primary crystal facet cells
-        w1 = worley(seed, u * 6.5, v * 6.5, 0.42);
-        // Secondary sharp ice shards
-        w2 = worley(seed + 19, u * 16.0, v * 16.0, 0.95);
-        // Fine lightning fracture cracks
-        w3 = worley(seed + 43, u * 34.0, v * 34.0, 1.85);
-        n_frost = noise(seed + 7, u * 22.0, v * 22.0, 0.5) * 0.5 + 0.5;
-
-        facet_tone = w1.hash;
-        major_edge = 1.0 - smoothstep(0.008, 0.036, w1.edge);
-        minor_crack = (1.0 - smoothstep(0.004, 0.020, w2.edge)) * 0.80;
-        micro_crack = (1.0 - smoothstep(0.003, 0.015, w3.edge)) * 0.48;
-        frost_lines = clamp(major_edge + minor_crack + micro_crack, 0.0, 1.0);
-
-        // High-contrast sapphire-to-electric-cyan crystal cells
-        base = lerp_color(ice_deep(), ice_mid(), smoothstep(0.18, 0.78, facet_tone));
-        bright_cell = smoothstep(0.55, 0.92, facet_tone) * (0.45 + 0.55 * (1.0 - w1.d1));
-        sub_facet = smoothstep(0.55, 0.95, w2.hash) * 0.25;
-        col_interior = lerp_color(base, ice_bright(), clamp(bright_cell * 0.78 + sub_facet + n_frost * 0.12, 0.0, 0.95));
-        final_col = lerp_color(col_interior, ice_frost(), frost_lines * 0.92);
-
-        // Crisp facet-plane normal perturbation
-        eps = 0.006;
-        w1x = worley(seed, (u + eps) * 6.5, v * 6.5, 0.42);
-        w1y = worley(seed, u * 6.5, (v + eps) * 6.5, 0.42);
-        w2x = worley(seed + 19, (u + eps) * 16.0, v * 16.0, 0.95);
-        w2y = worley(seed + 19, u * 16.0, (v + eps) * 16.0, 0.95);
-        gx = (w1x.d1 - w1.d1) * 6.0 + (w2x.edge - w2.edge) * 3.0;
-        gy = (w1y.d1 - w1.d1) * 6.0 + (w2y.edge - w2.edge) * 3.0;
-        nn = norm3(v3(-gx, -gy, 1.0));
-
-        rough = clamp(0.09 + frost_lines * 0.46 + (1.0 - facet_tone) * 0.06, 0.07, 0.68);
-        metal = lerp(0.22, 0.02, frost_lines);
-
-        (color: final_col, normal: nn, roughness: rough, metallic: metal)
-    })
-}
-
-fn iridescent_texture(seed: int) -> Texture {
-    texture(width: 128, height: 256, eval: fn(u: float, v: float) -> (color: Color, normal: Vec3, roughness: float, metallic: float) {
-        s = abs(u - 0.5) * 2.0; // 0 at center core, 1 at edges
-        wave_a = 0.5 + 0.5 * sin(v * 20.0 + s * 3.0);
-        wave_b = 0.5 + 0.5 * cos(v * 11.0 - s * 4.5 + 0.8);
-        sparkle = noise(seed, u * 16.0, v * 28.0, 0.3) * 0.5 + 0.5;
-        cyan = rgb(0.22, 0.88, 1.0);
-        violet = rgb(0.78, 0.42, 1.0);
-        pink = rgb(1.0, 0.55, 0.88);
-        pearl = rgb(0.95, 0.98, 1.0);
-        edge_col = lerp_color(cyan, violet, wave_a);
-        mid_col = lerp_color(edge_col, pink, wave_b * 0.45);
-        final_col = lerp_color(pearl, mid_col, smoothstep(0.08, 0.82, s * 0.85 + sparkle * 0.22));
-        (color: final_col, normal: norm3(v3(0.0, 0.0, 1.0)), roughness: 0.06, metallic: 0.12)
-    })
-}
-
-fn brushed_cobalt_texture(seed: int) -> Texture {
-    texture(width: 128, height: 128, eval: fn(u: float, v: float) -> (color: Color, normal: Vec3, roughness: float, metallic: float) {
-        streak = noise(seed, u * 36.0, v * 4.5, 0.2) * 0.5 + 0.5;
-        rib = 0.5 + 0.5 * sin(v * 2.0 * pi * 8.0);
-        groove = smoothstep(0.0, 0.20, rib);
-        col = lerp_color(cobalt_dark(), cobalt_mid(), streak * 0.50 + groove * 0.50);
-        rough = lerp(0.44, 0.22, groove * 0.6 + streak * 0.4);
-        metal = lerp(0.65, 0.88, groove);
-        ny = cos(v * 2.0 * pi * 8.0) * 0.34;
-        (color: col, normal: norm3(v3(0.0, ny, 1.0)), roughness: rough, metallic: metal)
-    })
-}
-
-fn leather_texture(seed: int) -> Texture {
-    texture(width: 128, height: 128, eval: fn(u: float, v: float) -> (color: Color, normal: Vec3, roughness: float, metallic: float) {
-        pebble = worley(seed, u * 26.0, v * 26.0, 0.1);
-        grain = noise(seed + 5, u * 12.0, v * 12.0, 0.3) * 0.5 + 0.5;
-        bump_h = (1.0 - smoothstep(0.0, 0.62, pebble.d1)) * 0.55 + grain * 0.45;
-        col = lerp_color(lining_black(), leather_edge(), bump_h * 0.65);
-        rough = lerp(0.72, 0.54, bump_h);
-        nx = (pebble.hash - 0.5) * 0.35;
-        ny = (grain - 0.5) * 0.28;
-        (color: col, normal: norm3(v3(nx, ny, 1.0)), roughness: rough, metallic: 0.04)
-    })
-}
-
-// --- 1. Inner Dark Gambeson Lining (visible inside neck, arms, and bottom hem) ---
-fn build_gambeson_lining() -> Surface {
-    shell = gridmesh(res_u: 56, res_v: 40, eval_point: fn(u: float, v: float) -> Vertex {
-        theta = u * 2.0 * pi;
-        y = lerp(-0.34, 0.71, v);
-        neck_narrow = smoothstep(0.50, 0.71, y);
-        rad_off = -0.016 - 0.072 * neck_narrow;
-        p = torso_surface_point(theta, y, rad_off);
-        quilt = 0.76 + 0.24 * (0.5 + 0.5 * sin((theta * 10.0 + y * 24.0)) * sin((theta * 10.0 - y * 24.0)));
-        c = rgb(lining_black().r * quilt, lining_black().g * quilt, lining_black().b * quilt);
-        (position: p, color: c)
-    });
-    neck_cap = gridmesh(res_u: 28, res_v: 4, eval_point: fn(u: float, v: float) -> Vertex {
-        theta = u * 2.0 * pi;
-        p_rim = torso_surface_point(theta, 0.52, -0.055);
-        p = lerp3(v3(0.0, 0.44, 0.0), p_rim, v);
-        (position: p, color: rgb(0.005, 0.007, 0.011))
-    });
-    combine([shell, neck_cap])
-}
-
-// --- 2. Under-Armor Flank Plates (Dark Brushed Cobalt Steel) ---
-fn build_under_armor() -> Surface {
-    body = gridmesh(res_u: 64, res_v: 44, eval_point: fn(u: float, v: float) -> Vertex {
-        theta = u * 2.0 * pi;
-        y = lerp(-0.30, 0.56, v);
-        side_mask = smoothstep(0.35, 0.75, abs(sin(theta)));
-        rib = 0.0055 * sin((y - 0.14 * abs(sin(theta))) * 72.0) * side_mask;
-        arm_tuck = -0.022 * smoothstep(0.36, 0.56, y) * smoothstep(0.60, 0.96, abs(sin(theta)));
-        p = torso_surface_point(theta, y, rib + arm_tuck);
-        col = lerp_color(cobalt_dark(), cobalt_mid(), 0.42 + 0.48 * smoothstep(-0.25, 0.45, y));
-        (position: p, color: col)
-    });
-    // Flush contoured hip hem trim hugging the thigh opening, tucked cleanly behind chevrons
-    hip_pt = fn(u: float) -> Vec3 {
-        theta = lerp(0.58, pi - 0.58, u);
-        y = -0.19 - 0.095 * sin(u * pi);
-        torso_surface_point(theta, y, 0.006)
-    };
-    hip_nrm = fn(u: float) -> Vec3 {
-        theta = lerp(0.58, pi - 0.58, u);
-        y = -0.19 - 0.095 * sin(u * pi);
-        torso_normal_approx(theta, y)
-    };
-    hip_rim_l = edge_trim(hip_pt, hip_nrm, 20, 0.009, 0.007, steel_trim());
-    hip_rim_r = mirror(hip_rim_l, "x");
-    combine([body, hip_rim_l, hip_rim_r])
-}
-
-// --- 3. Sculpted Faceted Crystal Breastplates (Twin Gem-Cut Domes + Flush Trim) ---
-fn breastplate_half(side_sign: float, z_sign: float) -> (crystal: Surface, trim: Surface) {
-    bp = fn(u: float, v: float, dome_extra: float) -> Vec3 {
-        // Closer inner edge (0.042) to frame a narrow glowing diamond fissure
-        theta_mag = lerp(0.042, 0.96, u);
-        theta = if z_sign > 0.0 { theta_mag } else { pi - theta_mag };
-        y_bot = lerp(0.22, 0.33, pow(u, 0.74)) + 0.036 * sin(u * pi);
-        y_top = lerp(0.41, 0.565, pow(u, 0.62)) - 0.025 * pow(max_f(0.0, u - 0.68) / 0.32, 1.5);
-        y = lerp(y_bot, y_top, v);
-        bust_u = exp(-pow((u - 0.44) / 0.37, 2.0));
-        bust_v = exp(-pow((v - 0.46) / 0.39, 2.0));
-        dome_scale = if z_sign > 0.0 { 0.098 } else { 0.064 };
-        dome = dome_scale * bust_u * bust_v + 0.024 + dome_extra;
-        p = torso_surface_point(theta, y, dome);
-        v3(abs(p.x) * side_sign, p.y, p.z)
-    };
-
-    // Rich gem-cut facet crown
-    apex    = bp(0.43, 0.46, 0.042);
-    mid_in  = bp(0.20, 0.50, 0.024);
-    mid_out = bp(0.67, 0.48, 0.022);
-    hi_in   = bp(0.28, 0.74, 0.018);
-    hi_out  = bp(0.58, 0.76, 0.017);
-    lo_in   = bp(0.26, 0.22, 0.017);
-    lo_out  = bp(0.56, 0.20, 0.015);
-
-    // Outer perimeter ring
-    e_in_top  = bp(0.02, 0.88, -0.002);
-    e_in_mid  = bp(0.015, 0.48, 0.004);
-    e_in_bot  = bp(0.03, 0.10, -0.002);
-    e_top_1   = bp(0.26, 0.96, 0.002);
-    e_top_2   = bp(0.58, 0.98, 0.002);
-    e_top_out = bp(0.92, 0.88, -0.002);
-    e_out_mid = bp(0.98, 0.46, -0.004);
-    e_out_bot = bp(0.84, 0.08, -0.004);
-    e_bot_1   = bp(0.55, 0.02, 0.002);
-    e_bot_2   = bp(0.25, 0.00, 0.002);
-
-    in_off = -0.024;
-    b_in_top  = bp(0.02, 0.88, in_off);
-    b_in_mid  = bp(0.015, 0.48, in_off);
-    b_in_bot  = bp(0.03, 0.10, in_off);
-    b_out_bot = bp(0.84, 0.08, in_off);
-    b_bot_1   = bp(0.55, 0.02, in_off);
-    b_bot_2   = bp(0.25, 0.00, in_off);
-
-    c_hi1 = rgb(0.46, 0.82, 1.0);
-    c_hi2 = rgb(0.30, 0.68, 0.96);
-    c_md1 = rgb(0.15, 0.46, 0.84);
-    c_md2 = rgb(0.10, 0.36, 0.74);
-    c_lo1 = rgb(0.055, 0.25, 0.60);
-    c_lo2 = rgb(0.038, 0.19, 0.50);
-    c_rim = rgb(0.20, 0.52, 0.90);
-
-    facets = combine([
-        // Central jewel star facets
-        flat_tri(apex, mid_in, hi_in, c_hi1),
-        flat_tri(apex, hi_in, hi_out, c_hi2),
-        flat_tri(apex, hi_out, mid_out, c_hi1),
-        flat_tri(apex, mid_out, lo_out, c_md1),
-        flat_tri(apex, lo_out, lo_in, c_md2),
-        flat_tri(apex, lo_in, mid_in, c_md1),
-
-        // Upper crown ring
-        flat_tri(hi_in, e_top_1, hi_out, c_hi1),
-        flat_tri(hi_out, e_top_1, e_top_2, c_hi2),
-        flat_tri(hi_out, e_top_2, mid_out, c_md1),
-        flat_tri(mid_out, e_top_2, e_top_out, c_md2),
-        flat_tri(mid_out, e_top_out, e_out_mid, c_lo1),
-        flat_tri(hi_in, mid_in, e_top_1, c_hi2),
-        flat_tri(mid_in, e_in_top, e_top_1, c_rim),
-        flat_tri(mid_in, e_in_mid, e_in_top, c_md1),
-
-        // Lower bevel ring
-        flat_tri(mid_out, e_out_mid, e_out_bot, c_lo2),
-        flat_tri(mid_out, e_out_bot, lo_out, c_lo1),
-        flat_tri(lo_out, e_out_bot, e_bot_1, c_lo2),
-        flat_tri(lo_out, e_bot_1, lo_in, c_lo1),
-        flat_tri(lo_in, e_bot_1, e_bot_2, c_lo2),
-        flat_tri(lo_in, e_bot_2, mid_in, c_md2),
-        flat_tri(mid_in, e_bot_2, e_in_bot, c_lo1),
-        flat_tri(mid_in, e_in_bot, e_in_mid, c_md2),
-
-        // Deep return wall back to torso
-        quad_face(e_in_top, e_in_mid, b_in_mid, b_in_top, steel_dark()),
-        quad_face(e_in_mid, e_in_bot, b_in_bot, b_in_mid, steel_dark()),
-        quad_face(e_in_bot, e_bot_2, b_bot_2, b_in_bot, steel_dark()),
-        quad_face(e_bot_2, e_bot_1, b_bot_1, b_bot_2, steel_dark()),
-        quad_face(e_bot_1, e_out_bot, b_out_bot, b_bot_1, steel_dark()),
-    ]);
-
-    // Flush beveled rim bars connecting exact corner vertices
-    nrm = v3(side_sign * 0.35, 0.0, z_sign);
-    trim = combine([
-        solid_bar(e_in_top, e_top_1, nrm, 0.0085, 0.006, steel_trim()),
-        solid_bar(e_top_1, e_top_2, nrm, 0.0085, 0.006, steel_trim()),
-        solid_bar(e_top_2, e_top_out, nrm, 0.0085, 0.006, steel_trim()),
-        solid_bar(e_top_out, e_out_mid, v3(side_sign, 0.0, z_sign * 0.5), 0.0085, 0.006, steel_trim()),
-        solid_bar(e_out_mid, e_out_bot, v3(side_sign, -0.1, z_sign * 0.5), 0.0085, 0.006, steel_trim()),
-        solid_bar(e_out_bot, e_bot_1, nrm, 0.0080, 0.006, steel_bright()),
-        solid_bar(e_bot_1, e_bot_2, nrm, 0.0080, 0.006, steel_bright()),
-        solid_bar(e_bot_2, e_in_bot, nrm, 0.0080, 0.006, steel_bright()),
-        solid_bar(e_in_bot, e_in_mid, v3(0.0, 0.0, z_sign), 0.0065, 0.005, steel_bright()),
-        solid_bar(e_in_mid, e_in_top, v3(0.0, 0.0, z_sign), 0.0065, 0.005, steel_bright()),
-    ]);
-
-    (crystal: facets, trim: trim)
-}
-
-// --- 4. Overlapping Chevron Abdomen / Lumbar Crystal Plates (6 tiers) ---
-fn build_chevron_tier(tier_idx: int, z_sign: float) -> (crystal: Surface, trim: Surface) {
-    ft = tier_idx;
-    y_center_top = 0.23 - ft * 0.088;
-    y_center_bot = y_center_top - 0.148 - ft * 0.004;
-    taper = if tier_idx == 0 { 0.88 }
-            else if tier_idx == 1 { 0.72 }
-            else if tier_idx == 2 { 0.62 }
-            else if tier_idx == 3 { 0.68 }
-            else if tier_idx == 4 { 0.80 }
-            else { 0.64 };
-    half_angle = 0.80 * taper;
-    base_off = 0.026 + (5.0 - ft) * 0.0055;
-
-    half_plate = fn(side_sign: float) -> (c: Surface, t: Surface) {
-        pt = fn(u: float, v: float, extra_z: float) -> Vec3 {
-            theta_mag = lerp(0.014, half_angle, u);
-            theta = if z_sign > 0.0 { theta_mag } else { pi - theta_mag };
-            wing_lift = pow(u, 1.15) * (0.148 + ft * 0.010);
-            y_bot = y_center_bot + wing_lift;
-            y_top = y_center_top + wing_lift * 0.78;
-            y = lerp(y_bot, y_top, v);
-            shingle = (1.0 - v) * 0.018 + (1.0 - u) * 0.011;
-            p = torso_surface_point(theta, y, base_off + shingle + extra_z);
-            v3(abs(p.x) * side_sign, p.y, p.z)
-        };
-
-        surf = gridmesh(res_u: 14, res_v: 6, eval_point: fn(u: float, v: float) -> Vertex {
-            ridge = 0.012 * (1.0 - abs(v - 0.35) * 2.2) * (1.0 - u * 0.45);
-            crisp_kink = 0.005 * sin(u * pi * 4.0) * (1.0 - v * 0.5);
-            p = pt(u, v, max_f(0.0, ridge) + crisp_kink);
-            edge_glow = smoothstep(0.32, 0.0, v) + smoothstep(0.24, 0.0, u) * 0.45;
-            col = lerp_color(ice_deep(), ice_mid(), smoothstep(0.85, 0.15, v));
-            col2 = lerp_color(col, ice_bright(), clamp(edge_glow * 0.72, 0.0, 0.90));
-            (position: p, color: col2)
-        });
-
-        lip = gridmesh(res_u: 14, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
-            p_out = pt(u, 0.0, 0.002);
-            p_in  = pt(u, 0.0, -0.024);
-            (position: lerp3(p_out, p_in, v), color: steel_dark())
-        });
-
-        // Sleek beveled edge trim evaluated directly from the exact `v = 0.0` plate edge
-        bot_trim_pos = fn(u: float) -> Vec3 { pt(u, 0.0, 0.003) };
-        bot_trim_nrm = fn(u: float) -> Vec3 {
-            theta_mag = lerp(0.036, half_angle, u);
-            theta = if z_sign > 0.0 { theta_mag } else { pi - theta_mag };
-            n = torso_normal_approx(theta, y_center_bot);
-            v3(abs(n.x) * side_sign, n.y, n.z)
-        };
-        trim_bar = edge_trim(bot_trim_pos, bot_trim_nrm, 14, 0.0062, 0.0045, steel_bright());
-
-        (c: combine([surf, lip]), t: trim_bar)
-    };
-
-    left = half_plate(1.0);
-    right = half_plate(-1.0);
-    (crystal: combine([left.c, right.c]), trim: combine([left.t, right.t]))
-}
-
-// --- 5. Slender Iridescent Glowing Center Core Fissure (Front & Back) ---
-fn build_center_seam(z_sign: float) -> Surface {
-    gridmesh(res_u: 10, res_v: 40, eval_point: fn(u: float, v: float) -> Vertex {
-        y = lerp(-0.37, 0.47, v);
-        // Narrow diamond lotus glow between the breastplates, hairline slit down chevrons
-        chest_widen = 0.015 * exp(-pow((y - 0.34) / 0.088, 2.0));
-        lower_taper = 0.0028 + 0.004 * smoothstep(-0.37, 0.14, y);
-        hw = lower_taper + chest_widen;
-        s = (u - 0.5) * 2.0;
-        theta = (if z_sign > 0.0 { 0.0 } else { pi }) + s * (hw / max_f(0.14, torso_half_width(y)));
-        // Recessed slightly down the abdomen so chevrons hug around it cleanly
-        z_lift = 0.016 + 0.018 * exp(-pow((y - 0.34) / 0.14, 2.0)) + (1.0 - abs(s)) * 0.008;
-        p = torso_surface_point(theta, y, z_lift);
-        edge_mix = abs(s);
-        irid = iridescent_color(v);
-        col = lerp_color(rgb(0.96, 0.98, 1.0), irid, smoothstep(0.08, 0.85, edge_mix));
-        (position: p, color: col)
-    })
-}
-
-// --- 6. High Flared Gorget & Collar Wing Fins (with Exact Edge-Hugging Trim) ---
-fn build_collar() -> (crystal: Surface, trim: Surface) {
-    collar_pt = fn(u: float, v: float) -> Vec3 {
-        theta = lerp(0.18, 2.0 * pi - 0.18, u);
-        side_rise = 0.068 * smoothstep(0.20, 1.30, abs(sin(theta * 0.5)));
-        y_bot = 0.535;
-        y_top = 0.675 + side_rise;
-        y = lerp(y_bot, y_top, v);
-        flare = 0.044 * pow(v, 1.65);
-        neck_rad = -0.056 + flare;
-        torso_surface_point(theta, y, neck_rad)
-    };
-
-    main_collar = gridmesh(res_u: 44, res_v: 14, eval_point: fn(u: float, v: float) -> Vertex {
-        p = collar_pt(u, v);
-        col = lerp_color(ice_deep(), ice_mid(), 0.35 + 0.58 * v);
-        (position: p, color: col)
-    });
-
-    // Rim trim evaluated directly from the exact v = 1.0 top edge of main_collar!
-    top_trim_pos = fn(u: float) -> Vec3 { collar_pt(u, 1.0) };
-    top_trim_nrm = fn(u: float) -> Vec3 {
-        theta = lerp(0.18, 2.0 * pi - 0.18, u);
-        n = torso_normal_approx(theta, 0.70);
-        norm3(add3(n, v3(0.0, 0.35, 0.0)))
-    };
-    top_trim = edge_trim(top_trim_pos, top_trim_nrm, 40, 0.0085, 0.0065, steel_bright());
-
-    // Front-left & front-right vertical throat opening trims
-    throat_l = solid_bar(collar_pt(0.0, 0.0), collar_pt(0.0, 1.0), v3(0.3, 0.0, 1.0), 0.0075, 0.0055, steel_bright());
-    throat_r = mirror(throat_l, "x");
-
-    // Flared secondary collar side fins (tucked snugly into collar base)
-    w_a = collar_pt(0.14, 0.12);
-    w_b = add3(collar_pt(0.22, 0.88), v3(0.028, 0.016, 0.0));
-    w_c = add3(collar_pt(0.12, 0.54), v3(0.016, 0.0, 0.014));
-    w_d = add3(collar_pt(0.28, 0.14), v3(0.020, 0.0, -0.010));
-    wing_fin_l = combine([
-        flat_tri(w_a, w_b, w_c, ice_bright()),
-        flat_tri(w_a, w_c, collar_pt(0.08, 0.08), ice_mid()),
-        flat_tri(w_a, w_d, w_b, ice_deep()),
-    ]);
-    wing_trim_l = combine([
-        solid_bar(w_c, w_b, v3(1.0, 0.2, 0.5), 0.0065, 0.0045, steel_bright()),
-        solid_bar(w_b, w_d, v3(1.0, 0.2, -0.5), 0.0065, 0.0045, steel_trim()),
-    ]);
-    wing_fin_r = mirror(wing_fin_l, "x");
-    wing_trim_r = mirror(wing_trim_l, "x");
-
-    // Central throat gorget keystone shield seated flush on upper sternum
-    kp_bot = torso_surface_point(0.0, 0.495, 0.026);
-    kp_top = torso_surface_point(0.0, 0.585, -0.004);
-    kp_l   = torso_surface_point(0.24, 0.562, 0.008);
-    kp_r   = mirror_pt_x(kp_l);
-    kp_ml  = torso_surface_point(0.32, 0.520, 0.020);
-    kp_mr  = mirror_pt_x(kp_ml);
-    keystone_f = combine([
-        flat_tri(kp_bot, kp_l, kp_top, ice_mid()),
-        flat_tri(kp_bot, kp_top, kp_r, ice_bright()),
-        flat_tri(kp_bot, kp_ml, kp_l, ice_deep()),
-        flat_tri(kp_bot, kp_mr, kp_r, ice_deep()),
-    ]);
-    keystone_trim_f = combine([
-        solid_bar(kp_bot, kp_ml, v3(0.4, 0.0, 1.0), 0.0055, 0.0045, steel_bright()),
-        solid_bar(kp_ml, kp_l, v3(0.4, 0.2, 1.0), 0.0055, 0.0045, steel_bright()),
-        solid_bar(kp_l, kp_top, v3(0.2, 0.3, 1.0), 0.0055, 0.0045, steel_bright()),
-        solid_bar(kp_top, kp_r, v3(-0.2, 0.3, 1.0), 0.0055, 0.0045, steel_bright()),
-        solid_bar(kp_r, kp_mr, v3(-0.4, 0.2, 1.0), 0.0055, 0.0045, steel_bright()),
-        solid_bar(kp_mr, kp_bot, v3(-0.4, 0.0, 1.0), 0.0055, 0.0045, steel_bright()),
-    ]);
-    keystone_b = mirror(keystone_f, "z");
-    keystone_trim_b = mirror(keystone_trim_f, "z");
-
-    (
-        crystal: combine([main_collar, wing_fin_l, wing_fin_r, keystone_f, keystone_b]),
-        trim: combine([top_trim, throat_l, throat_r, wing_trim_l, wing_trim_r, keystone_trim_f, keystone_trim_b]),
+// Uniform Catmull-Rom interpolation for a scalar with tension 0.5 (C1 smooth across knots).
+fn catmull_rom_scalar(p0: float, p1: float, p2: float, p3: float, t: float) -> float {
+    t2 = t * t;
+    t3 = t2 * t;
+    0.5 * (
+        (2.0 * p1)
+        + (-p0 + p2) * t
+        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
     )
 }
 
-fn mirror_pt_x(p: Vec3) -> Vec3 = v3(-p.x, p.y, p.z);
+// Sculpted lower hem edge: long gothic center-front point, flanking scalloped wave points,
+// high curved hip arches on the sides, and a sharp center-back tail point.
+fn hem_edge_offset(signed_angle: float) -> float {
+    abs_angle = abs(signed_angle);
+    back_diff = pi - abs_angle;
 
-// --- 7. Compact Dome-Hugging 4-Tier Scalloped Pauldrons (with Exact Rim Trim) ---
-fn build_pauldron_side() -> (crystal: Surface, trim: Surface, rivets: Surface) {
-    // Each lame wraps closely around a curved shoulder sphere centered near (0.24, 0.43, 0.0)
-    // cascading steeply DOWN over the upper arm instead of sticking out horizontally!
-    lame = fn(tier: int, r_sphere: float, phi_start: float, phi_end: float, span_ang: float, tip_drop: float) -> (c: Surface, t: Surface) {
-        ft = tier;
-        center = v3(0.235, 0.435, 0.0);
-        // Point on shoulder dome surface
-        lame_pt = fn(u: float, v: float, extra_r: float) -> Vec3 {
-            // u = 0 back, 0.5 outer crown, 1 front
-            az = lerp(-span_ang, span_ang, u);
-            // Scalloped sharp leaf-tip dipping downward at center (u = 0.5)
-            scallop = tip_drop * pow(max_f(0.0, cos(az * 0.85)), 1.55) * v;
-            // Elevation from top anchor (phi_start) down over arm (phi_end)
-            phi = lerp(phi_start, phi_end, v) + scallop;
-            // Subtle angular crystal facet ridge along the dome
-            facet = 0.009 * abs(sin(az * 3.0 + ft * 0.7)) * smoothstep(0.15, 0.90, v);
-            r = r_sphere + extra_r + facet + 0.014 * pow(v, 2.0);
-            sin_p = sin(phi);
-            cos_p = cos(phi);
-            x = center.x + sin_p * cos(az) * r;
-            y = center.y + cos_p * r;
-            z = center.z + sin_p * sin(az) * (r * 0.92);
-            v3(x, y, z)
-        };
+    // Dramatic center-front and center-back points (sharper exponent for gothic point).
+    front_point = -0.19 * pow(bump(signed_angle, 0.0, 0.19), 1.35);
+    back_point = -0.17 * pow(bump(back_diff, 0.0, 0.20), 1.35);
 
-        lame_nrm = fn(u: float, v: float) -> Vec3 {
-            norm3(sub3(lame_pt(u, v, 0.0), center))
-        };
+    // Flanking secondary wave points along front-sides and back-sides.
+    front_flank_point = -0.105 * pow(bump(abs_angle, 0.68, 0.21), 1.25);
+    back_flank_point = -0.085 * pow(bump(back_diff, 0.66, 0.21), 1.25);
 
-        shell = gridmesh(res_u: 22, res_v: 10, eval_point: fn(u: float, v: float) -> Vertex {
-            az = lerp(-span_ang, span_ang, u);
-            p = lame_pt(u, v, 0.0);
-            col = lerp_color(ice_deep(), ice_mid(), smoothstep(0.10, 0.90, abs(cos(az * 1.2)) * 0.65 + (1.0 - v) * 0.35));
-            col2 = lerp_color(col, ice_bright(), smoothstep(0.62, 0.98, v) * 0.62 + smoothstep(0.45, 0.95, cos(az)) * 0.25);
-            (position: p, color: col2)
-        });
+    // Clean concave arches lifting between points and sweeping high over the hips.
+    side_hip_arch = 0.095 * bump(abs_angle, 1.57, 0.48);
+    front_arch = 0.028 * bump(abs_angle, 0.36, 0.13);
+    back_arch = 0.024 * bump(back_diff, 0.36, 0.13);
 
-        // Solid inner underside lip returning toward arm for crisp overlapping thickness
-        underside = gridmesh(res_u: 22, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
-            p_out = lame_pt(u, 1.0, 0.0);
-            p_in  = lame_pt(u, 1.0, -0.026);
-            (position: lerp3(p_out, p_in, v), color: steel_dark())
-        });
+    front_point + back_point + front_flank_point + back_flank_point + side_hip_arch + front_arch + back_arch
+}
 
-        // Exact edge-hugging beveled metallic trim along the scalloped lower edge (v = 1.0)!
-        rim_pos = fn(u: float) -> Vec3 { lame_pt(u, 1.0, 0.002) };
-        rim_nrm = fn(u: float) -> Vec3 { lame_nrm(u, 1.0) };
-        rim = edge_trim(rim_pos, rim_nrm, 22, 0.0095 - ft * 0.001, 0.0075 - ft * 0.0005, steel_bright());
+// Flared collar rim: low gorget V-notch in front, sweeping higher along sides and back.
+fn collar_rim_offset(signed_angle: float) -> float {
+    abs_angle = abs(signed_angle);
+    front_notch = -0.13 * bump(signed_angle, 0.0, 0.52);
+    side_lift = 0.036 * bump(abs_angle, 1.50, 0.58);
+    back_lift = 0.026 * bump(pi - abs_angle, 0.0, 0.68);
+    front_notch + side_lift + back_lift
+}
 
-        (c: combine([shell, underside]), t: rim)
-    };
+// Gentle V-dip at the throat and subtle downward slope at the outer shoulders.
+fn clavicle_offset(signed_angle: float) -> float {
+    abs_angle = abs(signed_angle);
+    front_dip = -0.040 * bump(signed_angle, 0.0, 0.40);
+    shoulder_round = -0.025 * bump(abs_angle, 1.57, 0.55);
+    front_dip + shoulder_round
+}
 
-    // 4 compact steeply cascading overlapping lames wrapping tightly around the shoulder
-    t0 = lame(0, 0.220, 0.16, 0.90, 1.22, 0.18);
-    t1 = lame(1, 0.204, 0.50, 1.16, 1.10, 0.21);
-    t2 = lame(2, 0.190, 0.78, 1.40, 0.98, 0.24);
-    t3 = lame(3, 0.176, 1.04, 1.65, 0.86, 0.26);
+// Subtle throat notch at the collar base ring.
+fn collar_base_offset(signed_angle: float) -> float {
+    -0.036 * bump(signed_angle, 0.0, 0.46)
+}
 
-    // Heavy arched shoulder frame strap anchored flush over the top edge of tier 0
-    arch_pos = fn(u: float) -> Vec3 {
-        ang = lerp(-1.05, 1.05, u);
-        v3(0.232 + 0.048 * cos(ang), 0.632 - 0.105 * sin(ang) * sin(ang), sin(ang) * 0.162)
-    };
-    arch_nrm = fn(u: float) -> Vec3 {
-        ang = lerp(-1.05, 1.05, u);
-        norm3(v3(0.55, 0.78, sin(ang) * 0.45))
-    };
-    frame_arch = edge_trim(arch_pos, arch_nrm, 24, 0.015, 0.012, steel_trim());
+// Builds a closed horizontal torso cross-section from interpolated `TorsoParams`.
+fn torso_profile(p: TorsoParams) -> fn(float) -> Vec3 {
+    fn(u: float) -> Vec3 {
+        angle = u * 2.0 * pi;
+        signed_angle = wrap_angle(angle);
+        abs_angle = abs(signed_angle);
+        sx = sin(angle);
+        cz = cos(angle);
 
-    // Peaked collar-to-pauldron transition ridge guard
-    rf_top = v3(0.258, 0.680, 0.008);
-    ridge_fin = combine([
-        flat_tri(rf_top, v3(0.238, 0.578, 0.125), v3(0.305, 0.578, 0.040), steel_bright()),
-        flat_tri(rf_top, v3(0.305, 0.578, 0.040), v3(0.238, 0.578, -0.115), steel_trim()),
-    ]);
+        depth = if cz >= 0.0 { p.front_depth } else { p.back_depth };
+        base_x = p.radius_x * sx;
+        base_z = p.center_z + depth * cz;
 
-    // Round domed steel rivets seated directly on `arch_pos`
-    rivs = combine([
-        rivet_at(arch_pos(0.12), arch_nrm(0.12), 0.010, 0.007, steel_bright()),
-        rivet_at(arch_pos(0.31), arch_nrm(0.31), 0.010, 0.007, steel_bright()),
-        rivet_at(arch_pos(0.50), arch_nrm(0.50), 0.010, 0.007, steel_bright()),
-        rivet_at(arch_pos(0.69), arch_nrm(0.69), 0.010, 0.007, steel_bright()),
-        rivet_at(arch_pos(0.88), arch_nrm(0.88), 0.010, 0.007, steel_bright()),
-        // Breastplate upper outer corner rivets
-        rivet_at(torso_surface_point(0.76, 0.485, 0.028), torso_normal_approx(0.76, 0.485), 0.0085, 0.006, steel_bright()),
-        rivet_at(torso_surface_point(pi - 0.76, 0.485, 0.028), torso_normal_approx(pi - 0.76, 0.485), 0.0085, 0.006, steel_bright()),
-    ]);
+        // Subtle ribcage / clavicle squaring along the flanks.
+        side_weight = abs(sx) * abs(sx);
+        x = base_x * (1.0 + 0.045 * p.front_flatten * side_weight);
 
+        // Front chest shaping: twin rounded domes with a sternum valley at angle 0.
+        front_weight = if cz > 0.0 { cz } else { 0.0 };
+        bust_dome = p.bust_projection * (
+            bump(signed_angle, 0.49, 0.44) + bump(signed_angle, -0.49, 0.44)
+        );
+        sternum_groove = p.sternum_indent * bump(signed_angle, 0.0, 0.23);
+
+        // Subtle back shoulder-blade fullness near +/-0.58 rad from center back (angle = pi).
+        back_angle_diff = pi - abs_angle;
+        back_scapula = p.scapula_projection * bump(back_angle_diff, 0.58, 0.44);
+
+        z = base_z + (bust_dome - sternum_groove) * front_weight - back_scapula * (1.0 - front_weight);
+
+        y_shift = p.hem_weight * hem_edge_offset(signed_angle)
+            + p.clavicle_weight * clavicle_offset(signed_angle)
+            + p.collar_base_weight * collar_base_offset(signed_angle)
+            + p.collar_rim_weight * collar_rim_offset(signed_angle);
+
+        v3(x, p.y + y_shift, z)
+    }
+}
+
+// Smoothly interpolates all scalar fields of `TorsoParams` via Catmull-Rom; keeps nearest color band.
+fn interpolate_torso_params(a: TorsoParams, b: TorsoParams, c: TorsoParams, d: TorsoParams, t: float) -> TorsoParams {
+    band_color = if t < 0.5 { b.color } else { c.color };
     (
-        crystal: combine([t0.c, t1.c, t2.c, t3.c]),
-        trim: combine([t0.t, t1.t, t2.t, t3.t, frame_arch, ridge_fin]),
-        rivets: rivs,
+        y: catmull_rom_scalar(a.y, b.y, c.y, d.y, t),
+        radius_x: max_f(0.05, catmull_rom_scalar(a.radius_x, b.radius_x, c.radius_x, d.radius_x, t)),
+        front_depth: max_f(0.05, catmull_rom_scalar(a.front_depth, b.front_depth, c.front_depth, d.front_depth, t)),
+        back_depth: max_f(0.05, catmull_rom_scalar(a.back_depth, b.back_depth, c.back_depth, d.back_depth, t)),
+        center_z: catmull_rom_scalar(a.center_z, b.center_z, c.center_z, d.center_z, t),
+        front_flatten: max_f(0.0, catmull_rom_scalar(a.front_flatten, b.front_flatten, c.front_flatten, d.front_flatten, t)),
+        bust_projection: max_f(0.0, catmull_rom_scalar(a.bust_projection, b.bust_projection, c.bust_projection, d.bust_projection, t)),
+        sternum_indent: max_f(0.0, catmull_rom_scalar(a.sternum_indent, b.sternum_indent, c.sternum_indent, d.sternum_indent, t)),
+        scapula_projection: max_f(0.0, catmull_rom_scalar(a.scapula_projection, b.scapula_projection, c.scapula_projection, d.scapula_projection, t)),
+        hem_weight: clamp(catmull_rom_scalar(a.hem_weight, b.hem_weight, c.hem_weight, d.hem_weight, t), 0.0, 1.0),
+        clavicle_weight: clamp(catmull_rom_scalar(a.clavicle_weight, b.clavicle_weight, c.clavicle_weight, d.clavicle_weight, t), 0.0, 1.0),
+        collar_base_weight: clamp(catmull_rom_scalar(a.collar_base_weight, b.collar_base_weight, c.collar_base_weight, d.collar_base_weight, t), 0.0, 1.0),
+        collar_rim_weight: clamp(catmull_rom_scalar(a.collar_rim_weight, b.collar_rim_weight, c.collar_rim_weight, d.collar_rim_weight, t), 0.0, 1.0),
+        color: band_color,
     )
 }
 
-// --- 8. Side Leather Harness Straps & Solid Beveled Rectangular Steel Buckles ---
-fn build_strap_and_buckle(y_center: float, width: float, buckle_theta: float) -> (strap: Surface, buckle: Surface) {
-    strap_band = gridmesh(res_u: 24, res_v: 4, eval_point: fn(u: float, v: float) -> Vertex {
-        theta = lerp(0.58, pi - 0.58, u);
-        dy = (v - 0.5) * width;
-        y = y_center + dy + 0.014 * sin(u * pi);
-        p = torso_surface_point(theta, y, 0.014);
-        edge_fade = smoothstep(0.0, 0.22, v) * smoothstep(1.0, 0.78, v);
-        col = lerp_color(leather_dark(), leather_edge(), edge_fade * 0.45);
-        (position: p, color: col)
-    });
+// Distinct linear-RGB colors per anatomical station band so transitions read unmistakably.
+let color_hem: Color         = rgb(0.06, 0.14, 0.34); // deep navy-blue
+let color_waist: Color       = rgb(0.04, 0.32, 0.42); // dark teal
+let color_underbust: Color   = rgb(0.08, 0.44, 0.28); // emerald green
+let color_bust: Color        = rgb(0.56, 0.36, 0.06); // warm amber
+let color_clavicle: Color    = rgb(0.54, 0.16, 0.10); // muted coral-red
+let color_collar_base: Color = rgb(0.30, 0.14, 0.46); // soft violet
+let color_collar_rim: Color  = rgb(0.14, 0.46, 0.64); // crisp sky-blue
 
-    // Solid beveled buckle frame built with `solid_bar` (clean outward normals, zero sweep artifacts!)
-    b_pos = torso_surface_point(buckle_theta, y_center + 0.012, 0.021);
-    b_nrm = torso_normal_approx(buckle_theta, y_center + 0.012);
-    b_up  = norm3(project_tangent(v3(0.0, 1.0, 0.0), b_nrm));
-    b_fwd = norm3(cross3(b_nrm, b_up));
+fn build_armor_loft() -> Surface {
+    // 7 anatomical control stations matching examples/loft.jpeg + flared collar.
+    knots = [
+        (
+            y: 0.00,
+            radius_x: 0.305,
+            front_depth: 0.160,
+            back_depth: 0.165,
+            center_z: -0.015,
+            front_flatten: 0.18,
+            bust_projection: 0.0,
+            sternum_indent: 0.0,
+            scapula_projection: 0.0,
+            hem_weight: 1.0,
+            clavicle_weight: 0.0,
+            collar_base_weight: 0.0,
+            collar_rim_weight: 0.0,
+            color: color_hem,
+        ),
+        (
+            y: 0.25,
+            radius_x: 0.215,
+            front_depth: 0.125,
+            back_depth: 0.105,
+            center_z: 0.025,
+            front_flatten: 0.32,
+            bust_projection: 0.0,
+            sternum_indent: 0.0,
+            scapula_projection: 0.0,
+            hem_weight: 0.0,
+            clavicle_weight: 0.0,
+            collar_base_weight: 0.0,
+            collar_rim_weight: 0.0,
+            color: color_waist,
+        ),
+        (
+            y: 0.45,
+            radius_x: 0.255,
+            front_depth: 0.165,
+            back_depth: 0.145,
+            center_z: 0.010,
+            front_flatten: 0.28,
+            bust_projection: 0.010,
+            sternum_indent: 0.016,
+            scapula_projection: 0.008,
+            hem_weight: 0.0,
+            clavicle_weight: 0.0,
+            collar_base_weight: 0.0,
+            collar_rim_weight: 0.0,
+            color: color_underbust,
+        ),
+        (
+            y: 0.65,
+            radius_x: 0.305,
+            front_depth: 0.200,
+            back_depth: 0.190,
+            center_z: -0.010,
+            front_flatten: 0.24,
+            bust_projection: 0.082,
+            sternum_indent: 0.032,
+            scapula_projection: 0.024,
+            hem_weight: 0.0,
+            clavicle_weight: 0.0,
+            collar_base_weight: 0.0,
+            collar_rim_weight: 0.0,
+            color: color_bust,
+        ),
+        (
+            y: 0.90,
+            radius_x: 0.335,
+            front_depth: 0.125,
+            back_depth: 0.145,
+            center_z: -0.022,
+            front_flatten: 0.36,
+            bust_projection: 0.0,
+            sternum_indent: 0.014,
+            scapula_projection: 0.016,
+            hem_weight: 0.0,
+            clavicle_weight: 1.0,
+            collar_base_weight: 0.0,
+            collar_rim_weight: 0.0,
+            color: color_clavicle,
+        ),
+        (
+            y: 0.97,
+            radius_x: 0.160,
+            front_depth: 0.105,
+            back_depth: 0.100,
+            center_z: -0.022,
+            front_flatten: 0.0,
+            bust_projection: 0.0,
+            sternum_indent: 0.0,
+            scapula_projection: 0.0,
+            hem_weight: 0.0,
+            clavicle_weight: 0.0,
+            collar_base_weight: 1.0,
+            collar_rim_weight: 0.0,
+            color: color_collar_base,
+        ),
+        (
+            y: 1.10,
+            radius_x: 0.195,
+            front_depth: 0.125,
+            back_depth: 0.128,
+            center_z: -0.032,
+            front_flatten: 0.0,
+            bust_projection: 0.0,
+            sternum_indent: 0.0,
+            scapula_projection: 0.0,
+            hem_weight: 0.0,
+            clavicle_weight: 0.0,
+            collar_base_weight: 0.0,
+            collar_rim_weight: 1.0,
+            color: color_collar_rim,
+        ),
+    ];
 
-    bh = width * 0.70;
-    bw = width * 0.56;
-    hw = 0.0062;
-    ht = 0.0062;
-    b_pt = fn(lu: float, lv: float, lz: float) -> Vec3 {
-        add3(b_pos, add3(scale3(b_fwd, lu), add3(scale3(b_up, lv), scale3(b_nrm, lz))))
+    // Dense smooth vertical sampling inside a single loft:
+    // keep the lower torso through clavicle purely Catmull-Rom smooth, and give the
+    // sharp neck transition into the collar clean rounded continuity.
+    sub_steps = 10;
+    num_segments = len(knots) - 1;
+    total_samples = num_segments * sub_steps;
+
+    stations = range(0, total_samples + 1) |>> fn(idx: int) -> Station {
+        seg = if idx == total_samples { num_segments - 1 } else { int(idx / sub_steps) };
+        local_t = if idx == total_samples { 1.0 } else { (idx - seg * sub_steps) / sub_steps };
+
+        i0 = if seg > 0 { seg - 1 } else { 0 };
+        i1 = seg;
+        i2 = seg + 1;
+        i3 = if seg + 2 < len(knots) { seg + 2 } else { len(knots) - 1 };
+
+        // Ease transitions smoothly into the tight neck ring so Catmull-Rom doesn't overshoot.
+        t_use = if seg == 4 { smoothstep(0.0, 1.0, local_t) } else { local_t };
+        params = if seg >= 4 {
+            interpolate_torso_params(knots[i1], knots[i1], knots[i2], knots[i2], t_use)
+        } else {
+            interpolate_torso_params(knots[i0], knots[i1], knots[i2], knots[i3], t_use)
+        };
+
+        (
+            v: idx / total_samples,
+            profile: torso_profile(params),
+            color: params.color,
+        )
     };
 
-    bar_top = solid_bar(b_pt(-bw, bh, 0.0), b_pt(bw, bh, 0.0), b_nrm, hw, ht, steel_bright());
-    bar_bot = solid_bar(b_pt(-bw, -bh, 0.0), b_pt(bw, -bh, 0.0), b_nrm, hw, ht, steel_bright());
-    bar_lft = solid_bar(b_pt(-bw, -bh, 0.0), b_pt(-bw, bh, 0.0), b_nrm, hw, ht, steel_bright());
-    bar_rgt = solid_bar(b_pt(bw, -bh, 0.0), b_pt(bw, bh, 0.0), b_nrm, hw, ht, steel_bright());
-    center_pin = solid_bar(b_pt(0.0, -bh * 0.9, 0.002), b_pt(0.0, bh * 0.9, 0.002), b_nrm, 0.0038, 0.0038, steel_trim());
-    prong   = solid_bar(b_pt(0.0, 0.0, 0.004), b_pt(bw * 0.95, 0.0, 0.0055), b_nrm, 0.0038, 0.0035, steel_bright());
-    keeper  = solid_bar(b_pt(-bw * 1.60, -bh * 0.86, 0.0), b_pt(-bw * 1.60, bh * 0.86, 0.0), b_nrm, 0.0052, 0.0055, steel_trim());
+    res_v = range(0, total_samples) |>> fn(i: int) -> int { 1 };
 
-    (
-        strap: strap_band,
-        buckle: combine([bar_top, bar_bot, bar_lft, bar_rgt, center_pin, prong, keeper]),
+    loft(
+        stations: stations,
+        res_u: 96,
+        res_v: res_v,
+        v0: 0.0,
+        v1: 1.0,
+        ease: linear,
+        blend: step_color,
+        creases: range(0, total_samples) |>> fn(i: int) -> bool { false },
+        u_closed: range(0, total_samples) |>> fn(i: int) -> bool { true },
     )
+    |> material(roughness: 0.65, metallic: 0.0, name: "ArmorLoftProxy")
 }
 
-// --- Full Assembly ---
-fn build_armor() -> Surface {
-    tex_crystal = crystal_ice_texture(101);
-    tex_irid    = iridescent_texture(157);
-    tex_cobalt  = brushed_cobalt_texture(203);
-    tex_leather = leather_texture(307);
-
-    lining_part = build_gambeson_lining()
-        |> unwrap(mode: "box")
-        |> with_texture(tex_leather)
-        |> material(roughness: 0.86, metallic: 0.02, name: "gambeson_lining");
-
-    under_part = build_under_armor()
-        |> unwrap(mode: "box")
-        |> with_texture(tex_cobalt)
-        |> material(roughness: 0.32, metallic: 0.80, anisotropy_strength: 0.45, name: "under_armor");
-
-    chest_fl = breastplate_half(1.0, 1.0);
-    chest_fr = breastplate_half(-1.0, 1.0);
-    chest_bl = breastplate_half(1.0, -1.0);
-    chest_br = breastplate_half(-1.0, -1.0);
-    chest_part = combine([chest_fl.crystal, chest_fr.crystal, chest_bl.crystal, chest_br.crystal])
-        |> unwrap(mode: "box")
-        |> with_texture(tex_crystal)
-        |> material(roughness: 0.14, metallic: 0.24, clearcoat: 0.95, clearcoat_roughness: 0.05, name: "chest_plates");
-
-    chest_trim = combine([chest_fl.trim, chest_fr.trim, chest_bl.trim, chest_br.trim])
-        |> material(roughness: 0.24, metallic: 0.92, name: "chest_trim");
-
-    ct0_f = build_chevron_tier(0, 1.0);
-    ct1_f = build_chevron_tier(1, 1.0);
-    ct2_f = build_chevron_tier(2, 1.0);
-    ct3_f = build_chevron_tier(3, 1.0);
-    ct4_f = build_chevron_tier(4, 1.0);
-    ct5_f = build_chevron_tier(5, 1.0);
-
-    ct0_b = build_chevron_tier(0, -1.0);
-    ct1_b = build_chevron_tier(1, -1.0);
-    ct2_b = build_chevron_tier(2, -1.0);
-    ct3_b = build_chevron_tier(3, -1.0);
-    ct4_b = build_chevron_tier(4, -1.0);
-    ct5_b = build_chevron_tier(5, -1.0);
-
-    abdomen_crystal = combine([
-        ct0_f.crystal, ct1_f.crystal, ct2_f.crystal, ct3_f.crystal, ct4_f.crystal, ct5_f.crystal,
-        ct0_b.crystal, ct1_b.crystal, ct2_b.crystal, ct3_b.crystal, ct4_b.crystal, ct5_b.crystal,
-    ])
-        |> unwrap(mode: "box")
-        |> with_texture(tex_crystal)
-        |> material(roughness: 0.16, metallic: 0.22, clearcoat: 0.92, clearcoat_roughness: 0.06, name: "abdomen_plates");
-
-    abdomen_trim = combine([
-        ct0_f.trim, ct1_f.trim, ct2_f.trim, ct3_f.trim, ct4_f.trim, ct5_f.trim,
-        ct0_b.trim, ct1_b.trim, ct2_b.trim, ct3_b.trim, ct4_b.trim, ct5_b.trim,
-    ])
-        |> material(roughness: 0.24, metallic: 0.92, name: "metal_trim");
-
-    seam_part = combine([build_center_seam(1.0), build_center_seam(-1.0)])
-        |> with_texture(tex_irid)
-        |> material(roughness: 0.05, metallic: 0.12, clearcoat: 1.0, clearcoat_roughness: 0.02, name: "center_seam");
-
-    col = build_collar();
-    collar_crystal = col.crystal
-        |> unwrap(mode: "box")
-        |> with_texture(tex_crystal)
-        |> material(roughness: 0.14, metallic: 0.24, clearcoat: 0.95, clearcoat_roughness: 0.05, name: "collar");
-
-    pauld_l = build_pauldron_side();
-    pauld_crystal = combine([pauld_l.crystal, mirror(pauld_l.crystal, "x")])
-        |> unwrap(mode: "box")
-        |> with_texture(tex_crystal)
-        |> material(roughness: 0.14, metallic: 0.24, clearcoat: 0.96, clearcoat_roughness: 0.05, name: "pauldrons");
-
-    pauld_trim = combine([pauld_l.trim, mirror(pauld_l.trim, "x"), col.trim])
-        |> material(roughness: 0.26, metallic: 0.92, name: "pauldron_trim");
-
-    rivets_part = combine([pauld_l.rivets, mirror(pauld_l.rivets, "x")])
-        |> material(roughness: 0.20, metallic: 0.95, name: "rivets");
-
-    st_top_l = build_strap_and_buckle(0.21, 0.036, 1.38);
-    st_mid_l = build_strap_and_buckle(0.05, 0.042, 1.24);
-    st_low_l = build_strap_and_buckle(-0.10, 0.046, 1.28);
-
-    straps_part = combine([
-        st_top_l.strap, mirror(st_top_l.strap, "x"),
-        st_mid_l.strap, mirror(st_mid_l.strap, "x"),
-        st_low_l.strap, mirror(st_low_l.strap, "x"),
-    ])
-        |> unwrap(mode: "box")
-        |> with_texture(tex_leather)
-        |> material(roughness: 0.62, metallic: 0.06, name: "leather_straps");
-
-    buckles_part = combine([
-        st_top_l.buckle, mirror(st_top_l.buckle, "x"),
-        st_mid_l.buckle, mirror(st_mid_l.buckle, "x"),
-        st_low_l.buckle, mirror(st_low_l.buckle, "x"),
-    ])
-        |> material(roughness: 0.22, metallic: 0.95, name: "buckles");
-
-    combine([
-        lining_part,
-        under_part,
-        chest_part,
-        chest_trim,
-        abdomen_crystal,
-        abdomen_trim,
-        seam_part,
-        collar_crystal,
-        pauld_crystal,
-        pauld_trim,
-        rivets_part,
-        straps_part,
-        buckles_part,
-    ])
+fn main() -> Surface {
+    build_armor_loft()
 }
-
-fn main() -> Surface = build_armor();

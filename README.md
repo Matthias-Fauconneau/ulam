@@ -38,6 +38,8 @@
   <tr>
     <td><a href="examples/marienburg.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/marienburg.png" alt="marienburg" /></a></td>
     <td><a href="examples/schloss_marienburg.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/schloss_marienburg.png" alt="schloss_marienburg" /></a></td>
+    <td><a href="examples/lion.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/lion.png" alt="lion" /></a></td>
+    <td><a href="examples/frog_pond.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/frog_pond.png" alt="frog_pond" /></a></td>
   </tr>
 </table>
 

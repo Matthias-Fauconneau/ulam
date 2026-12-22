@@ -5,7 +5,7 @@
 
 // --- Rhizome Crown & Mossy Base ---
 fn build_crown(seed: int) -> Surface {
-    mound = gridmesh(res_u: 32, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
+    mound = gridmesh(res_u: 32, res_v: 16, field: fn(u: float, v: float) -> Vertex {
         theta = u * 2.0 * pi;
         nx = cos(theta) * (1.0 - v) * 2.2;
         nz = sin(theta) * (1.0 - v) * 2.2;
@@ -80,7 +80,7 @@ fn build_fiddlehead(
 
     curve = catmull_rom(pts);
 
-    gridmesh(res_u: 52, res_v: 10, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 52, res_v: 10, field: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
         radius = (0.14 * scl) * (1.0 - 0.78 * u) * (1.0 + 0.18 * exp(-12.0 * u));
@@ -128,7 +128,7 @@ fn build_rachis_spline(
 }
 
 fn rachis_tube(curve: CubicPath, base_radius: float, green_tint: float) -> Surface {
-    gridmesh(res_u: 40, res_v: 9, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 40, res_v: 9, field: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
         radius = base_radius * (1.0 - 0.88 * u) * (1.0 + 0.18 * exp(-16.0 * u));
@@ -164,7 +164,7 @@ fn pinna_blade(
     tier_bright: float,
     warm_tip: float
 ) -> Surface {
-    gridmesh(res_u: 18, res_v: 8, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 18, res_v: 8, field: fn(u: float, v: float) -> Vertex {
         s = (v - 0.5) * 2.0;
         n_edge = noise(seed + 41, u * 4.2 + wave_phase, s * 1.5);
         n_mottle = noise(seed + 42, u * 3.0 + wave_phase, s * 2.5);

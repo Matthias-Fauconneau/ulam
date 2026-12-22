@@ -53,7 +53,7 @@ fn mudbank_height(x: float, z: float, apothem: float) -> float {
 
 // --- Top Mudbank Surface (seamless square-to-hex parametrization) ---
 fn hex_mud_top(seed: int, apothem: float) -> Surface {
-    gridmesh(res_u: 44, res_v: 44, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 44, res_v: 44, tex_res: 128, field: fn(u: float, v: float) -> Vertex {
         sx = (u - 0.5) * 2.0;
         sz = (v - 0.5) * 2.0;
         dx = sx * sqrt(max_f(0.0, 1.0 - 0.5 * sz * sz));
@@ -86,7 +86,7 @@ fn hex_mud_top(seed: int, apothem: float) -> Surface {
 
 // --- Solid Hexagonal Base & Side Skirt ---
 fn hex_skirt(apothem: float) -> Surface {
-    gridmesh(res_u: 6, res_v: 72, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 6, res_v: 72, field: fn(u: float, v: float) -> Vertex {
         theta = v * 2.0 * pi;
         hr = hex_radius(theta) * apothem;
         px = cos(theta) * hr;
@@ -107,7 +107,7 @@ fn hex_skirt(apothem: float) -> Surface {
 
 // --- Hexagonal Tidal Water Sheet ---
 fn hex_water(apothem: float) -> Surface {
-    gridmesh(res_u: 28, res_v: 28, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 28, res_v: 28, field: fn(u: float, v: float) -> Vertex {
         sx = (u - 0.5) * 2.0;
         sz = (v - 0.5) * 2.0;
         dx = sx * sqrt(max_f(0.0, 1.0 - 0.5 * sz * sz));
@@ -131,7 +131,7 @@ fn hex_water(apothem: float) -> Surface {
 
 // --- Smooth Pale-Grey Bark Tube ---
 fn bark_tube(curve: CubicPath, r0: float, r1: float, res_u: int, res_v: int) -> Surface {
-    gridmesh(res_u: res_u, res_v: res_v, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: res_u, res_v: res_v, field: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
         flare = 1.0 + 0.12 * (1.0 - u) * (1.0 - u);
@@ -152,7 +152,7 @@ fn bark_tube(curve: CubicPath, r0: float, r1: float, res_u: int, res_v: int) -> 
 
 // --- Elliptical Mangrove Leaf ---
 fn mangrove_leaf(length: float, half_width: float) -> Surface {
-    gridmesh(res_u: 10, res_v: 6, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 10, res_v: 6, field: fn(u: float, v: float) -> Vertex {
         s = (v - 0.5) * 2.0;
         width_profile = sin(u * pi) * (0.85 + 0.25 * u);
         x = s * half_width * width_profile;
@@ -320,7 +320,7 @@ fn pneumatophore_field(seed: int, count: int, apothem: float) -> Surface {
                 (x: bx + lean_x * 0.5, y: by + h * 0.5, z: bz + lean_z * 0.5),
                 (x: bx + lean_x, y: by + h, z: bz + lean_z),
             ]);
-            gridmesh(res_u: 5, res_v: 5, eval_point: fn(u: float, v: float) -> Vertex {
+            gridmesh(res_u: 5, res_v: 5, field: fn(u: float, v: float) -> Vertex {
                 f = eval_frame(c, u);
                 theta = v * 2.0 * pi;
                 rad = lerp(0.032, 0.013, u) * smoothstep(1.0, 0.85, u);
@@ -343,7 +343,7 @@ fn pneumatophore_field(seed: int, count: int, apothem: float) -> Surface {
 }
 
 fn propagule_sprout() -> Surface {
-    gridmesh(res_u: 8, res_v: 6, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 8, res_v: 6, field: fn(u: float, v: float) -> Vertex {
         theta = v * 2.0 * pi;
         r = 0.028 * sin(clamp(u * 0.8 + 0.15, 0.0, 1.0) * pi) * smoothstep(1.0, 0.88, u);
         (

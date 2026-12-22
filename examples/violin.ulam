@@ -14,7 +14,7 @@ fn violin_half_w(t: float) -> float {
 
 // --- Primitives ---
 fn swept_taper(curve: CubicPath, r0: float, r1: float, res_u: int, color: Color) -> Surface {
-    gridmesh(res_u: res_u, res_v: 10, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: res_u, res_v: 10, field: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
         r = lerp(r0, r1, u);
@@ -29,7 +29,7 @@ fn swept_taper(curve: CubicPath, r0: float, r1: float, res_u: int, color: Color)
 // --- Arched Violin Soundbox (Top Plate, Back Plate & Ribs) ---
 fn violin_body() -> Surface {
     // Sunburst amber-maple -> deep chestnut edge + purfling inlay
-    top_plate = gridmesh(res_u: 64, res_v: 40, eval_point: fn(u: float, v: float) -> Vertex {
+    top_plate = gridmesh(res_u: 64, res_v: 40, field: fn(u: float, v: float) -> Vertex {
         t = u;
         z = lerp(-2.10, 1.70, t);
         hw = violin_half_w(t);
@@ -53,7 +53,7 @@ fn violin_body() -> Surface {
         (position: v3(x, y, z), color: rgb(r * (1.0 - purf * 0.8), g * (1.0 - purf * 0.8), b * (1.0 - purf * 0.8)))
     });
 
-    back_plate = gridmesh(res_u: 64, res_v: 32, eval_point: fn(u: float, v: float) -> Vertex {
+    back_plate = gridmesh(res_u: 64, res_v: 32, field: fn(u: float, v: float) -> Vertex {
         t = u;
         z = lerp(-2.10, 1.70, t);
         hw = violin_half_w(t);
@@ -67,13 +67,13 @@ fn violin_body() -> Surface {
     });
 
     // Side ribs connecting top & back
-    rib_pos = gridmesh(res_u: 64, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    rib_pos = gridmesh(res_u: 64, res_v: 2, field: fn(u: float, v: float) -> Vertex {
         z = lerp(-2.10, 1.70, u);
         x = violin_half_w(u);
         y = lerp(0.0, 0.42, v);
         (position: v3(x, y, z), color: rgb(0.42, 0.14, 0.05))
     });
-    rib_neg = gridmesh(res_u: 64, res_v: 2, eval_point: fn(u: float, v: float) -> Vertex {
+    rib_neg = gridmesh(res_u: 64, res_v: 2, field: fn(u: float, v: float) -> Vertex {
         z = lerp(-2.10, 1.70, u);
         x = -violin_half_w(u);
         y = lerp(0.0, 0.42, v);
@@ -101,7 +101,7 @@ fn neck_and_scroll() -> Surface {
     ebony = rgb(0.06, 0.06, 0.07);
 
     // Maple neck
-    neck = gridmesh(res_u: 20, res_v: 16, eval_point: fn(u: float, v: float) -> Vertex {
+    neck = gridmesh(res_u: 20, res_v: 16, field: fn(u: float, v: float) -> Vertex {
         z = lerp(1.62, 3.82, u);
         theta = v * pi;
         w = lerp(0.22, 0.14, u);
@@ -111,7 +111,7 @@ fn neck_and_scroll() -> Surface {
     }) |> material(roughness: 0.24, metallic: 0.0);
 
     // Ebony fingerboard
-    fingerboard = gridmesh(res_u: 24, res_v: 10, eval_point: fn(u: float, v: float) -> Vertex {
+    fingerboard = gridmesh(res_u: 24, res_v: 10, field: fn(u: float, v: float) -> Vertex {
         z = lerp(0.65, 3.78, u);
         s = v * 2.0 - 1.0;
         w = lerp(0.24, 0.14, u);
@@ -132,7 +132,7 @@ fn neck_and_scroll() -> Surface {
     ]) |> material(roughness: 0.22, metallic: 0.0);
 
     // Carved spiral scroll
-    scroll = gridmesh(res_u: 48, res_v: 14, eval_point: fn(u: float, v: float) -> Vertex {
+    scroll = gridmesh(res_u: 48, res_v: 14, field: fn(u: float, v: float) -> Vertex {
         ang = u * 2.2 * 2.0 * pi;
         sp_r = 0.22 * exp(-0.26 * ang);
         cy = 0.58 + sp_r * sin(ang);
@@ -158,14 +158,14 @@ fn fittings_and_strings() -> Surface {
     bridge = box_mesh(-0.22, 0.22, 0.56, 0.82, -0.38, -0.33, maple) |> material(roughness: 0.45, metallic: 0.0);
 
     // Ebony tailpiece & chinrest
-    tailpiece = gridmesh(res_u: 12, res_v: 6, eval_point: fn(u: float, v: float) -> Vertex {
+    tailpiece = gridmesh(res_u: 12, res_v: 6, field: fn(u: float, v: float) -> Vertex {
         z = lerp(-1.95, -0.95, u);
         w = lerp(0.09, 0.20, u);
         s = v * 2.0 - 1.0;
         (position: v3(s * w, 0.56 + 0.07 * u, z), color: ebony)
     }) |> material(roughness: 0.22, metallic: 0.0);
 
-    chinrest = gridmesh(res_u: 24, res_v: 8, eval_point: fn(u: float, v: float) -> Vertex {
+    chinrest = gridmesh(res_u: 24, res_v: 8, field: fn(u: float, v: float) -> Vertex {
         a = u * 2.0 * pi;
         r = v;
         px = -0.58 + cos(a) * 0.42 * r;

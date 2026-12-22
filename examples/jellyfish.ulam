@@ -6,7 +6,7 @@
 // --- Scalloped Bioluminescent Bell (Exumbrella + Subumbrella) ---
 fn bell_dome() -> Surface {
     // Outer bell surface
-    outer = gridmesh(res_u: 80, res_v: 36, eval_point: fn(u: float, v: float) -> Vertex {
+    outer = gridmesh(res_u: 80, res_v: 36, field: fn(u: float, v: float) -> Vertex {
         theta = u * 2.0 * pi;
         // 16 radial scallops along the margin (v near 1.0)
         scallop = 0.065 * sin(theta * 16.0) * smoothstep(0.55, 1.0, v);
@@ -39,7 +39,7 @@ fn bell_dome() -> Surface {
     });
 
     // Inner subumbrella cavity for solid thickness
-    inner = gridmesh(res_u: 64, res_v: 24, eval_point: fn(u: float, v: float) -> Vertex {
+    inner = gridmesh(res_u: 64, res_v: 24, field: fn(u: float, v: float) -> Vertex {
         theta = u * 2.0 * pi;
         scallop = 0.065 * sin(theta * 16.0) * smoothstep(0.55, 1.0, v);
         r_base = 2.22 * sin(v * pi * 0.52);
@@ -64,7 +64,7 @@ fn oral_arm(angle: float, length: float, seed: int, idx: int) -> Surface {
     sway1 = (rand(seed, 10, idx, 1) - 0.5) * 0.9;
     sway2 = (rand(seed, 10, idx, 2) - 0.5) * 1.1;
 
-    gridmesh(res_u: 72, res_v: 14, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 72, res_v: 14, field: fn(u: float, v: float) -> Vertex {
         // u goes top-to-bottom (0..1), v goes across ribbon width (-0.5..+0.5)
         w_t = v - 0.5;
         y = 5.05 - u * length;
@@ -133,7 +133,7 @@ fn trailing_tentacle(angle: float, r_start: float, y_start: float, length: float
 
     curve = catmull_rom([p0, p1, p2, p3]);
 
-    gridmesh(res_u: 36, res_v: 8, eval_point: fn(u: float, v: float) -> Vertex {
+    gridmesh(res_u: 36, res_v: 8, field: fn(u: float, v: float) -> Vertex {
         f = eval_frame(curve, u);
         theta = v * 2.0 * pi;
         r = 0.036 * (1.0 - 0.85 * u);

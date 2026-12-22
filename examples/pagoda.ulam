@@ -7,7 +7,7 @@
 
 // --- Mossy Rock Outcrop & Stone Foundation ---
 fn rock_base(seed: int) -> Surface {
-    rock = gridmesh(res_u: 64, res_v: 36, tex_res: 128, eval_point: fn(u: float, v: float) -> Vertex {
+    rock = gridmesh(res_u: 64, res_v: 36, tex_res: 128, field: fn(u: float, v: float) -> Vertex {
         theta = u * 2.0 * pi;
         lobe = 1.0 + 0.14 * sin(theta * 3.0 + 0.4) + 0.08 * cos(theta * 5.0 - 0.9);
         r = v * 4.5 * lobe;
@@ -65,7 +65,7 @@ fn pagoda_roof(y_base: float, inner_r: float, eave_r: float, height: float) -> S
         cr = cos(rot);
         sr = sin(rot);
 
-        gridmesh(res_u: 28, res_v: 18, eval_point: fn(u: float, v: float) -> Vertex {
+        gridmesh(res_u: 28, res_v: 18, field: fn(u: float, v: float) -> Vertex {
             // u in [0, 1] across side (-1..+1), v in [0, 1] from peak/inner to outer eave
             s = u * 2.0 - 1.0;
             r_span = lerp(inner_r, eave_r, v);
@@ -183,7 +183,7 @@ fn sorin_spire(y_base: float) -> Surface {
     });
 
     // Sacred jewel (Hoju) at the apex
-    hoju = gridmesh(res_u: 18, res_v: 14, eval_point: fn(u: float, v: float) -> Vertex {
+    hoju = gridmesh(res_u: 18, res_v: 14, field: fn(u: float, v: float) -> Vertex {
         phi = v * pi;
         theta = u * 2.0 * pi;
         r = 0.11 * sin(phi);
