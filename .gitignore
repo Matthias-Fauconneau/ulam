@@ -1,17 +1,19 @@
 /target
-Cargo.lock
-*.glb
-*.png
+__pycache__
 *.jpg
 *.jpeg
 *.webp
+*.png
+*.glb
+*.json
+*.pose
+TODO.md
+Cargo.lock
 gh-assets
 glbviewer
 align-glb
 .trash
 .zed
-TODO.md
-*.pose
 
 # Zed Extension build artifacts
 editors/zed-ulam/grammars/

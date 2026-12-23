@@ -612,6 +612,65 @@ struct OverlapStats {
     sample: V3,
 }
 
+fn check_self_bvh(a: &PrimMesh, min_depth: f32) -> Option<OverlapStats> {
+    if a.nodes.is_empty() {
+        return None;
+    }
+    let mut stack = vec![(0u32, 0u32)];
+    let mut pairs = 0usize;
+    let mut max_depth = 0.0f32;
+    let mut sample = [0.0f32; 3];
+    while let Some((ia, ib)) = stack.pop() {
+        let na = &a.nodes[ia as usize];
+        let nb = &a.nodes[ib as usize];
+        if !na.aabb.overlaps(&nb.aabb, 0.0) {
+            continue;
+        }
+        if na.count > 0 && nb.count > 0 {
+            let slice_a = &a.tri_order[na.first as usize..(na.first + na.count) as usize];
+            let slice_b = &a.tri_order[nb.first as usize..(nb.first + nb.count) as usize];
+            for &ta_idx in slice_a {
+                let ab_a = &a.tri_aabbs[ta_idx as usize];
+                let ta = &a.tris[ta_idx as usize];
+                for &tb_idx in slice_b {
+                    if ia == ib && tb_idx <= ta_idx {
+                        continue;
+                    }
+                    if ta_idx == tb_idx || !ab_a.overlaps(&a.tri_aabbs[tb_idx as usize], 0.0) {
+                        continue;
+                    }
+                    if let Some((pt, depth)) = tri_tri_intersect(ta, &a.tris[tb_idx as usize]) {
+                        if depth >= min_depth {
+                            pairs += 1;
+                            if depth > max_depth {
+                                max_depth = depth;
+                                sample = pt;
+                            }
+                        }
+                    }
+                }
+            }
+        } else if ia == ib {
+            let l = na.left;
+            let r = na.right;
+            stack.push((l, l));
+            stack.push((r, r));
+            stack.push((l, r));
+        } else if nb.count > 0 || (na.count == 0 && (na.aabb.max[0] - na.aabb.min[0]) >= (nb.aabb.max[0] - nb.aabb.min[0])) {
+            stack.push((na.left, ib));
+            stack.push((na.right, ib));
+        } else {
+            stack.push((ia, nb.left));
+            stack.push((ia, nb.right));
+        }
+    }
+    if pairs > 0 {
+        Some(OverlapStats { pairs, max_depth, sample })
+    } else {
+        None
+    }
+}
+
 fn check_pair_bvh(a: &PrimMesh, b: &PrimMesh, min_depth: f32) -> Option<OverlapStats> {
     if a.nodes.is_empty() || b.nodes.is_empty() {
         return None;
@@ -1050,6 +1109,7 @@ fn main() -> ExitCode {
     let mut ignore_pairs: HashSet<(String, String)> = HashSet::new();
     let mut min_depth = 0.0f32;
     let mut contact_tol = 0.008f32;
+    let mut self_overlap = false;
     let mut quiet = false;
     let mut i = 0usize;
     while i < args.len() {
@@ -1087,9 +1147,10 @@ fn main() -> ExitCode {
                     }
                 }
             }
+            "--self-overlap" => self_overlap = true,
             "--quiet" => quiet = true,
             "-h" | "--help" => {
-                eprintln!("Usage: glb-audit.rs <model.glb> [--ignore-pair A,B] [--min-depth D] [--contact-tol T] [--quiet]");
+                eprintln!("Usage: glb-audit.rs <model.glb> [--ignore-pair A,B] [--self-overlap] [--min-depth D] [--contact-tol T] [--quiet]");
                 return ExitCode::SUCCESS;
             }
             other if model_path.is_none() => model_path = Some(other.to_string()),
@@ -1101,7 +1162,7 @@ fn main() -> ExitCode {
         i += 1;
     }
     let Some(path) = model_path else {
-        eprintln!("Usage: glb-audit.rs <model.glb> [--ignore-pair A,B] [--min-depth D] [--contact-tol T] [--quiet]");
+        eprintln!("Usage: glb-audit.rs <model.glb> [--ignore-pair A,B] [--self-overlap] [--min-depth D] [--contact-tol T] [--quiet]");
         return ExitCode::FAILURE;
     };
 
@@ -1159,6 +1220,44 @@ fn main() -> ExitCode {
                             "CONTACT: '{}' [{kind_a}] vs '{}' [{kind_b}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4})",
                             a.name,
                             b.name,
+                            stats.pairs,
+                            stats.max_depth,
+                            stats.sample[0],
+                            stats.sample[1],
+                            stats.sample[2]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    if self_overlap {
+        for prim in &prims {
+            if ignore_pairs.contains(&(prim.name.clone(), prim.name.clone())) {
+                continue;
+            }
+            pairs_checked += 1;
+            if let Some(stats) = check_self_bvh(prim, min_depth) {
+                let kind = if prim.is_closed { "closed" } else { "sheet" };
+                let is_clip = stats.max_depth >= contact_tol;
+                if is_clip {
+                    clips += 1;
+                    eprintln!(
+                        "SELF-CLIP: '{}' [{kind}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4})",
+                        prim.name,
+                        stats.pairs,
+                        stats.max_depth,
+                        stats.sample[0],
+                        stats.sample[1],
+                        stats.sample[2]
+                    );
+                } else {
+                    contacts += 1;
+                    if !quiet {
+                        println!(
+                            "SELF-CONTACT: '{}' [{kind}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4})",
+                            prim.name,
                             stats.pairs,
                             stats.max_depth,
                             stats.sample[0],
