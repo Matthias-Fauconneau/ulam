@@ -1392,3 +1392,162 @@ fn main() -> (surface: Surface, loops: [(points: [(position: (x: float, y: float
 		}
 		assert!(signed_area < 0.0, "expected clockwise winding around hole for +Z outer surface, got signed_area={signed_area}");
 	}
+
+	#[test]
+	fn test_surface_type_aliases_match_examples() {
+		let common_src = std::fs::read_to_string("examples/common.ulam").expect("read common.ulam");
+		let loft_src = std::fs::read_to_string("examples/loft.ulam").expect("read loft.ulam");
+		let common_prog = parser().parse(&common_src).into_result().expect("parse common.ulam");
+		let loft_prog = parser().parse(&loft_src).into_result().expect("parse loft.ulam");
+
+		fn find_alias<'a, 't>(prog: &'a crate::ast::Program<'t>, name: &str) -> Option<&'a crate::ast::Type<'t>> {
+			prog.items.iter().find_map(|decl| match &decl.inner {
+				crate::ast::Item::TypeAlias { name: n, target } if n.inner == name => Some(&target.inner),
+				_ => None,
+			})
+		}
+
+		let uv_decl = find_alias(&common_prog, "uv").expect("examples/common.ulam must declare type uv");
+		match &uv_decl.kind {
+			crate::ast::TypeKind::Record(fields) => {
+				let names: Vec<&str> = fields.iter().map(|(k, _)| *k).collect();
+				assert_eq!(names, vec!["u", "v"], "type uv fields drifted from compiler uv_type()");
+			},
+			other => panic!("expected record for type uv, got {other:?}"),
+		}
+		assert_eq!(super::bandmesh::uv_type().alias, Some("uv"));
+
+		let loop_decl = find_alias(&loft_prog, "Loop").expect("examples/loft.ulam must declare type Loop");
+		match &loop_decl.kind {
+			crate::ast::TypeKind::Record(fields) => {
+				let names: Vec<&str> = fields.iter().map(|(k, _)| *k).collect();
+				assert_eq!(names, vec!["points", "closed"], "type Loop fields drifted from compiler loop_type()");
+				let (_, pts_ty) = fields.iter().find(|(k, _)| *k == "points").unwrap();
+				match &pts_ty.inner.kind {
+					crate::ast::TypeKind::List(elem) => match &elem.inner.kind {
+						crate::ast::TypeKind::Record(pt_fields) => {
+							let pt_names: Vec<&str> = pt_fields.iter().map(|(k, _)| *k).collect();
+							assert_eq!(
+								pt_names,
+								vec!["position", "normal", "uv"],
+								"Loop point fields drifted from compiler loop_point_type()"
+							);
+						},
+						other => panic!("expected record for Loop point, got {other:?}"),
+					},
+					other => panic!("expected list for Loop.points, got {other:?}"),
+				}
+			},
+			other => panic!("expected record for type Loop, got {other:?}"),
+		}
+		assert_eq!(super::bandmesh::loop_type().alias, Some("Loop"));
+	}
+
+	#[test]
+	fn test_sweep_rail_single_two_rail_and_creases() {
+		// Single-rail open loop: solid=true caps ends, solid=false does not.
+		let make_single = |solid: bool| {
+			format!(
+				r#"
+fn main() -> Surface {{
+    rail = (
+        points: [
+            (position: (x: 0.0, y: 0.0, z: 0.0), normal: (x: 0.0, y: 0.0, z: 1.0), uv: (u: 0.0, v: 0.0)),
+            (position: (x: 0.0, y: 0.5, z: 0.0), normal: (x: 0.0, y: 0.0, z: 1.0), uv: (u: 0.0, v: 0.5)),
+            (position: (x: 0.0, y: 1.0, z: 0.0), normal: (x: 0.0, y: 0.0, z: 1.0), uv: (u: 0.0, v: 1.0)),
+        ],
+        closed: false,
+    );
+    profile = [
+        (x: -0.1, y: 0.0, crease: true),
+        (x:  0.1, y: 0.0, crease: true),
+        (x:  0.1, y: 0.05, crease: true),
+        (x: -0.1, y: 0.05, crease: true),
+    ];
+    sweep_rail(rail, profile, solid: {solid})
+}}
+"#
+			)
+		};
+		let open_sheet = eval_surface(&make_single(false));
+		let solid_bar = eval_surface(&make_single(true));
+		assert!(solid_bar.submeshes[0].indices.len() > open_sheet.submeshes[0].indices.len());
+		// All 4 creased corners split -> 4 segments * 2 verts = 8 cols * 3 rings = 24 wall verts.
+		assert_eq!(solid_bar.submeshes[0].positions.len(), 24 + 2 * (1 + 4));
+
+		// Single-rail closed loop from bandmesh hole clipping.
+		let closed_trim_src = r#"
+fn main() -> Surface {
+    res = bandmesh(
+        res_u: 8,
+        bands: [(
+            res_v: 8,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float), hole_sdf: float) {
+                dx = u - 0.5;
+                dy = t - 0.5;
+                (position: (x: u, y: t, z: 0.0), color: (r: 1.0, g: 1.0, b: 1.0), hole_sdf: sqrt(dx * dx + dy * dy) - 0.22)
+            }
+        )]
+    );
+    profile = [
+        (x: -0.02, y: 0.0, crease: true),
+        (x:  0.02, y: 0.0, crease: true),
+        (x:  0.015, y: 0.025, crease: false),
+        (x: -0.015, y: 0.025, crease: false),
+    ];
+    sweep_rail(res.loops[0], profile, res_v: 24, offset: 0.005, solid: true)
+}
+"#;
+		let trim = eval_surface(closed_trim_src);
+		let tsm = &trim.submeshes[0];
+		assert!(!tsm.positions.is_empty());
+		assert_eq!(tsm.normals.len(), tsm.positions.len());
+
+		// Two-rail loft with mismatched point counts, ridge, offset, tilt, and thickness.
+		let two_rail_src = r#"
+fn main() -> Surface {
+    rail_a = (
+        points: [
+            (position: (x: -0.2, y: 0.0, z: 0.0), normal: (x: 0.0, y: 0.0, z: 1.0), uv: (u: 0.0, v: 0.0)),
+            (position: (x: -0.2, y: 1.0, z: 0.0), normal: (x: 0.0, y: 0.0, z: 1.0), uv: (u: 0.0, v: 1.0)),
+        ],
+        closed: false,
+    );
+    rail_b = (
+        points: [
+            (position: (x: 0.2, y: 0.0, z: 0.0), normal: (x: 0.0, y: 0.0, z: 1.0), uv: (u: 1.0, v: 0.0)),
+            (position: (x: 0.2, y: 0.5, z: 0.0), normal: (x: 0.0, y: 0.0, z: 1.0), uv: (u: 1.0, v: 0.5)),
+            (position: (x: 0.2, y: 1.0, z: 0.0), normal: (x: 0.0, y: 0.0, z: 1.0), uv: (u: 1.0, v: 1.0)),
+        ],
+        closed: false,
+    );
+    profile = [
+        (x: 0.0, y: 0.02, crease: true),
+        (x: 0.5, y: 0.03, crease: true),
+        (x: 1.0, y: 0.02, crease: true),
+        (x: 1.0, y: 0.0,  crease: true),
+        (x: 0.0, y: 0.0,  crease: true),
+    ];
+    sweep_rail(
+        rail_a,
+        profile,
+        rail_b: rail_b,
+        res_v: 6,
+        offset: fn(t: float) -> float { 0.01 },
+        tilt: fn(t: float) -> float { 0.05 * t },
+        thickness: fn(t: float) -> float { 1.0 },
+        ridge: fn(t: float) -> float { 0.08 },
+        solid: true,
+    )
+}
+"#;
+		let plate = eval_surface(two_rail_src);
+		let psm = &plate.submeshes[0];
+		let max_z = psm.positions.iter().map(|p| p[2]).fold(f32::NEG_INFINITY, f32::max);
+		// Ridge 0.08 + profile top 0.03 + offset 0.01 = 0.12 (minus tiny tilt).
+		assert!(max_z > 0.10, "expected ridge to raise center spine above 0.10, got {max_z}");
+	}

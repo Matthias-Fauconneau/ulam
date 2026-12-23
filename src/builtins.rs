@@ -103,6 +103,7 @@ mod bandmesh;
 mod noise;
 #[cfg(feature = "full")]
 mod sdf;
+mod sweep_rail;
 #[cfg(test)]
 mod tests;
 
@@ -3087,6 +3088,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 	);
 
 	bandmesh::register_bandmesh(env);
+	sweep_rail::register_sweep_rail(env);
 	#[cfg(feature = "full")]
 	sdf::register_sdf(env);
 }

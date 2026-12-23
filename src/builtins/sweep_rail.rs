@@ -121,8 +121,8 @@ fn parse_loop<'t>(val: &Value<'t>, span: Span) -> Result<'t, (Vec<RailSample>, b
 				actual: Spanned::new(uv_val.type_of(), span),
 			});
 		};
-		let u = extract::<f32>(uv_fields, "u", span)?;
-		let v = extract::<f32>(uv_fields, "v", span)?;
+		let u = extract::<f32>(&uv_fields, "u", span)?;
+		let v = extract::<f32>(&uv_fields, "v", span)?;
 		samples.push(RailSample {
 			position,
 			normal,
@@ -321,7 +321,7 @@ pub(super) fn register_sweep_rail<'t>(env: &mut Environment<'t>) {
 			Parameter {
 				name: nospan("rail_b"),
 				ty: nospan(Type::anonymous(TypeKind::Any)),
-				default: Some(nospan(Expr::Boolean(false))),
+				default: Some(nospan(Expr::Bool(false))),
 			},
 			Parameter {
 				name: nospan("res_v"),
@@ -331,37 +331,37 @@ pub(super) fn register_sweep_rail<'t>(env: &mut Environment<'t>) {
 			Parameter {
 				name: nospan("offset"),
 				ty: nospan(Type::anonymous(TypeKind::Any)),
-				default: Some(nospan(Expr::Boolean(false))),
+				default: Some(nospan(Expr::Bool(false))),
 			},
 			Parameter {
 				name: nospan("tilt"),
 				ty: nospan(Type::anonymous(TypeKind::Any)),
-				default: Some(nospan(Expr::Boolean(false))),
+				default: Some(nospan(Expr::Bool(false))),
 			},
 			Parameter {
 				name: nospan("width"),
 				ty: nospan(Type::anonymous(TypeKind::Any)),
-				default: Some(nospan(Expr::Boolean(false))),
+				default: Some(nospan(Expr::Bool(false))),
 			},
 			Parameter {
 				name: nospan("thickness"),
 				ty: nospan(Type::anonymous(TypeKind::Any)),
-				default: Some(nospan(Expr::Boolean(false))),
+				default: Some(nospan(Expr::Bool(false))),
 			},
 			Parameter {
 				name: nospan("ridge"),
 				ty: nospan(Type::anonymous(TypeKind::Any)),
-				default: Some(nospan(Expr::Boolean(false))),
+				default: Some(nospan(Expr::Bool(false))),
 			},
 			Parameter {
 				name: nospan("solid"),
 				ty: nospan(bool::expected_type()),
-				default: Some(nospan(Expr::Boolean(true))),
+				default: Some(nospan(Expr::Bool(true))),
 			},
 			Parameter {
 				name: nospan("color"),
 				ty: nospan(Type::anonymous(TypeKind::Any)),
-				default: Some(nospan(Expr::Boolean(false))),
+				default: Some(nospan(Expr::Bool(false))),
 			},
 			Parameter {
 				name: nospan("joint"),
@@ -393,7 +393,8 @@ pub(super) fn register_sweep_rail<'t>(env: &mut Environment<'t>) {
 			};
 
 			if raw_a.len() < 2 || profile.len() < 2 || (solid && profile.len() < 3) {
-				return Ok(Value::Surface(Rc::new(Surface::from_mesh(
+				return Ok(Value::Surface(Rc::new(Surface::from_mesh_with_biome(
+					Vec::new(),
 					Vec::new(),
 					Vec::new(),
 					Vec::new(),
@@ -401,7 +402,8 @@ pub(super) fn register_sweep_rail<'t>(env: &mut Environment<'t>) {
 			}
 			if let Some((ref raw_b, _)) = rail_b_opt {
 				if raw_b.len() < 2 {
-					return Ok(Value::Surface(Rc::new(Surface::from_mesh(
+					return Ok(Value::Surface(Rc::new(Surface::from_mesh_with_biome(
+						Vec::new(),
 						Vec::new(),
 						Vec::new(),
 						Vec::new(),
@@ -699,7 +701,7 @@ pub(super) fn register_sweep_rail<'t>(env: &mut Environment<'t>) {
 				);
 			}
 
-			let mut surf = Surface::from_mesh(positions, colors, indices);
+			let mut surf = Surface::from_mesh_with_biome(positions, colors, Vec::new(), indices);
 			surf.submeshes[0].uvs = uvs;
 			surf.submeshes[0].normals = normals;
 			if joint >= 0 {
