@@ -413,6 +413,7 @@ const SCALAR_BUILTINS: [&str; 15] = [
 struct Walker<'t> {
 	free: HashSet<&'t str>,
 	callees: HashSet<&'t str>,
+	field_callees: HashSet<(&'t str, &'t str)>,
 	unsupported: bool,
 	unsupported_reason: &'static str,
 }
@@ -435,6 +436,20 @@ impl<'t> Walker<'t> {
 							self.unsupported_reason = "callee bound locally";
 						} else {
 							self.callees.insert(name);
+						}
+					},
+					Expr::FieldAccess { base, field } => {
+						if let Expr::Ident(base_name) = &base.inner {
+							if bound.contains(base_name) {
+								self.unsupported = true;
+								self.unsupported_reason = "callee bound locally";
+							} else {
+								self.field_callees.insert((base_name, field.inner));
+							}
+						} else {
+							self.unsupported = true;
+							self.unsupported_reason = "complex callee";
+							self.walk_expr(callee, bound);
 						}
 					},
 					_ => {
@@ -541,7 +556,13 @@ fn make_fn_info<'t>(
 	let ret = jtype_of_type(&registry, return_type)?;
 	drop(registry);
 
-	let mut walker = Walker { free: HashSet::new(), callees: HashSet::new(), unsupported: false, unsupported_reason: "" };
+	let mut walker = Walker {
+		free: HashSet::new(),
+		callees: HashSet::new(),
+		field_callees: HashSet::new(),
+		unsupported: false,
+		unsupported_reason: "",
+	};
 	let mut bound: HashSet<&'t str> = parameters.iter().map(|p| p.name.inner).collect();
 	walker.walk_expr(&body, &mut bound);
 	if walker.unsupported {
@@ -574,8 +595,30 @@ fn resolve_globals<'t>(
 			info.spline_globals.insert(free_name, spline.clone());
 			continue;
 		}
-		let (jty, flat) = JType::from_value(&value.inner)?;
-		info.globals.insert(free_name, (jty, flat));
+		if let Some((jty, flat)) = JType::from_value(&value.inner) {
+			info.globals.insert(free_name, (jty, flat));
+			continue;
+		}
+		// Allow captured records that mix JIT-compatible fields with function fields
+		// (e.g. `Station { v, profile, color }`) when only data fields are read and
+		// function fields are called via `field_callees`.
+		if let Value::Record(fields) = &value.inner {
+			let mut flat = Vec::new();
+			let mut field_tys = Vec::with_capacity(fields.len());
+			for (field_name, field_value) in fields.iter() {
+				if let Some((field_ty, mut field_flat)) = JType::from_value(field_value) {
+					field_tys.push((*field_name, field_ty));
+					flat.append(&mut field_flat);
+				} else if !matches!(field_value, Value::Function { .. }) {
+					return None;
+				}
+			}
+			if !field_tys.is_empty() {
+				info.globals.insert(free_name, (JType::Record(field_tys), flat));
+				continue;
+			}
+		}
+		return None;
 	}
 	Some(())
 }
@@ -631,6 +674,46 @@ pub(crate) fn collect_fn_inner<'t>(
 		if collect_fn(callee_name, captured, stack, infos).is_none() {
 			if LAST_BAIL_REASON.with(|c| c.borrow().is_none()) {
 				record_bail(format!("dependency `{callee_name}` called from `{name}` failed to compile"));
+			}
+			return None;
+		}
+	}
+	let field_callees: Vec<(&'t str, &'t str)> = walker.field_callees.iter().copied().collect();
+	for (base_name, field_name) in field_callees {
+		let key = format!("{base_name}.{field_name}");
+		if infos.contains_key(&key) {
+			continue;
+		}
+		if stack.iter().any(|n| n == &key) {
+			return None;
+		}
+		let Some(base_val) = captured.get(base_name) else {
+			record_bail(format!("field callee base `{base_name}` not found in captured env for `{name}`"));
+			return None;
+		};
+		let Value::Record(fields) = &base_val.inner else {
+			record_bail(format!("field callee base `{base_name}` is not a record in `{name}`"));
+			return None;
+		};
+		let Some((_, field_val)) = fields.iter().find(|(k, _)| *k == field_name) else {
+			record_bail(format!("field callee `{key}` not found on record `{base_name}` in `{name}`"));
+			return None;
+		};
+		let (parameters, return_type, body, fn_captured) = match field_val {
+			Value::Function { parameters, return_type, body, captured_env, .. } => {
+				(parameters.clone(), (**return_type).clone(), body.clone(), captured_env.clone())
+			},
+			_ => {
+				record_bail(format!("field callee `{key}` is not a function in `{name}`"));
+				return None;
+			},
+		};
+		stack.push(key.clone());
+		let result = collect_fn_inner(&key, &parameters, &return_type, body, &fn_captured, stack, infos);
+		stack.pop();
+		if result.is_none() {
+			if LAST_BAIL_REASON.with(|c| c.borrow().is_none()) {
+				record_bail(format!("dependency `{key}` called from `{name}` failed to compile"));
 			}
 			return None;
 		}
@@ -1428,6 +1511,17 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 		info: &FnInfo<'t>,
 		module: &mut JITModule,
 	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		if let Expr::FieldAccess { base, field } = &callee.inner {
+			if let Expr::Ident(base_name) = &base.inner {
+				let dep_name = format!("{base_name}.{}", field.inner);
+				if let Some(dep) = self.infos.get(&dep_name) {
+					let dep_params: Vec<(&'t str, JType<'t>)> = dep.params.clone();
+					let dep_ret = dep.ret.clone();
+					return self.gen_call_user(&dep_name, &dep_params, &dep_ret, args, frames, info, module);
+				}
+			}
+			return None;
+		}
 		let Expr::Ident(callee_name) = &callee.inner else {
 			return None;
 		};

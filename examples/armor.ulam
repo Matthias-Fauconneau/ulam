@@ -316,16 +316,12 @@ fn build_armor_loft() -> Surface {
     mapped_bands = range(0, total_samples) |>> fn(i: int) -> Band {
         a = stations[i];
         b = stations[i + 1];
-        pa = a.profile;
-        pb = b.profile;
-        ac = a.color;
-        bc = b.color;
         (
             field: fn(u: float, t: float) -> (position: Vec3, color: Color, hole_sdf: float) {
-                p = lerp3(pa(u), pb(u), t);
+                p = lerp3(a.profile(u), b.profile(u), t);
                 (
                     position: p,
-                    color: step_color(ac, bc, t),
+                    color: step_color(a.color, b.color, t),
                     hole_sdf: armhole_sdf(p),
                 )
             },
