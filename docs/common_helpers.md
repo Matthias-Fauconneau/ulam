@@ -52,30 +52,29 @@ Defined in [`examples/common.ulam`](../examples/common.ulam) (`#!/usr/bin/env -S
 - [`rotate_y_at`](../examples/common.ulam#L242-L245)`(s: Surface, pivot: Vec3, yaw: float) -> Surface` — Rotates `s` around the vertical axis passing through `pivot` by `yaw` radians.
 
 ## Mesh Primitives
-- [`gridmesh`](../examples/common.ulam#L250-L252)`(field: fn(float, float) -> Vertex, res_u: int, res_v: int, tex_res: int` — Builds a single-band parametric surface over `u, t in [0, 1]`.
-- [`quad_face`](../examples/common.ulam#L255-L262)`(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, color: Color) -> Surface` — Bilinear quad surface from four corner points `p0`, `p1`, `p2`, `p3`.
-- [`ribbon`](../examples/common.ulam#L265-L272)`(curve: CubicPath, width: float, res_u: int, res_v: int, color: Color) -> Surface` — Flat ribbon surface swept along `curve` with total `width` along each frame's `right` axis.
-- [`loft`](../examples/common.ulam#L275-L281)`(profile_a: fn(float) -> Vec3, profile_b: fn(float) -> Vec3, res_u: int, res_v: int, color: Color) -> Surface` — Ruled loft surface interpolating linearly between `profile_a(u)` and `profile_b(u)`.
-- [`box_mesh`](../examples/common.ulam#L284-L301)`(x0: float, x1: float, y0: float, y1: float, z0: float, z1: float, color: Color) -> Surface` — Axis-aligned closed box spanning `[x0, x1] × [y0, y1] × [z0, z1]`.
-- [`cyl`](../examples/common.ulam#L305-L320)`(p0: Vec3, p1: Vec3, u_axis: Vec3, v_axis: Vec3, r0: float, r1: float, res_u: int, color: Color) -> Surface` — Tapered, capped cylinder from `p0` (radius `r0`) to `p1` (radius `r1`) in the radial plane spanned by `u_axis` and `v_axis` with `res_u` radial segments.
-- [`cyl_x`](../examples/common.ulam#L323-L325)`(x0: float, x1: float, cy: float, cz: float, r0: float, r1: float, res_u: int, color: Color) -> Surface` — X-axis-aligned tapered, capped cylinder from `x0` to `x1` centered at `(cy, cz)`.
-- [`cyl_y`](../examples/common.ulam#L328-L330)`(cx: float, y0: float, y1: float, cz: float, r0: float, r1: float, res_u: int, color: Color) -> Surface` — Y-axis-aligned tapered, capped cylinder from `y0` to `y1` centered at `(cx, cz)`.
-- [`cyl_z`](../examples/common.ulam#L333-L335)`(cx: float, cy: float, z0: float, z1: float, r0: float, r1: float, res_u: int, color: Color) -> Surface` — Z-axis-aligned tapered, capped cylinder from `z0` to `z1` centered at `(cx, cy)`.
+- [`gridmesh`](../examples/common.ulam#L250-L253)`(field: fn(float, float) -> Vertex, res_u: int, res_v: int, tex_res: int` — Builds a single-band parametric surface over `u, t in [0, 1]`.
+- [`quad_face`](../examples/common.ulam#L256-L263)`(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, color: Color) -> Surface` — Bilinear quad surface from four corner points `p0`, `p1`, `p2`, `p3`.
+- [`ribbon`](../examples/common.ulam#L266-L273)`(curve: CubicPath, width: float, res_u: int, res_v: int, color: Color) -> Surface` — Flat ribbon surface swept along `curve` with total `width` along each frame's `right` axis.
+- [`box_mesh`](../examples/common.ulam#L276-L293)`(x0: float, x1: float, y0: float, y1: float, z0: float, z1: float, color: Color) -> Surface` — Axis-aligned closed box spanning `[x0, x1] × [y0, y1] × [z0, z1]`.
+- [`cyl`](../examples/common.ulam#L297-L312)`(p0: Vec3, p1: Vec3, u_axis: Vec3, v_axis: Vec3, r0: float, r1: float, res_u: int, color: Color) -> Surface` — Tapered, capped cylinder from `p0` (radius `r0`) to `p1` (radius `r1`) in the radial plane spanned by `u_axis` and `v_axis` with `res_u` radial segments.
+- [`cyl_x`](../examples/common.ulam#L315-L317)`(x0: float, x1: float, cy: float, cz: float, r0: float, r1: float, res_u: int, color: Color) -> Surface` — X-axis-aligned tapered, capped cylinder from `x0` to `x1` centered at `(cy, cz)`.
+- [`cyl_y`](../examples/common.ulam#L320-L322)`(cx: float, y0: float, y1: float, cz: float, r0: float, r1: float, res_u: int, color: Color) -> Surface` — Y-axis-aligned tapered, capped cylinder from `y0` to `y1` centered at `(cx, cz)`.
+- [`cyl_z`](../examples/common.ulam#L325-L327)`(cx: float, cy: float, z0: float, z1: float, r0: float, r1: float, res_u: int, color: Color) -> Surface` — Z-axis-aligned tapered, capped cylinder from `z0` to `z1` centered at `(cx, cy)`.
 
 ## Signed Distance Field (SDF) Primitives & Smooth CSG
-- [`smin`](../examples/common.ulam#L340-L347)`(a: float, b: float, k: float) -> float` — Polynomial smooth minimum (C1-continuous union with blend radius `k`).
-- [`smax`](../examples/common.ulam#L350)`(a: float, b: float, k: float) -> float` — Smooth maximum (use `smax(a, -b, k)` for smooth subtraction of `b` from `a`).
-- [`sdf_sphere`](../examples/common.ulam#L353)`(p: Vec3, center: Vec3, r: float) -> float` — Exact SDF for a sphere at `center` with radius `r`.
-- [`sdf_ellipsoid_local`](../examples/common.ulam#L356)`(q: Vec3, rad: Vec3) -> float` — Approximate SDF for an ellipsoid in local coordinates `q` with radii `rad`.
-- [`sdf_ellipsoid`](../examples/common.ulam#L360)`(p: Vec3, center: Vec3, rad: Vec3) -> float` — Approximate SDF for an axis-aligned ellipsoid at `center` with radii `rad`.
-- [`sdf_ellipsoid_rot`](../examples/common.ulam#L364)`(p: Vec3, center: Vec3, rad: Vec3, angles: Vec3) -> float` — Approximate SDF for an oriented ellipsoid at `center` with radii `rad` and Euler angles `angles` (X -> Y -> Z).
-- [`sdf_box_local`](../examples/common.ulam#L368-L375)`(q: Vec3, half_ext: Vec3) -> float` — Exact SDF for a box in local coordinates `q` with half-extents `half_ext`.
-- [`sdf_box`](../examples/common.ulam#L378)`(p: Vec3, center: Vec3, half_ext: Vec3) -> float` — Exact SDF for an axis-aligned box at `center` with half-extents `half_ext`.
-- [`sdf_box_rot`](../examples/common.ulam#L382)`(p: Vec3, center: Vec3, half_ext: Vec3, angles: Vec3) -> float` — Exact SDF for an oriented box at `center` with half-extents `half_ext` and Euler angles `angles` (X -> Y -> Z).
-- [`sdf_capsule`](../examples/common.ulam#L386-L392)`(p: Vec3, a: Vec3, b: Vec3, r: float) -> float` — Exact SDF for a capsule from `a` to `b` with constant radius `r`.
-- [`sdf_tapered_capsule`](../examples/common.ulam#L395-L401)`(p: Vec3, a: Vec3, b: Vec3, r0: float, r1: float) -> float` — Smoothly tapered capsule SDF from `a` (radius `r0`) to `b` (radius `r1`).
-- [`sdf_onion`](../examples/common.ulam#L404)`(distance: float, thickness: float) -> float` — Shells a signed distance field into a finite-thickness wall (`abs(distance) - thickness`).
-- [`sdf_round`](../examples/common.ulam#L407)`(distance: float, radius: float) -> float` — Rounds edges of a signed distance field outward by `radius` (`distance - radius`).
-- [`sdf_smooth_subtract`](../examples/common.ulam#L410)`(base_distance: float, cutter_distance: float, blend_radius: float) -> float` — Smooth boolean subtraction carving `cutter_distance` out of `base_distance` with `blend_radius`.
-- [`sdf_capped_torus_local`](../examples/common.ulam#L414-L424)`(position: Vec3, major_radius: float, minor_radius: float, half_angle: float) -> float` — Exact SDF for a capped torus arc in the local XY plane centered around `+Y` with span `2 * half_angle`.
-- [`sdf_capped_torus_rot`](../examples/common.ulam#L427)`(position: Vec3, center: Vec3, major_radius: float, minor_radius: float, half_angle: float, angles: Vec3) -> float` — Exact SDF for an oriented capped torus arc centered at `center` with Euler angles `angles` (X -> Y -> Z).
+- [`smin`](../examples/common.ulam#L332-L339)`(a: float, b: float, k: float) -> float` — Polynomial smooth minimum (C1-continuous union with blend radius `k`).
+- [`smax`](../examples/common.ulam#L342)`(a: float, b: float, k: float) -> float` — Smooth maximum (use `smax(a, -b, k)` for smooth subtraction of `b` from `a`).
+- [`sdf_sphere`](../examples/common.ulam#L345)`(p: Vec3, center: Vec3, r: float) -> float` — Exact SDF for a sphere at `center` with radius `r`.
+- [`sdf_ellipsoid_local`](../examples/common.ulam#L348)`(q: Vec3, rad: Vec3) -> float` — Approximate SDF for an ellipsoid in local coordinates `q` with radii `rad`.
+- [`sdf_ellipsoid`](../examples/common.ulam#L352)`(p: Vec3, center: Vec3, rad: Vec3) -> float` — Approximate SDF for an axis-aligned ellipsoid at `center` with radii `rad`.
+- [`sdf_ellipsoid_rot`](../examples/common.ulam#L356)`(p: Vec3, center: Vec3, rad: Vec3, angles: Vec3) -> float` — Approximate SDF for an oriented ellipsoid at `center` with radii `rad` and Euler angles `angles` (X -> Y -> Z).
+- [`sdf_box_local`](../examples/common.ulam#L360-L367)`(q: Vec3, half_ext: Vec3) -> float` — Exact SDF for a box in local coordinates `q` with half-extents `half_ext`.
+- [`sdf_box`](../examples/common.ulam#L370)`(p: Vec3, center: Vec3, half_ext: Vec3) -> float` — Exact SDF for an axis-aligned box at `center` with half-extents `half_ext`.
+- [`sdf_box_rot`](../examples/common.ulam#L374)`(p: Vec3, center: Vec3, half_ext: Vec3, angles: Vec3) -> float` — Exact SDF for an oriented box at `center` with half-extents `half_ext` and Euler angles `angles` (X -> Y -> Z).
+- [`sdf_capsule`](../examples/common.ulam#L378-L384)`(p: Vec3, a: Vec3, b: Vec3, r: float) -> float` — Exact SDF for a capsule from `a` to `b` with constant radius `r`.
+- [`sdf_tapered_capsule`](../examples/common.ulam#L387-L393)`(p: Vec3, a: Vec3, b: Vec3, r0: float, r1: float) -> float` — Smoothly tapered capsule SDF from `a` (radius `r0`) to `b` (radius `r1`).
+- [`sdf_onion`](../examples/common.ulam#L396)`(distance: float, thickness: float) -> float` — Shells a signed distance field into a finite-thickness wall (`abs(distance) - thickness`).
+- [`sdf_round`](../examples/common.ulam#L399)`(distance: float, radius: float) -> float` — Rounds edges of a signed distance field outward by `radius` (`distance - radius`).
+- [`sdf_smooth_subtract`](../examples/common.ulam#L402)`(base_distance: float, cutter_distance: float, blend_radius: float) -> float` — Smooth boolean subtraction carving `cutter_distance` out of `base_distance` with `blend_radius`.
+- [`sdf_capped_torus_local`](../examples/common.ulam#L406-L416)`(position: Vec3, major_radius: float, minor_radius: float, half_angle: float) -> float` — Exact SDF for a capped torus arc in the local XY plane centered around `+Y` with span `2 * half_angle`.
+- [`sdf_capped_torus_rot`](../examples/common.ulam#L419)`(position: Vec3, center: Vec3, major_radius: float, minor_radius: float, half_angle: float, angles: Vec3) -> float` — Exact SDF for an oriented capped torus arc centered at `center` with Euler angles `angles` (X -> Y -> Z).

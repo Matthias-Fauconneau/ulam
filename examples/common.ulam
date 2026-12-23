@@ -3,21 +3,14 @@
 
 // --- Types & Constants ---
 
+///Parametric surface coordinates.
+type uv = (u: float, v: float);
 /// 3D Cartesian vector or point.
 type Vec3   = (x: float, y: float, z: float);
 /// Linear RGB color with channels typically in [0.0, 1.0].
 type Color  = (r: float, g: float, b: float);
 /// Mesh vertex expected by `bandmesh` and `gridmesh` generators.
 type Vertex = (position: Vec3, color: Color);
-/// Parametric surface band consumed by `bandmesh`.
-type Band = (
-    field: fn(float, float) -> Vertex,
-    res_v: int,
-    v0: float,
-    v1: float,
-    crease: bool,
-    u_closed: bool,
-);
 /// Orthonormal coordinate frame with per-axis scale, as returned by `eval_frame` and consumed by `place`.
 type Frame  = (
     position: Vec3,
@@ -248,8 +241,8 @@ fn rotate_y_at(s: Surface, pivot: Vec3, yaw: float) -> Surface {
 
 /// Builds a single-band parametric surface over `u, t in [0, 1]`.
 fn gridmesh(field: fn(float, float) -> Vertex, res_u: int, res_v: int, tex_res: int = 0) -> Surface {
-    [(field: fn(u: float, t: float) -> Vertex { field(u,t) }, res_v: res_v, v0: 0.0, v1: 1.0, crease: false, u_closed: false)] 
-	|> bandmesh(res_u: res_u, tex_res: tex_res)
+    ([(field: fn(u: float, t: float) -> Vertex { field(u,t) }, res_v: res_v, v0: 0.0, v1: 1.0, crease: false, u_closed: false)]
+	|> bandmesh(res_u: res_u, tex_res: tex_res)).surface
 }
 
 /// Bilinear quad surface from four corner points `p0`, `p1`, `p2`, `p3`.

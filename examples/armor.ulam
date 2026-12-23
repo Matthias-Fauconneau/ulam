@@ -333,8 +333,7 @@ fn build_armor_loft() -> Surface {
         )
     };
 
-    mapped_bands
-    |> bandmesh(res_u: 96)
+    (mapped_bands |> bandmesh(res_u: 96)).surface
     |> material(roughness: 0.65, metallic: 0.0, name: "ArmorLoftProxy")
 }
 

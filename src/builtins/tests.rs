@@ -104,13 +104,13 @@ use chumsky::Parser;
 						color: (r: 1.0, g: 1.0, b: 1.0),
 						normal: (x: 0.0, y: 1.0, z: 0.0),
 					)
-				})]);
+				})]).surface;
 				card = bandmesh(res_u: 2, bands: [(res_v: 2, v0: 0.0, v1: 1.0, crease: false, u_closed: false, field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
 					(
 						position: (x: u, y: t, z: 0.5),
 						color: (r: 1.0, g: 0.0, b: 0.0),
 					)
-				})]);
+				})]).surface;
 				transferred = transfer_attributes(card, base, 1.0);
 				sdf_custom = sdf_mesh(
 					min: (x: -1.0, y: -1.0, z: -1.0),
@@ -160,7 +160,7 @@ use chumsky::Parser;
 					joint: int,
 				) {
 					(position: (x: u, y: 1.0, z: t), color: (r: 1.0, g: 1.0, b: 1.0), joint: 1)
-				})]);
+				})]).surface;
 				blended = sdf_mesh(
 					min: (x: -0.6, y: -0.6, z: -0.6),
 					max: (x: 0.6, y: 1.6, z: 0.6),
@@ -274,7 +274,7 @@ fn main() -> Surface {
                 (position: (x: u, y: 0.0, z: t), color: (r: 1.0, g: 1.0, b: 1.0))
             }
         )]
-    )
+    ).surface
 }
 "#;
 		let surf = eval_surface(auto_src);
@@ -310,7 +310,7 @@ fn main() -> Surface {
                 )
             }
         )]
-    )
+    ).surface
 }
 "#;
 		let surf_exp = eval_surface(explicit_src);
@@ -378,7 +378,7 @@ fn main() -> Surface {
                 (position: (x: u, y: 0.0, z: t), color: (r: u, g: t, b: 0.5))
             }
         )]
-    );
+    ).surface;
     samples = sample_surface(
         plane,
         count: 16,
@@ -415,7 +415,7 @@ fn main() -> Surface {
                 (position: (x: t, y: 0.0, z: u), color: (r: 1.0, g: 1.0, b: 1.0))
             }
         )]
-    );
+    ).surface;
     blocker = bandmesh(
         res_u: 2,
         bands: [(
@@ -428,7 +428,7 @@ fn main() -> Surface {
                 (position: (x: u, y: 0.1, z: t), color: (r: 1.0, g: 1.0, b: 1.0))
             }
         )]
-    );
+    ).surface;
     bake(
         plane,
         against: [blocker],
@@ -464,7 +464,7 @@ fn main() -> Surface {
                 (position: (x: t, y: 0.0, z: u), color: (r: 1.0, g: 1.0, b: 1.0))
             }
         )]
-    );
+    ).surface;
     blocker = bandmesh(
         res_u: 2,
         bands: [(
@@ -477,7 +477,7 @@ fn main() -> Surface {
                 (position: (x: u, y: 0.1, z: t), color: (r: 1.0, g: 1.0, b: 1.0))
             }
         )]
-    );
+    ).surface;
     bake(
         plane,
         against: [blocker],
@@ -567,7 +567,7 @@ fn main() -> Surface {
                 (position: (x: u, y: h, z: t), color: (r: u, g: t, b: 0.5))
             }
         )]
-    );
+    ).surface;
     simplify(mesh, target_ratio: 0.35, max_error: 0.2)
 }
 "#;
@@ -600,7 +600,7 @@ fn main() -> Surface {
                 )
             }
         )]
-    );
+    ).surface;
     card = bandmesh(
         res_u: 2,
         bands: [(
@@ -613,7 +613,7 @@ fn main() -> Surface {
                 (position: (x: u * 0.1, y: t * 0.1, z: 0.0), color: (r: 1.0, g: 0.5, b: 0.2))
             }
         )]
-    );
+    ).surface;
     frames = sample_surface(base, count: 2, seed: 7);
     explicit = instance(
         card,
@@ -641,7 +641,7 @@ fn main() -> Surface {
                 )
             }
         )]
-    );
+    ).surface;
     card = bandmesh(
         res_u: 2,
         bands: [(
@@ -654,7 +654,7 @@ fn main() -> Surface {
                 (position: (x: u * 0.1, y: t * 0.1, z: 0.0), color: (r: 1.0, g: 0.5, b: 0.2))
             }
         )]
-    );
+    ).surface;
     frames = sample_surface(base, count: 2, seed: 7);
     instance(
         card,
@@ -698,7 +698,7 @@ fn main() -> Surface {
                 (position: (x: u, y: 0.0, z: t), color: (r: 0.8, g: 0.6, b: 0.4))
             }
         )]
-    );
+    ).surface;
     occluded = bake(base, rays: 4, radius: 0.5, target: "texture");
     pbr_tex = texture(
         width: 4,
@@ -732,7 +732,7 @@ fn main() -> Surface {
                 (position: (x: u, y: 0.0, z: t), color: (r: 0.8, g: 0.6, b: 0.4))
             }
         )]
-    )
+    ).surface
 }
 "#,
 			);
@@ -779,7 +779,7 @@ fn main() -> Surface {
                 (position: (x: u - 0.5, y: 0.0, z: t - 0.5), color: (r: 0.8, g: 0.6, b: 0.4))
             }
         )]
-    );
+    ).surface;
     parts = split_by_region(mesh, region: fn(p: (x: float, y: float, z: float)) -> string {
         if p.z >= 0.0 { "front" } else { "back" }
     });
@@ -986,7 +986,7 @@ fn main() -> Surface {{
                 }}
             ),
         ]
-    )
+    ).surface
 }}
 "#
 			)
@@ -1019,7 +1019,7 @@ fn main() -> Surface {{
                 (position: (x: cos(a), y: t, z: sin(a)), color: (r: 1.0, g: 1.0, b: 1.0))
             }}
         )]
-    )
+    ).surface
 }}
 "#
 			)
@@ -1059,7 +1059,7 @@ fn main() -> Surface {
                 }}
             ),
         ]
-    )
+    ).surface
 }
 "#;
 		let surf = eval_surface(src);
@@ -1095,7 +1095,7 @@ fn main() -> Surface {
                 )
             }
         )]
-    )
+    ).surface
 }
 "#;
 		let surf = eval_surface(src);
@@ -1141,7 +1141,7 @@ fn main() -> Surface {{
                 (position: (x: u, y: t, z: 0.0), color: (r: 1.0, g: 1.0, b: 1.0), hole_sdf: {sdf})
             }}
         )]
-    )
+    ).surface
 }}
 "#
 			)
@@ -1184,7 +1184,7 @@ fn main() -> Surface {
                 }
             ),
         ]
-    )
+    ).surface
 }
 "#;
 		let surf = eval_surface(src);
@@ -1215,7 +1215,7 @@ fn main() -> Surface {
                 (position: (x: u, y: t, z: 0.0), color: (r: 1.0, g: 0.0, b: 0.0), hole_sdf: -1.0)
             }
         )]
-    )
+    ).surface
 }
 "#;
 		let surf = eval_surface(src);
@@ -1223,4 +1223,172 @@ fn main() -> Surface {
 		assert_eq!(sub.indices.len(), 0);
 		let tex = sub.texture.as_ref().expect("baked texture");
 		assert!(tex.alpha.is_none(), "hole_sdf must not populate texture alpha");
+	}
+
+	#[test]
+	fn test_bandmesh_clipped_loops_open_closed_and_cross_band() {
+		let eval_loops = |src: &str| -> Vec<(bool, Vec<([f32; 3], [f32; 3], [f32; 2])>)> {
+			let program = parser().parse(src).into_result().expect("parse");
+			let program = Box::leak(Box::new(program));
+			let mut env = Environment::new_root();
+			register_std_builtins(&mut env);
+			env.load_program(program).expect("load");
+			let val = env.invoke_entry("main", program.span, &[]).expect("eval");
+			let Value::Record(fields) = &val else {
+				panic!("expected record");
+			};
+			let (_, loops_val) = fields.iter().find(|(k, _)| *k == "loops").expect("loops field");
+			let Value::List(loop_list) = loops_val else {
+				panic!("expected list");
+			};
+			loop_list
+				.iter()
+				.map(|item| {
+					let Value::Record(lf) = item else {
+						panic!("expected loop record");
+					};
+					let (_, closed_val) = lf.iter().find(|(k, _)| *k == "closed").expect("closed");
+					let Value::Bool(closed) = *closed_val else {
+						panic!("expected bool");
+					};
+					let (_, pts_val) = lf.iter().find(|(k, _)| *k == "points").expect("points");
+					let Value::List(pts_list) = pts_val else {
+						panic!("expected points list");
+					};
+					let pts = pts_list
+						.iter()
+						.map(|pt| {
+							let Value::Record(pf) = pt else {
+								panic!("expected point record");
+							};
+							let read_vec3 = |name: &str| -> [f32; 3] {
+								let (_, v) = pf.iter().find(|(k, _)| *k == name).expect(name);
+								let Value::Record(vf) = v else { panic!("expected vec3") };
+								let f = |k: &str| {
+									let (_, fv) = vf.iter().find(|(fk, _)| *fk == k).expect(k);
+									match *fv { Value::Float(x) => x, _ => panic!("expected float") }
+								};
+								[f("x"), f("y"), f("z")]
+							};
+							let (_, uv_v) = pf.iter().find(|(k, _)| *k == "uv").expect("uv");
+							let Value::Record(uvf) = uv_v else { panic!("expected uv") };
+							let uf = |k: &str| {
+								let (_, fv) = uvf.iter().find(|(fk, _)| *fk == k).expect(k);
+								match *fv { Value::Float(x) => x, _ => panic!("expected float") }
+							};
+							(read_vec3("position"), read_vec3("normal"), [uf("u"), uf("v")])
+						})
+						.collect();
+					(closed, pts)
+				})
+				.collect()
+		};
+
+		// 1. No hole_sdf -> empty loops list.
+		let no_hole_loops = eval_loops(
+			r#"
+fn main() -> (surface: Surface, loops: [(points: [(position: (x: float, y: float, z: float), normal: (x: float, y: float, z: float), uv: (u: float, v: float))], closed: bool)]) {
+    bandmesh(
+        res_u: 2,
+        bands: [(
+            res_v: 2,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+                (position: (x: u, y: t, z: 0.0), color: (r: 1.0, g: 1.0, b: 1.0))
+            }
+        )]
+    )
+}
+"#,
+		);
+		assert!(no_hole_loops.is_empty());
+
+		// 2. Open line cut at u = 0.5 -> single open chain with x == 0.5 and +Z normal.
+		let open_loops = eval_loops(
+			r#"
+fn main() -> (surface: Surface, loops: [(points: [(position: (x: float, y: float, z: float), normal: (x: float, y: float, z: float), uv: (u: float, v: float))], closed: bool)]) {
+    bandmesh(
+        res_u: 1,
+        bands: [(
+            res_v: 2,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float), hole_sdf: float) {
+                (position: (x: u, y: t, z: 0.0), color: (r: 1.0, g: 1.0, b: 1.0), hole_sdf: 0.5 - u)
+            }
+        )]
+    )
+}
+"#,
+		);
+		assert_eq!(open_loops.len(), 1, "expected 1 open chain");
+		assert!(!open_loops[0].0, "line cut across open band must be closed=false");
+		assert!(open_loops[0].1.len() >= 3);
+		for (pos, nrm, uv) in &open_loops[0].1 {
+			assert!((pos[0] - 0.5).abs() < 1e-4, "cut x should be 0.5, got {}", pos[0]);
+			assert!((nrm[2] - 1.0).abs() < 1e-4, "expected +Z normal, got {nrm:?}");
+			assert!((uv[0] - 0.5).abs() < 1e-4, "expected u=0.5, got {}", uv[0]);
+		}
+
+		// 3. Closed circular hole spanning two uncreased bands -> single closed loop.
+		let closed_loops = eval_loops(
+			r#"
+fn main() -> (surface: Surface, loops: [(points: [(position: (x: float, y: float, z: float), normal: (x: float, y: float, z: float), uv: (u: float, v: float))], closed: bool)]) {
+    bandmesh(
+        res_u: 8,
+        bands: [
+            (
+                res_v: 4,
+                v0: 0.0,
+                v1: 0.5,
+                crease: false,
+                u_closed: false,
+                field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float), hole_sdf: float) {
+                    y = t * 0.5;
+                    dx = u - 0.5;
+                    dy = y - 0.5;
+                    (position: (x: u, y: y, z: 0.0), color: (r: 1.0, g: 1.0, b: 1.0), hole_sdf: sqrt(dx * dx + dy * dy) - 0.22)
+                }
+            ),
+            (
+                res_v: 4,
+                v0: 0.5,
+                v1: 1.0,
+                crease: false,
+                u_closed: false,
+                field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float), hole_sdf: float) {
+                    y = 0.5 + t * 0.5;
+                    dx = u - 0.5;
+                    dy = y - 0.5;
+                    (position: (x: u, y: y, z: 0.0), color: (r: 1.0, g: 1.0, b: 1.0), hole_sdf: sqrt(dx * dx + dy * dy) - 0.22)
+                }
+            ),
+        ]
+    )
+}
+"#,
+		);
+		assert_eq!(closed_loops.len(), 1, "expected 1 closed loop across seam");
+		assert!(closed_loops[0].0, "interior circular hole must be closed=true");
+		assert!(closed_loops[0].1.len() >= 8);
+		// Every point sits near radius 0.22 around (0.5, 0.5).
+		for (pos, _nrm, _uv) in &closed_loops[0].1 {
+			let r = ((pos[0] - 0.5).powi(2) + (pos[1] - 0.5).powi(2)).sqrt();
+			assert!((r - 0.22).abs() < 0.03, "expected point near r=0.22, got {r}");
+		}
+		// Consistent triangle-induced winding: kept surface is outside the hole with +Z normal,
+		// so signed area around the hole loop is negative (clockwise in XY).
+		let pts = &closed_loops[0].1;
+		let mut signed_area = 0.0f32;
+		for i in 0..pts.len() {
+			let a = pts[i].0;
+			let b = pts[(i + 1) % pts.len()].0;
+			signed_area += a[0] * b[1] - b[0] * a[1];
+		}
+		assert!(signed_area < 0.0, "expected clockwise winding around hole for +Z outer surface, got signed_area={signed_area}");
 	}

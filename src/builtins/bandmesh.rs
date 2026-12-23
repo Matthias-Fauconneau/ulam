@@ -293,9 +293,53 @@ fn eval_field_interp<'t>(
 	})
 }
 
+pub(super) fn uv_type<'t>() -> Type<'t> {
+	Type {
+		kind: TypeKind::Record(vec![
+			("u", nospan(f32::expected_type())),
+			("v", nospan(f32::expected_type())),
+		]),
+		alias: Some("uv"),
+	}
+}
+
+pub(super) fn loop_point_type<'t>() -> Type<'t> {
+	Type {
+		kind: TypeKind::Record(vec![
+			("position", nospan(vec3::expected_type())),
+			("normal", nospan(vec3::expected_type())),
+			("uv", nospan(uv_type())),
+		]),
+		alias: None,
+	}
+}
+
+pub(super) fn loop_type<'t>() -> Type<'t> {
+	Type {
+		kind: TypeKind::Record(vec![
+			(
+				"points",
+				nospan(Type::anonymous(TypeKind::List(Box::new(nospan(loop_point_type()))))),
+			),
+			("closed", nospan(bool::expected_type())),
+		]),
+		alias: Some("Loop"),
+	}
+}
+
 #[allow(unused_doc_comments)] // `///` lines above `register(...)` are extracted by `docs.rs` for `ulam --builtins`.
 pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
-	/// Builds a surface from one or more parametric `Band` strips `(field, res_v, v0, v1, crease, u_closed)` sampled over `u in [0, 1]` and band-local `t in [0, 1]`. Uncreased seams share vertices for smooth normals; creased seams split vertices for hard edges; `u_closed` wraps `u = 1` back to `u = 0` when untextured. If `field` returns an optional `hole_sdf` float (`< 0` inside hole, `>= 0` solid), triangles crossing zero are clipped with edge-cut deduplication and `field(u, t)` re-evaluation at cut points (geometry only; ignored during `tex_res` texture baking).
+	/// Builds a surface and clipped hole boundary loops from one or more parametric `Band` strips `(field, res_v, v0, v1, crease, u_closed)` sampled over `u in [0, 1]` and band-local `t in [0, 1]`. Uncreased seams share vertices for smooth normals; creased seams split vertices for hard edges; `u_closed` wraps `u = 1` back to `u = 0` when untextured. If `field` returns an optional `hole_sdf` float (`< 0` inside hole, `>= 0` solid), triangles crossing zero are clipped with edge-cut deduplication and `field(u, t)` re-evaluation at cut points (geometry only; ignored during `tex_res` texture baking). Returns `(surface, loops)` where each `Loop` is `(points: [(position, normal, uv)], closed)` ordered with consistent triangle-induced winding.
+	let return_type = Type {
+		kind: TypeKind::Record(vec![
+			("surface", nospan(Rc::<Surface>::expected_type())),
+			(
+				"loops",
+				nospan(Type::anonymous(TypeKind::List(Box::new(nospan(loop_type()))))),
+			),
+		]),
+		alias: None,
+	};
 	register(
 		env,
 		"bandmesh",
@@ -347,7 +391,7 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 				default: Some(nospan(crate::ast::Expr::Integer(0))),
 			},
 		],
-		Rc::<Surface>::expected_type(),
+		return_type,
 		|env, args: &mut Args| {
 			let bands_val = args.get::<Value>("bands")?;
 			let res_u = args.get_or("res_u", 4usize)?;
@@ -364,12 +408,16 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 			};
 
 			if raw_bands.is_empty() {
-				return Ok(Value::Surface(Rc::new(Surface::from_mesh_with_biome(
+				let empty_surface = Surface::from_mesh_with_biome(
 					Vec::new(),
 					Vec::new(),
 					Vec::new(),
 					Vec::new(),
-				))));
+				);
+				return Ok(Value::Record(Rc::new(vec![
+					("surface", Value::Surface(Rc::new(empty_surface))),
+					("loops", Value::List(Rc::new(Vec::new()))),
+				])));
 			}
 
 			let mut bands: Vec<BandSpec<'t>> = Vec::with_capacity(raw_bands.len());
@@ -445,6 +493,7 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 			let mut has_hole_sdf = false;
 			let mut edge_cut_cache: std::collections::HashMap<(u32, u32), u32> =
 				std::collections::HashMap::new();
+			let mut cut_segments: Vec<(u32, u32)> = Vec::new();
 			let mut indices: Vec<[u32; 3]> = Vec::new();
 
 			let eps_sq = 1e-8f32;
@@ -880,10 +929,14 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 							let m02 = cut_edge(env, k0, k2)?;
 							if k0.0 != m01 && m01 != m02 && k0.0 != m02 {
 								indices.push([k0.0, m01, m02]);
+								cut_segments.push((m01, m02));
 							}
 						} else {
 							let m12 = cut_edge(env, k1, k2)?;
 							let m20 = cut_edge(env, k2, k0)?;
+							if m12 != m20 {
+								cut_segments.push((m12, m20));
+							}
 							quads_to_split.push((k0.0, k1.0, m12, m20));
 						}
 					}
@@ -958,7 +1011,14 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 				tangents.push([unit_tangent[0], unit_tangent[1], unit_tangent[2], handedness]);
 			}
 
-			if tex_res > 0 {
+			let loop_values = build_clipped_loop_values(
+				&cut_segments,
+				&positions,
+				&tangent_normals,
+				&uvs,
+			);
+
+			let surface = if tex_res > 0 {
 				let w = tex_res as u32;
 				let h = tex_res as u32;
 				let texel_count = tex_res * tex_res;
@@ -1148,7 +1208,7 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 					surf.submeshes[0].joints = vert_joints;
 					surf.submeshes[0].weights = vert_weights;
 				}
-				Ok(Value::Surface(Rc::new(surf)))
+				surf
 			} else {
 				let mut surf = Surface::from_mesh_with_biome(
 					positions,
@@ -1165,8 +1225,143 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 					surf.submeshes[0].joints = vert_joints;
 					surf.submeshes[0].weights = vert_weights;
 				}
-				Ok(Value::Surface(Rc::new(surf)))
-			}
+				surf
+			};
+
+			Ok(Value::Record(Rc::new(vec![
+				("surface", Value::Surface(Rc::new(surface))),
+				("loops", loop_values),
+			])))
 		},
 	);
+}
+
+fn build_clipped_loop_values<'t>(
+	cut_segments: &[(u32, u32)],
+	positions: &[[f32; 3]],
+	normals: &[[f32; 3]],
+	uvs: &[[f32; 2]],
+) -> Value<'t> {
+	if cut_segments.is_empty() {
+		return Value::List(Rc::new(Vec::new()));
+	}
+
+	let mut outgoing: std::collections::HashMap<u32, Vec<usize>> =
+		std::collections::HashMap::new();
+	let mut in_degree: std::collections::HashMap<u32, usize> =
+		std::collections::HashMap::new();
+	let mut out_degree: std::collections::HashMap<u32, usize> =
+		std::collections::HashMap::new();
+
+	for (segment_index, &(start, end)) in cut_segments.iter().enumerate() {
+		if start == end {
+			continue;
+		}
+		outgoing.entry(start).or_default().push(segment_index);
+		*out_degree.entry(start).or_insert(0) += 1;
+		*in_degree.entry(end).or_insert(0) += 1;
+	}
+
+	let mut used = vec![false; cut_segments.len()];
+	let mut loops: Vec<(Vec<u32>, bool)> = Vec::new();
+
+	let trace_from = |start_segment: usize,
+	                  used: &mut [bool],
+	                  outgoing: &std::collections::HashMap<u32, Vec<usize>>|
+	 -> (Vec<u32>, bool) {
+		used[start_segment] = true;
+		let (start_vertex, mut current_vertex) = cut_segments[start_segment];
+		let mut vertex_ids = vec![start_vertex];
+		let mut closed = false;
+
+		loop {
+			if current_vertex == start_vertex {
+				closed = true;
+				break;
+			}
+			let next_segment = outgoing
+				.get(&current_vertex)
+				.and_then(|list| list.iter().copied().find(|&idx| !used[idx]));
+			match next_segment {
+				Some(idx) => {
+					used[idx] = true;
+					vertex_ids.push(current_vertex);
+					current_vertex = cut_segments[idx].1;
+				},
+				None => {
+					vertex_ids.push(current_vertex);
+					break;
+				},
+			}
+		}
+
+		(vertex_ids, closed)
+	};
+
+	// First pass: start open chains at unmatched start vertices (out_degree > in_degree).
+	for segment_index in 0..cut_segments.len() {
+		if used[segment_index] {
+			continue;
+		}
+		let (start, end) = cut_segments[segment_index];
+		if start == end {
+			used[segment_index] = true;
+			continue;
+		}
+		let out_deg = out_degree.get(&start).copied().unwrap_or(0);
+		let in_deg = in_degree.get(&start).copied().unwrap_or(0);
+		if out_deg > in_deg {
+			loops.push(trace_from(segment_index, &mut used, &outgoing));
+		}
+	}
+
+	// Second pass: remaining segments form closed loops (or fallback chains).
+	for segment_index in 0..cut_segments.len() {
+		if used[segment_index] {
+			continue;
+		}
+		let (start, end) = cut_segments[segment_index];
+		if start == end {
+			used[segment_index] = true;
+			continue;
+		}
+		loops.push(trace_from(segment_index, &mut used, &outgoing));
+	}
+
+	let to_vec3 = |v: [f32; 3]| {
+		Value::Record(Rc::new(vec![
+			("x", Value::Float(v[0])),
+			("y", Value::Float(v[1])),
+			("z", Value::Float(v[2])),
+		]))
+	};
+	let to_uv = |uv: [f32; 2]| {
+		Value::Record(Rc::new(vec![
+			("u", Value::Float(uv[0])),
+			("v", Value::Float(uv[1])),
+		]))
+	};
+
+	let list_values: Vec<Value<'t>> = loops
+		.into_iter()
+		.map(|(vertex_ids, closed)| {
+			let points: Vec<Value<'t>> = vertex_ids
+				.into_iter()
+				.map(|vertex_id| {
+					let index = vertex_id as usize;
+					Value::Record(Rc::new(vec![
+						("position", to_vec3(positions[index])),
+						("normal", to_vec3(normals[index])),
+						("uv", to_uv(uvs[index])),
+					]))
+				})
+				.collect();
+			Value::Record(Rc::new(vec![
+				("points", Value::List(Rc::new(points))),
+				("closed", Value::Bool(closed)),
+			]))
+		})
+		.collect();
+
+	Value::List(Rc::new(list_values))
 }
