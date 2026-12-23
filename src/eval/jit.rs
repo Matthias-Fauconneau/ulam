@@ -1426,10 +1426,14 @@ pub(crate) fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key:
 		insert_cached_helper(&name, &infos[&name], sym, h_addr, &memory);
 	}
 	if let Some(t0) = trace_start {
+		let cached_count = cached_helpers.len();
+		let compiled_count = infos.len() - cached_count;
 		eprintln!(
-			"[jit-time] compile_module {} ({} fns) in {:.2}ms",
+			"[jit-time] compile_module {} ({} fns: {} compiled, {} cached) in {:.2}ms",
 			entry_key,
 			infos.len(),
+			compiled_count,
+			cached_count,
 			t0.elapsed().as_secs_f64() * 1000.0
 		);
 	}
@@ -1597,10 +1601,14 @@ fn compile_module_batch<'t>(
 		})
 		.collect();
 	if let Some(t0) = trace_start {
+		let cached_count = cached_helpers.len();
+		let compiled_count = infos.len() - cached_count;
 		eprintln!(
-			"[jit-time] compile_module_batch {} entries ({} fns) in {:.2}ms",
+			"[jit-time] compile_module_batch {} entries ({} fns: {} compiled, {} cached) in {:.2}ms",
 			entry_keys.len(),
 			infos.len(),
+			compiled_count,
+			cached_count,
 			t0.elapsed().as_secs_f64() * 1000.0
 		);
 	}
