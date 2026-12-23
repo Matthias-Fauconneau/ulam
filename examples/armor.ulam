@@ -460,15 +460,15 @@ fn build_chevron_plates(stations: [TorsoParams], center_angle: float, half_arc_b
 fn build_bust_plates(stations: [TorsoParams], plate_color: Color, trim_color: Color) -> Surface {
     right_plate = build_conformal_plate(
         stations,
-        0.08,
-        0.86,
+        0.04,
+        0.87,
         fn(s: float) -> float {
-            0.545 + 0.068 * pow(sin(s * pi), 0.82) - 0.024 * s
+            0.548 + 0.064 * pow(sin(s * pi), 0.82) - 0.022 * s
         },
         fn(s: float) -> float {
             d = abs(s - 0.42) / 0.58;
-            cusp = pow(clamp(1.0 - d, 0.0, 1.0), 1.35);
-            0.500 - 0.082 * cusp + 0.018 * s
+            cusp = pow(clamp(1.0 - d, 0.0, 1.0), 1.32);
+            0.502 - 0.095 * cusp + 0.018 * s
         },
         20,
         12,
@@ -516,9 +516,9 @@ fn build_back_scapula_plates(stations: [TorsoParams], plate_color: Color, trim_c
 // High standing conformal gorget collar plates (front throat V-guard + back scalloped yoke).
 fn build_collar_plates(stations: [TorsoParams], plate_color: Color, trim_color: Color) -> Surface {
     back_tiers = [
-        (v_top: 0.905, v_bot: 0.805, arc: 0.72, dip: 0.050, power: 1.48, off_top: 0.005, off_bot: 0.010, ridge: 0.010),
-        (v_top: 0.808, v_bot: 0.715, arc: 0.86, dip: 0.060, power: 1.46, off_top: 0.005, off_bot: 0.010, ridge: 0.011),
-        (v_top: 0.718, v_bot: 0.645, arc: 0.78, dip: 0.052, power: 1.44, off_top: 0.005, off_bot: 0.010, ridge: 0.011),
+        (v_top: 0.905, v_bot: 0.805, arc: 0.74, dip: 0.052, power: 1.48, off_top: 0.005, off_bot: 0.010, ridge: 0.010),
+        (v_top: 0.808, v_bot: 0.715, arc: 0.88, dip: 0.064, power: 1.46, off_top: 0.005, off_bot: 0.010, ridge: 0.011),
+        (v_top: 0.718, v_bot: 0.642, arc: 0.80, dip: 0.056, power: 1.44, off_top: 0.005, off_bot: 0.010, ridge: 0.011),
     ];
     back_plates = back_tiers |>> fn(tier: (v_top: float, v_bot: float, arc: float, dip: float, power: float, off_top: float, off_bot: float, ridge: float)) -> Surface {
         build_conformal_plate(
@@ -544,9 +544,9 @@ fn build_collar_plates(stations: [TorsoParams], plate_color: Color, trim_color: 
         )
     };
     front_tiers = [
-        (v_top: 0.895, v_bot: 0.780, arc: 0.54, dip: 0.066, power: 1.44, off_top: 0.005, off_bot: 0.010, ridge: 0.012),
-        (v_top: 0.782, v_bot: 0.680, arc: 0.66, dip: 0.072, power: 1.44, off_top: 0.005, off_bot: 0.010, ridge: 0.012),
-        (v_top: 0.682, v_bot: 0.625, arc: 0.48, dip: 0.056, power: 1.42, off_top: 0.005, off_bot: 0.010, ridge: 0.011),
+        (v_top: 0.895, v_bot: 0.778, arc: 0.56, dip: 0.068, power: 1.44, off_top: 0.005, off_bot: 0.010, ridge: 0.012),
+        (v_top: 0.780, v_bot: 0.678, arc: 0.68, dip: 0.072, power: 1.44, off_top: 0.005, off_bot: 0.010, ridge: 0.012),
+        (v_top: 0.680, v_bot: 0.628, arc: 0.50, dip: 0.054, power: 1.42, off_top: 0.005, off_bot: 0.010, ridge: 0.011),
     ];
     front_plates = front_tiers |>> fn(tier: (v_top: float, v_bot: float, arc: float, dip: float, power: float, off_top: float, off_bot: float, ridge: float)) -> Surface {
         build_conformal_plate(
@@ -1056,7 +1056,7 @@ fn build_armor_loft() -> Surface {
         |> ensure_clearance(base_torso, clearance: 0.002, max_dist: 0.05)
         |> allow_contact("SideStraps", max_depth: 0.010, reason: "underarm strap anchors behind breastplate")
         |> material(roughness: 0.28, metallic: 0.45, name: "Breastplates");
-    front_chevrons_surface = build_chevron_plates(params_list, 0.0, 0.92, true, plate_color, trim_color)
+    front_chevrons_surface = build_chevron_plates(params_list, 0.0, 1.10, true, plate_color, trim_color)
         |> ensure_clearance(base_torso, clearance: 0.002, max_dist: 0.05)
         |> material(roughness: 0.28, metallic: 0.45, name: "FrontChevrons");
     back_scapula_surface = build_back_scapula_plates(params_list, plate_color, trim_color)
@@ -1067,7 +1067,7 @@ fn build_armor_loft() -> Surface {
         |> allow_contact("CollarPlates", max_depth: 0.012, reason: "shingled collar plate and rim overlap")
         |> allow_contact("ShoulderTrim", max_depth: 0.012, reason: "collar plate tucks under shoulder trim")
         |> material(roughness: 0.28, metallic: 0.45, name: "CollarPlates");
-    back_chevrons_surface = build_chevron_plates(params_list, pi, 0.88, false, plate_color, trim_color)
+    back_chevrons_surface = build_chevron_plates(params_list, pi, 1.06, false, plate_color, trim_color)
         |> ensure_clearance(base_torso, clearance: 0.002, max_dist: 0.05)
         |> material(roughness: 0.28, metallic: 0.45, name: "BackChevrons");
 
