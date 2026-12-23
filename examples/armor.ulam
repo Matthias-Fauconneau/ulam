@@ -48,15 +48,15 @@ fn hem_edge_offset(signed_angle: float) -> float {
     back_diff = pi - abs_angle;
 
     // Dramatic center-front and center-back points (sharper exponent for gothic point).
-    front_point = -0.19 * pow(bump(signed_angle, 0.0, 0.19), 1.35);
-    back_point = -0.17 * pow(bump(back_diff, 0.0, 0.20), 1.35);
+    front_point = -0.13 * pow(bump(signed_angle, 0.0, 0.19), 1.35);
+    back_point = -0.11 * pow(bump(back_diff, 0.0, 0.20), 1.35);
 
     // Flanking secondary wave points along front-sides and back-sides.
-    front_flank_point = -0.105 * pow(bump(abs_angle, 0.68, 0.21), 1.25);
-    back_flank_point = -0.085 * pow(bump(back_diff, 0.66, 0.21), 1.25);
+    front_flank_point = -0.055 * pow(bump(abs_angle, 0.68, 0.21), 1.25);
+    back_flank_point = -0.055 * pow(bump(back_diff, 0.66, 0.21), 1.25);
 
     // Clean concave arches lifting between points and sweeping high over the hips.
-    side_hip_arch = 0.095 * bump(abs_angle, 1.57, 0.48);
+    side_hip_arch = 0.075 * bump(abs_angle, 1.57, 0.48);
     front_arch = 0.028 * bump(abs_angle, 0.36, 0.13);
     back_arch = 0.024 * bump(back_diff, 0.36, 0.13);
 
@@ -66,10 +66,21 @@ fn hem_edge_offset(signed_angle: float) -> float {
 // Flared collar rim: low gorget V-notch in front, sweeping higher along sides and back.
 fn collar_rim_offset(signed_angle: float) -> float {
     abs_angle = abs(signed_angle);
-    front_notch = -0.13 * bump(signed_angle, 0.0, 0.52);
-    side_lift = 0.036 * bump(abs_angle, 1.50, 0.58);
-    back_lift = 0.026 * bump(pi - abs_angle, 0.0, 0.68);
+    front_notch = -0.090 * bump(signed_angle, 0.0, 0.52);
+    side_lift = 0.012 * bump(abs_angle, 1.50, 0.58);
+    back_lift = 0.042 * bump(pi - abs_angle, 0.0, 0.68);
     front_notch + side_lift + back_lift
+}
+
+// Signed distance for left and right armhole openings (`< 0` inside hole, `>= 0` solid).
+fn armhole_sdf(p: Vec3) -> float {
+    if abs(p.x) < 0.14 {
+        1.0
+    } else {
+        dy = (p.y - 0.745) / 0.132;
+        dz = (p.z + 0.032) / 0.125;
+        sqrt(dy * dy + dz * dz) - 1.0
+    }
 }
 
 // Gentle V-dip at the throat and subtle downward slope at the outer shoulders.
@@ -159,9 +170,9 @@ fn build_armor_loft() -> Surface {
     knots = [
         (
             y: 0.00,
-            radius_x: 0.305,
-            front_depth: 0.160,
-            back_depth: 0.165,
+            radius_x: 0.335,
+            front_depth: 0.195,
+            back_depth: 0.200,
             center_z: -0.015,
             front_flatten: 0.18,
             bust_projection: 0.0,
@@ -175,9 +186,9 @@ fn build_armor_loft() -> Surface {
         ),
         (
             y: 0.25,
-            radius_x: 0.215,
-            front_depth: 0.125,
-            back_depth: 0.105,
+            radius_x: 0.238,
+            front_depth: 0.165,
+            back_depth: 0.155,
             center_z: 0.025,
             front_flatten: 0.32,
             bust_projection: 0.0,
@@ -191,9 +202,9 @@ fn build_armor_loft() -> Surface {
         ),
         (
             y: 0.45,
-            radius_x: 0.255,
-            front_depth: 0.165,
-            back_depth: 0.145,
+            radius_x: 0.258,
+            front_depth: 0.200,
+            back_depth: 0.185,
             center_z: 0.010,
             front_flatten: 0.28,
             bust_projection: 0.010,
@@ -207,9 +218,9 @@ fn build_armor_loft() -> Surface {
         ),
         (
             y: 0.65,
-            radius_x: 0.305,
-            front_depth: 0.200,
-            back_depth: 0.190,
+            radius_x: 0.295,
+            front_depth: 0.230,
+            back_depth: 0.225,
             center_z: -0.010,
             front_flatten: 0.24,
             bust_projection: 0.082,
@@ -223,9 +234,9 @@ fn build_armor_loft() -> Surface {
         ),
         (
             y: 0.90,
-            radius_x: 0.335,
-            front_depth: 0.125,
-            back_depth: 0.145,
+            radius_x: 0.285,
+            front_depth: 0.132,
+            back_depth: 0.155,
             center_z: -0.022,
             front_flatten: 0.36,
             bust_projection: 0.0,
@@ -239,7 +250,7 @@ fn build_armor_loft() -> Surface {
         ),
         (
             y: 0.97,
-            radius_x: 0.160,
+            radius_x: 0.145,
             front_depth: 0.105,
             back_depth: 0.100,
             center_z: -0.022,
@@ -254,10 +265,10 @@ fn build_armor_loft() -> Surface {
             color: color_collar_base,
         ),
         (
-            y: 1.10,
-            radius_x: 0.195,
-            front_depth: 0.125,
-            back_depth: 0.128,
+            y: 1.035,
+            radius_x: 0.145,
+            front_depth: 0.112,
+            back_depth: 0.114,
             center_z: -0.032,
             front_flatten: 0.0,
             bust_projection: 0.0,
@@ -302,19 +313,32 @@ fn build_armor_loft() -> Surface {
         )
     };
 
-    res_v = range(0, total_samples) |>> fn(i: int) -> int { 1 };
+    mapped_bands = range(0, total_samples) |>> fn(i: int) -> Band {
+        a = stations[i];
+        b = stations[i + 1];
+        pa = a.profile;
+        pb = b.profile;
+        ac = a.color;
+        bc = b.color;
+        (
+            field: fn(u: float, t: float) -> (position: Vec3, color: Color, hole_sdf: float) {
+                p = lerp3(pa(u), pb(u), t);
+                (
+                    position: p,
+                    color: step_color(ac, bc, t),
+                    hole_sdf: armhole_sdf(p),
+                )
+            },
+            res_v: 1,
+            v0: a.v,
+            v1: b.v,
+            crease: false,
+            u_closed: true,
+        )
+    };
 
-    loft(
-        stations: stations,
-        res_u: 96,
-        res_v: res_v,
-        v0: 0.0,
-        v1: 1.0,
-        ease: linear,
-        blend: step_color,
-        creases: range(0, total_samples) |>> fn(i: int) -> bool { false },
-        u_closed: range(0, total_samples) |>> fn(i: int) -> bool { true },
-    )
+    mapped_bands
+    |> bandmesh(res_u: 96)
     |> material(roughness: 0.65, metallic: 0.0, name: "ArmorLoftProxy")
 }
 
