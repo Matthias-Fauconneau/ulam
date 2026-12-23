@@ -182,7 +182,7 @@ impl SVal {
 		match kind {
 			JKind::Float => SVal::F(f32::from_bits(bits as u32)),
 			JKind::Int => SVal::I(bits as i64),
-			JKind::Bool => SVal::B(bits != 0),
+			JKind::Bool => SVal::B((bits as u32) != 0),
 		}
 	}
 }
@@ -540,7 +540,7 @@ fn jtype_of_type<'t>(
 				}
 				Some(JType::Record(out))
 			},
-			TypeKind::List(elem) => Some(JType::List(Box::new(convert(&elem.inner)?))),
+			TypeKind::List(elem) => Some(JType::List(Box::new(sort_jtype_records(&convert(&elem.inner)?)))),
 			_ => None,
 		}
 	}
@@ -566,6 +566,62 @@ pub(crate) struct FnInfo<'t> {
 const SCALAR_BUILTINS: [&str; 15] = [
 	"sin", "cos", "tan", "asin", "acos", "exp", "ln", "floor", "ceil", "round", "fract", "sqrt", "abs", "atan2", "int",
 ];
+
+fn match_range_pipe_map<'t, 'a>(
+	lhs: &'a Spanned<Expr<'t>>,
+	rhs: &'a Spanned<Expr<'t>>,
+	bound: &HashSet<&'t str>,
+) -> Option<(&'a Spanned<Expr<'t>>, &'a Spanned<Expr<'t>>, &'t str, &'a Spanned<Expr<'t>>)> {
+	if let Expr::Call { callee, .. } = &lhs.inner {
+		if let Expr::Ident("range") = callee.inner {
+			if bound.contains("range") {
+				return None;
+			}
+		}
+	}
+	match_range_pipe_map_unbounded(lhs, rhs)
+}
+
+fn match_range_pipe_map_unbounded<'t, 'a>(
+	lhs: &'a Spanned<Expr<'t>>,
+	rhs: &'a Spanned<Expr<'t>>,
+) -> Option<(&'a Spanned<Expr<'t>>, &'a Spanned<Expr<'t>>, &'t str, &'a Spanned<Expr<'t>>)> {
+	let Expr::Call { callee, args } = &lhs.inner else {
+		return None;
+	};
+	let Expr::Ident("range") = callee.inner else {
+		return None;
+	};
+	if args.len() != 2 {
+		return None;
+	}
+	let mut start_expr: Option<&Spanned<Expr<'t>>> = None;
+	let mut stop_expr: Option<&Spanned<Expr<'t>>> = None;
+	let mut pos = 0usize;
+	for arg in args {
+		match arg.name.as_ref().map(|n| n.inner) {
+			Some("start") => start_expr = Some(&arg.expr),
+			Some("stop") => stop_expr = Some(&arg.expr),
+			Some(_) => return None,
+			None => {
+				if pos == 0 {
+					start_expr = Some(&arg.expr);
+				} else if pos == 1 {
+					stop_expr = Some(&arg.expr);
+				}
+				pos += 1;
+			},
+		}
+	}
+	let (start_expr, stop_expr) = (start_expr?, stop_expr?);
+	let Expr::Closure { parameters, body, .. } = &rhs.inner else {
+		return None;
+	};
+	if parameters.len() != 1 {
+		return None;
+	}
+	Some((start_expr, stop_expr, parameters[0].name.inner, body))
+}
 
 struct Walker<'t> {
 	free: HashSet<&'t str>,
@@ -665,7 +721,19 @@ impl<'t> Walker<'t> {
 				}
 			},
 			Expr::Unary { operand, .. } => self.walk_expr(operand, bound),
-			Expr::Binary { lhs, rhs, .. } => {
+			Expr::Binary { op, lhs, rhs } => {
+				if *op == BinaryOp::PipeMap {
+					if let Some((start_expr, stop_expr, param_name, body_expr)) =
+						match_range_pipe_map(lhs, rhs, bound)
+					{
+						self.walk_expr(start_expr, bound);
+						self.walk_expr(stop_expr, bound);
+						let mut inner_bound = bound.clone();
+						inner_bound.insert(param_name);
+						self.walk_expr(body_expr, &mut inner_bound);
+						return;
+					}
+				}
 				self.walk_expr(lhs, bound);
 				self.walk_expr(rhs, bound);
 			},
@@ -1881,6 +1949,25 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 		info: &FnInfo<'t>,
 		module: &mut JITModule,
 	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		if op == BinaryOp::PipeMap {
+			if let Some((start_expr, stop_expr, param_name, body_expr)) =
+				match_range_pipe_map_unbounded(lhs, rhs)
+			{
+				let range_shadowed = frames.iter().rev().any(|frame| frame.contains_key("range"));
+				if !range_shadowed {
+					return self.gen_range_map(
+						start_expr,
+						stop_expr,
+						param_name,
+						body_expr,
+						frames,
+						info,
+						module,
+					);
+				}
+			}
+			return None;
+		}
 		let (left_ty, left_vals) = self.gen_expr(lhs, frames, info, module)?;
 		let (right_ty, right_vals) = self.gen_expr(rhs, frames, info, module)?;
 		match op {
@@ -1943,6 +2030,132 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 			},
 			BinaryOp::Pipe | BinaryOp::PipeMap => None,
 		}
+	}
+
+	fn gen_range_map(
+		&mut self,
+		start_expr: &Spanned<Expr<'t>>,
+		stop_expr: &Spanned<Expr<'t>>,
+		param_name: &'t str,
+		body_expr: &Spanned<Expr<'t>>,
+		frames: &mut Locals<'t>,
+		info: &FnInfo<'t>,
+		module: &mut JITModule,
+	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		let (start_ty, start_vals) = self.gen_expr(start_expr, frames, info, module)?;
+		let (stop_ty, stop_vals) = self.gen_expr(stop_expr, frames, info, module)?;
+		if start_ty != JType::Int || stop_ty != JType::Int {
+			return None;
+		}
+		let start_val = start_vals[0];
+		let stop_val = stop_vals[0];
+		let raw_len = self.fb.ins().isub(stop_val, start_val);
+		let zero = self.fb.ins().iconst(ct::I64, 0);
+		let has_items = self.fb.ins().icmp(IntCC::SignedGreaterThan, raw_len, zero);
+		let len_val = self.fb.ins().select(has_items, raw_len, zero);
+
+		let first_bb = self.fb.create_block();
+		let empty_bb = self.fb.create_block();
+		let loop_hdr_bb = self.fb.create_block();
+		let loop_body_bb = self.fb.create_block();
+		let merge_bb = self.fb.create_block();
+		self.fb.ins().brif(has_items, first_bb, &[], empty_bb, &[]);
+
+		// Allocate variables to hold the merged `(ptr, len)` result and loop counter.
+		let ptr_var = self.fb.declare_var(ct::I64);
+		let idx_var = self.fb.declare_var(ct::I64);
+
+		// Snapshot frames so inner closure bindings never leak outside.
+		let snapshot: Locals<'t> = frames.clone();
+
+		// 1. Empty branch: return `(0, 0)`.
+		self.fb.switch_to_block(empty_bb);
+		self.seal_once(empty_bb);
+		self.fb.def_var(ptr_var, zero);
+		self.fb.ins().jump(merge_bb, &[]);
+
+		// 2. First iteration (`idx = 0`): evaluates element 0, establishes `elem_ty`,
+		//    allocates `len * elem_arity` words, stores element 0, and branches to the
+		//    loop header starting at `idx = 1` (or straight to `merge_bb` if `len == 1`).
+		self.fb.switch_to_block(first_bb);
+		self.seal_once(first_bb);
+		let mut first_scope = HashMap::new();
+		first_scope.insert(param_name, (JType::Int, vec![start_val]));
+		frames.push(first_scope);
+		self.leak_stack.push(HashSet::new());
+		let (first_ty, first_vals) = self.gen_expr(body_expr, frames, info, module)?;
+		let _ = self.leak_stack.pop();
+		*frames = snapshot.clone();
+
+		let elem_ty = sort_jtype_records(&first_ty);
+		let mut kinds = Vec::new();
+		elem_ty.flat_kinds(&mut kinds);
+		let elem_arity = kinds.len();
+		let first_sorted = if first_ty == elem_ty {
+			first_vals
+		} else {
+			permute_to_match(&first_ty, first_vals, &elem_ty)?
+		};
+
+		let total_words = self.fb.ins().imul_imm_s(len_val, elem_arity as i64);
+		let mut sig = Signature::new(module.target_config().default_call_conv);
+		sig.params.push(AbiParam::new(ct::I64));
+		sig.returns.push(AbiParam::new(ct::I64));
+		let alloc_ref = self.import("ulam_jit_alloc_list", &sig, module)?;
+		let inst = self.fb.ins().call(alloc_ref, &[total_words]);
+		let ptr_val = self.fb.inst_results(inst)[0];
+		self.fb.def_var(ptr_var, ptr_val);
+
+		for (slot, val) in first_sorted.iter().enumerate() {
+			let off = (slot * 8) as i32;
+			self.fb.ins().store(MemFlagsData::new(), *val, ptr_val, off);
+		}
+		let one = self.fb.ins().iconst(ct::I64, 1);
+		self.fb.def_var(idx_var, one);
+		self.fb.ins().jump(loop_hdr_bb, &[]);
+
+		// 3. Loop header: `while idx < len`.
+		self.fb.switch_to_block(loop_hdr_bb);
+		let cur_idx = self.fb.use_var(idx_var);
+		let cont = self.fb.ins().icmp(IntCC::SignedLessThan, cur_idx, len_val);
+		self.fb.ins().brif(cont, loop_body_bb, &[], merge_bb, &[]);
+
+		// 4. Loop body: evaluate `body(start + cur_idx)` and store into `ptr + cur_idx * elem_arity * 8`.
+		self.fb.switch_to_block(loop_body_bb);
+		self.seal_once(loop_body_bb);
+		let cur_i = self.fb.ins().iadd(start_val, cur_idx);
+		let mut body_scope = HashMap::new();
+		body_scope.insert(param_name, (JType::Int, vec![cur_i]));
+		frames.push(body_scope);
+		self.leak_stack.push(HashSet::new());
+		let (body_ty, body_vals) = self.gen_expr(body_expr, frames, info, module)?;
+		let _ = self.leak_stack.pop();
+		*frames = snapshot;
+
+		let body_sorted = if body_ty == elem_ty {
+			body_vals
+		} else if types_equal_modulo_order(&body_ty, &elem_ty) {
+			permute_to_match(&body_ty, body_vals, &elem_ty)?
+		} else {
+			return None;
+		};
+		let stride_bytes = (elem_arity * 8) as i64;
+		let byte_off = self.fb.ins().imul_imm_s(cur_idx, stride_bytes);
+		let elem_ptr = self.fb.ins().iadd(ptr_val, byte_off);
+		for (slot, val) in body_sorted.iter().enumerate() {
+			let off = (slot * 8) as i32;
+			self.fb.ins().store(MemFlagsData::new(), *val, elem_ptr, off);
+		}
+		let next_idx = self.fb.ins().iadd_imm_s(cur_idx, 1);
+		self.fb.def_var(idx_var, next_idx);
+		self.fb.ins().jump(loop_hdr_bb, &[]);
+		self.seal_once(loop_hdr_bb);
+
+		// 5. Merge block: return `(ptr, len)` as `JType::List(elem_ty)`.
+		self.fb.switch_to_block(merge_bb);
+		self.seal_once(merge_bb);
+		let merged_ptr = self.fb.use_var(ptr_var);
+		Some((JType::List(Box::new(elem_ty)), vec![merged_ptr, len_val]))
 	}
 
 	fn gen_numeric_eq(
@@ -3686,5 +3899,85 @@ mod tests {
 		assert!((get_f(&items[1], "x") - 0.25).abs() < 1e-6);
 		assert!((get_f(&items[1], "y") - 0.5).abs() < 1e-6);
 		assert!(!get_b(&items[1], "crease"));
+	}
+
+	#[test]
+	fn test_jit_range_pipe_map_and_bool_unpack() {
+		let src = r#"
+type Point = (position: (x: float, y: float), flag: bool);
+type Loop = (points: [Point], closed: bool);
+
+fn make_loop(start: int, stop: int, closed: bool) -> Loop {
+    pts = range(start, stop) |>> fn(i: int) -> Point {
+        (position: (x: i * 1.0, y: i * 2.0), flag: i == 0)
+    };
+    (points: pts, closed: closed)
+}
+"#;
+		let (program, errors) = parser().parse(src).into_output_errors();
+		assert!(errors.is_empty(), "parse errors: {:?}", errors);
+		let program = program.expect("program");
+		let mut env = Environment::new_root();
+		register_std_builtins(&mut env);
+		env.load_program(&program).expect("load_program");
+		let callee = env.lookup("make_loop", program.span).expect("make_loop").inner;
+
+		// Non-empty range with `closed: false` (verifies Bool unpack ignores stale upper 32 bits)
+		let args = vec![
+			EvaluatedArg {
+				name: None,
+				value: Spanned::new(Value::Integer(0), program.span),
+				span: program.span,
+			},
+			EvaluatedArg {
+				name: None,
+				value: Spanned::new(Value::Integer(4), program.span),
+				span: program.span,
+			},
+			EvaluatedArg {
+				name: None,
+				value: Spanned::new(Value::Bool(false), program.span),
+				span: program.span,
+			},
+		];
+		let out = try_invoke(&callee, &args).expect("JIT should compile range PipeMap");
+		let Value::Record(fields) = out else {
+			panic!("expected record, got {out:?}");
+		};
+		let closed = fields.iter().find(|(k, _)| *k == "closed").map(|(_, v)| v);
+		assert!(matches!(closed, Some(Value::Bool(false))), "expected closed=false, got {closed:?}");
+		let Some(Value::List(points)) = fields.iter().find(|(k, _)| *k == "points").map(|(_, v)| v) else {
+			panic!("expected points list");
+		};
+		assert_eq!(points.len(), 4);
+
+		// Empty range
+		let empty_args = vec![
+			EvaluatedArg {
+				name: None,
+				value: Spanned::new(Value::Integer(5), program.span),
+				span: program.span,
+			},
+			EvaluatedArg {
+				name: None,
+				value: Spanned::new(Value::Integer(5), program.span),
+				span: program.span,
+			},
+			EvaluatedArg {
+				name: None,
+				value: Spanned::new(Value::Bool(true), program.span),
+				span: program.span,
+			},
+		];
+		let empty_out = try_invoke(&callee, &empty_args).expect("JIT should handle empty range");
+		let Value::Record(empty_fields) = empty_out else {
+			panic!("expected record");
+		};
+		let empty_closed = empty_fields.iter().find(|(k, _)| *k == "closed").map(|(_, v)| v);
+		assert!(matches!(empty_closed, Some(Value::Bool(true))), "expected closed=true, got {empty_closed:?}");
+		let Some(Value::List(empty_points)) = empty_fields.iter().find(|(k, _)| *k == "points").map(|(_, v)| v) else {
+			panic!("expected empty points list");
+		};
+		assert_eq!(empty_points.len(), 0);
 	}
 }

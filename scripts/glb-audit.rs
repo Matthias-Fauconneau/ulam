@@ -730,6 +730,174 @@ fn check_pair_bvh(a: &PrimMesh, b: &PrimMesh, min_depth: f32) -> Option<OverlapS
     }
 }
 
+#[inline]
+fn aabb_dist2(a: &Aabb, b: &Aabb) -> f32 {
+    let mut sum = 0.0f32;
+    for k in 0..3 {
+        let d = if a.max[k] < b.min[k] {
+            b.min[k] - a.max[k]
+        } else if b.max[k] < a.min[k] {
+            a.min[k] - b.max[k]
+        } else {
+            0.0
+        };
+        sum += d * d;
+    }
+    sum
+}
+
+/// Exact squared distance from point `p` to triangle `[a, b, c]` (Ericson, RTCD 5.1.5).
+#[inline]
+fn point_tri_dist2(p: V3, tri: &[V3; 3]) -> f32 {
+    let a = tri[0];
+    let b = tri[1];
+    let c = tri[2];
+    let ab = v_sub(b, a);
+    let ac = v_sub(c, a);
+    let ap = v_sub(p, a);
+    let d1 = v_dot(ab, ap);
+    let d2 = v_dot(ac, ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return v_len_sq(ap);
+    }
+
+    let bp = v_sub(p, b);
+    let d3 = v_dot(ab, bp);
+    let d4 = v_dot(ac, bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return v_len_sq(bp);
+    }
+
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        let closest = [a[0] + ab[0] * v, a[1] + ab[1] * v, a[2] + ab[2] * v];
+        return v_len_sq(v_sub(p, closest));
+    }
+
+    let cp = v_sub(p, c);
+    let d5 = v_dot(ab, cp);
+    let d6 = v_dot(ac, cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return v_len_sq(cp);
+    }
+
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        let closest = [a[0] + ac[0] * w, a[1] + ac[1] * w, a[2] + ac[2] * w];
+        return v_len_sq(v_sub(p, closest));
+    }
+
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        let bc = v_sub(c, b);
+        let closest = [b[0] + bc[0] * w, b[1] + bc[1] * w, b[2] + bc[2] * w];
+        return v_len_sq(v_sub(p, closest));
+    }
+
+    let denom = va + vb + vc;
+    if denom <= 1e-20 {
+        return v_len_sq(ap);
+    }
+    let inv = 1.0 / denom;
+    let v = vb * inv;
+    let w = vc * inv;
+    let closest = [
+        a[0] + ab[0] * v + ac[0] * w,
+        a[1] + ab[1] * v + ac[1] * w,
+        a[2] + ab[2] * v + ac[2] * w,
+    ];
+    v_len_sq(v_sub(p, closest))
+}
+
+/// BVH branch-and-bound lower-bounded closest vertex-to-triangle squared distance
+/// between meshes `a` and `b`. Updates and returns the improved `best_dist2`.
+fn min_dist2_bvh(a: &PrimMesh, b: &PrimMesh, mut best_dist2: f32) -> f32 {
+    if a.nodes.is_empty() || b.nodes.is_empty() {
+        return best_dist2;
+    }
+    let root_d2 = aabb_dist2(&a.root_aabb(), &b.root_aabb());
+    if root_d2 >= best_dist2 {
+        return best_dist2;
+    }
+    // (lower_bound_dist2, node_a, node_b)
+    let mut stack = vec![(root_d2, 0u32, 0u32)];
+    while let Some((lb, ia, ib)) = stack.pop() {
+        if lb >= best_dist2 {
+            continue;
+        }
+        let na = &a.nodes[ia as usize];
+        let nb = &b.nodes[ib as usize];
+        if na.count > 0 && nb.count > 0 {
+            for &ta_idx in &a.tri_order[na.first as usize..(na.first + na.count) as usize] {
+                let ta = &a.tris[ta_idx as usize];
+                for &tb_idx in &b.tri_order[nb.first as usize..(nb.first + nb.count) as usize] {
+                    if aabb_dist2(&a.tri_aabbs[ta_idx as usize], &b.tri_aabbs[tb_idx as usize])
+                        >= best_dist2
+                    {
+                        continue;
+                    }
+                    let tb = &b.tris[tb_idx as usize];
+                    for &pa in ta {
+                        let d2 = point_tri_dist2(pa, tb);
+                        if d2 < best_dist2 {
+                            best_dist2 = d2;
+                        }
+                    }
+                    for &pb in tb {
+                        let d2 = point_tri_dist2(pb, ta);
+                        if d2 < best_dist2 {
+                            best_dist2 = d2;
+                        }
+                    }
+                }
+            }
+        } else if nb.count > 0
+            || (na.count == 0
+                && (na.aabb.max[0] - na.aabb.min[0]) >= (nb.aabb.max[0] - nb.aabb.min[0]))
+        {
+            let dl = aabb_dist2(&a.nodes[na.left as usize].aabb, &nb.aabb);
+            let dr = aabb_dist2(&a.nodes[na.right as usize].aabb, &nb.aabb);
+            if dl < dr {
+                if dr < best_dist2 {
+                    stack.push((dr, na.right, ib));
+                }
+                if dl < best_dist2 {
+                    stack.push((dl, na.left, ib));
+                }
+            } else {
+                if dl < best_dist2 {
+                    stack.push((dl, na.left, ib));
+                }
+                if dr < best_dist2 {
+                    stack.push((dr, na.right, ib));
+                }
+            }
+        } else {
+            let dl = aabb_dist2(&na.aabb, &b.nodes[nb.left as usize].aabb);
+            let dr = aabb_dist2(&na.aabb, &b.nodes[nb.right as usize].aabb);
+            if dl < dr {
+                if dr < best_dist2 {
+                    stack.push((dr, ia, nb.right));
+                }
+                if dl < best_dist2 {
+                    stack.push((dl, ia, nb.left));
+                }
+            } else {
+                if dl < best_dist2 {
+                    stack.push((dl, ia, nb.left));
+                }
+                if dr < best_dist2 {
+                    stack.push((dr, ia, nb.right));
+                }
+            }
+        }
+    }
+    best_dist2
+}
+
 // ---------------------------------------------------------------------------
 // GLB binary loader
 
@@ -1527,20 +1695,6 @@ fn main() -> ExitCode {
     }
 
     if check_attached && prims.len() > 1 {
-        let dist2_aabb = |a: &Aabb, b: &Aabb| -> f32 {
-            let mut sum = 0.0f32;
-            for k in 0..3 {
-                let d = if a.max[k] < b.min[k] {
-                    b.min[k] - a.max[k]
-                } else if b.max[k] < a.min[k] {
-                    a.min[k] - b.max[k]
-                } else {
-                    0.0
-                };
-                sum += d * d;
-            }
-            sum
-        };
         let mut floating = 0usize;
         for a_idx in 0..prims.len() {
             let a = &prims[a_idx];
@@ -1557,27 +1711,10 @@ fn main() -> ExitCode {
                 if b.tris.is_empty() {
                     continue;
                 }
-                if dist2_aabb(&a.root_aabb(), &b.root_aabb()) >= best_dist2 {
-                    continue;
-                }
-                // Stride large meshes slightly for instant feedback while staying accurate.
-                let step_a = (a.tris.len() / 2000).max(1);
-                let step_b = (b.tris.len() / 2000).max(1);
-                for ta in a.tris.iter().step_by(step_a) {
-                    for tb in b.tris.iter().step_by(step_b) {
-                        for pa in ta {
-                            for pb in tb {
-                                let dx = pa[0] - pb[0];
-                                let dy = pa[1] - pb[1];
-                                let dz = pa[2] - pb[2];
-                                let d2 = dx * dx + dy * dy + dz * dz;
-                                if d2 < best_dist2 {
-                                    best_dist2 = d2;
-                                    best_neighbor = b.name.as_str();
-                                }
-                            }
-                        }
-                    }
+                let d2 = min_dist2_bvh(a, b, best_dist2);
+                if d2 < best_dist2 {
+                    best_dist2 = d2;
+                    best_neighbor = b.name.as_str();
                 }
             }
             let min_dist = best_dist2.sqrt();
