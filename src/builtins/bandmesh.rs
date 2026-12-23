@@ -24,6 +24,7 @@ struct EvalSample {
 	bump: Option<f32>,
 	roughness: Option<f32>,
 	metallic: Option<f32>,
+	hole_sdf: Option<f32>,
 	skin: Option<([u16; 4], [f32; 4])>,
 }
 
@@ -41,6 +42,7 @@ struct BandmeshJit {
 	bump_slot: Option<usize>,
 	roughness_slot: Option<usize>,
 	metallic_slot: Option<usize>,
+	hole_sdf_slot: Option<usize>,
 	joint_slot: Option<usize>,
 	joints_slots: Option<[usize; 4]>,
 	weights_slots: Option<[usize; 4]>,
@@ -111,6 +113,7 @@ impl BandmeshJit {
 			bump_slot: closure.ret_record_float_slot("bump", None),
 			roughness_slot: closure.ret_record_float_slot("roughness", None),
 			metallic_slot: closure.ret_record_float_slot("metallic", None),
+			hole_sdf_slot: closure.ret_record_float_slot("hole_sdf", None),
 			joint_slot: closure.ret_record_int_slot("joint", None),
 			joints_slots,
 			weights_slots,
@@ -152,6 +155,7 @@ impl BandmeshJit {
 			bump: self.bump_slot.map(f),
 			roughness: self.roughness_slot.map(f),
 			metallic: self.metallic_slot.map(f),
+			hole_sdf: self.hole_sdf_slot.map(f),
 			skin,
 		}
 	}
@@ -284,13 +288,14 @@ fn eval_field_interp<'t>(
 		bump: opt_f32("bump")?,
 		roughness: opt_f32("roughness")?,
 		metallic: opt_f32("metallic")?,
+		hole_sdf: opt_f32("hole_sdf")?,
 		skin: opt_skin()?,
 	})
 }
 
 #[allow(unused_doc_comments)] // `///` lines above `register(...)` are extracted by `docs.rs` for `ulam --builtins`.
 pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
-	/// Builds a surface from one or more parametric `Band` strips `(field, res_v, v0, v1, crease, u_closed)` sampled over `u in [0, 1]` and band-local `t in [0, 1]`. Uncreased seams share vertices for smooth normals; creased seams split vertices for hard edges; `u_closed` wraps `u = 1` back to `u = 0` when untextured.
+	/// Builds a surface from one or more parametric `Band` strips `(field, res_v, v0, v1, crease, u_closed)` sampled over `u in [0, 1]` and band-local `t in [0, 1]`. Uncreased seams share vertices for smooth normals; creased seams split vertices for hard edges; `u_closed` wraps `u = 1` back to `u = 0` when untextured. If `field` returns an optional `hole_sdf` float (`< 0` inside hole, `>= 0` solid), triangles crossing zero are clipped with edge-cut deduplication and `field(u, t)` re-evaluation at cut points (geometry only; ignored during `tex_res` texture baking).
 	register(
 		env,
 		"bandmesh",
@@ -436,6 +441,10 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 			let mut vert_joints: Vec<[u16; 4]> = Vec::new();
 			let mut vert_weights: Vec<[f32; 4]> = Vec::new();
 			let mut has_skin = false;
+			let mut hole_sdf_values: Vec<f32> = Vec::new();
+			let mut has_hole_sdf = false;
+			let mut edge_cut_cache: std::collections::HashMap<(u32, u32), u32> =
+				std::collections::HashMap::new();
 			let mut indices: Vec<[u32; 3]> = Vec::new();
 
 			let eps_sq = 1e-8f32;
@@ -446,6 +455,13 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 					a[1] * b[2] - a[2] * b[1],
 					a[2] * b[0] - a[0] * b[2],
 					a[0] * b[1] - a[1] * b[0],
+				]
+			};
+			let lerp3 = |a: [f32; 3], b: [f32; 3], f: f32| {
+				[
+					a[0] + (b[0] - a[0]) * f,
+					a[1] + (b[1] - a[1]) * f,
+					a[2] + (b[2] - a[2]) * f,
 				]
 			};
 			let dist_sq = |a: [f32; 3], b: [f32; 3]| {
@@ -627,6 +643,16 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 									vert_joints.push([0, 0, 0, 0]);
 									vert_weights.push([1.0, 0.0, 0.0, 0.0]);
 								}
+								if let Some(raw_sdf) = sample.hole_sdf {
+									if !has_hole_sdf {
+										has_hole_sdf = true;
+										hole_sdf_values.resize(positions.len() - 1, 1.0);
+									}
+									let sdf_val = if raw_sdf.is_finite() { raw_sdf } else { 1.0 };
+									hole_sdf_values.push(sdf_val);
+								} else if has_hole_sdf {
+									hole_sdf_values.push(1.0);
+								}
 								uvs.push([u, v_uv]);
 								if tex_res == 0 {
 									colors.push(color);
@@ -654,25 +680,32 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 					end_pos.push(grid_pos(i, res_v));
 				}
 
-				// Triangulate band cells using shortest-diagonal split and fan collapse.
+				// Triangulate band cells using shortest-diagonal split and fan collapse,
+				// clipping triangles against hole_sdf == 0 when present.
+				let mut tris: Vec<[(u32, f32, f32); 3]> = Vec::with_capacity(res_u * res_v * 2);
 				for i in 0..res_u {
+					let u0 = if res_u == 0 { 0.0 } else { i as f32 / res_u as f32 };
+					let u1 = if res_u == 0 { 0.0 } else { (i + 1) as f32 / res_u as f32 };
 					for j in 0..res_v {
+						let t0 = if res_v == 0 { 0.0 } else { j as f32 / res_v as f32 };
+						let t1 = if res_v == 0 { 0.0 } else { (j + 1) as f32 / res_v as f32 };
 						let v00 = grid_idx[i][j];
 						let v10 = grid_idx[i + 1][j];
 						let v11 = grid_idx[i + 1][j + 1];
 						let v01 = grid_idx[i][j + 1];
 
+						let c00 = (v00, u0, t0);
+						let c10 = (v10, u1, t0);
+						let c11 = (v11, u1, t1);
+						let c01 = (v01, u0, t1);
+
 						if v10 == v11 {
-							if v00 != v10 && v01 != v10 && v00 != v01 {
-								indices.push([v00, v10, v01]);
-							}
+							tris.push([c00, c10, c01]);
 							continue;
 						}
 
 						if v00 == v01 {
-							if v00 != v10 && v00 != v11 && v10 != v11 {
-								indices.push([v00, v10, v11]);
-							}
+							tris.push([c00, c10, c11]);
 							continue;
 						}
 
@@ -682,11 +715,197 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 						let p01 = positions[v01 as usize];
 
 						if dist_sq(p00, p11) <= dist_sq(p10, p01) {
-							indices.push([v00, v10, v11]);
-							indices.push([v00, v11, v01]);
+							tris.push([c00, c10, c11]);
+							tris.push([c00, c11, c01]);
 						} else {
-							indices.push([v00, v10, v01]);
-							indices.push([v10, v11, v01]);
+							tris.push([c00, c10, c01]);
+							tris.push([c10, c11, c01]);
+						}
+					}
+				}
+
+				if !has_hole_sdf {
+					for [c0, c1, c2] in tris {
+						if c0.0 != c1.0 && c1.0 != c2.0 && c0.0 != c2.0 {
+							indices.push([c0.0, c1.0, c2.0]);
+						}
+					}
+				} else {
+					let mut clip_tri_calls: Vec<(u32, u32, u32, f32, f32, f32, f32, f32, f32, u8)> =
+						Vec::new();
+					for [c0, c1, c2] in tris {
+						if c0.0 == c1.0 || c1.0 == c2.0 || c0.0 == c2.0 {
+							continue;
+						}
+						let in0 = hole_sdf_values[c0.0 as usize] < 0.0;
+						let in1 = hole_sdf_values[c1.0 as usize] < 0.0;
+						let in2 = hole_sdf_values[c2.0 as usize] < 0.0;
+						let kept = (!in0 as u8) + (!in1 as u8) + (!in2 as u8);
+						match kept {
+							3 => indices.push([c0.0, c1.0, c2.0]),
+							0 => {},
+							1 => {
+								let (k0, k1, k2) = if !in0 {
+									(c0, c1, c2)
+								} else if !in1 {
+									(c1, c2, c0)
+								} else {
+									(c2, c0, c1)
+								};
+								clip_tri_calls.push((
+									k0.0, k1.0, k2.0, k0.1, k0.2, k1.1, k1.2, k2.1, k2.2, 1,
+								));
+							},
+							2 => {
+								let (k0, k1, k2) = if in2 {
+									(c0, c1, c2)
+								} else if in0 {
+									(c1, c2, c0)
+								} else {
+									(c2, c0, c1)
+								};
+								clip_tri_calls.push((
+									k0.0, k1.0, k2.0, k0.1, k0.2, k1.1, k1.2, k2.1, k2.2, 2,
+								));
+							},
+							_ => unreachable!(),
+						}
+					}
+
+					let mut cut_edge = |env: &mut Environment<'t>,
+					                    a: (u32, f32, f32),
+					                    b: (u32, f32, f32)|
+					 -> Result<'t, u32> {
+						let (va, ua, ta) = a;
+						let (vb, ub, tb) = b;
+						let key = if va < vb { (va, vb) } else { (vb, va) };
+						if let Some(&cached) = edge_cut_cache.get(&key) {
+							return Ok(cached);
+						}
+						let sa = hole_sdf_values[va as usize];
+						let sb = hole_sdf_values[vb as usize];
+						let denom = sa - sb;
+						let alpha = if denom.abs() > 1e-12 {
+							(sa / denom).clamp(0.0, 1.0)
+						} else {
+							0.5
+						};
+						if !alpha.is_finite() {
+							return Ok(if sa >= 0.0 { va } else { vb });
+						}
+						if alpha <= 1e-6 {
+							return Ok(va);
+						}
+						if alpha >= 1.0 - 1e-6 {
+							return Ok(vb);
+						}
+						let u_cut = ua + (ub - ua) * alpha;
+						let t_cut = ta + (tb - ta) * alpha;
+						let sample = match &band.jit {
+							Some(jit) => jit.eval(u_cut, t_cut),
+							None => eval_field_interp(env, &band.field, u_cut, t_cut, span)?,
+						};
+						let new_id = positions.len() as u32;
+						positions.push(sample.pos.0);
+						let ba = vertex_tangent_basis[va as usize];
+						let bb = vertex_tangent_basis[vb as usize];
+						vertex_tangent_basis
+							.push((lerp3(ba.0, bb.0, alpha), lerp3(ba.1, bb.1, alpha)));
+						explicit_tangents.push(sample.tangent.as_ref().map(|vec3(tg)| *tg));
+						if let Some(vec3(n)) = sample.normal {
+							if !has_normal {
+								has_normal = true;
+								normals.resize(positions.len() - 1, [0.0, 1.0, 0.0]);
+							}
+							let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+							normals.push(if len > 1e-8 {
+								[n[0] / len, n[1] / len, n[2] / len]
+							} else {
+								[0.0, 1.0, 0.0]
+							});
+						} else if has_normal {
+							let n = lerp3(normals[va as usize], normals[vb as usize], alpha);
+							let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+							normals.push(if len > 1e-8 {
+								[n[0] / len, n[1] / len, n[2] / len]
+							} else {
+								[0.0, 1.0, 0.0]
+							});
+						}
+						if let Some((js, ws)) = sample.skin {
+							if !has_skin {
+								has_skin = true;
+								vert_joints.resize(positions.len() - 1, [0, 0, 0, 0]);
+								vert_weights.resize(positions.len() - 1, [1.0, 0.0, 0.0, 0.0]);
+							}
+							vert_joints.push(js);
+							vert_weights.push(ws);
+						} else if has_skin {
+							let src = if alpha < 0.5 { va } else { vb } as usize;
+							vert_joints.push(vert_joints[src]);
+							vert_weights.push(vert_weights[src]);
+						}
+						hole_sdf_values.push(0.0);
+						let uv_a = uvs[va as usize];
+						let uv_b = uvs[vb as usize];
+						uvs.push([
+							uv_a[0] + (uv_b[0] - uv_a[0]) * alpha,
+							uv_a[1] + (uv_b[1] - uv_a[1]) * alpha,
+						]);
+						if tex_res == 0 {
+							colors.push(sample.col.0);
+							if let Some(w) = sample.biome_weight {
+								if !has_biome_weight {
+									has_biome_weight = true;
+									biome_weights.resize(positions.len() - 1, 0.0);
+								}
+								biome_weights.push(w.clamp(0.0, 1.0));
+							} else if has_biome_weight {
+								let wa = biome_weights[va as usize];
+								let wb = biome_weights[vb as usize];
+								biome_weights.push(wa + (wb - wa) * alpha);
+							}
+						}
+						edge_cut_cache.insert(key, new_id);
+						Ok(new_id)
+					};
+
+					let mut quads_to_split: Vec<(u32, u32, u32, u32)> = Vec::new();
+					for (k0v, k1v, k2v, k0u, k0t, k1u, k1t, k2u, k2t, kept) in clip_tri_calls {
+						let k0 = (k0v, k0u, k0t);
+						let k1 = (k1v, k1u, k1t);
+						let k2 = (k2v, k2u, k2t);
+						if kept == 1 {
+							let m01 = cut_edge(env, k0, k1)?;
+							let m02 = cut_edge(env, k0, k2)?;
+							if k0.0 != m01 && m01 != m02 && k0.0 != m02 {
+								indices.push([k0.0, m01, m02]);
+							}
+						} else {
+							let m12 = cut_edge(env, k1, k2)?;
+							let m20 = cut_edge(env, k2, k0)?;
+							quads_to_split.push((k0.0, k1.0, m12, m20));
+						}
+					}
+					for (v0, v1, m12, m20) in quads_to_split {
+						let p0 = positions[v0 as usize];
+						let p1 = positions[v1 as usize];
+						let pm12 = positions[m12 as usize];
+						let pm20 = positions[m20 as usize];
+						if dist_sq(p0, pm12) <= dist_sq(p1, pm20) {
+							if v0 != v1 && v1 != m12 && v0 != m12 {
+								indices.push([v0, v1, m12]);
+							}
+							if v0 != m12 && m12 != m20 && v0 != m20 {
+								indices.push([v0, m12, m20]);
+							}
+						} else {
+							if v0 != v1 && v1 != m20 && v0 != m20 {
+								indices.push([v0, v1, m20]);
+							}
+							if v1 != m12 && m12 != m20 && v1 != m20 {
+								indices.push([v1, m12, m20]);
+							}
 						}
 					}
 				}

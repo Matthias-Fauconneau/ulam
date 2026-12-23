@@ -18,6 +18,7 @@ fn advect_curve(origin: vec3, direction: vec3, field: fn(vec3, float) -> vec3, s
 fn asin(x: float) -> float
 fn atan2(y: float, x: float) -> float
 fn bake(surface: Surface, against: [Surface] = [], self_occlude: bool = true, rays: int = 16, radius: float = 0.25, strength: float = 1.0, bias: float = 0.002, target: string = "vertex", shade: fn(vec3, vec3) -> any = false, resolution: int = 0) -> Surface
+/// Builds a surface from one or more parametric `Band` strips `(field, res_v, v0, v1, crease, u_closed)` sampled over `u in [0, 1]` and band-local `t in [0, 1]`. Uncreased seams share vertices for smooth normals; creased seams split vertices for hard edges; `u_closed` wraps `u = 1` back to `u = 0` when untextured. If `field` returns an optional `hole_sdf` float (`< 0` inside hole, `>= 0` solid), triangles crossing zero are clipped with edge-cut deduplication and `field(u, t)` re-evaluation at cut points (geometry only; ignored during `tex_res` texture baking).
 fn bandmesh(bands: [Band], res_u: int = 4, tex_res: int = 0) -> Surface
 /// Constructs a piecewise cubic Bezier path from chained control points
 /// `[p0, h0_out, h1_in, p1, h1_out, h2_in, p2, ...]`. When `closed` is true and the point

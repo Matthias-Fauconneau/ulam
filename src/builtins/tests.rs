@@ -1071,3 +1071,156 @@ fn main() -> Surface {
 		let last_row = (7 * 8) * 3;
 		assert_eq!(&rgb[last_row..last_row + 3], &[0, 0, 255]);
 	}
+
+	#[test]
+	fn test_bandmesh_hole_sdf_clipping_and_field_eval() {
+		// Single quad over u in [0, 1], t in [0, 1].
+		// z = u * (1 - u) is 0 at corners u=0 and u=1, and 0.25 at u=0.5.
+		// hole_sdf = 0.5 - u cuts the right half at u = 0.5 exactly.
+		let src = r#"
+fn main() -> Surface {
+    bandmesh(
+        res_u: 1,
+        bands: [(
+            res_v: 1,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float), hole_sdf: float) {
+                (
+                    position: (x: u, y: t, z: u * (1.0 - u)),
+                    color: (r: u, g: t, b: 0.0),
+                    hole_sdf: 0.5 - u,
+                )
+            }
+        )]
+    )
+}
+"#;
+		let surf = eval_surface(src);
+		let sub = &surf.submeshes[0];
+		// Two triangles share the diagonal edge (0,0)-(1,1), both clipped at u=0.5.
+		// Resulting clipped half-quad should have 3 triangles:
+		// 2 original kept corners (u=0, t=0/1) + 3 deduplicated cut vertices (or 2 edge + 1 diag).
+		assert_eq!(sub.indices.len(), 3);
+		for tri in &sub.indices {
+			for &vi in tri {
+				let p = sub.positions[vi as usize];
+				assert!(p[0] <= 0.5 + 1e-5, "kept vertex x={} should be <= 0.5", p[0]);
+			}
+		}
+		// Cut vertices at u=0.5 must have z = 0.25 (from field(u_cut, t_cut)), not 0.0 (linear chord).
+		let cut_verts: Vec<[f32; 3]> = sub
+			.positions
+			.iter()
+			.copied()
+			.filter(|p| (p[0] - 0.5).abs() < 1e-4)
+			.collect();
+		assert_eq!(cut_verts.len(), 3, "expected 3 deduplicated cut vertices");
+		for p in cut_verts {
+			assert!((p[2] - 0.25).abs() < 1e-4, "expected z=0.25 from field re-eval, got {}", p[2]);
+		}
+	}
+
+	#[test]
+	fn test_bandmesh_hole_sdf_all_cut_and_all_kept() {
+		let make_src = |sdf: &str| {
+			format!(
+				r#"
+fn main() -> Surface {{
+    bandmesh(
+        res_u: 2,
+        bands: [(
+            res_v: 2,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float), hole_sdf: float) {{
+                (position: (x: u, y: t, z: 0.0), color: (r: 1.0, g: 1.0, b: 1.0), hole_sdf: {sdf})
+            }}
+        )]
+    )
+}}
+"#
+			)
+		};
+		let all_cut = eval_surface(&make_src("-1.0"));
+		assert_eq!(all_cut.submeshes[0].indices.len(), 0);
+		let all_kept = eval_surface(&make_src("1.0"));
+		assert_eq!(all_kept.submeshes[0].indices.len(), 8);
+	}
+
+	#[test]
+	fn test_bandmesh_hole_sdf_shared_across_uncreased_band_seam() {
+		// Band 0 outputs hole_sdf = 0.5 - u at seam v=0.5.
+		// Band 1 outputs a disagreeing hole_sdf = 1.0 everywhere.
+		// Because the seam is uncreased, band 0's vertices and hole_sdf win at the seam,
+		// and cut vertices along the seam are deduplicated across both bands.
+		let src = r#"
+fn main() -> Surface {
+    bandmesh(
+        res_u: 1,
+        bands: [
+            (
+                res_v: 1,
+                v0: 0.0,
+                v1: 0.5,
+                crease: false,
+                u_closed: false,
+                field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float), hole_sdf: float) {
+                    (position: (x: u, y: t * 0.5, z: 0.0), color: (r: 1.0, g: 0.0, b: 0.0), hole_sdf: 0.5 - u)
+                }
+            ),
+            (
+                res_v: 1,
+                v0: 0.5,
+                v1: 1.0,
+                crease: false,
+                u_closed: false,
+                field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float), hole_sdf: float) {
+                    (position: (x: u, y: 0.5 + t * 0.5, z: 0.0), color: (r: 0.0, g: 0.0, b: 1.0), hole_sdf: 1.0)
+                }
+            ),
+        ]
+    )
+}
+"#;
+		let surf = eval_surface(src);
+		let sub = &surf.submeshes[0];
+		let seam_cuts: Vec<[f32; 3]> = sub
+			.positions
+			.iter()
+			.copied()
+			.filter(|p| (p[0] - 0.5).abs() < 1e-4 && (p[1] - 0.5).abs() < 1e-4)
+			.collect();
+		assert_eq!(seam_cuts.len(), 1, "seam cut vertex must be shared across bands");
+	}
+
+	#[test]
+	fn test_bandmesh_hole_sdf_ignored_during_tex_res_baking() {
+		let src = r#"
+fn main() -> Surface {
+    bandmesh(
+        res_u: 1,
+        tex_res: 4,
+        bands: [(
+            res_v: 1,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float), hole_sdf: float) {
+                (position: (x: u, y: t, z: 0.0), color: (r: 1.0, g: 0.0, b: 0.0), hole_sdf: -1.0)
+            }
+        )]
+    )
+}
+"#;
+		let surf = eval_surface(src);
+		let sub = &surf.submeshes[0];
+		assert_eq!(sub.indices.len(), 0);
+		let tex = sub.texture.as_ref().expect("baked texture");
+		assert!(tex.alpha.is_none(), "hole_sdf must not populate texture alpha");
+	}
