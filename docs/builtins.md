@@ -69,6 +69,8 @@ fn fract(x: float) -> float
 /// direction of the middle joint (elbow or knee), and optional `aim` aims the end-effector's
 /// first child joint (e.g. leveling `l_foot` flat on the ground).
 fn ik(surface: Surface, targets: [(joint: string, target: vec3, pole: vec3)]) -> Surface
+/// Offsets each point of a `Loop` inward along the tangent-plane binormal `cross(normal, tangent)` by `distance` (negative values offset outward). Preserves `normal`, `uv`, and `closed`. For loops returned by `bandmesh` or `boundary_loops` with consistent CCW triangle-induced winding, positive `distance` moves toward the patch interior—useful for inset rivets, double-line piping, or trim grooves.
+fn inset_loop(loop: Loop, distance: float) -> Loop
 /// Prints a concise summary of `value` (with optional `label`) to stderr and returns `value`
 /// unchanged for zero-friction instrumentation inside `|>` pipelines.
 fn inspect(value: any, label: string = "") -> any

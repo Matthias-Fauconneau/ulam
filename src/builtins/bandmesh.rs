@@ -1019,6 +1019,43 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 				}
 			}
 
+			// Warn if explicit `field` normals disagree with triangle winding (e.g. flipped (u, t) order).
+			if has_normal && normals.len() == positions.len() && !indices.is_empty() {
+				let mut valid_tris = 0usize;
+				let mut inverted_tris = 0usize;
+				for &[i0, i1, i2] in &indices {
+					let (p0, p1, p2) = (positions[i0 as usize], positions[i1 as usize], positions[i2 as usize]);
+					let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+					let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+					let face_n = [
+						e1[1] * e2[2] - e1[2] * e2[1],
+						e1[2] * e2[0] - e1[0] * e2[2],
+						e1[0] * e2[1] - e1[1] * e2[0],
+					];
+					let face_len_sq = dot_vec(face_n, face_n);
+					if face_len_sq < 1e-16 {
+						continue;
+					}
+					let (n0, n1, n2) = (normals[i0 as usize], normals[i1 as usize], normals[i2 as usize]);
+					let avg_n = [n0[0] + n1[0] + n2[0], n0[1] + n1[1] + n2[1], n0[2] + n1[2] + n2[2]];
+					if dot_vec(avg_n, avg_n) < 1e-12 {
+						continue;
+					}
+					valid_tris += 1;
+					if dot_vec(face_n, avg_n) < 0.0 {
+						inverted_tris += 1;
+					}
+				}
+				if valid_tris > 0 && inverted_tris * 2 > valid_tris {
+					eprintln!(
+						"warning: bandmesh has {:.0}% ({}/{}) triangles whose winding normal opposes the explicit field normal; check (u, t) parameterization order",
+						(inverted_tris as f64 * 100.0) / valid_tris as f64,
+						inverted_tris,
+						valid_tris,
+					);
+				}
+			}
+
 			// Compute per-vertex tangents orthogonalized against normal.
 			let tangent_normals = if has_normal && normals.len() == positions.len() {
 				normals.clone()
@@ -1367,6 +1404,132 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 				}
 			}
 			Ok(Value::List(Rc::new(all_loops)))
+		},
+	);
+
+	/// Offsets each point of a `Loop` inward along the tangent-plane binormal `cross(normal, tangent)` by `distance` (negative values offset outward). Preserves `normal`, `uv`, and `closed`. For loops returned by `bandmesh` or `boundary_loops` with consistent CCW triangle-induced winding, positive `distance` moves toward the patch interior—useful for inset rivets, double-line piping, or trim grooves.
+	register(
+		env,
+		"inset_loop",
+		vec![
+			Parameter {
+				name: nospan("loop"),
+				ty: nospan(loop_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("distance"),
+				ty: nospan(f32::expected_type()),
+				default: None,
+			},
+		],
+		loop_type(),
+		|_, args: &mut Args| {
+			let lp = args.get::<Value>("loop")?;
+			let distance = args.get::<f32>("distance")?;
+			let span = args.call_span;
+			let fields = match &lp {
+				Value::Record(f) => f.as_ref(),
+				other => {
+					return Err(TypeError::Mismatch {
+						expected: nospan(loop_type()),
+						actual: Spanned::new(other.type_of(), span),
+					});
+				},
+			};
+			let closed = extract::<bool>(fields, "closed", span)?;
+			let points_val = match fields.iter().find(|(k, _)| *k == "points").map(|(_, v)| v) {
+				Some(Value::List(items)) => items,
+				_ => {
+					return Err(TypeError::Mismatch {
+						expected: nospan(loop_type()),
+						actual: Spanned::new(lp.type_of(), span),
+					});
+				},
+			};
+			let mut positions: Vec<[f32; 3]> = Vec::with_capacity(points_val.len());
+			let mut normals: Vec<[f32; 3]> = Vec::with_capacity(points_val.len());
+			let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(points_val.len());
+			for item in points_val.iter() {
+				let pf = match item {
+					Value::Record(f) => f.as_ref(),
+					other => {
+						return Err(TypeError::Mismatch {
+							expected: nospan(loop_point_type()),
+							actual: Spanned::new(other.type_of(), span),
+						});
+					},
+				};
+				let pos: vec3 = extract(pf, "position", span)?;
+				let nrm: vec3 = extract(pf, "normal", span)?;
+				let uv_val = match pf.iter().find(|(k, _)| *k == "uv").map(|(_, v)| v) {
+					Some(Value::Record(uvf)) => [
+						extract::<f32>(uvf, "u", span)?,
+						extract::<f32>(uvf, "v", span)?,
+					],
+					_ => [0.0, 0.0],
+				};
+				positions.push(pos.0);
+				normals.push(nrm.0);
+				uvs.push(uv_val);
+			}
+			let count = positions.len();
+			let norm3 = |v: [f32; 3]| -> [f32; 3] {
+				let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+				if l > 1e-8 { [v[0] / l, v[1] / l, v[2] / l] } else { [0.0, 1.0, 0.0] }
+			};
+			let mut out_points: Vec<Value<'t>> = Vec::with_capacity(count);
+			for i in 0..count {
+				let prev = if i > 0 { i - 1 } else if closed { count - 1 } else { 0 };
+				let next = if i + 1 < count { i + 1 } else if closed { 0 } else { count - 1 };
+				let tangent = [
+					positions[next][0] - positions[prev][0],
+					positions[next][1] - positions[prev][1],
+					positions[next][2] - positions[prev][2],
+				];
+				let t = norm3(tangent);
+				let n = norm3(normals[i]);
+				let inward = norm3([
+					n[1] * t[2] - n[2] * t[1],
+					n[2] * t[0] - n[0] * t[2],
+					n[0] * t[1] - n[1] * t[0],
+				]);
+				let p = positions[i];
+				let np = [
+					p[0] + inward[0] * distance,
+					p[1] + inward[1] * distance,
+					p[2] + inward[2] * distance,
+				];
+				out_points.push(Value::Record(Rc::new(vec![
+					(
+						"position",
+						Value::Record(Rc::new(vec![
+							("x", Value::Float(np[0])),
+							("y", Value::Float(np[1])),
+							("z", Value::Float(np[2])),
+						])),
+					),
+					(
+						"normal",
+						Value::Record(Rc::new(vec![
+							("x", Value::Float(normals[i][0])),
+							("y", Value::Float(normals[i][1])),
+							("z", Value::Float(normals[i][2])),
+						])),
+					),
+					(
+						"uv",
+						Value::Record(Rc::new(vec![
+							("u", Value::Float(uvs[i][0])),
+							("v", Value::Float(uvs[i][1])),
+						])),
+					),
+				])));
+			}
+			Ok(Value::Record(Rc::new(vec![
+				("points", Value::List(Rc::new(out_points))),
+				("closed", Value::Bool(closed)),
+			])))
 		},
 	);
 }
