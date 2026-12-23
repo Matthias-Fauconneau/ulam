@@ -374,6 +374,7 @@ fn sval_to_expr<'t>(ty: &JType<'t>, flat: &[SVal], offset: &mut usize) -> Option
 			}
 			Some((AVal::Record(afields), Expr::Record(efields)))
 		},
+		JType::List(_) => None,
 	}
 }
 
@@ -1277,6 +1278,7 @@ pub fn compile_sdf_regions<'t>(
 							body: Rc::new(pruned_body),
 							globals: entry_info.globals.clone(),
 							spline_globals,
+							list_globals: entry_info.list_globals.clone(),
 						},
 					));
 					id

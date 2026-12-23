@@ -170,6 +170,7 @@ pub(crate) enum JType<'t> {
 	Bool,
 	String,
 	Record(Vec<(&'t str, JType<'t>)>),
+	List(Box<JType<'t>>),
 }
 
 impl<'t> JType<'t> {
@@ -182,6 +183,11 @@ impl<'t> JType<'t> {
 				for (_, field_ty) in fields {
 					field_ty.flat_kinds(out);
 				}
+			},
+			JType::List(_) => {
+				// (ptr, len) slice pair packed as two i64 slots.
+				out.push(JKind::Int);
+				out.push(JKind::Int);
 			},
 		}
 	}
@@ -218,6 +224,7 @@ enum OwnedJType {
 	Bool,
 	String,
 	Record(Vec<(&'static str, OwnedJType)>),
+	List(Box<OwnedJType>),
 }
 
 impl OwnedJType {
@@ -239,6 +246,7 @@ impl OwnedJType {
 					})
 					.collect(),
 			),
+			JType::List(elem) => OwnedJType::List(Box::new(OwnedJType::from_borrowed(elem))),
 		}
 	}
 	fn extract(value: &Value, ty: &OwnedJType, out: &mut Vec<SVal>) -> Option<()> {
@@ -309,6 +317,7 @@ impl OwnedJType {
 				}
 				Some(Value::Record(Rc::new(fields)))
 			},
+			OwnedJType::List(_) => None,
 		}
 	}
 }
@@ -388,6 +397,7 @@ fn jtype_of_type<'t>(
 				}
 				Some(JType::Record(out))
 			},
+			TypeKind::List(elem) => Some(JType::List(Box::new(convert(&elem.inner)?))),
 			_ => None,
 		}
 	}
@@ -404,6 +414,8 @@ pub(crate) struct FnInfo<'t> {
 	pub(crate) body: Rc<Spanned<Expr<'t>>>,
 	pub(crate) globals: HashMap<&'t str, (JType<'t>, Vec<SVal>)>,
 	pub(crate) spline_globals: HashMap<&'t str, Rc<crate::cubic_path::CubicPath>>,
+	/// Read-only list globals stored as `(elem_type, element_count, packed_u64_slots)`.
+	pub(crate) list_globals: HashMap<&'t str, (JType<'t>, usize, Vec<u64>)>,
 }
 
 const SCALAR_BUILTINS: [&str; 15] = [
@@ -595,6 +607,7 @@ fn make_fn_info<'t>(
 			body,
 			globals: HashMap::new(),
 			spline_globals: HashMap::new(),
+			list_globals: HashMap::new(),
 		},
 		walker,
 	))
@@ -612,6 +625,29 @@ fn resolve_globals<'t>(
 		let value = captured.get(free_name)?;
 		if let Value::CubicPath(spline) = &value.inner {
 			info.spline_globals.insert(free_name, spline.clone());
+			continue;
+		}
+		if let Value::List(items) = &value.inner {
+			let Some(first) = items.first() else {
+				return None;
+			};
+			let Some((elem_ty, mut first_flat)) = JType::from_value(first) else {
+				return None;
+			};
+			let mut packed: Vec<u64> = Vec::with_capacity(items.len() * first_flat.len());
+			for sv in first_flat.drain(..) {
+				packed.push(sv.pack());
+			}
+			for item in &items[1..] {
+				let (item_ty, item_flat) = JType::from_value(item)?;
+				if item_ty != elem_ty {
+					return None;
+				}
+				for sv in item_flat {
+					packed.push(sv.pack());
+				}
+			}
+			info.list_globals.insert(free_name, (elem_ty, items.len(), packed));
 			continue;
 		}
 		if let Some((jty, flat)) = JType::from_value(&value.inner) {
@@ -688,7 +724,7 @@ pub(crate) fn collect_fn_inner<'t>(
 	let callees: Vec<&'t str> = walker.callees.iter().copied().collect();
 	for callee_name in callees {
 		if SCALAR_BUILTINS.contains(&callee_name)
-			|| matches!(callee_name, "worley" | "noise" | "sdf_tube" | "sdf_bounded" | "sdf_bounded_box")
+			|| matches!(callee_name, "worley" | "noise" | "sdf_tube" | "sdf_bounded" | "sdf_bounded_box" | "len")
 		{
 			continue;
 		}
@@ -761,6 +797,8 @@ pub(crate) struct CompiledFn {
 	flat_ret: Vec<JKind>,
 	#[allow(dead_code)]
 	spline_buffers: Vec<Box<[[f32; 3]]>>,
+	#[allow(dead_code)]
+	list_buffers: Vec<Box<[u64]>>,
 }
 
 thread_local! {
@@ -809,6 +847,7 @@ pub(crate) struct MultiCompiledFn {
 	_module: JITModule,
 	pub(crate) addrs: Vec<usize>,
 	_spline_buffers: Vec<Box<[[f32; 3]]>>,
+	_list_buffers: Vec<Box<[u64]>>,
 }
 
 unsafe impl Send for MultiCompiledFn {}
@@ -859,6 +898,7 @@ pub(crate) fn compile_multi_module<'t>(
 
 	let ptr_ty = module.target_config().pointer_type();
 	let mut spline_buffers: Vec<Box<[[f32; 3]]>> = Vec::new();
+	let mut list_buffers: Vec<Box<[u64]>> = Vec::new();
 	for name in order.iter() {
 		let info = &infos[name];
 		let func_id = func_ids[name];
@@ -880,6 +920,7 @@ pub(crate) fn compile_multi_module<'t>(
 					leak_bail: HashSet::new(),
 					sealed_blocks: HashSet::new(),
 					spline_buffers: &mut spline_buffers,
+					list_buffers: &mut list_buffers,
 					inline_stack: Vec::new(),
 				};
 				let r = codegen.gen_function(info, false, &mut module);
@@ -900,6 +941,7 @@ pub(crate) fn compile_multi_module<'t>(
 		_module: module,
 		addrs,
 		_spline_buffers: spline_buffers,
+		_list_buffers: list_buffers,
 	}))
 }
 
@@ -955,6 +997,7 @@ pub(crate) fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key:
 
 	let ptr_ty = module.target_config().pointer_type();
 	let mut spline_buffers: Vec<Box<[[f32; 3]]>> = Vec::new();
+	let mut list_buffers: Vec<Box<[u64]>> = Vec::new();
 	let mut entry_actual_ret: Option<JType<'t>> = None;
 	for name in order.iter() {
 		let info = &infos[name];
@@ -978,6 +1021,7 @@ pub(crate) fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key:
 					leak_bail: HashSet::new(),
 					sealed_blocks: HashSet::new(),
 					spline_buffers: &mut spline_buffers,
+					list_buffers: &mut list_buffers,
 					inline_stack: Vec::new(),
 				};
 				let r = codegen.gen_function(info, is_entry, &mut module);
@@ -1021,6 +1065,7 @@ pub(crate) fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key:
 		ret_ty: OwnedJType::from_borrowed(&actual_ret),
 		flat_ret,
 		spline_buffers,
+		list_buffers,
 	}))
 }
 
@@ -1057,6 +1102,7 @@ struct CodeGen<'f, 'i, 't> {
 	leak_bail: HashSet<&'t str>,
 	sealed_blocks: HashSet<CBlock>,
 	spline_buffers: &'i mut Vec<Box<[[f32; 3]]>>,
+	list_buffers: &'i mut Vec<Box<[u64]>>,
 	inline_stack: Vec<String>,
 }
 
@@ -1290,6 +1336,13 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 				if self.leak_bail.contains(name) {
 					return None;
 				}
+				if let Some((elem_ty, count, packed)) = info.list_globals.get(name) {
+					let buf: Box<[u64]> = packed.clone().into_boxed_slice();
+					let ptr_val = self.fb.ins().iconst(ct::I64, buf.as_ptr() as i64);
+					let len_val = self.fb.ins().iconst(ct::I64, *count as i64);
+					self.list_buffers.push(buf);
+					return Some((JType::List(Box::new(elem_ty.clone())), vec![ptr_val, len_val]));
+				}
 				let (ty, svals) = match info.globals.get(name) {
 					Some(v) => v,
 					None => {
@@ -1337,6 +1390,40 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 					offset += arity;
 				}
 				None
+			},
+			Expr::Index { base, index } => {
+				let (base_ty, base_vals) = self.gen_expr(base, frames, info, module)?;
+				let JType::List(elem_ty) = base_ty else {
+					return None;
+				};
+				let (idx_ty, idx_vals) = self.gen_expr(index, frames, info, module)?;
+				let idx_i64 = match idx_ty {
+					JType::Int => idx_vals[0],
+					_ => return None,
+				};
+				let mut kinds = Vec::new();
+				elem_ty.flat_kinds(&mut kinds);
+				let elem_bytes = (kinds.len() * 8) as i64;
+				let ptr = base_vals[0];
+				let len = base_vals[1];
+				let zero_i64 = self.fb.ins().iconst(ct::I64, 0);
+				let one_i64 = self.fb.ins().iconst(ct::I64, 1);
+				let last_idx = self.fb.ins().isub(len, one_i64);
+				let clamped_low = self.fb.ins().smax(idx_i64, zero_i64);
+				let clamped = self.fb.ins().smin(clamped_low, last_idx);
+				let byte_off = self.fb.ins().imul_imm_s(clamped, elem_bytes);
+				let elem_addr = self.fb.ins().iadd(ptr, byte_off);
+				let mut out = Vec::with_capacity(kinds.len());
+				for (slot, kind) in kinds.into_iter().enumerate() {
+					let loaded = self.fb.ins().load(
+						kind.ctype(),
+						MemFlagsData::new(),
+						elem_addr,
+						(slot * 8) as i32,
+					);
+					out.push(loaded);
+				}
+				Some((*elem_ty, out))
 			},
 			Expr::Record(fields) => {
 				let mut tys = Vec::with_capacity(fields.len());
@@ -1568,6 +1655,14 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 				let (arg_ty, arg_vals) = self.gen_single_arg(args, frames, info, module)?;
 				let f = self.to_float(&arg_ty, &arg_vals)?;
 				Some((JType::Float, vec![self.fb.ins().fabs(f)]))
+			},
+			"len" => {
+				let (arg_ty, arg_vals) = self.gen_single_arg(args, frames, info, module)?;
+				if matches!(arg_ty, JType::List(_)) {
+					Some((JType::Int, vec![arg_vals[1]]))
+				} else {
+					None
+				}
 			},
 			"fract" => {
 				let (arg_ty, arg_vals) = self.gen_single_arg(args, frames, info, module)?;
@@ -2555,6 +2650,7 @@ impl OwnedJType {
 		match self {
 			OwnedJType::Float | OwnedJType::Int | OwnedJType::Bool | OwnedJType::String => 1,
 			OwnedJType::Record(fields) => fields.iter().map(|(_, t)| t.flat_arity()).sum(),
+			OwnedJType::List(_) => 2,
 		}
 	}
 }

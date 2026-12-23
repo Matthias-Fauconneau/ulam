@@ -139,42 +139,47 @@ fn collar_base_offset(signed_angle: float) -> float {
     -0.036 * bump(signed_angle, 0.0, 0.46)
 }
 
+// Evaluates a single point on a closed horizontal torso cross-section from `TorsoParams`.
+fn torso_profile_point(p: TorsoParams, u: float) -> Vec3 {
+    angle = u * 2.0 * pi;
+    signed_angle = wrap_angle(angle);
+    abs_angle = abs(signed_angle);
+    sx = sin(angle);
+    cz = cos(angle);
+
+    depth = if cz >= 0.0 { p.front_depth } else { p.back_depth };
+    base_x = p.radius_x * sx;
+    base_z = p.center_z + depth * cz;
+
+    // Subtle ribcage / clavicle squaring along the flanks.
+    side_weight = abs(sx) * abs(sx);
+    x = base_x * (1.0 + 0.045 * p.front_flatten * side_weight);
+
+    // Front chest shaping: twin rounded domes with a sternum valley at angle 0.
+    front_weight = if cz > 0.0 { cz } else { 0.0 };
+    bust_dome = p.bust_projection * (
+        bump(signed_angle, 0.49, 0.44) + bump(signed_angle, -0.49, 0.44)
+    );
+    sternum_groove = p.sternum_indent * bump(signed_angle, 0.0, 0.23);
+
+    // Subtle back shoulder-blade fullness near +/-0.58 rad from center back (angle = pi).
+    back_angle_diff = pi - abs_angle;
+    back_scapula = p.scapula_projection * bump(back_angle_diff, 0.58, 0.44);
+
+    z = base_z + (bust_dome - sternum_groove) * front_weight - back_scapula * (1.0 - front_weight);
+
+    y_shift = p.hem_weight * hem_edge_offset(signed_angle)
+        + p.clavicle_weight * clavicle_offset(signed_angle)
+        + p.collar_base_weight * collar_base_offset(signed_angle)
+        + p.collar_rim_weight * collar_rim_offset(signed_angle);
+
+    v3(x, p.y + y_shift, z)
+}
+
 // Builds a closed horizontal torso cross-section from interpolated `TorsoParams`.
 fn torso_profile(p: TorsoParams) -> fn(float) -> Vec3 {
     fn(u: float) -> Vec3 {
-        angle = u * 2.0 * pi;
-        signed_angle = wrap_angle(angle);
-        abs_angle = abs(signed_angle);
-        sx = sin(angle);
-        cz = cos(angle);
-
-        depth = if cz >= 0.0 { p.front_depth } else { p.back_depth };
-        base_x = p.radius_x * sx;
-        base_z = p.center_z + depth * cz;
-
-        // Subtle ribcage / clavicle squaring along the flanks.
-        side_weight = abs(sx) * abs(sx);
-        x = base_x * (1.0 + 0.045 * p.front_flatten * side_weight);
-
-        // Front chest shaping: twin rounded domes with a sternum valley at angle 0.
-        front_weight = if cz > 0.0 { cz } else { 0.0 };
-        bust_dome = p.bust_projection * (
-            bump(signed_angle, 0.49, 0.44) + bump(signed_angle, -0.49, 0.44)
-        );
-        sternum_groove = p.sternum_indent * bump(signed_angle, 0.0, 0.23);
-
-        // Subtle back shoulder-blade fullness near +/-0.58 rad from center back (angle = pi).
-        back_angle_diff = pi - abs_angle;
-        back_scapula = p.scapula_projection * bump(back_angle_diff, 0.58, 0.44);
-
-        z = base_z + (bust_dome - sternum_groove) * front_weight - back_scapula * (1.0 - front_weight);
-
-        y_shift = p.hem_weight * hem_edge_offset(signed_angle)
-            + p.clavicle_weight * clavicle_offset(signed_angle)
-            + p.collar_base_weight * collar_base_offset(signed_angle)
-            + p.collar_rim_weight * collar_rim_offset(signed_angle);
-
-        v3(x, p.y + y_shift, z)
+        torso_profile_point(p, u)
     }
 }
 
@@ -208,22 +213,22 @@ let color_clavicle: Color    = rgb(0.54, 0.16, 0.10); // muted coral-red
 let color_collar_base: Color = rgb(0.30, 0.14, 0.46); // soft violet
 let color_collar_rim: Color  = rgb(0.14, 0.46, 0.64); // crisp sky-blue
 
-// Evaluates a torso point and outward surface normal at `(u, v_norm)` by sampling `stations`.
-fn sample_torso_surface_point(stations: [Station], u: float, v_norm: float) -> (position: Vec3, normal: Vec3, uv: uv) {
-    max_idx = len(stations) - 1;
+// Evaluates a torso point and outward surface normal at `(u, v_norm)` by sampling flat `TorsoParams`.
+fn sample_torso_surface_point(params_list: [TorsoParams], u: float, v_norm: float) -> (position: Vec3, normal: Vec3, uv: uv) {
+    max_idx = len(params_list) - 1;
     scaled = clamp(v_norm, 0.0, 1.0) * max_idx;
     idx = int(floor(scaled));
     i0 = if idx >= max_idx { max_idx - 1 } else { idx };
     t = clamp(scaled - i0, 0.0, 1.0);
 
-    a = stations[i0];
-    b = stations[i0 + 1];
-    p = lerp3(a.profile(u), b.profile(u), t);
+    a = params_list[i0];
+    b = params_list[i0 + 1];
+    p = lerp3(torso_profile_point(a, u), torso_profile_point(b, u), t);
 
     du = 0.0025;
     dv = 0.006;
-    pu_pos = lerp3(a.profile(u + du), b.profile(u + du), t);
-    pu_neg = lerp3(a.profile(u - du), b.profile(u - du), t);
+    pu_pos = lerp3(torso_profile_point(a, u + du), torso_profile_point(b, u + du), t);
+    pu_neg = lerp3(torso_profile_point(a, u - du), torso_profile_point(b, u - du), t);
     dp_du = sub3(pu_pos, pu_neg);
 
     v_up = clamp(v_norm + dv, 0.0, 1.0);
@@ -231,12 +236,12 @@ fn sample_torso_surface_point(stations: [Station], u: float, v_norm: float) -> (
     sc_u = v_up * max_idx;
     iu = if int(floor(sc_u)) >= max_idx { max_idx - 1 } else { int(floor(sc_u)) };
     tu = clamp(sc_u - iu, 0.0, 1.0);
-    pv_pos = lerp3(stations[iu].profile(u), stations[iu + 1].profile(u), tu);
+    pv_pos = lerp3(torso_profile_point(params_list[iu], u), torso_profile_point(params_list[iu + 1], u), tu);
 
     sc_d = v_dn * max_idx;
     id = if int(floor(sc_d)) >= max_idx { max_idx - 1 } else { int(floor(sc_d)) };
     td = clamp(sc_d - id, 0.0, 1.0);
-    pv_neg = lerp3(stations[id].profile(u), stations[id + 1].profile(u), td);
+    pv_neg = lerp3(torso_profile_point(params_list[id], u), torso_profile_point(params_list[id + 1], u), td);
     dp_dv = sub3(pv_pos, pv_neg);
 
     n = norm3(cross3(dp_du, dp_dv));
@@ -244,50 +249,11 @@ fn sample_torso_surface_point(stations: [Station], u: float, v_norm: float) -> (
 }
 
 // Builds a closed horizontal loop at normalized height `v_norm`.
-fn torso_ring_loop(stations: [Station], v_norm: float, count: int) -> Loop {
+fn torso_ring_loop(params_list: [TorsoParams], v_norm: float, count: int) -> Loop {
     pts = range(0, count) |>> fn(i: int) -> (position: Vec3, normal: Vec3, uv: uv) {
-        sample_torso_surface_point(stations, i / count, v_norm)
+        sample_torso_surface_point(params_list, i / count, v_norm)
     };
     (points: pts, closed: true)
-}
-
-// Builds an open arc loop centered at `center_angle` spanning `[-half_arc, +half_arc]`
-// Builds a gothic concave-arched loop in torso `(angle, v)` space.
-// `v_tip_drop` pulls the center (`signed_s = 0`) downward into a sharp C0 cusp
-// while the outer flanks sweep upward along a concave curve of exponent `power`.
-fn torso_cusp_loop(
-    stations: [Station],
-    v_center: float,
-    v_tip_drop: float,
-    center_angle: float,
-    half_arc_rad: float,
-    power: float,
-    count: int
-) -> Loop {
-    pts = range(0, count) |>> fn(i: int) -> (position: Vec3, normal: Vec3, uv: uv) {
-        s = i / (count - 1);
-        signed_s = s * 2.0 - 1.0;
-        angle = center_angle + signed_s * half_arc_rad;
-        u = angle / (2.0 * pi);
-        abs_s = abs(signed_s);
-        // Concave gothic curve: steep slope at center tip (C0 cusp), smooth flare at flanks.
-        cusp_factor = pow(1.0 - abs_s, power);
-        v_here = clamp(v_center - v_tip_drop * cusp_factor, 0.0, 1.0);
-        sample_torso_surface_point(stations, u, v_here)
-    };
-    (points: pts, closed: false)
-}
-
-// Legacy alias kept for clean readability on simple V-chevron rails.
-fn torso_chevron_loop(
-    stations: [Station],
-    v_center: float,
-    v_dip: float,
-    center_angle: float,
-    half_arc_rad: float,
-    count: int
-) -> Loop {
-    torso_cusp_loop(stations, v_center, v_dip, center_angle, half_arc_rad, 1.65, count)
 }
 
 // Builds a single low-poly hemispherical rivet dome oriented along `(pos, normal)`.
@@ -335,13 +301,13 @@ fn rivets_along_loop(loop: Loop, count: int, offset: float, radius: float, heigh
 
 // Evaluates a conformal `(angle, v)` surface point lifted cleanly along the torso normal.
 fn conformal_point(
-    stations: [Station],
+    params_list: [TorsoParams],
     angle: float,
     v_here: float,
     lift: float
 ) -> (position: Vec3, normal: Vec3, uv: uv) {
     u = angle / (2.0 * pi);
-    pt = sample_torso_surface_point(stations, u, clamp(v_here, 0.0, 1.0));
+    pt = sample_torso_surface_point(params_list, u, clamp(v_here, 0.0, 1.0));
     n = norm3(pt.normal);
     (position: add3(pt.position, scale3(n, lift)), normal: n, uv: (u: u, v: v_here))
 }
@@ -351,7 +317,7 @@ fn conformal_point(
 // straight chords through the curved torso. `off_top` < `off_bot` creates authentic shingled
 // overlap where upper plates flare cleanly outside lower plates with zero intersections.
 fn build_conformal_plate(
-    stations: [Station],
+    stations: [TorsoParams],
     angle_left: float,
     angle_right: float,
     v_top_fn: fn(float) -> float,
@@ -378,9 +344,7 @@ fn build_conformal_plate(
                 base_lift = lerp(off_top, off_bot, t);
                 // Crisp gothic center spine ridge peaking at s = 0.5 and fading at top/sides.
                 ridge = ridge_peak * pow(clamp(1.0 - abs(signed_s), 0.0, 1.0), ridge_power) * (0.35 + 0.65 * t);
-                // Subtle bottom bevel return lip so overlapping plate edges catch specular highlights cleanly.
-                lip = if t > 0.92 { -0.0020 * ((t - 0.92) / 0.08) } else { 0.0 };
-                pt = conformal_point(stations, angle, v_here, base_lift + ridge + lip);
+                pt = conformal_point(stations, angle, v_here, base_lift + ridge);
                 (position: pt.position, color: plate_color)
             },
             res_v: res_v,
@@ -391,7 +355,10 @@ fn build_conformal_plate(
             zone: zone_name,
         ),
     ];
-    band |> bandmesh(res_u: res_u) |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+    band
+        |> bandmesh(res_u: res_u)
+        |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+        |> solidify(thickness: 0.006, bevel: 0.28, center: 0.0)
 }
 
 // Legacy `build_plate_patch` wrapper kept unused? No — replaced cleanly below!
@@ -468,7 +435,7 @@ fn strap_profile(half_width: float, thickness: float) -> [RailProfilePoint] {
 
 // Builds conformal front abdomen or back spine concave-gothic chevron stack.
 // Strict shingled offsets guarantee zero intersections with ArmorBase and adjacent tiers.
-fn build_chevron_plates(stations: [Station], center_angle: float, half_arc_base: float, is_front: bool, plate_color: Color, trim_color: Color) -> Surface {
+fn build_chevron_plates(stations: [TorsoParams], center_angle: float, half_arc_base: float, is_front: bool, plate_color: Color, trim_color: Color) -> Surface {
     tiers = if is_front {
         [
             (v_top: 0.475, v_bot: 0.390, arc: half_arc_base * 0.74, dip: 0.095, power: 1.48, off_top: 0.005, off_bot: 0.011, ridge: 0.016),
@@ -513,7 +480,7 @@ fn build_chevron_plates(stations: [Station], center_angle: float, half_arc_base:
 }
 
 // Sculpted conformal angular diamond/heart breastplate shells framing the sternum cleft.
-fn build_bust_plates(stations: [Station], plate_color: Color, trim_color: Color) -> Surface {
+fn build_bust_plates(stations: [TorsoParams], plate_color: Color, trim_color: Color) -> Surface {
     right_plate = build_conformal_plate(
         stations,
         0.08,
@@ -539,7 +506,7 @@ fn build_bust_plates(stations: [Station], plate_color: Color, trim_color: Color)
 }
 
 // Twin mirrored conformal scapula plates on the upper back.
-fn build_back_scapula_plates(stations: [Station], plate_color: Color, trim_color: Color) -> Surface {
+fn build_back_scapula_plates(stations: [TorsoParams], plate_color: Color, trim_color: Color) -> Surface {
     right_plate = build_conformal_plate(
         stations,
         pi - 0.82,
@@ -567,7 +534,7 @@ fn build_back_scapula_plates(stations: [Station], plate_color: Color, trim_color
 }
 
 // High standing conformal gorget collar plates (front throat V-guard + back scalloped yoke).
-fn build_collar_plates(stations: [Station], plate_color: Color, trim_color: Color) -> Surface {
+fn build_collar_plates(stations: [TorsoParams], plate_color: Color, trim_color: Color) -> Surface {
     back_tiers = [
         (v_top: 0.905, v_bot: 0.790, arc: 0.76, dip: 0.058, power: 1.48, off_top: 0.005, off_bot: 0.010, ridge: 0.010),
         (v_top: 0.792, v_bot: 0.688, arc: 0.92, dip: 0.074, power: 1.46, off_top: 0.005, off_bot: 0.010, ridge: 0.011),
@@ -629,7 +596,7 @@ fn build_collar_plates(stations: [Station], plate_color: Color, trim_color: Colo
 
 // Builds a side strap loop with optional front-to-back slope and slight upward hip arch.
 fn torso_side_strap_loop(
-    stations: [Station],
+    stations: [TorsoParams],
     v_center: float,
     slope_v: float,
     arch_v: float,
@@ -651,7 +618,7 @@ fn torso_side_strap_loop(
 
 // Builds a single 3D metallic rectangular buckle (outer frame + center prong bar)
 // oriented along the torso surface tangent/normal frame at `(angle, v_here)`.
-fn build_buckle_at(stations: [Station], angle: float, v_here: float, half_w: float, half_h: float, buckle_color: Color) -> Surface {
+fn build_buckle_at(stations: [TorsoParams], angle: float, v_here: float, half_w: float, half_h: float, buckle_color: Color) -> Surface {
     u = angle / (2.0 * pi);
     pt = sample_torso_surface_point(stations, u, v_here);
     pt_ahead = sample_torso_surface_point(stations, (angle + 0.04) / (2.0 * pi), v_here);
@@ -697,7 +664,7 @@ fn build_buckle_at(stations: [Station], angle: float, v_here: float, half_w: flo
     combine([frame, bar, prong])
 }
 
-fn build_side_straps_and_buckles(stations: [Station], strap_color: Color, buckle_color: Color, rivet_color: Color) -> (straps: Surface, buckles: Surface, rivets: Surface) {
+fn build_side_straps_and_buckles(stations: [TorsoParams], strap_color: Color, buckle_color: Color, rivet_color: Color) -> (straps: Surface, buckles: Surface, rivets: Surface) {
     prof = strap_profile(0.015, 0.005);
     strap_specs = [
         // Upper underarm strap (slightly sloped down toward back)
@@ -738,7 +705,7 @@ fn build_side_straps_and_buckles(stations: [Station], strap_color: Color, buckle
 }
 
 // Sweeping curved conformal hip tasset plates tucked strictly below the diagonal hip belt.
-fn build_hip_tassets(stations: [Station], plate_color: Color, trim_color: Color, rivet_color: Color) -> (tassets: Surface, rivets: Surface) {
+fn build_hip_tassets(stations: [TorsoParams], plate_color: Color, trim_color: Color, rivet_color: Color) -> (tassets: Surface, rivets: Surface) {
     tiers = [
         (v_top: 0.184, v_bot: 0.104, angle_start: 0.62, angle_end: 2.52, arch: 0.022, dip: 0.028, off_top: 0.005, off_bot: 0.011, ridge: 0.010),
         (v_top: 0.102, v_bot: 0.018, angle_start: 0.54, angle_end: 2.60, arch: 0.026, dip: 0.036, off_top: 0.005, off_bot: 0.012, ridge: 0.011),
@@ -1007,7 +974,7 @@ fn build_armor_loft() -> Surface {
     num_segments = len(knots) - 1;
     total_samples = num_segments * sub_steps;
 
-    stations = range(0, total_samples + 1) |>> fn(idx: int) -> Station {
+    params_list = range(0, total_samples + 1) |>> fn(idx: int) -> TorsoParams {
         seg = if idx == total_samples { num_segments - 1 } else { int(idx / sub_steps) };
         local_t = if idx == total_samples { 1.0 } else { (idx - seg * sub_steps) / sub_steps };
 
@@ -1018,12 +985,15 @@ fn build_armor_loft() -> Surface {
 
         // Ease transitions smoothly into the tight neck ring so Catmull-Rom doesn't overshoot.
         t_use = if seg == 4 { smoothstep(0.0, 1.0, local_t) } else { local_t };
-        params = if seg >= 4 {
+        if seg >= 4 {
             interpolate_torso_params(knots[i1], knots[i1], knots[i2], knots[i2], t_use)
         } else {
             interpolate_torso_params(knots[i0], knots[i1], knots[i2], knots[i3], t_use)
-        };
+        }
+    };
 
+    stations = range(0, total_samples + 1) |>> fn(idx: int) -> Station {
+        params = params_list[idx];
         (
             v: idx / total_samples,
             profile: torso_profile(params),
@@ -1088,7 +1058,7 @@ fn build_armor_loft() -> Surface {
         |> material(roughness: 0.35, metallic: 0.85, name: "ArmholeTrim");
 
     // 2. Rolled collar rim flange around the top knot ring (thinner to hug silhouette).
-    collar_loop = torso_ring_loop(stations, 1.0, 64);
+    collar_loop = torso_ring_loop(params_list, 1.0, 64);
     collar_rim = sweep_rail(
         collar_loop,
         rolled_rim(0.004, 0.006),
@@ -1099,26 +1069,26 @@ fn build_armor_loft() -> Surface {
     ) |> material(roughness: 0.35, metallic: 0.85, name: "CollarRim");
 
     // 3. Distinct named armor plate sub-assemblies for clean part isolation.
-    collar_plates_surface = build_collar_plates(stations, plate_color, trim_color)
+    collar_plates_surface = build_collar_plates(params_list, plate_color, trim_color)
         |> material(roughness: 0.28, metallic: 0.45, name: "CollarPlates");
-    breastplates_surface = build_bust_plates(stations, plate_color, trim_color)
+    breastplates_surface = build_bust_plates(params_list, plate_color, trim_color)
         |> material(roughness: 0.28, metallic: 0.45, name: "Breastplates");
-    front_chevrons_surface = build_chevron_plates(stations, 0.0, 0.92, true, plate_color, trim_color)
+    front_chevrons_surface = build_chevron_plates(params_list, 0.0, 0.92, true, plate_color, trim_color)
         |> material(roughness: 0.28, metallic: 0.45, name: "FrontChevrons");
-    back_scapula_surface = build_back_scapula_plates(stations, plate_color, trim_color)
+    back_scapula_surface = build_back_scapula_plates(params_list, plate_color, trim_color)
         |> material(roughness: 0.28, metallic: 0.45, name: "BackScapula");
-    back_chevrons_surface = build_chevron_plates(stations, pi, 0.88, false, plate_color, trim_color)
+    back_chevrons_surface = build_chevron_plates(params_list, pi, 0.88, false, plate_color, trim_color)
         |> material(roughness: 0.28, metallic: 0.45, name: "BackChevrons");
 
     // 4. Snug waist/ribcage side straps and 3D rectangular buckles.
-    strap_parts = build_side_straps_and_buckles(stations, strap_color, trim_color, rivet_color);
+    strap_parts = build_side_straps_and_buckles(params_list, strap_color, trim_color, rivet_color);
     straps_surface = strap_parts.straps
         |> material(roughness: 0.72, metallic: 0.10, name: "SideStraps");
     buckles_surface = strap_parts.buckles
         |> material(roughness: 0.30, metallic: 0.85, name: "SideBuckles");
 
     // 5. Layered flared hip tasset plates.
-    tasset_parts = build_hip_tassets(stations, plate_color, trim_color, rivet_color);
+    tasset_parts = build_hip_tassets(params_list, plate_color, trim_color, rivet_color);
     tassets_surface = tasset_parts.tassets
         |> material(roughness: 0.28, metallic: 0.45, name: "HipTassets");
 
