@@ -74,6 +74,15 @@ pub struct SdfGridInfo {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct RaycastHit {
+	pub position: [f32; 3],
+	pub normal: [f32; 3],
+	pub uv: [f32; 2],
+	pub distance: f32,
+	pub part: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct JointDef {
 	pub name: String,
 	pub parent: i32,
@@ -2458,6 +2467,101 @@ impl Surface {
 
 	/// Blends each vertex normal and/or vertex color of `self` toward the closest interpolated
 	/// attributes on `base` using a single nearest-triangle projection pass.
+	/// Result of a directional ray-surface intersection query.
+	pub fn raycast(&self, origin: [f32; 3], dir: [f32; 3], max_dist: f32) -> Option<RaycastHit> {
+		let dir_len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+		if dir_len <= 1e-8 || !dir_len.is_finite() {
+			return None;
+		}
+		let d = [dir[0] / dir_len, dir[1] / dir_len, dir[2] / dir_len];
+		let mut best_t = max_dist.max(0.0);
+		let mut best: Option<RaycastHit> = None;
+
+		let cross = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] {
+			[
+				a[1] * b[2] - a[2] * b[1],
+				a[2] * b[0] - a[0] * b[2],
+				a[0] * b[1] - a[1] * b[0],
+			]
+		};
+		let dot = |a: [f32; 3], b: [f32; 3]| -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] };
+		let sub = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] };
+		let norm = |a: [f32; 3]| -> [f32; 3] {
+			let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+			if l > 1e-8 { [a[0] / l, a[1] / l, a[2] / l] } else { [0.0, 1.0, 0.0] }
+		};
+
+		for mesh in &self.submeshes {
+			let part_name = mesh.material.name.as_deref().unwrap_or("");
+			let has_normals = mesh.normals.len() == mesh.positions.len();
+			let has_uvs = mesh.uvs.len() == mesh.positions.len();
+			for tri in &mesh.indices {
+				let i0 = tri[0] as usize;
+				let i1 = tri[1] as usize;
+				let i2 = tri[2] as usize;
+				let v0 = mesh.positions[i0];
+				let v1 = mesh.positions[i1];
+				let v2 = mesh.positions[i2];
+				let e1 = sub(v1, v0);
+				let e2 = sub(v2, v0);
+				let h = cross(d, e2);
+				let a = dot(e1, h);
+				if a.abs() < 1e-8 {
+					continue;
+				}
+				let f = 1.0 / a;
+				let s = sub(origin, v0);
+				let u = f * dot(s, h);
+				if !(0.0..=1.0).contains(&u) {
+					continue;
+				}
+				let q = cross(s, e1);
+				let v = f * dot(d, q);
+				if v < 0.0 || u + v > 1.0 {
+					continue;
+				}
+				let t = f * dot(e2, q);
+				if t > 1e-6 && t < best_t {
+					best_t = t;
+					let w = 1.0 - u - v;
+					let position = [
+						origin[0] + d[0] * t,
+						origin[1] + d[1] * t,
+						origin[2] + d[2] * t,
+					];
+					let normal = if has_normals {
+						let n0 = mesh.normals[i0];
+						let n1 = mesh.normals[i1];
+						let n2 = mesh.normals[i2];
+						norm([
+							n0[0] * w + n1[0] * u + n2[0] * v,
+							n0[1] * w + n1[1] * u + n2[1] * v,
+							n0[2] * w + n1[2] * u + n2[2] * v,
+						])
+					} else {
+						norm(cross(e1, e2))
+					};
+					let uv = if has_uvs {
+						let t0 = mesh.uvs[i0];
+						let t1 = mesh.uvs[i1];
+						let t2 = mesh.uvs[i2];
+						[t0[0] * w + t1[0] * u + t2[0] * v, t0[1] * w + t1[1] * u + t2[1] * v]
+					} else {
+						[0.0, 0.0]
+					};
+					best = Some(RaycastHit {
+						position,
+						normal,
+						uv,
+						distance: t,
+						part: part_name.to_string(),
+					});
+				}
+			}
+		}
+		best
+	}
+
 	pub fn transfer_attributes(&self, base: &Surface, normal_weight: f32, color_weight: f32) -> Self {
 		let nw = normal_weight.clamp(0.0, 1.0);
 		let cw = color_weight.clamp(0.0, 1.0);

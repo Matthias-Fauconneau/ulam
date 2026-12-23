@@ -53,10 +53,15 @@ fn fract(x: float) -> float
 /// direction of the middle joint (elbow or knee), and optional `aim` aims the end-effector's
 /// first child joint (e.g. leveling `l_foot` flat on the ground).
 fn ik(surface: Surface, targets: [(joint: string, target: vec3, pole: vec3)]) -> Surface
+/// Prints a concise summary of `value` (with optional `label`) to stderr and returns `value`
+/// unchanged for zero-friction instrumentation inside `|>` pipelines.
+fn inspect(value: any, label: string = "") -> any
 fn instance(surface: Surface, transforms: [frame], colors: [rgb3] = [], normals: [vec3] = [], joints: [(j0: int, j1: int, j2: int, j3: int)] = [], weights: [(w0: float, w1: float, w2: float, w3: float)] = []) -> Surface
 fn int(x: int) -> int
 fn len(list: [any]) -> int
 fn ln(x: float) -> float
+/// Loads a PNG image from disk into a `Texture` (sRGB `rgb` and optional linear `alpha`).
+fn load_image(path: string) -> Texture
 fn material(surface: Surface, roughness: float = 0.6, metallic: float = 0.0, name: string = "", alpha_cutoff: float = -1.0, alpha_mode: string = "", sheen_color: rgb3 = (r: -1.0, g: -1.0, b: -1.0), sheen_roughness: float = -1.0, anisotropy_strength: float = -1.0, anisotropy_rotation: float = 0.0, clearcoat: float = -1.0, clearcoat_roughness: float = -1.0) -> Surface
 /// Mirrors `surface` across the plane orthogonal to `axis` (`"x"`, `"y"`, or `"z"`),
 /// negating positions, normals, and tangents along that axis, negating tangent handedness,
@@ -70,10 +75,18 @@ fn place(model: Surface, on: frame) -> Surface
 fn pose(surface: Surface, poses: [(joint: string, yaw: float, pitch: float)]) -> Surface
 fn rand(seed: int, x: int, y: int, z: int) -> float
 fn range(start: int, stop: int) -> [int]
+/// Casts a directional ray from `origin` along `dir` against all triangles of `surface`.
+/// Returns `(hit, position, normal, uv, distance, part)` for the closest hit within `max_dist`.
+fn raycast(surface: Surface, origin: vec3, dir: vec3, max_dist: float = 1000000.0) -> (hit: bool, position: vec3, normal: vec3, uv: uv, distance: float, part: string)
+/// Parses a JSON file into ulam records, lists, numbers, strings, and booleans (`null` becomes `false`).
+fn read_json(path: string) -> any
 fn round(x: float) -> float
 /// Area-weighted Poisson surface sampling returning enriched `surface_sample` frames.
 /// `up` (`+Y`) = outward surface normal, `right` (`+X`) = projected `flow` direction, `forward` (`+Z`) = `up x right`.
 fn sample_surface(surface: Surface, count: int = 64, seed: int = 0, min_spacing: float = 0.0, density: fn(vec3, vec3) -> float = false, flow: fn(vec3, vec3) -> vec3 = false) -> [surface_sample]
+/// Bilinearly samples a `Texture` at clamped normalized coordinates `(u, v)` (`u=0` left, `v=0` top).
+/// Returns `(r, g, b, a)` normalized to `[0, 1]`.
+fn sample_texture(texture: Texture, u: float, v: float) -> (r: float, g: float, b: float, a: float)
 /// Writes a channel (`"rgba"`, `"rgb"`, `"color"`, `"alpha"`, `"normal"`, `"roughness"`,
 /// `"metallic"`, or `"occlusion"`) of a procedural `Texture` to a PNG file and returns `path`.
 fn save_texture(texture: Texture, path: string, channel: string = "rgba") -> string
@@ -113,6 +126,8 @@ fn sweep_rail(rail_a: Loop, profile: [(x: float, y: float, crease: bool)], rail_
 fn sweep_ribbon(curve: CubicPath, res_u: int = 2, res_v: int = 10, width: float = 0.04, width_fn: any = false, camber: float = 0.0, twist: any = false, root_normal: vec3 = (x: 0.0, y: 0.0, z: 0.0), color: any = false, joint: int = ...) -> Surface
 fn tan(x: float) -> float
 fn texture(width: int = 128, height: int = 128, eval: fn(float, float) -> any) -> Texture
+/// Returns `(width, height)` in pixels of a `Texture`.
+fn texture_size(texture: Texture) -> (width: int, height: int)
 /// Blends each vertex normal (by `weight`) and/or vertex color (by `color_weight`) toward
 /// the closest interpolated smooth attributes on `base` in a single nearest-triangle pass.
 /// Marks output materials with `transferred_normals = true` when `weight > 0`.
@@ -121,4 +136,6 @@ fn transfer_attributes(surface: Surface, base: Surface, weight: float = 1.0, col
 fn unwrap(surface: Surface, mode: string = "uvunwrap", seam: fn(vec3, vec3) -> bool = false) -> Surface
 fn with_texture(surface: Surface, texture: Texture, mode: string = "merge", channels: [string] = []) -> Surface
 fn worley(seed: int, x: float, y: float, z: float = 0.0) -> WorleyCell
+/// Serializes any ulam value to a JSON file for intermediate inspection or second-pass loading.
+fn write_json(path: string, value: any) -> string
 ```

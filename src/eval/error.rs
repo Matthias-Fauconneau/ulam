@@ -201,6 +201,11 @@ pub enum TypeError<'t> {
 		reason: String,
 		span: Span,
 	},
+	/// An I/O or file-parsing builtin (`read_json`, `write_json`, `load_image`) failed.
+	IoError {
+		message: String,
+		span: Span,
+	},
 	/*// --- Math ---
 	DivisionByZero {
 		span: Span,
@@ -810,6 +815,12 @@ impl<'t> TypeError<'t> {
 						.with_color(Color::Red),
 				)
 				.with_help("Simplify the callback to JIT-supported types/operations, or pass `ULAM_NO_JIT=1` to run interpreted.")
+				.finish(),
+
+			TypeError::IoError { message, span } => Report::build(ReportKind::Error, loc!(span))
+				.with_code("E0202")
+				.with_message(message.clone())
+				.with_label(Label::new(loc!(span)).with_message("I/O error here").with_color(Color::Red))
 				.finish(),
 		};
 		let _ = report.eprint(sources(source_map.sources()));

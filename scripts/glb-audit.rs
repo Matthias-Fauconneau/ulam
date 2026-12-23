@@ -1109,6 +1109,8 @@ fn main() -> ExitCode {
     let mut ignore_pairs: HashSet<(String, String)> = HashSet::new();
     let mut min_depth = 0.0f32;
     let mut contact_tol = 0.008f32;
+    let mut gap_tol = 0.015f32;
+    let mut check_attached = false;
     let mut self_overlap = false;
     let mut quiet = false;
     let mut i = 0usize;
@@ -1148,6 +1150,17 @@ fn main() -> ExitCode {
                 }
             }
             "--self-overlap" => self_overlap = true,
+            "--check-attached" => check_attached = true,
+            "--gap-tol" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<f32>().ok()) {
+                    Some(v) if v >= 0.0 => gap_tol = v,
+                    _ => {
+                        eprintln!("error: --gap-tol expects a non-negative float");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
             "--quiet" => quiet = true,
             "-h" | "--help" => {
                 eprintln!("Usage: glb-audit.rs <model.glb> [--ignore-pair A,B] [--self-overlap] [--min-depth D] [--contact-tol T] [--quiet]");
@@ -1267,6 +1280,79 @@ fn main() -> ExitCode {
                     }
                 }
             }
+        }
+    }
+
+    if check_attached && prims.len() > 1 {
+        let dist2_aabb = |a: &Aabb, b: &Aabb| -> f32 {
+            let mut sum = 0.0f32;
+            for k in 0..3 {
+                let d = if a.max[k] < b.min[k] {
+                    b.min[k] - a.max[k]
+                } else if b.max[k] < a.min[k] {
+                    a.min[k] - b.max[k]
+                } else {
+                    0.0
+                };
+                sum += d * d;
+            }
+            sum
+        };
+        let mut floating = 0usize;
+        for a_idx in 0..prims.len() {
+            let a = &prims[a_idx];
+            if a.tris.is_empty() {
+                continue;
+            }
+            let mut best_dist2 = f32::INFINITY;
+            let mut best_neighbor = "";
+            for b_idx in 0..prims.len() {
+                if a_idx == b_idx {
+                    continue;
+                }
+                let b = &prims[b_idx];
+                if b.tris.is_empty() {
+                    continue;
+                }
+                if dist2_aabb(&a.root_aabb(), &b.root_aabb()) >= best_dist2 {
+                    continue;
+                }
+                // Stride large meshes slightly for instant feedback while staying accurate.
+                let step_a = (a.tris.len() / 2000).max(1);
+                let step_b = (b.tris.len() / 2000).max(1);
+                for ta in a.tris.iter().step_by(step_a) {
+                    for tb in b.tris.iter().step_by(step_b) {
+                        for pa in ta {
+                            for pb in tb {
+                                let dx = pa[0] - pb[0];
+                                let dy = pa[1] - pb[1];
+                                let dz = pa[2] - pb[2];
+                                let d2 = dx * dx + dy * dy + dz * dz;
+                                if d2 < best_dist2 {
+                                    best_dist2 = d2;
+                                    best_neighbor = b.name.as_str();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let min_dist = best_dist2.sqrt();
+            if min_dist > gap_tol {
+                floating += 1;
+                eprintln!(
+                    "DETACHED: '{}' min_dist={:.4} (nearest='{}', gap_tol={:.4})",
+                    a.name, min_dist, best_neighbor, gap_tol
+                );
+            } else if !quiet {
+                println!(
+                    "ATTACHED: '{}' min_dist={:.4} (nearest='{}')",
+                    a.name, min_dist, best_neighbor
+                );
+            }
+        }
+        if floating > 0 {
+            clips += floating;
         }
     }
 
