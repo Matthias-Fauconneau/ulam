@@ -2938,14 +2938,22 @@ impl Surface {
 				idx
 			};
 
+			let len_sq = |a: [f32; 3]| -> f32 { a[0] * a[0] + a[1] * a[1] + a[2] * a[2] };
 			// Compute smoothed outward direction per boundary vertex when beveling so corners stay watertight.
 			let mut outward_acc: HashMap<u32, [f32; 3]> = HashMap::new();
 			if bevel_dist > 1e-6 && !boundary_edges.is_empty() {
 				for &(a, b) in &boundary_edges {
 					let (ia, ib) = (a as usize, b as usize);
 					let edge = sub(positions[ib], positions[ia]);
+					if len_sq(edge) <= 1e-16 {
+						continue;
+					}
 					let avg_n = norm(add(normals[ia], normals[ib]));
-					let out_dir = norm(cross(edge, avg_n));
+					let out_raw = cross(edge, avg_n);
+					if len_sq(out_raw) <= 1e-16 {
+						continue;
+					}
+					let out_dir = norm(out_raw);
 					outward_acc.entry(a).and_modify(|v| *v = add(*v, out_dir)).or_insert(out_dir);
 					outward_acc.entry(b).and_modify(|v| *v = add(*v, out_dir)).or_insert(out_dir);
 				}
@@ -2956,12 +2964,24 @@ impl Surface {
 				let (ia, ib) = (a as usize, b as usize);
 				let fa = positions[ia];
 				let fb = positions[ib];
+				let edge = sub(fb, fa);
+				if len_sq(edge) <= 1e-16 {
+					continue;
+				}
 				let ba = positions[back_base as usize + ia];
 				let bb = positions[back_base as usize + ib];
 
 				if bevel_dist > 1e-6 {
-					let oa = norm(*outward_acc.get(&a).unwrap_or(&[1.0, 0.0, 0.0]));
-					let ob = norm(*outward_acc.get(&b).unwrap_or(&[1.0, 0.0, 0.0]));
+					let avg_n = norm(add(normals[ia], normals[ib]));
+					let edge_out = norm(cross(edge, avg_n));
+					let pick_out = |v_idx: u32| -> [f32; 3] {
+						match outward_acc.get(&v_idx) {
+							Some(&acc) if len_sq(acc) > 1e-12 => norm(acc),
+							_ => edge_out,
+						}
+					};
+					let oa = pick_out(a);
+					let ob = pick_out(b);
 					let na = normals[ia];
 					let nb = normals[ib];
 					let ma = add(fa, add(scale(oa, bevel_dist * 0.5), scale(na, -bevel_dist)));

@@ -249,7 +249,7 @@ impl OwnedJType {
 			JType::List(elem) => OwnedJType::List(Box::new(OwnedJType::from_borrowed(elem))),
 		}
 	}
-	fn extract(value: &Value, ty: &OwnedJType, out: &mut Vec<SVal>) -> Option<()> {
+	fn extract(value: &Value, ty: &OwnedJType, out: &mut Vec<SVal>, list_buffers: &mut Vec<Box<[u64]>>) -> Option<()> {
 		match (ty, value) {
 			(OwnedJType::Float, Value::Float(v)) => {
 				out.push(SVal::F(*v));
@@ -273,8 +273,34 @@ impl OwnedJType {
 				}
 				for (field_name, field_ty) in field_tys.iter() {
 					let field_value = fields.iter().find(|(runtime_name, _)| runtime_name == field_name).map(|(_, v)| v)?;
-					Self::extract(field_value, field_ty, out)?;
+					Self::extract(field_value, field_ty, out, list_buffers)?;
 				}
+				Some(())
+			},
+			(OwnedJType::List(elem_ty), Value::List(items)) => {
+				// Empty lists cannot be safely indexed with the current clamp codegen (`len - 1`).
+				if items.is_empty() {
+					return None;
+				}
+				let elem_arity = elem_ty.flat_arity();
+				let mut elem_svals = Vec::with_capacity(elem_arity);
+				let mut packed = Vec::with_capacity(items.len() * elem_arity);
+				for item in items.iter() {
+					elem_svals.clear();
+					Self::extract(item, elem_ty, &mut elem_svals, list_buffers)?;
+					if elem_svals.len() != elem_arity {
+						return None;
+					}
+					for sv in elem_svals.drain(..) {
+						packed.push(sv.pack());
+					}
+				}
+				let buf: Box<[u64]> = packed.into_boxed_slice();
+				let ptr_val = buf.as_ptr() as i64;
+				let len_val = items.len() as i64;
+				list_buffers.push(buf);
+				out.push(SVal::I(ptr_val));
+				out.push(SVal::I(len_val));
 				Some(())
 			},
 			_ => None,
@@ -921,6 +947,7 @@ pub(crate) fn compile_multi_module<'t>(
 					sealed_blocks: HashSet::new(),
 					spline_buffers: &mut spline_buffers,
 					list_buffers: &mut list_buffers,
+					list_global_slices: HashMap::new(),
 					inline_stack: Vec::new(),
 				};
 				let r = codegen.gen_function(info, false, &mut module);
@@ -1022,6 +1049,7 @@ pub(crate) fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key:
 					sealed_blocks: HashSet::new(),
 					spline_buffers: &mut spline_buffers,
 					list_buffers: &mut list_buffers,
+					list_global_slices: HashMap::new(),
 					inline_stack: Vec::new(),
 				};
 				let r = codegen.gen_function(info, is_entry, &mut module);
@@ -1103,6 +1131,7 @@ struct CodeGen<'f, 'i, 't> {
 	sealed_blocks: HashSet<CBlock>,
 	spline_buffers: &'i mut Vec<Box<[[f32; 3]]>>,
 	list_buffers: &'i mut Vec<Box<[u64]>>,
+	list_global_slices: HashMap<&'t str, (i64, i64)>,
 	inline_stack: Vec<String>,
 }
 
@@ -1337,10 +1366,17 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 					return None;
 				}
 				if let Some((elem_ty, count, packed)) = info.list_globals.get(name) {
-					let buf: Box<[u64]> = packed.clone().into_boxed_slice();
-					let ptr_val = self.fb.ins().iconst(ct::I64, buf.as_ptr() as i64);
-					let len_val = self.fb.ins().iconst(ct::I64, *count as i64);
-					self.list_buffers.push(buf);
+					let (ptr_bits, len_bits) = if let Some(&cached) = self.list_global_slices.get(name) {
+						cached
+					} else {
+						let buf: Box<[u64]> = packed.clone().into_boxed_slice();
+						let pair = (buf.as_ptr() as i64, *count as i64);
+						self.list_buffers.push(buf);
+						self.list_global_slices.insert(name, pair);
+						pair
+					};
+					let ptr_val = self.fb.ins().iconst(ct::I64, ptr_bits);
+					let len_val = self.fb.ins().iconst(ct::I64, len_bits);
 					return Some((JType::List(Box::new(elem_ty.clone())), vec![ptr_val, len_val]));
 				}
 				let (ty, svals) = match info.globals.get(name) {
@@ -1437,7 +1473,24 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 			},
 			other => {
 				if trace_jit_enabled() {
-					eprintln!("[jit-bail] unsupported expr kind {}", std::any::type_name_of_val(other));
+					let kind = match other {
+						Expr::Bool(_) => "Bool",
+						Expr::Integer(_) => "Integer",
+						Expr::Float(_) => "Float",
+						Expr::String(_) => "String",
+						Expr::Ident(_) => "Ident",
+						Expr::Block(_) => "Block",
+						Expr::If { .. } => "If",
+						Expr::Unary { .. } => "Unary",
+						Expr::Binary { .. } => "Binary",
+						Expr::Call { .. } => "Call",
+						Expr::FieldAccess { .. } => "FieldAccess",
+						Expr::Index { .. } => "Index",
+						Expr::Record(_) => "Record",
+						Expr::List(_) => "List",
+						Expr::Closure { .. } => "Closure",
+					};
+					eprintln!("[jit-bail] unsupported expr kind {kind}");
 				}
 				None
 			},
@@ -2481,8 +2534,16 @@ pub fn try_invoke<'t>(callee: &Value<'t>, args: &[EvaluatedArg<'t>]) -> Option<V
 	}
 	let mapping = &mapping_buf[..compiled.param_names.len()];
 	let mut flat: Vec<SVal> = Vec::new();
+	let mut call_list_buffers: Vec<Box<[u64]>> = Vec::new();
 	for (param_idx, &arg_idx) in mapping.iter().enumerate() {
-		if OwnedJType::extract(&args[arg_idx].value.inner, &compiled.param_tys[param_idx], &mut flat).is_none() {
+		if OwnedJType::extract(
+			&args[arg_idx].value.inner,
+			&compiled.param_tys[param_idx],
+			&mut flat,
+			&mut call_list_buffers,
+		)
+		.is_none()
+		{
 			if trace_jit_enabled() {
 				eprintln!("[jit-bail] extract failed param {param_idx}");
 			}

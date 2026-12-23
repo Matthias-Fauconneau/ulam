@@ -361,35 +361,6 @@ fn build_conformal_plate(
         |> solidify(thickness: 0.006, bevel: 0.28, center: 0.0)
 }
 
-// Legacy `build_plate_patch` wrapper kept unused? No — replaced cleanly below!
-fn build_plate_patch(
-    top_rail: Loop,
-    bot_rail: Loop,
-    res_v: int,
-    off_base: float,
-    off_arch: float,
-    thickness_base: float,
-    ridge_peak: float,
-    plate_color: Color,
-    trim_color: Color,
-    trim_bot: bool,
-    trim_sides: bool
-) -> Surface {
-    prof = ridged_plate(thickness_base, bevel_frac: 0.14);
-    sweep_rail(
-        top_rail,
-        prof,
-        rail_b: bot_rail,
-        res_v: res_v,
-        offset: fn(t: float) -> float { off_base + off_arch * sin(t * pi) },
-        thickness: fn(t: float) -> float { 0.48 + 0.52 * sin(t * pi) },
-        ridge: fn(t: float) -> float { ridge_peak * (0.30 + 0.70 * sin(t * pi)) },
-        tilt: fn(t: float) -> float { -0.05 * sin(t * pi) },
-        solid: true,
-        color: plate_color,
-    )
-}
-
 // Builds a single flaring arched shoulder tier rail for one pauldron (right side, +X).
 // `inner_x` sets how tightly the arc starts over the shoulder/armhole seam.
 // `center_drop` pulls the lateral midpoint (signed_s = 0) downward into a gothic point

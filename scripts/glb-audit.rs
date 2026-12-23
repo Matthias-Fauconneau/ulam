@@ -1107,6 +1107,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let mut model_path: Option<String> = None;
     let mut ignore_pairs: HashSet<(String, String)> = HashSet::new();
+    let mut part_filter: HashSet<String> = HashSet::new();
     let mut min_depth = 0.0f32;
     let mut contact_tol = 0.008f32;
     let mut gap_tol = 0.015f32;
@@ -1114,9 +1115,21 @@ fn main() -> ExitCode {
     let mut self_overlap = false;
     let mut quiet = false;
     let mut json_out = false;
+    let usage = "Usage: glb-audit.rs <model.glb> [--part NAME]... [--ignore-pair A,B] [--self-overlap] [--check-attached] [--gap-tol G] [--min-depth D] [--contact-tol T] [--quiet] [--json]";
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
+            "--part" => {
+                i += 1;
+                if let Some(raw) = args.get(i) {
+                    for name in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        part_filter.insert(name.to_string());
+                    }
+                } else {
+                    eprintln!("error: --part expects a primitive/part name");
+                    return ExitCode::FAILURE;
+                }
+            }
             "--ignore-pair" => {
                 i += 1;
                 if let Some(raw) = args.get(i)
@@ -1168,7 +1181,7 @@ fn main() -> ExitCode {
                 quiet = true;
             }
             "-h" | "--help" => {
-                eprintln!("Usage: glb-audit.rs <model.glb> [--ignore-pair A,B] [--self-overlap] [--check-attached] [--gap-tol G] [--min-depth D] [--contact-tol T] [--quiet] [--json]");
+                eprintln!("{usage}");
                 return ExitCode::SUCCESS;
             }
             other if model_path.is_none() => model_path = Some(other.to_string()),
@@ -1180,7 +1193,7 @@ fn main() -> ExitCode {
         i += 1;
     }
     let Some(path) = model_path else {
-        eprintln!("Usage: glb-audit.rs <model.glb> [--ignore-pair A,B] [--self-overlap] [--min-depth D] [--contact-tol T] [--quiet]");
+        eprintln!("{usage}");
         return ExitCode::FAILURE;
     };
 
@@ -1225,6 +1238,9 @@ fn main() -> ExitCode {
         for b_idx in (a_idx + 1)..prims.len() {
             let a = &prims[a_idx];
             let b = &prims[b_idx];
+            if !part_filter.is_empty() && !part_filter.contains(&a.name) && !part_filter.contains(&b.name) {
+                continue;
+            }
             if ignore_pairs.contains(&(a.name.clone(), b.name.clone())) {
                 continue;
             }
@@ -1284,6 +1300,9 @@ fn main() -> ExitCode {
 
     if self_overlap {
         for prim in &prims {
+            if !part_filter.is_empty() && !part_filter.contains(&prim.name) {
+                continue;
+            }
             if ignore_pairs.contains(&(prim.name.clone(), prim.name.clone())) {
                 continue;
             }
