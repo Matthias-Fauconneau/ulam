@@ -3180,36 +3180,112 @@ impl Surface {
 			return self.clone();
 		}
 
+		struct BvhNode {
+			min: [f32; 3],
+			max: [f32; 3],
+			left: u32,
+			right: u32,
+			tri_start: u32,
+			tri_count: u32,
+		}
+		let aabb_dist_sq = |p: [f32; 3], min: [f32; 3], max: [f32; 3]| -> f32 {
+			let dx = if p[0] < min[0] { min[0] - p[0] } else if p[0] > max[0] { p[0] - max[0] } else { 0.0 };
+			let dy = if p[1] < min[1] { min[1] - p[1] } else if p[1] > max[1] { p[1] - max[1] } else { 0.0 };
+			let dz = if p[2] < min[2] { min[2] - p[2] } else if p[2] > max[2] { p[2] - max[2] } else { 0.0 };
+			dx * dx + dy * dy + dz * dz
+		};
+
+		let mut order: Vec<u32> = (0..base_tris.len() as u32).collect();
+		let mut nodes: Vec<BvhNode> = Vec::with_capacity(base_tris.len() / 2 + 1);
+		fn build_bvh(
+			tris: &[BaseTri],
+			order: &mut [u32],
+			start: usize,
+			end: usize,
+			nodes: &mut Vec<BvhNode>,
+		) -> u32 {
+			let mut min = [f32::INFINITY; 3];
+			let mut max = [f32::NEG_INFINITY; 3];
+			for &idx in &order[start..end] {
+				let bt = &tris[idx as usize];
+				for k in 0..3 {
+					min[k] = min[k].min(bt.min[k]);
+					max[k] = max[k].max(bt.max[k]);
+				}
+			}
+			let node_idx = nodes.len() as u32;
+			nodes.push(BvhNode { min, max, left: 0, right: 0, tri_start: start as u32, tri_count: 0 });
+			let count = end - start;
+			if count <= 8 {
+				nodes[node_idx as usize].tri_count = count as u32;
+				return node_idx;
+			}
+			let ext = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+			let axis = if ext[1] > ext[0] && ext[1] >= ext[2] { 1 } else if ext[2] > ext[0] { 2 } else { 0 };
+			let mid = start + count / 2;
+			order[start..end].select_nth_unstable_by(mid - start, |&ia, &ib| {
+				let ca = tris[ia as usize].min[axis] + tris[ia as usize].max[axis];
+				let cb = tris[ib as usize].min[axis] + tris[ib as usize].max[axis];
+				ca.total_cmp(&cb)
+			});
+			let left = build_bvh(tris, order, start, mid, nodes);
+			let right = build_bvh(tris, order, mid, end, nodes);
+			nodes[node_idx as usize].left = left;
+			nodes[node_idx as usize].right = right;
+			node_idx
+		}
+		let root = build_bvh(&base_tris, &mut order, 0, base_tris.len(), &mut nodes);
+
 		let mut out_submeshes = Vec::with_capacity(self.submeshes.len());
+		let mut stack: Vec<u32> = Vec::with_capacity(64);
 		for sm in &self.submeshes {
 			let mut positions = sm.positions.clone();
 			for p in &mut positions {
 				let mut best_sq = max_d_sq;
 				let mut best_hit: Option<([f32; 3], [f32; 3])> = None;
-				for bt in &base_tris {
-					let dx = if p[0] < bt.min[0] { bt.min[0] - p[0] } else if p[0] > bt.max[0] { p[0] - bt.max[0] } else { 0.0 };
-					if dx * dx > best_sq { continue; }
-					let dy = if p[1] < bt.min[1] { bt.min[1] - p[1] } else if p[1] > bt.max[1] { p[1] - bt.max[1] } else { 0.0 };
-					if dx * dx + dy * dy > best_sq { continue; }
-					let dz = if p[2] < bt.min[2] { bt.min[2] - p[2] } else if p[2] > bt.max[2] { p[2] - bt.max[2] } else { 0.0 };
-					if dx * dx + dy * dy + dz * dz > best_sq { continue; }
-
-					let bary = closest_bary(*p, bt.a, bt.b, bt.c);
-					let q = [
-						bt.a[0] * bary[0] + bt.b[0] * bary[1] + bt.c[0] * bary[2],
-						bt.a[1] * bary[0] + bt.b[1] * bary[1] + bt.c[1] * bary[2],
-						bt.a[2] * bary[0] + bt.b[2] * bary[1] + bt.c[2] * bary[2],
-					];
-					let diff = sub(*p, q);
-					let d_sq = dot(diff, diff);
-					if d_sq < best_sq {
-						best_sq = d_sq;
-						let n = norm([
-							bt.na[0] * bary[0] + bt.nb[0] * bary[1] + bt.nc[0] * bary[2],
-							bt.na[1] * bary[0] + bt.nb[1] * bary[1] + bt.nc[1] * bary[2],
-							bt.na[2] * bary[0] + bt.nb[2] * bary[1] + bt.nc[2] * bary[2],
-						]);
-						best_hit = Some((q, n));
+				stack.clear();
+				if aabb_dist_sq(*p, nodes[root as usize].min, nodes[root as usize].max) <= best_sq {
+					stack.push(root);
+				}
+				while let Some(node_idx) = stack.pop() {
+					let node = &nodes[node_idx as usize];
+					if node.tri_count > 0 {
+						let start = node.tri_start as usize;
+						let end = start + node.tri_count as usize;
+						for &tri_idx in &order[start..end] {
+							let bt = &base_tris[tri_idx as usize];
+							if aabb_dist_sq(*p, bt.min, bt.max) > best_sq {
+								continue;
+							}
+							let bary = closest_bary(*p, bt.a, bt.b, bt.c);
+							let q = [
+								bt.a[0] * bary[0] + bt.b[0] * bary[1] + bt.c[0] * bary[2],
+								bt.a[1] * bary[0] + bt.b[1] * bary[1] + bt.c[1] * bary[2],
+								bt.a[2] * bary[0] + bt.b[2] * bary[1] + bt.c[2] * bary[2],
+							];
+							let diff = sub(*p, q);
+							let d_sq = dot(diff, diff);
+							if d_sq < best_sq {
+								best_sq = d_sq;
+								let n = norm([
+									bt.na[0] * bary[0] + bt.nb[0] * bary[1] + bt.nc[0] * bary[2],
+									bt.na[1] * bary[0] + bt.nb[1] * bary[1] + bt.nc[1] * bary[2],
+									bt.na[2] * bary[0] + bt.nb[2] * bary[1] + bt.nc[2] * bary[2],
+								]);
+								best_hit = Some((q, n));
+							}
+						}
+					} else {
+						let dl = aabb_dist_sq(*p, nodes[node.left as usize].min, nodes[node.left as usize].max);
+						let dr = aabb_dist_sq(*p, nodes[node.right as usize].min, nodes[node.right as usize].max);
+						// Push farther child first so the nearer child is explored and tightens `best_sq` first.
+						if dl <= dr {
+							if dr <= best_sq { stack.push(node.right); }
+							if dl <= best_sq { stack.push(node.left); }
+						} else {
+							if dl <= best_sq { stack.push(node.left); }
+							if dr <= best_sq { stack.push(node.right); }
+						}
 					}
 				}
 				if let Some((q, n)) = best_hit {
