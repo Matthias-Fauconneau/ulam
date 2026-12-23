@@ -13,6 +13,13 @@ pub enum AlphaMode {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct AllowedContact {
+	pub partner: String,
+	pub max_depth: Option<f32>,
+	pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct PbrMaterial {
 	pub name: Option<String>,
 	pub roughness: f32,
@@ -27,6 +34,8 @@ pub struct PbrMaterial {
 	pub clearcoat_roughness: Option<f32>,
 	/// True when normals were transferred from a donor volume surface (disables backface normal flipping).
 	pub transferred_normals: bool,
+	/// Intentional contact/overlap allowances exported to glTF material `extras.allowed_contacts`.
+	pub allowed_contacts: Vec<AllowedContact>,
 }
 
 impl Default for PbrMaterial {
@@ -44,6 +53,7 @@ impl Default for PbrMaterial {
 			clearcoat: None,
 			clearcoat_roughness: None,
 			transferred_normals: false,
+			allowed_contacts: Vec::new(),
 		}
 	}
 }
@@ -1861,6 +1871,7 @@ impl Surface {
 						clearcoat: cc.or(sm.material.clearcoat),
 						clearcoat_roughness: cc_r.or(sm.material.clearcoat_roughness),
 						transferred_normals: sm.material.transferred_normals,
+						allowed_contacts: sm.material.allowed_contacts.clone(),
 					},
 					texture: sm.texture.clone(),
 					sdf_info: sm.sdf_info,
@@ -2141,7 +2152,7 @@ impl Surface {
 					Option<u32>,
 					Option<u32>,
 					Option<u32>,
-					bool,
+					(bool, Vec<(&str, Option<u32>, Option<&str>)>),
 				) {
 					(
 						mat.name.as_deref(),
@@ -2155,7 +2166,13 @@ impl Surface {
 						opt_f32_bits(mat.anisotropy_rotation),
 						opt_f32_bits(mat.clearcoat),
 						opt_f32_bits(mat.clearcoat_roughness),
-						mat.transferred_normals,
+						(
+							mat.transferred_normals,
+							mat.allowed_contacts
+								.iter()
+								.map(|c| (c.partner.as_str(), opt_f32_bits(c.max_depth), c.reason.as_deref()))
+								.collect(),
+						),
 					)
 				}
 				let key = mat_key(&sm.material);
@@ -3078,6 +3095,28 @@ impl Surface {
 	/// closest triangle normal across `bases` (within `max_dist`) outward to `hit_pos + normal * clearance`.
 	/// Optionally restricts base triangles to a named material/part (`part_filter`).
 	/// Returns the adjusted surface together with `(total_vertices, moved_vertices, max_push)`.
+	pub fn with_allowed_contact(
+		&self,
+		partner: String,
+		max_depth: Option<f32>,
+		reason: Option<String>,
+	) -> Self {
+		let mut out = self.clone();
+		for sm in &mut out.submeshes {
+			if let Some(existing) = sm.material.allowed_contacts.iter_mut().find(|c| c.partner == partner) {
+				existing.max_depth = max_depth;
+				existing.reason = reason.clone();
+			} else {
+				sm.material.allowed_contacts.push(AllowedContact {
+					partner: partner.clone(),
+					max_depth,
+					reason: reason.clone(),
+				});
+			}
+		}
+		out
+	}
+
 	pub fn ensure_clearance_against(
 		&self,
 		bases: &[&Surface],

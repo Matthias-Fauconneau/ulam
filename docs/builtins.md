@@ -15,6 +15,12 @@ fn acos(x: float) -> float
 /// for `steps` arc-length segments of size `step_size`, optionally deflecting outside a signed
 /// distance `collider(position)` by `clearance`. Returns the resulting `CubicPath`.
 fn advect_curve(origin: vec3, direction: vec3, field: fn(vec3, float) -> vec3, steps: int = 8, step_size: float = 0.04, collider: any = false, clearance: float = 0.005, stiffness: float = 0.0) -> CubicPath
+/// Annotates `surface` with an intentional contact/overlap allowance against `partner`
+/// (exported to glTF material `extras.allowed_contacts` for `scripts/glb-audit.rs`).
+/// When `max_depth >= 0.0`, audits allow contact up to that penetration depth and fail if
+/// exceeded; a negative `max_depth` (the default) allows any depth. Optional `reason`
+/// documents why the overlap is intentional.
+fn allow_contact(surface: Surface, partner: string, max_depth: float = -1.0, reason: string = "") -> Surface
 fn asin(x: float) -> float
 fn atan2(y: float, x: float) -> float
 fn bake(surface: Surface, against: [Surface] = [], self_occlude: bool = true, rays: int = 16, radius: float = 0.25, strength: float = 1.0, bias: float = 0.002, target: string = "vertex", shade: fn(vec3, vec3) -> any = false, resolution: int = 0) -> Surface

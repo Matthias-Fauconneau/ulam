@@ -414,6 +414,13 @@ struct BvhNode {
     count: u32,
 }
 
+#[derive(Clone, Debug)]
+struct AllowedContact {
+    partner: String,
+    max_depth: Option<f32>,
+    reason: Option<String>,
+}
+
 struct PrimMesh {
     name: String,
     tris: Vec<[V3; 3]>,
@@ -421,6 +428,7 @@ struct PrimMesh {
     tri_order: Vec<u32>,
     nodes: Vec<BvhNode>,
     is_closed: bool,
+    allowed_contacts: Vec<AllowedContact>,
 }
 
 fn quantize_v3(p: V3) -> [i64; 3] {
@@ -453,7 +461,7 @@ fn compute_is_closed(tris: &[[V3; 3]]) -> bool {
 }
 
 impl PrimMesh {
-    fn build(name: String, tris: Vec<[V3; 3]>) -> Self {
+    fn build(name: String, tris: Vec<[V3; 3]>, allowed_contacts: Vec<AllowedContact>) -> Self {
         let tri_aabbs: Vec<Aabb> = tris.iter().map(Aabb::from_tri).collect();
         let mut tri_order: Vec<u32> = (0..tris.len() as u32).collect();
         let mut nodes = Vec::with_capacity(tris.len().max(1) * 2);
@@ -461,7 +469,7 @@ impl PrimMesh {
             build_bvh_node(&tri_aabbs, &mut tri_order, 0, tris.len(), &mut nodes);
         }
         let is_closed = compute_is_closed(&tris);
-        Self { name, tris, tri_aabbs, tri_order, nodes, is_closed }
+        Self { name, tris, tri_aabbs, tri_order, nodes, is_closed, allowed_contacts }
     }
     fn root_aabb(&self) -> Aabb {
         self.nodes.first().map(|n| n.aabb).unwrap_or_else(Aabb::empty)
@@ -1071,7 +1079,22 @@ fn collect_world_primitives(gltf: &Json, bin: &[u8]) -> Vec<PrimMesh> {
                     posed_positions[chunk[2]],
                 ]);
             }
-            out.push(PrimMesh::build(name, tris));
+            let allowed_contacts: Vec<AllowedContact> = mat
+                .and_then(|m| m.get("extras"))
+                .and_then(|e| e.get("allowed_contacts"))
+                .and_then(Json::as_arr)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|entry| {
+                            let partner = entry.get("partner").and_then(Json::as_str)?.to_string();
+                            let max_depth = entry.get("max_depth").and_then(Json::as_f64).map(|v| v as f32);
+                            let reason = entry.get("reason").and_then(Json::as_str).map(str::to_string);
+                            Some(AllowedContact { partner, max_depth, reason })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            out.push(PrimMesh::build(name, tris, allowed_contacts));
         }
     }
     out
@@ -1245,6 +1268,10 @@ fn main() -> ExitCode {
     struct Finding {
         is_self: bool,
         is_clip: bool,
+        is_allowed: bool,
+        allowed_max_depth: Option<f32>,
+        allowed_exceeded: bool,
+        reason: Option<String>,
         a: String,
         a_kind: &'static str,
         b: String,
@@ -1253,11 +1280,31 @@ fn main() -> ExitCode {
         max_depth: f32,
         sample: [f32; 3],
     }
+    let find_allowed = |a: &PrimMesh, b: &PrimMesh| -> Option<(Option<f32>, Option<String>)> {
+        let from_a = a.allowed_contacts.iter().find(|c| c.partner == b.name);
+        let from_b = b.allowed_contacts.iter().find(|c| c.partner == a.name);
+        match (from_a, from_b) {
+            (None, None) => None,
+            (Some(x), None) => Some((x.max_depth, x.reason.clone())),
+            (None, Some(y)) => Some((y.max_depth, y.reason.clone())),
+            (Some(x), Some(y)) => {
+                let max_depth = match (x.max_depth, y.max_depth) {
+                    (Some(da), Some(db)) => Some(da.min(db)),
+                    (Some(da), None) => Some(da),
+                    (None, Some(db)) => Some(db),
+                    (None, None) => None,
+                };
+                let reason = x.reason.clone().or_else(|| y.reason.clone());
+                Some((max_depth, reason))
+            }
+        }
+    };
     let mut findings: Vec<Finding> = Vec::new();
     let mut json_attachments: Vec<String> = Vec::new();
 
     let mut clips = 0usize;
     let mut contacts = 0usize;
+    let mut allowed = 0usize;
     let mut pairs_checked = 0usize;
     for a_idx in 0..prims.len() {
         for b_idx in (a_idx + 1)..prims.len() {
@@ -1276,8 +1323,21 @@ fn main() -> ExitCode {
             if let Some(stats) = check_pair_bvh(a, b, min_depth) {
                 let kind_a = if a.is_closed { "closed" } else { "sheet" };
                 let kind_b = if b.is_closed { "closed" } else { "sheet" };
-                let is_clip = stats.max_depth >= contact_tol;
-                if is_clip {
+                let (is_allowed, is_clip, allowed_max_depth, allowed_exceeded, reason) =
+                    if let Some((ceiling, why)) = find_allowed(a, b) {
+                        if let Some(lim) = ceiling
+                            && stats.max_depth > lim
+                        {
+                            (false, true, Some(lim), true, why)
+                        } else {
+                            (true, false, ceiling, false, why)
+                        }
+                    } else {
+                        (false, stats.max_depth >= contact_tol, None, false, None)
+                    };
+                if is_allowed {
+                    allowed += 1;
+                } else if is_clip {
                     clips += 1;
                 } else {
                     contacts += 1;
@@ -1285,6 +1345,10 @@ fn main() -> ExitCode {
                 findings.push(Finding {
                     is_self: false,
                     is_clip,
+                    is_allowed,
+                    allowed_max_depth,
+                    allowed_exceeded,
+                    reason,
                     a: a.name.clone(),
                     a_kind: kind_a,
                     b: b.name.clone(),
@@ -1317,6 +1381,10 @@ fn main() -> ExitCode {
                 findings.push(Finding {
                     is_self: true,
                     is_clip,
+                    is_allowed: false,
+                    allowed_max_depth: None,
+                    allowed_exceeded: false,
+                    reason: None,
                     a: prim.name.clone(),
                     a_kind: kind,
                     b: prim.name.clone(),
@@ -1336,14 +1404,29 @@ fn main() -> ExitCode {
     let mut json_findings: Vec<String> = Vec::with_capacity(findings.len());
     for f in &findings {
         if json_out {
-            let ty = match (f.is_self, f.is_clip) {
-                (false, true) => "clip",
-                (false, false) => "contact",
-                (true, true) => "self_clip",
-                (true, false) => "self_contact",
+            let ty = if f.is_allowed {
+                "allowed"
+            } else {
+                match (f.is_self, f.is_clip) {
+                    (false, true) => "clip",
+                    (false, false) => "contact",
+                    (true, true) => "self_clip",
+                    (true, false) => "self_contact",
+                }
             };
+            let mut extra = String::new();
+            if let Some(lim) = f.allowed_max_depth {
+                if f.allowed_exceeded {
+                    extra.push_str(&format!(",\"exceeded_allowed_max_depth\":{lim:.6}"));
+                } else {
+                    extra.push_str(&format!(",\"allowed_max_depth\":{lim:.6}"));
+                }
+            }
+            if let Some(ref why) = f.reason {
+                extra.push_str(&format!(",\"reason\":\"{}\"", json_esc(why)));
+            }
             json_findings.push(format!(
-                "{{\"type\":\"{ty}\",\"a\":\"{}\",\"a_kind\":\"{}\",\"b\":\"{}\",\"b_kind\":\"{}\",\"pairs\":{},\"max_depth\":{:.6},\"sample\":[{:.6},{:.6},{:.6}]}}",
+                "{{\"type\":\"{ty}\",\"a\":\"{}\",\"a_kind\":\"{}\",\"b\":\"{}\",\"b_kind\":\"{}\",\"pairs\":{},\"max_depth\":{:.6},\"sample\":[{:.6},{:.6},{:.6}]{extra}}}",
                 json_esc(&f.a),
                 f.a_kind,
                 json_esc(&f.b),
@@ -1366,9 +1449,37 @@ fn main() -> ExitCode {
                     f.a, f.a_kind, f.pairs, f.max_depth, f.sample[0], f.sample[1], f.sample[2]
                 );
             }
+        } else if f.is_allowed {
+            if !quiet {
+                let mut note_parts: Vec<String> = Vec::new();
+                if let Some(lim) = f.allowed_max_depth {
+                    note_parts.push(format!("limit={lim:.4}"));
+                }
+                if let Some(ref why) = f.reason {
+                    note_parts.push(why.clone());
+                }
+                let suffix = if note_parts.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [{}]", note_parts.join(", "))
+                };
+                println!(
+                    "ALLOWED: '{}' [{}] vs '{}' [{}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4}){suffix}",
+                    f.a, f.a_kind, f.b, f.b_kind, f.pairs, f.max_depth, f.sample[0], f.sample[1], f.sample[2]
+                );
+            }
         } else if f.is_clip {
+            let suffix = if f.allowed_exceeded {
+                let lim = f.allowed_max_depth.unwrap_or(0.0);
+                match &f.reason {
+                    Some(why) => format!(" [exceeded allowed limit={lim:.4}: {why}]"),
+                    None => format!(" [exceeded allowed limit={lim:.4}]"),
+                }
+            } else {
+                String::new()
+            };
             eprintln!(
-                "CLIP: '{}' [{}] vs '{}' [{}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4})",
+                "CLIP: '{}' [{}] vs '{}' [{}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4}){suffix}",
                 f.a, f.a_kind, f.b, f.b_kind, f.pairs, f.max_depth, f.sample[0], f.sample[1], f.sample[2]
             );
         } else if !quiet {
@@ -1634,7 +1745,7 @@ fn main() -> ExitCode {
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     if json_out {
         println!(
-            "{{\"path\":\"{}\",\"primitives\":{},\"triangles\":{total_tris},\"pairs_checked\":{pairs_checked},\"clips\":{clips},\"contacts\":{contacts},\"contact_tol\":{contact_tol:.6},\"elapsed_ms\":{elapsed_ms:.2},\"findings\":[{}],\"attachments\":[{}]{compare_json}}}",
+            "{{\"path\":\"{}\",\"primitives\":{},\"triangles\":{total_tris},\"pairs_checked\":{pairs_checked},\"clips\":{clips},\"contacts\":{contacts},\"allowed\":{allowed},\"contact_tol\":{contact_tol:.6},\"elapsed_ms\":{elapsed_ms:.2},\"findings\":[{}],\"attachments\":[{}]{compare_json}}}",
             json_esc(&path),
             prims.len(),
             json_findings.join(","),
@@ -1642,7 +1753,7 @@ fn main() -> ExitCode {
         );
     } else if !quiet {
         println!(
-            "Done in {:.1}ms ({pairs_checked} overlapping-AABB pair(s) tested, {clips} clip(s), {contacts} contact(s), contact_tol={contact_tol:.4})",
+            "Done in {:.1}ms ({pairs_checked} overlapping-AABB pair(s) tested, {clips} clip(s), {contacts} contact(s), {allowed} allowed, contact_tol={contact_tol:.4})",
             elapsed_ms
         );
     }

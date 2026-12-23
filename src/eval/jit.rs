@@ -81,6 +81,34 @@ pub fn trace_jit_enabled() -> bool {
 thread_local! {
 	static LAST_BAIL_REASON: RefCell<Option<String>> = const { RefCell::new(None) };
 	static LAST_BAIL_EXPECTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+	static JIT_LIST_ARENA: RefCell<Vec<Box<[u64]>>> = const { RefCell::new(Vec::new()) };
+}
+
+struct JitListArenaGuard {
+	prev_len: usize,
+}
+
+impl JitListArenaGuard {
+	fn enter() -> Self {
+		let prev_len = JIT_LIST_ARENA.with(|arena| arena.borrow().len());
+		Self { prev_len }
+	}
+}
+
+impl Drop for JitListArenaGuard {
+	fn drop(&mut self) {
+		JIT_LIST_ARENA.with(|arena| arena.borrow_mut().truncate(self.prev_len));
+	}
+}
+
+extern "C" fn ulam_jit_alloc_list(words: i64) -> i64 {
+	if words <= 0 {
+		return 0;
+	}
+	let buf = vec![0u64; words as usize].into_boxed_slice();
+	let ptr = buf.as_ptr() as i64;
+	JIT_LIST_ARENA.with(|arena| arena.borrow_mut().push(buf));
+	ptr
 }
 
 fn record_bail(reason: impl Into<String>) {
@@ -246,6 +274,23 @@ enum OwnedJType {
 }
 
 impl OwnedJType {
+	fn flat_kinds(&self, out: &mut Vec<JKind>) {
+		match self {
+			OwnedJType::Float => out.push(JKind::Float),
+			OwnedJType::Int | OwnedJType::String => out.push(JKind::Int),
+			OwnedJType::Bool => out.push(JKind::Bool),
+			OwnedJType::Record(fields) => {
+				for (_, field_ty) in fields {
+					field_ty.flat_kinds(out);
+				}
+			},
+			OwnedJType::List(_) => {
+				out.push(JKind::Int);
+				out.push(JKind::Int);
+			},
+		}
+	}
+
 	fn from_borrowed(ty: &JType) -> OwnedJType {
 		match ty {
 			JType::Float => OwnedJType::Float,
@@ -361,7 +406,44 @@ impl OwnedJType {
 				}
 				Some(Value::Record(Rc::new(fields)))
 			},
-			OwnedJType::List(_) => None,
+			OwnedJType::List(elem_ty) => {
+				let ptr_val = match svals.get(*cursor)? {
+					SVal::I(p) => *p,
+					_ => return None,
+				};
+				let len_val = match svals.get(*cursor + 1)? {
+					SVal::I(l) => *l,
+					_ => return None,
+				};
+				*cursor += 2;
+				if len_val < 0 {
+					return None;
+				}
+				if len_val == 0 {
+					return Some(Value::List(Rc::new(Vec::new())));
+				}
+				if ptr_val == 0 {
+					return None;
+				}
+				let len = len_val as usize;
+				let mut elem_kinds = Vec::new();
+				elem_ty.flat_kinds(&mut elem_kinds);
+				let elem_arity = elem_kinds.len();
+				let ptr = ptr_val as *const u64;
+				let mut items = Vec::with_capacity(len);
+				let mut elem_svals = Vec::with_capacity(elem_arity);
+				for i in 0..len {
+					elem_svals.clear();
+					let base = i * elem_arity;
+					for (slot, kind) in elem_kinds.iter().enumerate() {
+						let word = unsafe { *ptr.add(base + slot) };
+						elem_svals.push(SVal::unpack(*kind, word));
+					}
+					let mut elem_cursor = 0usize;
+					items.push(Self::build(&elem_svals, elem_ty, &mut elem_cursor)?);
+				}
+				Some(Value::List(Rc::new(items)))
+			},
 		}
 	}
 }
@@ -375,6 +457,7 @@ fn is_record_superset(from: &JType, to: &JType) -> bool {
 					fa.iter().find(|(name_a, _)| name_a == name_b).is_some_and(|(_, ty_a)| is_record_superset(ty_a, ty_b))
 				})
 		},
+		(JType::List(ea), JType::List(eb)) => is_record_superset(ea, eb),
 		_ => from == to,
 	}
 }
@@ -387,7 +470,23 @@ fn types_equal_modulo_order(a: &JType, b: &JType) -> bool {
 					fa.iter().find(|(name_a, _)| name_a == name_b).is_some_and(|(_, ty_a)| types_equal_modulo_order(ty_a, ty_b))
 				})
 		},
+		(JType::List(ea), JType::List(eb)) => types_equal_modulo_order(ea, eb),
 		_ => a == b,
+	}
+}
+
+fn sort_jtype_records<'t>(ty: &JType<'t>) -> JType<'t> {
+	match ty {
+		JType::Record(fields) => {
+			let mut sorted: Vec<(&'t str, JType<'t>)> = fields
+				.iter()
+				.map(|(name, field_ty)| (*name, sort_jtype_records(field_ty)))
+				.collect();
+			sorted.sort_by_key(|(name, _)| *name);
+			JType::Record(sorted)
+		},
+		JType::List(elem) => JType::List(Box::new(sort_jtype_records(elem))),
+		other => other.clone(),
 	}
 }
 
@@ -941,6 +1040,7 @@ pub(crate) fn compile_multi_module<'t>(
 	builder.symbol("ulam_noise", crate::builtins::ulam_noise as *const u8);
 	builder.symbol("ulam_sdf_capsule_chain", crate::builtins::ulam_sdf_capsule_chain as *const u8);
 	builder.symbol("ulam_float_to_int", crate::builtins::ulam_float_to_int as *const u8);
+	builder.symbol("ulam_jit_alloc_list", ulam_jit_alloc_list as *const u8);
 	let mut module = JITModule::new(builder);
 	let sig = abi_signature(&module);
 
@@ -1035,6 +1135,7 @@ pub(crate) fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key:
 	builder.symbol("ulam_noise", crate::builtins::ulam_noise as *const u8);
 	builder.symbol("ulam_sdf_capsule_chain", crate::builtins::ulam_sdf_capsule_chain as *const u8);
 	builder.symbol("ulam_float_to_int", crate::builtins::ulam_float_to_int as *const u8);
+	builder.symbol("ulam_jit_alloc_list", ulam_jit_alloc_list as *const u8);
 	let mut module = JITModule::new(builder);
 	let sig = abi_signature(&module);
 
@@ -1158,6 +1259,7 @@ fn compile_module_batch<'t>(
 	builder.symbol("ulam_noise", crate::builtins::ulam_noise as *const u8);
 	builder.symbol("ulam_sdf_capsule_chain", crate::builtins::ulam_sdf_capsule_chain as *const u8);
 	builder.symbol("ulam_float_to_int", crate::builtins::ulam_float_to_int as *const u8);
+	builder.symbol("ulam_jit_alloc_list", ulam_jit_alloc_list as *const u8);
 	let mut module = JITModule::new(builder);
 	let sig = abi_signature(&module);
 
@@ -1610,6 +1712,56 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 					out.push(loaded);
 				}
 				Some((*elem_ty, out))
+			},
+			Expr::List(elements) => {
+				if elements.is_empty() {
+					if trace_jit_enabled() {
+						eprintln!("[jit-bail] empty list literal in JIT");
+					}
+					return None;
+				}
+				let (first_ty, first_vals) = self.gen_expr(&elements[0], frames, info, module)?;
+				let elem_ty = sort_jtype_records(&first_ty);
+				let mut kinds = Vec::new();
+				elem_ty.flat_kinds(&mut kinds);
+				let elem_arity = kinds.len();
+				let mut elem_vals_list: Vec<Vec<CVal>> = Vec::with_capacity(elements.len());
+				elem_vals_list.push(if first_ty == elem_ty {
+					first_vals
+				} else {
+					permute_to_match(&first_ty, first_vals, &elem_ty)?
+				});
+				for element in &elements[1..] {
+					let (ty, vals) = self.gen_expr(element, frames, info, module)?;
+					let vals = if ty == elem_ty {
+						vals
+					} else if types_equal_modulo_order(&ty, &elem_ty) {
+						permute_to_match(&ty, vals, &elem_ty)?
+					} else {
+						if trace_jit_enabled() {
+							eprintln!("[jit-bail] heterogeneous list literal elements: got {ty:?} want {elem_ty:?}");
+						}
+						return None;
+					};
+					elem_vals_list.push(vals);
+				}
+				let total_words = (elements.len() * elem_arity) as i64;
+				let mut sig = Signature::new(module.target_config().default_call_conv);
+				sig.params.push(AbiParam::new(ct::I64));
+				sig.returns.push(AbiParam::new(ct::I64));
+				let alloc_ref = self.import("ulam_jit_alloc_list", &sig, module)?;
+				let words_val = self.fb.ins().iconst(ct::I64, total_words);
+				let inst = self.fb.ins().call(alloc_ref, &[words_val]);
+				let ptr_val = self.fb.inst_results(inst)[0];
+				for (elem_idx, vals) in elem_vals_list.iter().enumerate() {
+					let base_off = (elem_idx * elem_arity * 8) as i32;
+					for (slot, val) in vals.iter().enumerate() {
+						let off = base_off + (slot * 8) as i32;
+						self.fb.ins().store(MemFlagsData::new(), *val, ptr_val, off);
+					}
+				}
+				let len_val = self.fb.ins().iconst(ct::I64, elements.len() as i64);
+				Some((JType::List(Box::new(elem_ty)), vec![ptr_val, len_val]))
 			},
 			Expr::Record(fields) => {
 				let mut tys = Vec::with_capacity(fields.len());
@@ -2720,6 +2872,7 @@ pub fn try_invoke<'t>(callee: &Value<'t>, args: &[EvaluatedArg<'t>]) -> Option<V
 	for (idx, sval) in flat.iter().enumerate() {
 		slots[idx] = sval.pack();
 	}
+	let _list_arena_guard = JitListArenaGuard::enter();
 	let call_fn: CallFn = unsafe { std::mem::transmute(compiled.addr) };
 	unsafe {
 		call_fn(slots.as_ptr() as i64, slots.as_mut_ptr() as i64);
@@ -3472,5 +3625,66 @@ mod tests {
 		]));
 		let (jit_far, interp_far) = eval_closure_pair(&program, "make_fn", far);
 		assert!(jit_far > 0.0 && jit_far <= interp_far + 1e-4, "far jit={jit_far} interp={interp_far}");
+	}
+
+	#[test]
+	fn test_jit_list_literal_and_return() {
+		let src = r#"
+			type Point2 = (x: float, y: float, crease: bool);
+			fn make_points(w: float, h: float) -> [Point2] {
+				[
+					(x: -w, y: 0.0, crease: true),
+					(x:  w, y: h,   crease: false),
+				]
+			}
+		"#;
+		let (program, errors) = parser().parse(src).into_output_errors();
+		assert!(errors.is_empty(), "parse errors: {:?}", errors);
+		let program = program.expect("program");
+		let mut env = Environment::new_root();
+		register_std_builtins(&mut env);
+		env.load_program(&program).expect("load_program");
+		let callee = env.lookup("make_points", program.span).expect("make_points").inner;
+		let args = vec![
+			EvaluatedArg {
+				name: None,
+				value: Spanned::new(Value::Float(0.25), program.span),
+				span: program.span,
+			},
+			EvaluatedArg {
+				name: None,
+				value: Spanned::new(Value::Float(0.5), program.span),
+				span: program.span,
+			},
+		];
+		let out = try_invoke(&callee, &args).expect("JIT should compile and return list");
+		let Value::List(items) = out else {
+			panic!("expected list, got {out:?}");
+		};
+		assert_eq!(items.len(), 2);
+		let get_f = |v: &Value, field: &str| -> f32 {
+			match v {
+				Value::Record(fields) => match fields.iter().find(|(k, _)| *k == field).map(|(_, val)| val) {
+					Some(Value::Float(f)) => *f,
+					other => panic!("expected float for {field}, got {other:?}"),
+				},
+				other => panic!("expected record, got {other:?}"),
+			}
+		};
+		let get_b = |v: &Value, field: &str| -> bool {
+			match v {
+				Value::Record(fields) => match fields.iter().find(|(k, _)| *k == field).map(|(_, val)| val) {
+					Some(Value::Bool(b)) => *b,
+					other => panic!("expected bool for {field}, got {other:?}"),
+				},
+				other => panic!("expected record, got {other:?}"),
+			}
+		};
+		assert!((get_f(&items[0], "x") - (-0.25)).abs() < 1e-6);
+		assert!((get_f(&items[0], "y") - 0.0).abs() < 1e-6);
+		assert!(get_b(&items[0], "crease"));
+		assert!((get_f(&items[1], "x") - 0.25).abs() < 1e-6);
+		assert!((get_f(&items[1], "y") - 0.5).abs() < 1e-6);
+		assert!(!get_b(&items[1], "crease"));
 	}
 }

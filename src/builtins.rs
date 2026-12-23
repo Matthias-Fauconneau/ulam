@@ -3215,6 +3215,48 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
+	/// Annotates `surface` with an intentional contact/overlap allowance against `partner`
+	/// (exported to glTF material `extras.allowed_contacts` for `scripts/glb-audit.rs`).
+	/// When `max_depth >= 0.0`, audits allow contact up to that penetration depth and fail if
+	/// exceeded; a negative `max_depth` (the default) allows any depth. Optional `reason`
+	/// documents why the overlap is intentional.
+	register(
+		env,
+		"allow_contact",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("partner"),
+				ty: nospan(Type::anonymous(TypeKind::String)),
+				default: None,
+			},
+			Parameter {
+				name: nospan("max_depth"),
+				ty: nospan(Type::anonymous(TypeKind::Float)),
+				default: Some(nospan(crate::ast::Expr::Float(-1.0))),
+			},
+			Parameter {
+				name: nospan("reason"),
+				ty: nospan(Type::anonymous(TypeKind::String)),
+				default: Some(nospan(crate::ast::Expr::String(String::new()))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let partner = args.get::<String>("partner")?;
+			let max_depth_raw = args.get_or::<f32>("max_depth", -1.0)?;
+			let max_depth = if max_depth_raw >= 0.0 { Some(max_depth_raw) } else { None };
+			let reason_raw = args.get_or::<String>("reason", String::new())?;
+			let reason = if reason_raw.is_empty() { None } else { Some(reason_raw) };
+			Ok(Value::Surface(Rc::new(surface.with_allowed_contact(partner, max_depth, reason))))
+		},
+	);
+
 	io::register_io(env);
 	sweep_rail::register_sweep_rail(env);
 	#[cfg(feature = "full")]

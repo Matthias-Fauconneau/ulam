@@ -1001,8 +1001,30 @@ fn export_submeshes_glb_with_skins<P: AsRef<Path>>(
                 mat_extensions_json.join(",")
             ));
         }
+        let mut mat_extras_fields: Vec<String> = Vec::new();
         if sm.material.transferred_normals {
-            mat_extra_json.push_str(r#","extras":{"transferred_normals":true}"#);
+            mat_extras_fields.push(r#""transferred_normals":true"#.to_string());
+        }
+        if !sm.material.allowed_contacts.is_empty() {
+            let entries: Vec<String> = sm
+                .material
+                .allowed_contacts
+                .iter()
+                .map(|c| {
+                    let mut fields = vec![format!(r#""partner":"{}""#, escape_json_str(&c.partner))];
+                    if let Some(d) = c.max_depth {
+                        fields.push(format!(r#""max_depth":{}"#, json_f32(d)));
+                    }
+                    if let Some(r) = &c.reason {
+                        fields.push(format!(r#""reason":"{}""#, escape_json_str(r)));
+                    }
+                    format!("{{{}}}", fields.join(","))
+                })
+                .collect();
+            mat_extras_fields.push(format!(r#""allowed_contacts":[{}]"#, entries.join(",")));
+        }
+        if !mat_extras_fields.is_empty() {
+            mat_extra_json.push_str(&format!(r#","extras":{{{}}}"#, mat_extras_fields.join(",")));
         }
 
         let base_color_factor = if has_colors || sm.texture.is_some() {
@@ -1668,6 +1690,27 @@ mod tests {
 
         let _ = fs::remove_file(&plain_path);
         let _ = fs::remove_file(&meta_path);
+    }
+
+    #[test]
+    fn test_export_surface_glb_allowed_contacts() {
+        let path = std::env::temp_dir().join("test_allowed_contacts.glb");
+        let s = Surface::from_mesh(
+            vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            vec![[1.0, 1.0, 1.0]; 3],
+            vec![[0, 1, 2]],
+        )
+        .with_material_ext(0.5, 0.2, Some("Collar".to_string()), None, None, None, None, None, None, None, None)
+        .with_allowed_contact("Back".to_string(), Some(0.015), Some("shingled overlap".to_string()))
+        .with_allowed_contact("Trim".to_string(), None, None);
+        export_surface_glb(&path, &s).expect("export should succeed");
+        let bytes = fs::read(&path).unwrap();
+        let json_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let json_str = std::str::from_utf8(&bytes[20..20 + json_len]).unwrap().trim();
+        assert!(json_str.contains(
+            r#""extras":{"allowed_contacts":[{"partner":"Back","max_depth":0.015,"reason":"shingled overlap"},{"partner":"Trim"}]}"#
+        ));
+        let _ = fs::remove_file(&path);
     }
 
     #[test]
