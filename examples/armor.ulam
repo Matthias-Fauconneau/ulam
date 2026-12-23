@@ -51,12 +51,12 @@ fn hem_edge_offset(signed_angle: float) -> float {
     front_point = -0.136 * pow(bump(signed_angle, 0.0, 0.20), 1.40);
     back_point = -0.125 * pow(bump(back_diff, 0.0, 0.21), 1.40);
 
-    // Flanking secondary wave points along front-sides and back-sides (tighter on back).
-    front_flank_point = -0.040 * pow(bump(abs_angle, 0.66, 0.19), 1.30);
-    back_flank_point = -0.022 * pow(bump(back_diff, 0.62, 0.17), 1.30);
+    // Flanking secondary wave points along front-sides and back-sides.
+    front_flank_point = -0.022 * pow(bump(abs_angle, 0.66, 0.18), 1.30);
+    back_flank_point = -0.012 * pow(bump(back_diff, 0.62, 0.17), 1.30);
 
     // High concave arches sweeping up cleanly over the hips in side profile.
-    side_hip_arch = 0.112 * bump(abs_angle, 1.57, 0.56);
+    side_hip_arch = 0.106 * bump(abs_angle, 1.57, 0.56);
     front_arch = 0.036 * bump(abs_angle, 0.34, 0.14);
     back_arch = 0.034 * bump(back_diff, 0.34, 0.14);
 
@@ -68,9 +68,9 @@ fn hem_edge_offset(signed_angle: float) -> float {
 fn collar_rim_offset(signed_angle: float) -> float {
     abs_angle = abs(signed_angle);
     front_dip = -0.022 * bump(signed_angle, 0.0, 0.30);
-    front_side_crest = 0.008 * bump(abs_angle, 0.62, 0.34);
-    side_lift = 0.012 * bump(abs_angle, 1.55, 0.56);
-    back_lift = 0.026 * bump(pi - abs_angle, 0.0, 0.60);
+    front_side_crest = 0.006 * bump(abs_angle, 0.62, 0.34);
+    side_lift = 0.010 * bump(abs_angle, 1.55, 0.56);
+    back_lift = 0.014 * bump(pi - abs_angle, 0.0, 0.60);
     front_dip + front_side_crest + side_lift + back_lift
 }
 
@@ -351,14 +351,14 @@ fn build_side_straps(stations: [Station], strap_color: Color) -> Surface {
 fn build_shoulder_crest(trim_color: Color) -> Surface {
     crest_prof = ridged_plate(0.011, bevel_frac: 0.18);
     top_pts = [
-        (position: v3(0.194, 0.892, -0.088), normal: norm3(v3(0.4, 0.5, -0.7)), uv: (u: 0.0, v: 0.0)),
-        (position: v3(0.198, 0.968, -0.030), normal: norm3(v3(0.6, 0.7,  0.0)), uv: (u: 0.5, v: 0.5)),
-        (position: v3(0.196, 0.892,  0.040), normal: norm3(v3(0.4, 0.5,  0.7)), uv: (u: 1.0, v: 1.0)),
+        (position: v3(0.184, 0.882, -0.088), normal: norm3(v3(0.4, 0.5, -0.7)), uv: (u: 0.0, v: 0.0)),
+        (position: v3(0.188, 0.946, -0.030), normal: norm3(v3(0.6, 0.7,  0.0)), uv: (u: 0.5, v: 0.5)),
+        (position: v3(0.186, 0.882,  0.040), normal: norm3(v3(0.4, 0.5,  0.7)), uv: (u: 1.0, v: 1.0)),
     ];
     bot_pts = [
-        (position: v3(0.218, 0.812, -0.098), normal: norm3(v3(0.7, 0.3, -0.6)), uv: (u: 0.0, v: 0.0)),
-        (position: v3(0.244, 0.858, -0.030), normal: norm3(v3(0.9, 0.4,  0.0)), uv: (u: 0.5, v: 0.5)),
-        (position: v3(0.220, 0.812,  0.050), normal: norm3(v3(0.7, 0.3,  0.6)), uv: (u: 1.0, v: 1.0)),
+        (position: v3(0.208, 0.806, -0.098), normal: norm3(v3(0.7, 0.3, -0.6)), uv: (u: 0.0, v: 0.0)),
+        (position: v3(0.232, 0.848, -0.030), normal: norm3(v3(0.9, 0.4,  0.0)), uv: (u: 0.5, v: 0.5)),
+        (position: v3(0.210, 0.806,  0.050), normal: norm3(v3(0.7, 0.3,  0.6)), uv: (u: 1.0, v: 1.0)),
     ];
     right_crest = sweep_rail(
         (points: top_pts, closed: false),
@@ -378,9 +378,9 @@ fn build_pauldrons(plate_color: Color, trim_color: Color) -> Surface {
     trim_prof = chamfered_bar(0.008, 0.010, bevel: 0.0025);
     tiers = [
         // (cy, rx, ry, rz, center_drop, flare_tip, span, off, ridge)
-        (cy: 0.790, rx: 0.165, ry: 0.056, rz: 0.144, drop: 0.094, flare: 0.060, span: 1.04, off: 0.005, ridge: 0.020),
-        (cy: 0.692, rx: 0.186, ry: 0.044, rz: 0.144, drop: 0.112, flare: 0.062, span: 0.96, off: 0.002, ridge: 0.016),
-        (cy: 0.602, rx: 0.180, ry: 0.032, rz: 0.122, drop: 0.124, flare: 0.034, span: 0.86, off: 0.000, ridge: 0.012),
+        (cy: 0.786, rx: 0.146, ry: 0.068, rz: 0.144, drop: 0.098, flare: 0.042, span: 1.04, off: 0.005, ridge: 0.020),
+        (cy: 0.688, rx: 0.160, ry: 0.054, rz: 0.144, drop: 0.114, flare: 0.040, span: 0.96, off: 0.002, ridge: 0.016),
+        (cy: 0.598, rx: 0.156, ry: 0.042, rz: 0.122, drop: 0.124, flare: 0.018, span: 0.86, off: 0.000, ridge: 0.012),
     ];
     tier_surfaces = tiers |>> fn(tier: (cy: float, rx: float, ry: float, rz: float, drop: float, flare: float, span: float, off: float, ridge: float)) -> Surface {
         top_rail = pauldron_arc_loop(0.198, tier.cy + 0.062, -0.028, tier.rx * 0.60, tier.ry, tier.rz * 0.86, tier.drop * 0.22, tier.flare * 0.18, tier.span * 0.88, 21);
@@ -421,7 +421,7 @@ fn build_armor_loft() -> Surface {
     knots = [
         (
             y: 0.00,
-            radius_x: 0.322,
+            radius_x: 0.296,
             front_depth: 0.195,
             back_depth: 0.200,
             center_z: -0.015,
@@ -469,9 +469,9 @@ fn build_armor_loft() -> Surface {
         ),
         (
             y: 0.65,
-            radius_x: 0.278,
-            front_depth: 0.198,
-            back_depth: 0.218,
+            radius_x: 0.274,
+            front_depth: 0.188,
+            back_depth: 0.214,
             center_z: -0.018,
             front_flatten: 0.24,
             bust_projection: 0.068,
@@ -485,9 +485,9 @@ fn build_armor_loft() -> Surface {
         ),
         (
             y: 0.90,
-            radius_x: 0.278,
-            front_depth: 0.096,
-            back_depth: 0.150,
+            radius_x: 0.258,
+            front_depth: 0.088,
+            back_depth: 0.146,
             center_z: -0.036,
             front_flatten: 0.36,
             bust_projection: 0.0,
@@ -519,8 +519,8 @@ fn build_armor_loft() -> Surface {
             y: 1.002,
             radius_x: 0.118,
             front_depth: 0.068,
-            back_depth: 0.100,
-            center_z: -0.062,
+            back_depth: 0.096,
+            center_z: -0.056,
             front_flatten: 0.0,
             bust_projection: 0.0,
             sternum_indent: 0.0,
