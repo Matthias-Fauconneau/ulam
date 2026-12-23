@@ -1040,9 +1040,6 @@ fn build_armor_loft() -> Surface {
     ) |> material(roughness: 0.35, metallic: 0.85, name: "CollarRim");
 
     // 3. Distinct named armor plate sub-assemblies for clean part isolation.
-    collar_plates_surface = build_collar_plates(params_list, plate_color, trim_color)
-        |> ensure_clearance(base_torso, clearance: 0.002, max_dist: 0.05)
-        |> material(roughness: 0.28, metallic: 0.45, name: "CollarPlates");
     breastplates_surface = build_bust_plates(params_list, plate_color, trim_color)
         |> ensure_clearance(base_torso, clearance: 0.002, max_dist: 0.05)
         |> material(roughness: 0.28, metallic: 0.45, name: "Breastplates");
@@ -1052,6 +1049,9 @@ fn build_armor_loft() -> Surface {
     back_scapula_surface = build_back_scapula_plates(params_list, plate_color, trim_color)
         |> ensure_clearance(base_torso, clearance: 0.002, max_dist: 0.05)
         |> material(roughness: 0.28, metallic: 0.45, name: "BackScapula");
+    collar_plates_surface = build_collar_plates(params_list, plate_color, trim_color)
+        |> ensure_clearance([base_torso, back_scapula_surface], clearance: 0.002, max_dist: 0.05)
+        |> material(roughness: 0.28, metallic: 0.45, name: "CollarPlates");
     back_chevrons_surface = build_chevron_plates(params_list, pi, 0.88, false, plate_color, trim_color)
         |> ensure_clearance(base_torso, clearance: 0.002, max_dist: 0.05)
         |> material(roughness: 0.28, metallic: 0.45, name: "BackChevrons");

@@ -1117,7 +1117,8 @@ fn main() -> ExitCode {
     let mut summary = false;
     let mut quiet = false;
     let mut json_out = false;
-    let usage = "Usage: glb-audit.rs <model.glb> [--part NAME]... [--ignore-pair A,B] [--self-overlap] [--check-attached] [--gap-tol G] [--min-depth D] [--contact-tol T] [--sort-depth] [--summary] [--quiet] [--json]";
+    let mut compare_path: Option<String> = None;
+    let usage = "Usage: glb-audit.rs <model.glb> [--part NAME]... [--ignore-pair A,B] [--self-overlap] [--check-attached] [--gap-tol G] [--min-depth D] [--contact-tol T] [--sort-depth] [--summary] [--compare BASELINE.json] [--quiet] [--json]";
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -1177,6 +1178,15 @@ fn main() -> ExitCode {
                         eprintln!("error: --gap-tol expects a non-negative float");
                         return ExitCode::FAILURE;
                     }
+                }
+            }
+            "--compare" => {
+                i += 1;
+                if let Some(p) = args.get(i) {
+                    compare_path = Some(p.to_string());
+                } else {
+                    eprintln!("error: --compare expects a baseline JSON path");
+                    return ExitCode::FAILURE;
                 }
             }
             "--quiet" => quiet = true,
@@ -1489,10 +1499,142 @@ fn main() -> ExitCode {
         }
     }
 
+    let mut compare_json = String::new();
+    if let Some(ref base_path) = compare_path {
+        let base_text = match fs::read_to_string(base_path) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("error: failed to read baseline '{base_path}': {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let base_val = match JsonParser::new(&base_text).parse_value() {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("error: failed to parse baseline JSON '{base_path}': {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let canon_key = |is_self: bool, a: &str, b: &str| -> (bool, String, String) {
+            if is_self {
+                (true, a.to_string(), a.to_string())
+            } else if a <= b {
+                (false, a.to_string(), b.to_string())
+            } else {
+                (false, b.to_string(), a.to_string())
+            }
+        };
+        let mut base_clips: HashMap<(bool, String, String), (usize, f32)> = HashMap::new();
+        if let Some(arr) = base_val.get("findings").and_then(Json::as_arr) {
+            for item in arr {
+                let ty = item.get("type").and_then(Json::as_str).unwrap_or("");
+                if ty != "clip" && ty != "self_clip" {
+                    continue;
+                }
+                let a = item.get("a").and_then(Json::as_str).unwrap_or("");
+                let b = item.get("b").and_then(Json::as_str).unwrap_or(a);
+                let pairs = item.get("pairs").and_then(Json::as_usize).unwrap_or(0);
+                let max_depth = item.get("max_depth").and_then(Json::as_f64).unwrap_or(0.0) as f32;
+                base_clips.insert(canon_key(ty == "self_clip", a, b), (pairs, max_depth));
+            }
+        }
+        let mut cur_clips: HashMap<(bool, String, String), (usize, f32)> = HashMap::new();
+        for f in &findings {
+            if f.is_clip {
+                cur_clips.insert(canon_key(f.is_self, &f.a, &f.b), (f.pairs, f.max_depth));
+            }
+        }
+        let mut new_items: Vec<((bool, String, String), usize, f32)> = Vec::new();
+        let mut resolved_items: Vec<((bool, String, String), usize, f32)> = Vec::new();
+        let mut changed_items: Vec<((bool, String, String), usize, usize, f32, f32)> = Vec::new();
+        for (k, &(cp, cd)) in &cur_clips {
+            match base_clips.get(k) {
+                None => new_items.push((k.clone(), cp, cd)),
+                Some(&(bp, bd)) if bp != cp || (cd - bd).abs() >= 0.0005 => {
+                    changed_items.push((k.clone(), bp, cp, bd, cd));
+                }
+                _ => {}
+            }
+        }
+        for (k, &(bp, bd)) in &base_clips {
+            if !cur_clips.contains_key(k) {
+                resolved_items.push((k.clone(), bp, bd));
+            }
+        }
+        new_items.sort_by(|x, y| x.0.cmp(&y.0));
+        resolved_items.sort_by(|x, y| x.0.cmp(&y.0));
+        changed_items.sort_by(|x, y| x.0.cmp(&y.0));
+        let fmt_label = |k: &(bool, String, String)| -> String {
+            if k.0 { format!("'{}' (self)", k.1) } else { format!("'{}' vs '{}'", k.1, k.2) }
+        };
+        if json_out {
+            let new_j: Vec<String> = new_items
+                .iter()
+                .map(|(k, p, d)| {
+                    format!(
+                        "{{\"self\":{},\"a\":\"{}\",\"b\":\"{}\",\"pairs\":{p},\"max_depth\":{d:.6}}}",
+                        k.0,
+                        json_esc(&k.1),
+                        json_esc(&k.2)
+                    )
+                })
+                .collect();
+            let res_j: Vec<String> = resolved_items
+                .iter()
+                .map(|(k, p, d)| {
+                    format!(
+                        "{{\"self\":{},\"a\":\"{}\",\"b\":\"{}\",\"pairs\":{p},\"max_depth\":{d:.6}}}",
+                        k.0,
+                        json_esc(&k.1),
+                        json_esc(&k.2)
+                    )
+                })
+                .collect();
+            let chg_j: Vec<String> = changed_items
+                .iter()
+                .map(|(k, bp, cp, bd, cd)| {
+                    format!(
+                        "{{\"self\":{},\"a\":\"{}\",\"b\":\"{}\",\"base_pairs\":{bp},\"pairs\":{cp},\"base_max_depth\":{bd:.6},\"max_depth\":{cd:.6}}}",
+                        k.0,
+                        json_esc(&k.1),
+                        json_esc(&k.2)
+                    )
+                })
+                .collect();
+            compare_json = format!(
+                ",\"compare\":{{\"baseline\":\"{}\",\"new\":[{}],\"resolved\":[{}],\"changed\":[{}]}}",
+                json_esc(base_path),
+                new_j.join(","),
+                res_j.join(","),
+                chg_j.join(",")
+            );
+        } else {
+            println!(
+                "Compare vs '{base_path}': +{} new, -{} resolved, {} changed",
+                new_items.len(),
+                resolved_items.len(),
+                changed_items.len()
+            );
+            for (k, p, d) in &new_items {
+                println!("  NEW:      {} ({p} pair(s), max_depth={d:.4})", fmt_label(k));
+            }
+            for (k, p, d) in &resolved_items {
+                println!("  RESOLVED: {} (was {p} pair(s), max_depth={d:.4})", fmt_label(k));
+            }
+            for (k, bp, cp, bd, cd) in &changed_items {
+                let tag = if *cd < *bd - 0.0005 || ((*cd - *bd).abs() < 0.0005 && *cp < *bp) { "BETTER" } else { "WORSE" };
+                println!(
+                    "  {tag:<8}  {} (pairs: {bp} -> {cp}, max_depth: {bd:.4} -> {cd:.4})",
+                    fmt_label(k)
+                );
+            }
+        }
+    }
+
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     if json_out {
         println!(
-            "{{\"path\":\"{}\",\"primitives\":{},\"triangles\":{total_tris},\"pairs_checked\":{pairs_checked},\"clips\":{clips},\"contacts\":{contacts},\"contact_tol\":{contact_tol:.6},\"elapsed_ms\":{elapsed_ms:.2},\"findings\":[{}],\"attachments\":[{}]}}",
+            "{{\"path\":\"{}\",\"primitives\":{},\"triangles\":{total_tris},\"pairs_checked\":{pairs_checked},\"clips\":{clips},\"contacts\":{contacts},\"contact_tol\":{contact_tol:.6},\"elapsed_ms\":{elapsed_ms:.2},\"findings\":[{}],\"attachments\":[{}]{compare_json}}}",
             json_esc(&path),
             prims.len(),
             json_findings.join(","),

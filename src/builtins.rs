@@ -3132,8 +3132,9 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 	);
 
 	/// Pushes any vertex of `surface` that lies inside or closer than `clearance` along the
-	/// closest triangle normal of `base` (within `max_dist`) outward to `hit_pos + normal * clearance`.
-	/// Optional `part` restricts `base` triangles to the named material/part.
+	/// closest triangle normal of `base` (`Surface` or `[Surface]`, within `max_dist`) outward
+	/// to `hit_pos + normal * clearance`. Optional `part` restricts base triangles to the named
+	/// material/part. When `verbose` is true, logs moved vertex count and max push distance to stderr.
 	register(
 		env,
 		"ensure_clearance",
@@ -3145,7 +3146,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			},
 			Parameter {
 				name: nospan("base"),
-				ty: nospan(Rc::<Surface>::expected_type()),
+				ty: nospan(Type::anonymous(TypeKind::Any)),
 				default: None,
 			},
 			Parameter {
@@ -3163,16 +3164,54 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				ty: nospan(Type::anonymous(TypeKind::String)),
 				default: Some(nospan(crate::ast::Expr::String(String::new()))),
 			},
+			Parameter {
+				name: nospan("verbose"),
+				ty: nospan(Type::anonymous(TypeKind::Bool)),
+				default: Some(nospan(crate::ast::Expr::Bool(false))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_, args: &mut Args| {
 			let surface = args.get::<Rc<Surface>>("surface")?;
-			let base = args.get::<Rc<Surface>>("base")?;
+			let base_val = args.get::<Value>("base")?;
+			let base_surfaces: Vec<Rc<Surface>> = match base_val {
+				Value::Surface(s) => vec![s],
+				Value::List(items) => items
+					.iter()
+					.map(|item| match item {
+						Value::Surface(s) => Ok(s.clone()),
+						other => Err(TypeError::Mismatch {
+							expected: nospan(Rc::<Surface>::expected_type()),
+							actual: Spanned::new(other.type_of(), args.call_span),
+						}),
+					})
+					.collect::<Result<Vec<_>>>()?,
+				other => {
+					return Err(TypeError::Mismatch {
+						expected: nospan(Rc::<Surface>::expected_type()),
+						actual: Spanned::new(other.type_of(), args.call_span),
+					});
+				}
+			};
+			let base_refs: Vec<&Surface> = base_surfaces.iter().map(|s| s.as_ref()).collect();
 			let clearance = args.get_or::<f32>("clearance", 0.002)?;
 			let max_dist = args.get_or::<f32>("max_dist", 0.1)?;
 			let part = args.get_or::<String>("part", String::new())?;
+			let verbose = args.get_or::<bool>("verbose", false)?;
 			let filter = if part.is_empty() { None } else { Some(part.as_str()) };
-			Ok(Value::Surface(Rc::new(surface.ensure_clearance(&base, clearance, max_dist, filter))))
+			let (result, (total, moved, max_push)) =
+				surface.ensure_clearance_against(&base_refs, clearance, max_dist, filter);
+			if verbose {
+				let label = if part.is_empty() { "" } else { part.as_str() };
+				if label.is_empty() {
+					eprintln!("[ensure_clearance] moved {moved}/{total} vertices (max_push={max_push:.5})");
+				} else {
+					eprintln!(
+						"[ensure_clearance part={label}] moved {moved}/{total} vertices (max_push={max_push:.5})"
+					);
+				}
+			}
+			Ok(Value::Surface(Rc::new(result)))
 		},
 	);
 

@@ -3071,9 +3071,24 @@ impl Surface {
 		max_dist: f32,
 		part_filter: Option<&str>,
 	) -> Self {
+		self.ensure_clearance_against(&[base], clearance, max_dist, part_filter).0
+	}
+
+	/// Pushes any vertex of `self` that lies inside or closer than `clearance` along the
+	/// closest triangle normal across `bases` (within `max_dist`) outward to `hit_pos + normal * clearance`.
+	/// Optionally restricts base triangles to a named material/part (`part_filter`).
+	/// Returns the adjusted surface together with `(total_vertices, moved_vertices, max_push)`.
+	pub fn ensure_clearance_against(
+		&self,
+		bases: &[&Surface],
+		clearance: f32,
+		max_dist: f32,
+		part_filter: Option<&str>,
+	) -> (Self, (usize, usize, f32)) {
+		let total_vertices: usize = self.submeshes.iter().map(|sm| sm.positions.len()).sum();
 		let max_d = max_dist.max(0.0);
-		if max_d <= 1e-7 {
-			return self.clone();
+		if max_d <= 1e-7 || bases.is_empty() {
+			return (self.clone(), (total_vertices, 0, 0.0));
 		}
 		let max_d_sq = max_d * max_d;
 		let dot = |a: [f32; 3], b: [f32; 3]| -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] };
@@ -3144,40 +3159,42 @@ impl Surface {
 			nc: [f32; 3],
 		}
 		let mut base_tris: Vec<BaseTri> = Vec::new();
-		for sm in &base.submeshes {
-			if let Some(filter) = part_filter {
-				if sm.material.name.as_deref() != Some(filter) {
-					continue;
+		for base in bases {
+			for sm in &base.submeshes {
+				if let Some(filter) = part_filter {
+					if sm.material.name.as_deref() != Some(filter) {
+						continue;
+					}
 				}
-			}
-			let has_n = sm.normals.len() == sm.positions.len();
-			for tri in &sm.indices {
-				let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-				if i0 >= sm.positions.len() || i1 >= sm.positions.len() || i2 >= sm.positions.len() {
-					continue;
+				let has_n = sm.normals.len() == sm.positions.len();
+				for tri in &sm.indices {
+					let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+					if i0 >= sm.positions.len() || i1 >= sm.positions.len() || i2 >= sm.positions.len() {
+						continue;
+					}
+					let (a, b, c) = (sm.positions[i0], sm.positions[i1], sm.positions[i2]);
+					let face_n = norm(cross(sub(b, a), sub(c, a)));
+					let (na, nb, nc) = if has_n {
+						(norm(sm.normals[i0]), norm(sm.normals[i1]), norm(sm.normals[i2]))
+					} else {
+						(face_n, face_n, face_n)
+					};
+					let min = [
+						a[0].min(b[0]).min(c[0]),
+						a[1].min(b[1]).min(c[1]),
+						a[2].min(b[2]).min(c[2]),
+					];
+					let max = [
+						a[0].max(b[0]).max(c[0]),
+						a[1].max(b[1]).max(c[1]),
+						a[2].max(b[2]).max(c[2]),
+					];
+					base_tris.push(BaseTri { min, max, a, b, c, na, nb, nc });
 				}
-				let (a, b, c) = (sm.positions[i0], sm.positions[i1], sm.positions[i2]);
-				let face_n = norm(cross(sub(b, a), sub(c, a)));
-				let (na, nb, nc) = if has_n {
-					(norm(sm.normals[i0]), norm(sm.normals[i1]), norm(sm.normals[i2]))
-				} else {
-					(face_n, face_n, face_n)
-				};
-				let min = [
-					a[0].min(b[0]).min(c[0]),
-					a[1].min(b[1]).min(c[1]),
-					a[2].min(b[2]).min(c[2]),
-				];
-				let max = [
-					a[0].max(b[0]).max(c[0]),
-					a[1].max(b[1]).max(c[1]),
-					a[2].max(b[2]).max(c[2]),
-				];
-				base_tris.push(BaseTri { min, max, a, b, c, na, nb, nc });
 			}
 		}
 		if base_tris.is_empty() {
-			return self.clone();
+			return (self.clone(), (total_vertices, 0, 0.0));
 		}
 
 		struct BvhNode {
@@ -3238,6 +3255,8 @@ impl Surface {
 
 		let mut out_submeshes = Vec::with_capacity(self.submeshes.len());
 		let mut stack: Vec<u32> = Vec::with_capacity(64);
+		let mut moved_vertices: usize = 0;
+		let mut max_push: f32 = 0.0;
 		for sm in &self.submeshes {
 			let mut positions = sm.positions.clone();
 			for p in &mut positions {
@@ -3291,7 +3310,14 @@ impl Surface {
 				if let Some((q, n)) = best_hit {
 					let signed_dist = dot(sub(*p, q), n);
 					if signed_dist < clearance {
-						*p = add(q, scale(n, clearance));
+						let next_p = add(q, scale(n, clearance));
+						let delta = sub(next_p, *p);
+						let push = dot(delta, delta).sqrt();
+						if push > max_push {
+							max_push = push;
+						}
+						moved_vertices += 1;
+						*p = next_p;
 					}
 				}
 			}
@@ -3300,12 +3326,15 @@ impl Surface {
 			out_submeshes.push(next);
 		}
 
-		Surface {
-			submeshes: out_submeshes,
-			joints: self.joints.clone(),
-			skins: self.skins.clone(),
-			placements: self.placements.clone(),
-		}
+		(
+			Surface {
+				submeshes: out_submeshes,
+				joints: self.joints.clone(),
+				skins: self.skins.clone(),
+				placements: self.placements.clone(),
+			},
+			(total_vertices, moved_vertices, max_push),
+		)
 	}
 
 	/// Blends each vertex normal and/or vertex color of `self` toward the closest interpolated

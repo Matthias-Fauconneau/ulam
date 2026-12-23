@@ -80,6 +80,7 @@ pub fn trace_jit_enabled() -> bool {
 
 thread_local! {
 	static LAST_BAIL_REASON: RefCell<Option<String>> = const { RefCell::new(None) };
+	static LAST_BAIL_EXPECTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn record_bail(reason: impl Into<String>) {
@@ -87,12 +88,29 @@ fn record_bail(reason: impl Into<String>) {
 	if trace_jit_enabled() {
 		eprintln!("[jit-bail] {msg}");
 	}
+	LAST_BAIL_EXPECTED.with(|flag| flag.set(false));
 	LAST_BAIL_REASON.with(|cell| {
 		*cell.borrow_mut() = Some(msg);
 	});
 }
 
+fn record_expected_skip(reason: impl Into<String>) {
+	let msg = reason.into();
+	if trace_jit_enabled() {
+		eprintln!("[jit-skip] {msg}");
+	}
+	LAST_BAIL_EXPECTED.with(|flag| flag.set(true));
+	LAST_BAIL_REASON.with(|cell| {
+		*cell.borrow_mut() = Some(msg);
+	});
+}
+
+fn take_last_bail_expected() -> bool {
+	LAST_BAIL_EXPECTED.with(|flag| flag.replace(false))
+}
+
 fn take_last_bail() -> String {
+	LAST_BAIL_EXPECTED.with(|flag| flag.set(false));
 	LAST_BAIL_REASON
 		.with(|cell| cell.borrow_mut().take())
 		.unwrap_or_else(|| "unsupported type or operation in closure".to_string())
@@ -594,7 +612,7 @@ fn make_fn_info<'t>(
 		match jtype_of_type(&registry, &param.ty) {
 			Some(jty) => param_tys.push((param.name.inner, jty)),
 			None => {
-				record_bail(format!(
+				record_expected_skip(format!(
 					"parameter `{}` in `{name}` has unsupported JIT type `{}`",
 					param.name.inner,
 					param.ty.inner,
@@ -606,7 +624,7 @@ fn make_fn_info<'t>(
 	let ret = match jtype_of_type(&registry, return_type) {
 		Some(jty) => jty,
 		None => {
-			record_bail(format!(
+			record_expected_skip(format!(
 				"return type `{}` in `{name}` is unsupported by JIT",
 				return_type.inner,
 			));
@@ -2649,7 +2667,14 @@ pub fn try_invoke<'t>(callee: &Value<'t>, args: &[EvaluatedArg<'t>]) -> Option<V
 		}
 		let compiled = compile_entry("<jit-entry>", &parameters, &return_type, body.clone(), &captured, body_key);
 		if trace_jit_enabled() {
-			eprintln!("[jit-compile] {callee_name}: {}", if compiled.is_some() { "OK" } else { "FAIL" });
+			let status = if compiled.is_some() {
+				"OK"
+			} else if take_last_bail_expected() {
+				"SKIP"
+			} else {
+				"FAIL"
+			};
+			eprintln!("[jit-compile] {callee_name}: {status}");
 		}
 		if cache.len() >= 4096 {
 			cache.clear();
