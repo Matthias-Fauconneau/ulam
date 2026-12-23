@@ -1113,6 +1113,7 @@ fn main() -> ExitCode {
     let mut check_attached = false;
     let mut self_overlap = false;
     let mut quiet = false;
+    let mut json_out = false;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -1162,8 +1163,12 @@ fn main() -> ExitCode {
                 }
             }
             "--quiet" => quiet = true,
+            "--json" => {
+                json_out = true;
+                quiet = true;
+            }
             "-h" | "--help" => {
-                eprintln!("Usage: glb-audit.rs <model.glb> [--ignore-pair A,B] [--self-overlap] [--min-depth D] [--contact-tol T] [--quiet]");
+                eprintln!("Usage: glb-audit.rs <model.glb> [--ignore-pair A,B] [--self-overlap] [--check-attached] [--gap-tol G] [--min-depth D] [--contact-tol T] [--quiet] [--json]");
                 return ExitCode::SUCCESS;
             }
             other if model_path.is_none() => model_path = Some(other.to_string()),
@@ -1196,6 +1201,23 @@ fn main() -> ExitCode {
         );
     }
 
+    let json_esc = |s: &str| -> String {
+        let mut out = String::with_capacity(s.len());
+        for ch in s.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c => out.push(c),
+            }
+        }
+        out
+    };
+    let mut json_findings: Vec<String> = Vec::new();
+    let mut json_attachments: Vec<String> = Vec::new();
+
     let mut clips = 0usize;
     let mut contacts = 0usize;
     let mut pairs_checked = 0usize;
@@ -1214,18 +1236,33 @@ fn main() -> ExitCode {
                 let kind_a = if a.is_closed { "closed" } else { "sheet" };
                 let kind_b = if b.is_closed { "closed" } else { "sheet" };
                 let is_clip = stats.max_depth >= contact_tol;
-                if is_clip {
-                    clips += 1;
-                    eprintln!(
-                        "CLIP: '{}' [{kind_a}] vs '{}' [{kind_b}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4})",
-                        a.name,
-                        b.name,
+                if json_out {
+                    json_findings.push(format!(
+                        "{{\"type\":\"{}\",\"a\":\"{}\",\"a_kind\":\"{kind_a}\",\"b\":\"{}\",\"b_kind\":\"{kind_b}\",\"pairs\":{},\"max_depth\":{:.6},\"sample\":[{:.6},{:.6},{:.6}]}}",
+                        if is_clip { "clip" } else { "contact" },
+                        json_esc(&a.name),
+                        json_esc(&b.name),
                         stats.pairs,
                         stats.max_depth,
                         stats.sample[0],
                         stats.sample[1],
                         stats.sample[2]
-                    );
+                    ));
+                }
+                if is_clip {
+                    clips += 1;
+                    if !json_out {
+                        eprintln!(
+                            "CLIP: '{}' [{kind_a}] vs '{}' [{kind_b}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4})",
+                            a.name,
+                            b.name,
+                            stats.pairs,
+                            stats.max_depth,
+                            stats.sample[0],
+                            stats.sample[1],
+                            stats.sample[2]
+                        );
+                    }
                 } else {
                     contacts += 1;
                     if !quiet {
@@ -1254,17 +1291,32 @@ fn main() -> ExitCode {
             if let Some(stats) = check_self_bvh(prim, min_depth) {
                 let kind = if prim.is_closed { "closed" } else { "sheet" };
                 let is_clip = stats.max_depth >= contact_tol;
-                if is_clip {
-                    clips += 1;
-                    eprintln!(
-                        "SELF-CLIP: '{}' [{kind}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4})",
-                        prim.name,
+                if json_out {
+                    json_findings.push(format!(
+                        "{{\"type\":\"{}\",\"a\":\"{}\",\"a_kind\":\"{kind}\",\"b\":\"{}\",\"b_kind\":\"{kind}\",\"pairs\":{},\"max_depth\":{:.6},\"sample\":[{:.6},{:.6},{:.6}]}}",
+                        if is_clip { "self_clip" } else { "self_contact" },
+                        json_esc(&prim.name),
+                        json_esc(&prim.name),
                         stats.pairs,
                         stats.max_depth,
                         stats.sample[0],
                         stats.sample[1],
                         stats.sample[2]
-                    );
+                    ));
+                }
+                if is_clip {
+                    clips += 1;
+                    if !json_out {
+                        eprintln!(
+                            "SELF-CLIP: '{}' [{kind}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4})",
+                            prim.name,
+                            stats.pairs,
+                            stats.max_depth,
+                            stats.sample[0],
+                            stats.sample[1],
+                            stats.sample[2]
+                        );
+                    }
                 } else {
                     contacts += 1;
                     if !quiet {
@@ -1338,12 +1390,23 @@ fn main() -> ExitCode {
                 }
             }
             let min_dist = best_dist2.sqrt();
+            if json_out {
+                json_attachments.push(format!(
+                    "{{\"part\":\"{}\",\"attached\":{},\"min_dist\":{:.6},\"nearest\":\"{}\"}}",
+                    json_esc(&a.name),
+                    min_dist <= gap_tol,
+                    min_dist,
+                    json_esc(best_neighbor)
+                ));
+            }
             if min_dist > gap_tol {
                 floating += 1;
-                eprintln!(
-                    "DETACHED: '{}' min_dist={:.4} (nearest='{}', gap_tol={:.4})",
-                    a.name, min_dist, best_neighbor, gap_tol
-                );
+                if !json_out {
+                    eprintln!(
+                        "DETACHED: '{}' min_dist={:.4} (nearest='{}', gap_tol={:.4})",
+                        a.name, min_dist, best_neighbor, gap_tol
+                    );
+                }
             } else if !quiet {
                 println!(
                     "ATTACHED: '{}' min_dist={:.4} (nearest='{}')",
@@ -1356,10 +1419,19 @@ fn main() -> ExitCode {
         }
     }
 
-    if !quiet {
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    if json_out {
+        println!(
+            "{{\"path\":\"{}\",\"primitives\":{},\"triangles\":{total_tris},\"pairs_checked\":{pairs_checked},\"clips\":{clips},\"contacts\":{contacts},\"contact_tol\":{contact_tol:.6},\"elapsed_ms\":{elapsed_ms:.2},\"findings\":[{}],\"attachments\":[{}]}}",
+            json_esc(&path),
+            prims.len(),
+            json_findings.join(","),
+            json_attachments.join(",")
+        );
+    } else if !quiet {
         println!(
             "Done in {:.1}ms ({pairs_checked} overlapping-AABB pair(s) tested, {clips} clip(s), {contacts} contact(s), contact_tol={contact_tol:.4})",
-            t0.elapsed().as_secs_f64() * 1000.0
+            elapsed_ms
         );
     }
     if clips > 0 {

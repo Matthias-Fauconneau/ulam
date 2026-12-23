@@ -358,6 +358,28 @@ fn format_inspect(val: &Value<'_>, depth: usize) -> String {
 	}
 }
 
+fn hit_to_value<'t>(hit: Option<crate::surface::RaycastHit>, miss_dist: f32) -> Value<'t> {
+	if let Some(hit) = hit {
+		Value::Record(Rc::new(vec![
+			("hit", Value::Bool(true)),
+			("position", vec3_record(hit.position)),
+			("normal", vec3_record(hit.normal)),
+			("uv", uv_record(hit.uv[0], hit.uv[1])),
+			("distance", Value::Float(hit.distance)),
+			("part", Value::String(hit.part)),
+		]))
+	} else {
+		Value::Record(Rc::new(vec![
+			("hit", Value::Bool(false)),
+			("position", vec3_record([0.0, 0.0, 0.0])),
+			("normal", vec3_record([0.0, 1.0, 0.0])),
+			("uv", uv_record(0.0, 0.0)),
+			("distance", Value::Float(miss_dist)),
+			("part", Value::String(String::new())),
+		]))
+	}
+}
+
 #[allow(unused_doc_comments)]
 pub fn register_io<'t>(env: &mut Environment<'t>) {
 	let raycast_ret = Type::anonymous(TypeKind::Record(vec![
@@ -375,7 +397,8 @@ pub fn register_io<'t>(env: &mut Environment<'t>) {
 		("part", nospan(Type::anonymous(TypeKind::String))),
 	]));
 
-	/// Casts a directional ray from `origin` along `dir` against all triangles of `surface`.
+	/// Casts a directional ray from `origin` along `dir` against triangles of `surface`
+	/// (optionally filtered to a single named `part`).
 	/// Returns `(hit, position, normal, uv, distance, part)` for the closest hit within `max_dist`.
 	register(
 		env,
@@ -385,32 +408,69 @@ pub fn register_io<'t>(env: &mut Environment<'t>) {
 			Parameter { name: nospan("origin"), ty: nospan(vec3::expected_type()), default: None },
 			Parameter { name: nospan("dir"), ty: nospan(vec3::expected_type()), default: None },
 			Parameter { name: nospan("max_dist"), ty: nospan(Type::anonymous(TypeKind::Float)), default: Some(nospan(Expr::Float(1e6))) },
+			Parameter { name: nospan("part"), ty: nospan(Type::anonymous(TypeKind::String)), default: Some(nospan(Expr::String("".to_string()))) },
 		],
-		raycast_ret,
+		raycast_ret.clone(),
 		|_, args: &mut Args| {
 			let surface = args.get::<Rc<Surface>>("surface")?;
 			let origin = args.get::<vec3>("origin")?.0;
 			let dir = args.get::<vec3>("dir")?.0;
 			let max_dist = args.get_or::<f32>("max_dist", 1e6)?;
-			if let Some(hit) = surface.raycast(origin, dir, max_dist) {
-				Ok(Value::Record(Rc::new(vec![
-					("hit", Value::Bool(true)),
-					("position", vec3_record(hit.position)),
-					("normal", vec3_record(hit.normal)),
-					("uv", uv_record(hit.uv[0], hit.uv[1])),
-					("distance", Value::Float(hit.distance)),
-					("part", Value::String(hit.part)),
-				])))
-			} else {
-				Ok(Value::Record(Rc::new(vec![
-					("hit", Value::Bool(false)),
-					("position", vec3_record([0.0, 0.0, 0.0])),
-					("normal", vec3_record([0.0, 1.0, 0.0])),
-					("uv", uv_record(0.0, 0.0)),
-					("distance", Value::Float(max_dist)),
-					("part", Value::String(String::new())),
-				])))
-			}
+			let part = args.get_or::<String>("part", String::new())?;
+			let part_filter = if part.is_empty() { None } else { Some(part.as_str()) };
+			Ok(hit_to_value(surface.raycast_filtered(origin, dir, max_dist, part_filter), max_dist))
+		},
+	);
+
+	/// Casts a directional ray from `origin` along `dir` against triangles of `surface`
+	/// (optionally filtered to a single named `part`).
+	/// Returns all hits within `max_dist`, sorted by increasing `distance`.
+	register(
+		env,
+		"raycast_all",
+		vec![
+			Parameter { name: nospan("surface"), ty: nospan(Rc::<Surface>::expected_type()), default: None },
+			Parameter { name: nospan("origin"), ty: nospan(vec3::expected_type()), default: None },
+			Parameter { name: nospan("dir"), ty: nospan(vec3::expected_type()), default: None },
+			Parameter { name: nospan("max_dist"), ty: nospan(Type::anonymous(TypeKind::Float)), default: Some(nospan(Expr::Float(1e6))) },
+			Parameter { name: nospan("part"), ty: nospan(Type::anonymous(TypeKind::String)), default: Some(nospan(Expr::String("".to_string()))) },
+		],
+		Type::anonymous(TypeKind::List(Box::new(nospan(raycast_ret.clone())))),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let origin = args.get::<vec3>("origin")?.0;
+			let dir = args.get::<vec3>("dir")?.0;
+			let max_dist = args.get_or::<f32>("max_dist", 1e6)?;
+			let part = args.get_or::<String>("part", String::new())?;
+			let part_filter = if part.is_empty() { None } else { Some(part.as_str()) };
+			let hits = surface.raycast_all(origin, dir, max_dist, part_filter)
+				.into_iter()
+				.map(|h| hit_to_value(Some(h), max_dist))
+				.collect();
+			Ok(Value::List(Rc::new(hits)))
+		},
+	);
+
+	/// Finds the closest point on `surface` to `point` within `max_dist`
+	/// (optionally filtered to a single named `part`).
+	/// Returns `(hit, position, normal, uv, distance, part)`.
+	register(
+		env,
+		"closest_point",
+		vec![
+			Parameter { name: nospan("surface"), ty: nospan(Rc::<Surface>::expected_type()), default: None },
+			Parameter { name: nospan("point"), ty: nospan(vec3::expected_type()), default: None },
+			Parameter { name: nospan("max_dist"), ty: nospan(Type::anonymous(TypeKind::Float)), default: Some(nospan(Expr::Float(1e6))) },
+			Parameter { name: nospan("part"), ty: nospan(Type::anonymous(TypeKind::String)), default: Some(nospan(Expr::String("".to_string()))) },
+		],
+		raycast_ret,
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let point = args.get::<vec3>("point")?.0;
+			let max_dist = args.get_or::<f32>("max_dist", 1e6)?;
+			let part = args.get_or::<String>("part", String::new())?;
+			let part_filter = if part.is_empty() { None } else { Some(part.as_str()) };
+			Ok(hit_to_value(surface.closest_point(point, max_dist, part_filter), max_dist))
 		},
 	);
 

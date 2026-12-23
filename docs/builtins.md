@@ -30,6 +30,10 @@ fn bounds(surface: Surface) -> (min: vec3, max: vec3, center: vec3, size: vec3)
 /// path back to the first point.
 fn catmull_rom(points: [vec3], alpha: float = 0.5, closed: bool = false) -> CubicPath
 fn ceil(x: float) -> float
+/// Finds the closest point on `surface` to `point` within `max_dist`
+/// (optionally filtered to a single named `part`).
+/// Returns `(hit, position, normal, uv, distance, part)`.
+fn closest_point(surface: Surface, point: vec3, max_dist: float = 1000000.0, part: string = "") -> (hit: bool, position: vec3, normal: vec3, uv: uv, distance: float, part: string)
 fn combine(surfaces: [Surface]) -> Surface
 fn cos(x: float) -> float
 fn eval_frame(curve: CubicPath, t: float) -> frame
@@ -75,9 +79,14 @@ fn place(model: Surface, on: frame) -> Surface
 fn pose(surface: Surface, poses: [(joint: string, yaw: float, pitch: float)]) -> Surface
 fn rand(seed: int, x: int, y: int, z: int) -> float
 fn range(start: int, stop: int) -> [int]
-/// Casts a directional ray from `origin` along `dir` against all triangles of `surface`.
+/// Casts a directional ray from `origin` along `dir` against triangles of `surface`
+/// (optionally filtered to a single named `part`).
 /// Returns `(hit, position, normal, uv, distance, part)` for the closest hit within `max_dist`.
-fn raycast(surface: Surface, origin: vec3, dir: vec3, max_dist: float = 1000000.0) -> (hit: bool, position: vec3, normal: vec3, uv: uv, distance: float, part: string)
+fn raycast(surface: Surface, origin: vec3, dir: vec3, max_dist: float = 1000000.0, part: string = "") -> (hit: bool, position: vec3, normal: vec3, uv: uv, distance: float, part: string)
+/// Casts a directional ray from `origin` along `dir` against triangles of `surface`
+/// (optionally filtered to a single named `part`).
+/// Returns all hits within `max_dist`, sorted by increasing `distance`.
+fn raycast_all(surface: Surface, origin: vec3, dir: vec3, max_dist: float = 1000000.0, part: string = "") -> [(hit: bool, position: vec3, normal: vec3, uv: uv, distance: float, part: string)]
 /// Parses a JSON file into ulam records, lists, numbers, strings, and booleans (`null` becomes `false`).
 fn read_json(path: string) -> any
 fn round(x: float) -> float
@@ -110,6 +119,11 @@ fn simplify(surface: Surface, target_ratio: float = 0.5, target_tris: int = 0, m
 fn sin(x: float) -> float
 fn skin(surface: Surface, joints: [(name: string, parent: int, position: vec3, radius: float)], sharpness: float = 4.0) -> Surface
 fn snap_to(surface: Surface, point: vec3) -> frame
+/// Thickens open sheet surfaces along their vertex normals into closed solid shells
+/// with crisp-normal side walls and optional chamfered bevel rims along boundary edges.
+/// `center = 0.0` extrudes inward from the original surface, `0.5` centers symmetrically,
+/// and `1.0` extrudes outward from the original surface.
+fn solidify(surface: Surface, thickness: float = 0.01, bevel: float = 0.0, center: float = 0.0) -> Surface
 /// Splits each submesh into separate named submeshes by evaluating `region(centroid)` per triangle,
 /// preserving original smooth welded normals, tangents, colors, UVs, and skin weights across seams.
 fn split_by_region(surface: Surface, region: fn(vec3) -> string) -> Surface

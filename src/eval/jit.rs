@@ -551,9 +551,28 @@ fn make_fn_info<'t>(
 	let registry = captured.type_registry.borrow();
 	let mut param_tys = Vec::with_capacity(parameters.len());
 	for param in parameters {
-		param_tys.push((param.name.inner, jtype_of_type(&registry, &param.ty)?));
+		match jtype_of_type(&registry, &param.ty) {
+			Some(jty) => param_tys.push((param.name.inner, jty)),
+			None => {
+				record_bail(format!(
+					"parameter `{}` in `{name}` has unsupported JIT type `{}`",
+					param.name.inner,
+					param.ty.inner,
+				));
+				return None;
+			},
+		}
 	}
-	let ret = jtype_of_type(&registry, return_type)?;
+	let ret = match jtype_of_type(&registry, return_type) {
+		Some(jty) => jty,
+		None => {
+			record_bail(format!(
+				"return type `{}` in `{name}` is unsupported by JIT",
+				return_type.inner,
+			));
+			return None;
+		},
+	};
 	drop(registry);
 
 	let mut walker = Walker {
@@ -660,7 +679,9 @@ pub(crate) fn collect_fn_inner<'t>(
 	let (mut info, walker) = match make_fn_info(name, parameters, return_type, body, captured) {
 		Some(v) => v,
 		None => {
-			record_bail(format!("make_fn_info failed for `{name}` (unsupported parameter/return type or AST)"));
+			if LAST_BAIL_REASON.with(|c| c.borrow().is_none()) {
+				record_bail(format!("make_fn_info failed for `{name}` (unsupported parameter/return type or AST)"));
+			}
 			return None;
 		},
 	};

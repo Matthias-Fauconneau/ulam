@@ -2465,10 +2465,20 @@ impl Surface {
 		normals
 	}
 
-	/// Blends each vertex normal and/or vertex color of `self` toward the closest interpolated
-	/// attributes on `base` using a single nearest-triangle projection pass.
 	/// Result of a directional ray-surface intersection query.
 	pub fn raycast(&self, origin: [f32; 3], dir: [f32; 3], max_dist: f32) -> Option<RaycastHit> {
+		self.raycast_filtered(origin, dir, max_dist, None)
+	}
+
+	/// Casts a directional ray against triangles of `self`, optionally restricted to a named
+	/// material/part (`part_filter`). Returns the closest hit within `max_dist`.
+	pub fn raycast_filtered(
+		&self,
+		origin: [f32; 3],
+		dir: [f32; 3],
+		max_dist: f32,
+		part_filter: Option<&str>,
+	) -> Option<RaycastHit> {
 		let dir_len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
 		if dir_len <= 1e-8 || !dir_len.is_finite() {
 			return None;
@@ -2493,6 +2503,9 @@ impl Surface {
 
 		for mesh in &self.submeshes {
 			let part_name = mesh.material.name.as_deref().unwrap_or("");
+			if let Some(filter) = part_filter && !filter.is_empty() && part_name != filter {
+				continue;
+			}
 			let has_normals = mesh.normals.len() == mesh.positions.len();
 			let has_uvs = mesh.uvs.len() == mesh.positions.len();
 			for tri in &mesh.indices {
@@ -2562,6 +2575,459 @@ impl Surface {
 		best
 	}
 
+	/// Casts a directional ray against triangles of `self` and returns all hits within `max_dist`,
+	/// sorted by increasing distance. Optionally filters by material/part name.
+	pub fn raycast_all(
+		&self,
+		origin: [f32; 3],
+		dir: [f32; 3],
+		max_dist: f32,
+		part_filter: Option<&str>,
+	) -> Vec<RaycastHit> {
+		let dir_len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+		if dir_len <= 1e-8 || !dir_len.is_finite() {
+			return Vec::new();
+		}
+		let d = [dir[0] / dir_len, dir[1] / dir_len, dir[2] / dir_len];
+		let limit = max_dist.max(0.0);
+		let mut hits = Vec::new();
+
+		let cross = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] {
+			[
+				a[1] * b[2] - a[2] * b[1],
+				a[2] * b[0] - a[0] * b[2],
+				a[0] * b[1] - a[1] * b[0],
+			]
+		};
+		let dot = |a: [f32; 3], b: [f32; 3]| -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] };
+		let sub = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] };
+		let norm = |a: [f32; 3]| -> [f32; 3] {
+			let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+			if l > 1e-8 { [a[0] / l, a[1] / l, a[2] / l] } else { [0.0, 1.0, 0.0] }
+		};
+
+		for mesh in &self.submeshes {
+			let part_name = mesh.material.name.as_deref().unwrap_or("");
+			if let Some(filter) = part_filter && !filter.is_empty() && part_name != filter {
+				continue;
+			}
+			let has_normals = mesh.normals.len() == mesh.positions.len();
+			let has_uvs = mesh.uvs.len() == mesh.positions.len();
+			for tri in &mesh.indices {
+				let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+				let (v0, v1, v2) = (mesh.positions[i0], mesh.positions[i1], mesh.positions[i2]);
+				let e1 = sub(v1, v0);
+				let e2 = sub(v2, v0);
+				let h = cross(d, e2);
+				let a = dot(e1, h);
+				if a.abs() < 1e-8 {
+					continue;
+				}
+				let f = 1.0 / a;
+				let s = sub(origin, v0);
+				let u = f * dot(s, h);
+				if !(0.0..=1.0).contains(&u) {
+					continue;
+				}
+				let q = cross(s, e1);
+				let v = f * dot(d, q);
+				if v < 0.0 || u + v > 1.0 {
+					continue;
+				}
+				let t = f * dot(e2, q);
+				if t > 1e-6 && t <= limit {
+					let w = 1.0 - u - v;
+					let position = [
+						origin[0] + d[0] * t,
+						origin[1] + d[1] * t,
+						origin[2] + d[2] * t,
+					];
+					let normal = if has_normals {
+						let (n0, n1, n2) = (mesh.normals[i0], mesh.normals[i1], mesh.normals[i2]);
+						norm([
+							n0[0] * w + n1[0] * u + n2[0] * v,
+							n0[1] * w + n1[1] * u + n2[1] * v,
+							n0[2] * w + n1[2] * u + n2[2] * v,
+						])
+					} else {
+						norm(cross(e1, e2))
+					};
+					let uv = if has_uvs {
+						let (t0, t1, t2) = (mesh.uvs[i0], mesh.uvs[i1], mesh.uvs[i2]);
+						[t0[0] * w + t1[0] * u + t2[0] * v, t0[1] * w + t1[1] * u + t2[1] * v]
+					} else {
+						[0.0, 0.0]
+					};
+					hits.push(RaycastHit {
+						position,
+						normal,
+						uv,
+						distance: t,
+						part: part_name.to_string(),
+					});
+				}
+			}
+		}
+		hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+		hits
+	}
+
+	/// Finds the closest point on any triangle of `self` to `point` within `max_dist`,
+	/// optionally restricted to a named material/part (`part_filter`).
+	pub fn closest_point(
+		&self,
+		point: [f32; 3],
+		max_dist: f32,
+		part_filter: Option<&str>,
+	) -> Option<RaycastHit> {
+		let dot = |a: [f32; 3], b: [f32; 3]| -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] };
+		let sub = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] };
+		let cross = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] {
+			[
+				a[1] * b[2] - a[2] * b[1],
+				a[2] * b[0] - a[0] * b[2],
+				a[0] * b[1] - a[1] * b[0],
+			]
+		};
+		let norm = |a: [f32; 3]| -> [f32; 3] {
+			let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+			if l > 1e-8 { [a[0] / l, a[1] / l, a[2] / l] } else { [0.0, 1.0, 0.0] }
+		};
+
+		// Exact point-to-triangle barycentric coordinates (Ericson, Real-Time Collision Detection).
+		let closest_bary = |p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]| -> [f32; 3] {
+			let ab = sub(b, a);
+			let ac = sub(c, a);
+			let ap = sub(p, a);
+			let d1 = dot(ab, ap);
+			let d2 = dot(ac, ap);
+			if d1 <= 0.0 && d2 <= 0.0 {
+				return [1.0, 0.0, 0.0];
+			}
+			let bp = sub(p, b);
+			let d3 = dot(ab, bp);
+			let d4 = dot(ac, bp);
+			if d3 >= 0.0 && d4 <= d3 {
+				return [0.0, 1.0, 0.0];
+			}
+			let vc = d1 * d4 - d3 * d2;
+			if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+				let v = d1 / (d1 - d3);
+				return [1.0 - v, v, 0.0];
+			}
+			let cp = sub(p, c);
+			let d5 = dot(ab, cp);
+			let d6 = dot(ac, cp);
+			if d6 >= 0.0 && d5 <= d6 {
+				return [0.0, 0.0, 1.0];
+			}
+			let vb = d5 * d2 - d1 * d6;
+			if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+				let w = d2 / (d2 - d6);
+				return [1.0 - w, 0.0, w];
+			}
+			let va = d3 * d6 - d5 * d4;
+			if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+				let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+				return [0.0, 1.0 - w, w];
+			}
+			let denom = 1.0 / (va + vb + vc);
+			let v = vb * denom;
+			let w = vc * denom;
+			[1.0 - v - w, v, w]
+		};
+
+		let mut best_dist_sq = max_dist.max(0.0) * max_dist.max(0.0);
+		let mut best: Option<RaycastHit> = None;
+
+		for mesh in &self.submeshes {
+			let part_name = mesh.material.name.as_deref().unwrap_or("");
+			if let Some(filter) = part_filter && !filter.is_empty() && part_name != filter {
+				continue;
+			}
+			let has_normals = mesh.normals.len() == mesh.positions.len();
+			let has_uvs = mesh.uvs.len() == mesh.positions.len();
+			for tri in &mesh.indices {
+				let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+				let (a, b, c) = (mesh.positions[i0], mesh.positions[i1], mesh.positions[i2]);
+				let bary = closest_bary(point, a, b, c);
+				let pos = [
+					a[0] * bary[0] + b[0] * bary[1] + c[0] * bary[2],
+					a[1] * bary[0] + b[1] * bary[1] + c[1] * bary[2],
+					a[2] * bary[0] + b[2] * bary[1] + c[2] * bary[2],
+				];
+				let diff = sub(point, pos);
+				let dist_sq = dot(diff, diff);
+				if dist_sq < best_dist_sq {
+					best_dist_sq = dist_sq;
+					let normal = if has_normals {
+						let (n0, n1, n2) = (mesh.normals[i0], mesh.normals[i1], mesh.normals[i2]);
+						norm([
+							n0[0] * bary[0] + n1[0] * bary[1] + n2[0] * bary[2],
+							n0[1] * bary[0] + n1[1] * bary[1] + n2[1] * bary[2],
+							n0[2] * bary[0] + n1[2] * bary[1] + n2[2] * bary[2],
+						])
+					} else {
+						norm(cross(sub(b, a), sub(c, a)))
+					};
+					let uv = if has_uvs {
+						let (t0, t1, t2) = (mesh.uvs[i0], mesh.uvs[i1], mesh.uvs[i2]);
+						[
+							t0[0] * bary[0] + t1[0] * bary[1] + t2[0] * bary[2],
+							t0[1] * bary[0] + t1[1] * bary[1] + t2[1] * bary[2],
+						]
+					} else {
+						[0.0, 0.0]
+					};
+					best = Some(RaycastHit {
+						position: pos,
+						normal,
+						uv,
+						distance: dist_sq.sqrt(),
+						part: part_name.to_string(),
+					});
+				}
+			}
+		}
+		best
+	}
+
+	/// Thickens open sheet submeshes along their vertex normals into closed solid shells
+	/// with crisp-normal side walls and optional chamfered bevel rims along boundary edges.
+	///
+	/// - `thickness`: wall thickness (clamped to `>= 0.0`).
+	/// - `bevel`: chamfer fraction of `thickness` along boundary edges (`0.0` = flat rim).
+	/// - `center`: midline placement in `[0.0, 1.0]` (`0.0` = extrude inward from original
+	///   surface, `0.5` = centered symmetrically, `1.0` = extrude outward from original surface).
+	pub fn solidify(&self, thickness: f32, bevel: f32, center: f32) -> Self {
+		use std::collections::HashMap;
+		let t = thickness.max(0.0);
+		if t <= 1e-7 {
+			return self.clone();
+		}
+		let c = center.clamp(0.0, 1.0);
+		let front_off = t * c;
+		let back_off = -t * (1.0 - c);
+		let bevel_frac = bevel.clamp(0.0, 0.49);
+		let bevel_dist = t * bevel_frac;
+
+		let sub = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] };
+		let add = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] };
+		let scale = |a: [f32; 3], s: f32| -> [f32; 3] { [a[0] * s, a[1] * s, a[2] * s] };
+		let cross = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] {
+			[
+				a[1] * b[2] - a[2] * b[1],
+				a[2] * b[0] - a[0] * b[2],
+				a[0] * b[1] - a[1] * b[0],
+			]
+		};
+		let norm = |a: [f32; 3]| -> [f32; 3] {
+			let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+			if l > 1e-8 { [a[0] / l, a[1] / l, a[2] / l] } else { [0.0, 1.0, 0.0] }
+		};
+
+		let mut out_submeshes = Vec::with_capacity(self.submeshes.len());
+		for sm in &self.submeshes {
+			let n_verts = sm.positions.len();
+			if n_verts == 0 || sm.indices.is_empty() {
+				out_submeshes.push(sm.clone());
+				continue;
+			}
+
+			// Ensure smooth outward vertex normals exist.
+			let base_normals = if sm.normals.len() == n_verts {
+				sm.normals.clone()
+			} else {
+				let mut acc = vec![[0.0f32; 3]; n_verts];
+				for tri in &sm.indices {
+					let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+					if i0 >= n_verts || i1 >= n_verts || i2 >= n_verts {
+						continue;
+					}
+					let fnrm = cross(sub(sm.positions[i1], sm.positions[i0]), sub(sm.positions[i2], sm.positions[i0]));
+					acc[i0] = add(acc[i0], fnrm);
+					acc[i1] = add(acc[i1], fnrm);
+					acc[i2] = add(acc[i2], fnrm);
+				}
+				acc.into_iter().map(norm).collect()
+			};
+
+			// Count undirected edges and preserve front-face directed orientation for boundary edges.
+			let mut edge_counts: HashMap<(u32, u32), (usize, (u32, u32))> = HashMap::new();
+			for tri in &sm.indices {
+				for &(a, b) in &[(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+					let key = if a < b { (a, b) } else { (b, a) };
+					edge_counts
+						.entry(key)
+						.and_modify(|entry| entry.0 += 1)
+						.or_insert((1, (a, b)));
+				}
+			}
+			let boundary_edges: Vec<(u32, u32)> = edge_counts
+				.into_values()
+				.filter_map(|(count, dir_edge)| if count == 1 { Some(dir_edge) } else { None })
+				.collect();
+
+			let has_colors = sm.colors.len() == n_verts;
+			let has_uvs = sm.uvs.len() == n_verts;
+			let has_joints = sm.joints.len() == n_verts;
+			let has_weights = sm.weights.len() == n_verts;
+			let has_biome = sm.biome_weights.len() == n_verts;
+
+			let mut positions = Vec::with_capacity(n_verts * 2 + boundary_edges.len() * 8);
+			let mut normals = Vec::with_capacity(n_verts * 2 + boundary_edges.len() * 8);
+			let mut colors = if has_colors { Vec::with_capacity(n_verts * 2 + boundary_edges.len() * 8) } else { Vec::new() };
+			let mut uvs = if has_uvs { Vec::with_capacity(n_verts * 2 + boundary_edges.len() * 8) } else { Vec::new() };
+			let mut joints = if has_joints { Vec::with_capacity(n_verts * 2 + boundary_edges.len() * 8) } else { Vec::new() };
+			let mut weights = if has_weights { Vec::with_capacity(n_verts * 2 + boundary_edges.len() * 8) } else { Vec::new() };
+			let mut biome_weights = if has_biome { Vec::with_capacity(n_verts * 2 + boundary_edges.len() * 8) } else { Vec::new() };
+
+			// 1. Front shell vertices.
+			for i in 0..n_verts {
+				let n = norm(base_normals[i]);
+				positions.push(add(sm.positions[i], scale(n, front_off)));
+				normals.push(n);
+			}
+			if has_colors { colors.extend_from_slice(&sm.colors); }
+			if has_uvs { uvs.extend_from_slice(&sm.uvs); }
+			if has_joints { joints.extend_from_slice(&sm.joints); }
+			if has_weights { weights.extend_from_slice(&sm.weights); }
+			if has_biome { biome_weights.extend_from_slice(&sm.biome_weights); }
+
+			// 2. Back shell vertices.
+			let back_base = n_verts as u32;
+			for i in 0..n_verts {
+				let n = norm(base_normals[i]);
+				positions.push(add(sm.positions[i], scale(n, back_off)));
+				normals.push(scale(n, -1.0));
+			}
+			if has_colors { colors.extend_from_slice(&sm.colors); }
+			if has_uvs { uvs.extend_from_slice(&sm.uvs); }
+			if has_joints { joints.extend_from_slice(&sm.joints); }
+			if has_weights { weights.extend_from_slice(&sm.weights); }
+			if has_biome { biome_weights.extend_from_slice(&sm.biome_weights); }
+
+			// Front + flipped back triangles.
+			let mut indices = Vec::with_capacity(sm.indices.len() * 2 + boundary_edges.len() * 4);
+			for tri in &sm.indices {
+				indices.push(*tri);
+			}
+			for tri in &sm.indices {
+				indices.push([back_base + tri[0], back_base + tri[2], back_base + tri[1]]);
+			}
+
+			// Helper to append a split-normal rim vertex copying attributes from source vertex `src`.
+			let push_rim_vert = |positions: &mut Vec<[f32; 3]>,
+			                     normals: &mut Vec<[f32; 3]>,
+			                     colors: &mut Vec<[f32; 3]>,
+			                     uvs: &mut Vec<[f32; 2]>,
+			                     joints: &mut Vec<[u16; 4]>,
+			                     weights: &mut Vec<[f32; 4]>,
+			                     biome_weights: &mut Vec<f32>,
+			                     pos: [f32; 3],
+			                     nrm: [f32; 3],
+			                     src: usize| -> u32 {
+				let idx = positions.len() as u32;
+				positions.push(pos);
+				normals.push(nrm);
+				if has_colors { colors.push(sm.colors[src]); }
+				if has_uvs { uvs.push(sm.uvs[src]); }
+				if has_joints { joints.push(sm.joints[src]); }
+				if has_weights { weights.push(sm.weights[src]); }
+				if has_biome { biome_weights.push(sm.biome_weights[src]); }
+				idx
+			};
+
+			// Compute smoothed outward direction per boundary vertex when beveling so corners stay watertight.
+			let mut outward_acc: HashMap<u32, [f32; 3]> = HashMap::new();
+			if bevel_dist > 1e-6 && !boundary_edges.is_empty() {
+				for &(a, b) in &boundary_edges {
+					let (ia, ib) = (a as usize, b as usize);
+					let edge = sub(positions[ib], positions[ia]);
+					let avg_n = norm(add(normals[ia], normals[ib]));
+					let out_dir = norm(cross(edge, avg_n));
+					outward_acc.entry(a).and_modify(|v| *v = add(*v, out_dir)).or_insert(out_dir);
+					outward_acc.entry(b).and_modify(|v| *v = add(*v, out_dir)).or_insert(out_dir);
+				}
+			}
+
+			// 3. Emit crisp-normal rim side walls (and optional 45° bevel strip).
+			for &(a, b) in &boundary_edges {
+				let (ia, ib) = (a as usize, b as usize);
+				let fa = positions[ia];
+				let fb = positions[ib];
+				let ba = positions[back_base as usize + ia];
+				let bb = positions[back_base as usize + ib];
+
+				if bevel_dist > 1e-6 {
+					let oa = norm(*outward_acc.get(&a).unwrap_or(&[1.0, 0.0, 0.0]));
+					let ob = norm(*outward_acc.get(&b).unwrap_or(&[1.0, 0.0, 0.0]));
+					let na = normals[ia];
+					let nb = normals[ib];
+					let ma = add(fa, add(scale(oa, bevel_dist * 0.5), scale(na, -bevel_dist)));
+					let mb = add(fb, add(scale(ob, bevel_dist * 0.5), scale(nb, -bevel_dist)));
+
+					// Upper bevel quad: fa -> ma -> mb -> fb
+					let bnrm = norm(cross(sub(ma, fa), sub(mb, fa)));
+					let v_fa = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, fa, bnrm, ia);
+					let v_ma = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, ma, bnrm, ia);
+					let v_mb = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, mb, bnrm, ib);
+					let v_fb = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, fb, bnrm, ib);
+					indices.push([v_fa, v_ma, v_mb]);
+					indices.push([v_fa, v_mb, v_fb]);
+
+					// Lower wall quad: ma -> ba -> bb -> mb
+					let wnrm = norm(cross(sub(ba, ma), sub(bb, ma)));
+					let w_ma = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, ma, wnrm, ia);
+					let w_ba = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, ba, wnrm, ia);
+					let w_bb = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, bb, wnrm, ib);
+					let w_mb = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, mb, wnrm, ib);
+					indices.push([w_ma, w_ba, w_bb]);
+					indices.push([w_ma, w_bb, w_mb]);
+				} else {
+					let wnrm = norm(cross(sub(ba, fa), sub(bb, fa)));
+					let v_fa = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, fa, wnrm, ia);
+					let v_ba = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, ba, wnrm, ia);
+					let v_bb = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, bb, wnrm, ib);
+					let v_fb = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, fb, wnrm, ib);
+					indices.push([v_fa, v_ba, v_bb]);
+					indices.push([v_fa, v_bb, v_fb]);
+				}
+			}
+
+			out_submeshes.push(SubMesh {
+				positions,
+				normals,
+				tangents: Vec::new(),
+				colors,
+				uvs,
+				biome_weights,
+				joints,
+				weights,
+				skin_index: sm.skin_index,
+				indices,
+				material: sm.material.clone(),
+				texture: sm.texture.clone(),
+				sdf_info: None,
+				instance_transforms: sm.instance_transforms.clone(),
+				instance_colors: sm.instance_colors.clone(),
+				instance_normals: sm.instance_normals.clone(),
+				instance_joints: sm.instance_joints.clone(),
+				instance_weights: sm.instance_weights.clone(),
+				zones: sm.zones.clone(),
+			});
+		}
+
+		Surface {
+			submeshes: out_submeshes,
+			joints: self.joints.clone(),
+			skins: self.skins.clone(),
+			placements: self.placements.clone(),
+		}
+	}
+
+	/// Blends each vertex normal and/or vertex color of `self` toward the closest interpolated
+	/// attributes on `base` using a single nearest-triangle projection pass.
 	pub fn transfer_attributes(&self, base: &Surface, normal_weight: f32, color_weight: f32) -> Self {
 		let nw = normal_weight.clamp(0.0, 1.0);
 		let cw = color_weight.clamp(0.0, 1.0);

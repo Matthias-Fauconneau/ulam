@@ -3092,6 +3092,45 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 	);
 
 	bandmesh::register_bandmesh(env);
+	/// Thickens open sheet surfaces along their vertex normals into closed solid shells
+	/// with crisp-normal side walls and optional chamfered bevel rims along boundary edges.
+	/// `center = 0.0` extrudes inward from the original surface, `0.5` centers symmetrically,
+	/// and `1.0` extrudes outward from the original surface.
+	register(
+		env,
+		"solidify",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("thickness"),
+				ty: nospan(Type::anonymous(TypeKind::Float)),
+				default: Some(nospan(crate::ast::Expr::Float(0.01))),
+			},
+			Parameter {
+				name: nospan("bevel"),
+				ty: nospan(Type::anonymous(TypeKind::Float)),
+				default: Some(nospan(crate::ast::Expr::Float(0.0))),
+			},
+			Parameter {
+				name: nospan("center"),
+				ty: nospan(Type::anonymous(TypeKind::Float)),
+				default: Some(nospan(crate::ast::Expr::Float(0.0))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let thickness = args.get_or::<f32>("thickness", 0.01)?;
+			let bevel = args.get_or::<f32>("bevel", 0.0)?;
+			let center = args.get_or::<f32>("center", 0.0)?;
+			Ok(Value::Surface(Rc::new(surface.solidify(thickness, bevel, center))))
+		},
+	);
+
 	io::register_io(env);
 	sweep_rail::register_sweep_rail(env);
 	#[cfg(feature = "full")]
