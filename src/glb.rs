@@ -276,6 +276,26 @@ fn submesh_meta_json(
         ));
     }
 
+    if !sm.zones.is_empty() {
+        let zones_json: Vec<String> = sm
+            .zones
+            .iter()
+            .map(|zone| {
+                let ranges_json: Vec<String> = zone
+                    .ranges
+                    .iter()
+                    .map(|[start, end]| format!("[{},{}]", start, end))
+                    .collect();
+                format!(
+                    r#"{{"name":"{}","ranges":[{}]}}"#,
+                    escape_json_str(&zone.name),
+                    ranges_json.join(","),
+                )
+            })
+            .collect();
+        fields.push(format!(r#""zones":[{}]"#, zones_json.join(",")));
+    }
+
     format!("{{{}}}", fields.join(","))
 }
 
@@ -305,6 +325,7 @@ pub fn export_glb<P: AsRef<Path>>(path: P, mesh: &MeshData) -> io::Result<()> {
         instance_normals: Vec::new(),
         instance_joints: Vec::new(),
         instance_weights: Vec::new(),
+        zones: Vec::new(),
     };
     export_submeshes_glb(path, &[submesh], &[], None)
 }
@@ -338,6 +359,7 @@ pub fn export_surface_glb_with_metadata<P: AsRef<Path>>(
             instance_normals: Vec::new(),
             instance_joints: Vec::new(),
             instance_weights: Vec::new(),
+            zones: Vec::new(),
         };
         return export_submeshes_glb_with_skins(path, &[empty], &[], metadata);
     }
@@ -1681,6 +1703,7 @@ mod tests {
                 instance_normals: Vec::new(),
                 instance_joints: Vec::new(),
                 instance_weights: Vec::new(),
+                zones: Vec::new(),
             }],
             joints: Vec::new(),
             skins: Vec::new(),
@@ -1757,6 +1780,7 @@ mod tests {
             instance_normals: Vec::new(),
             instance_joints: Vec::new(),
             instance_weights: Vec::new(),
+            zones: Vec::new(),
         };
 
         let single_surface = Surface {

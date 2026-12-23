@@ -2153,6 +2153,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					instance_normals: sm.instance_normals.clone(),
 					instance_joints: sm.instance_joints.clone(),
 					instance_weights: sm.instance_weights.clone(),
+					zones: sm.zones.clone(),
 				});
 			}
 			Ok(Value::Surface(Rc::new(Surface {
@@ -2676,6 +2677,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					instance_normals: Vec::new(),
 					instance_joints: Vec::new(),
 					instance_weights: Vec::new(),
+					zones: Vec::new(),
 				}],
 				joints: Vec::new(),
 				skins: Vec::new(),
@@ -3003,6 +3005,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					instance_normals: Vec::new(),
 					instance_joints: Vec::new(),
 					instance_weights: Vec::new(),
+					zones: Vec::new(),
 				}],
 				joints: Vec::new(),
 				skins: Vec::new(),

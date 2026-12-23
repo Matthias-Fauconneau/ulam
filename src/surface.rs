@@ -127,6 +127,13 @@ pub struct AssetPlacement {
 	pub ik_targets: Vec<JointIkTarget>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZoneRange {
+	pub name: String,
+	/// Half-open triangle index ranges `[start_tri, end_tri)` into `SubMesh::indices`.
+	pub ranges: Vec<[usize; 2]>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SubMesh {
 	pub positions: Vec<[f32; 3]>,
@@ -154,6 +161,8 @@ pub struct SubMesh {
 	pub instance_joints: Vec<[u16; 4]>,
 	/// Optional per-instance skinning joint weights (aligned with `instance_transforms`)
 	pub instance_weights: Vec<[f32; 4]>,
+	/// Optional named triangle-index zones within this submesh (exported to `extras.ulam`).
+	pub zones: Vec<ZoneRange>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,6 +306,7 @@ impl Surface {
 				instance_normals: Vec::new(),
 				instance_joints: Vec::new(),
 				instance_weights: Vec::new(),
+				zones: Vec::new(),
 			}],
 			joints: Vec::new(),
 			skins: Vec::new(),
@@ -330,6 +340,7 @@ impl Surface {
 				instance_normals: Vec::new(),
 				instance_joints: Vec::new(),
 				instance_weights: Vec::new(),
+				zones: Vec::new(),
 			}],
 			joints: Vec::new(),
 			skins: Vec::new(),
@@ -505,6 +516,7 @@ impl Surface {
 						instance_normals: sm.instance_normals.clone(),
 						instance_joints: sm.instance_joints.clone(),
 						instance_weights: sm.instance_weights.clone(),
+						zones: sm.zones.clone(),
 					}
 				})
 				.collect(),
@@ -619,6 +631,7 @@ impl Surface {
 					instance_normals: sm.instance_normals.clone(),
 					instance_joints: sm.instance_joints.clone(),
 					instance_weights: sm.instance_weights.clone(),
+					zones: sm.zones.clone(),
 				});
 			}
 		}
@@ -1004,6 +1017,7 @@ impl Surface {
 				instance_normals: sm.instance_normals.clone(),
 				instance_joints: sm.instance_joints.clone(),
 				instance_weights: sm.instance_weights.clone(),
+				zones: sm.zones.clone(),
 			});
 		}
 
@@ -1372,6 +1386,7 @@ impl Surface {
 						instance_normals: sm.instance_normals.clone(),
 						instance_joints: sm.instance_joints.clone(),
 						instance_weights: sm.instance_weights.clone(),
+						zones: sm.zones.clone(),
 					});
 				},
 				AoTarget::Texture => {
@@ -1749,6 +1764,7 @@ impl Surface {
 						instance_normals: sm.instance_normals.clone(),
 						instance_joints: sm.instance_joints.clone(),
 						instance_weights: sm.instance_weights.clone(),
+						zones: sm.zones.clone(),
 					});
 				},
 			}
@@ -1844,6 +1860,7 @@ impl Surface {
 					instance_normals: sm.instance_normals.clone(),
 					instance_joints: sm.instance_joints.clone(),
 					instance_weights: sm.instance_weights.clone(),
+					zones: sm.zones.clone(),
 				})
 				.collect(),
 			joints: self.joints.clone(),
@@ -2012,6 +2029,7 @@ impl Surface {
 					instance_normals: sm.instance_normals.clone(),
 					instance_joints: sm.instance_joints.clone(),
 					instance_weights: sm.instance_weights.clone(),
+					zones: sm.zones.clone(),
 				})
 				.collect(),
 			joints: self
@@ -3235,6 +3253,7 @@ impl Surface {
 					instance_normals: Vec::new(),
 					instance_joints: Vec::new(),
 					instance_weights: Vec::new(),
+					zones: Vec::new(),
 				});
 			}
 		}

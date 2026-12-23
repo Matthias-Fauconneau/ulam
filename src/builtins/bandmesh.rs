@@ -168,6 +168,7 @@ struct BandSpec<'t> {
 	v1: f32,
 	crease: bool,
 	u_closed: bool,
+	zone: Option<String>,
 	jit: Option<BandmeshJit>,
 }
 
@@ -194,6 +195,20 @@ fn opt_bool<'t>(
 	match fields.iter().find(|(k, _)| *k == key) {
 		Some((_, v)) => bool::from_value(v, span),
 		None => Ok(default),
+	}
+}
+
+fn opt_zone<'t>(fields: &[(&'t str, Value<'t>)], span: Span) -> Result<'t, Option<String>> {
+	match fields.iter().find(|(k, _)| *k == "zone") {
+		Some((_, v)) => {
+			let s = String::from_value(v, span)?;
+			if s.is_empty() {
+				Ok(None)
+			} else {
+				Ok(Some(s))
+			}
+		},
+		None => Ok(None),
 	}
 }
 
@@ -437,6 +452,7 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 				let v1 = extract::<f32>(fields, "v1", span)?;
 				let crease = opt_bool(fields, "crease", false, span)?;
 				let u_closed = opt_bool(fields, "u_closed", false, span)?;
+				let zone = opt_zone(fields, span)?;
 
 				check_band_param_names(band_index, &field);
 
@@ -464,6 +480,7 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 					v1,
 					crease,
 					u_closed,
+					zone,
 					jit,
 				});
 			}
@@ -523,8 +540,10 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 			let mut prev_end_row: Option<Vec<u32>> = None;
 			let mut prev_end_pos: Option<Vec<[f32; 3]>> = None;
 			let mut prev_end_v: f32 = 0.0;
+			let mut zones: Vec<crate::surface::ZoneRange> = Vec::new();
 
 			for (band_index, band) in bands.iter().enumerate() {
+				let zone_start_tri = indices.len();
 				let res_v = band.res_v;
 				let stride = res_v + 1;
 				let mut grid_positions: Vec<[f32; 3]> = vec![[0.0; 3]; (res_u + 1) * stride];
@@ -966,6 +985,26 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 				prev_end_row = Some(end_row);
 				prev_end_pos = Some(end_pos);
 				prev_end_v = band.v1;
+
+				let zone_end_tri = indices.len();
+				if zone_end_tri > zone_start_tri
+					&& let Some(ref zone_name) = band.zone
+				{
+					if let Some(existing) = zones.iter_mut().find(|z| z.name == *zone_name) {
+						if let Some(last) = existing.ranges.last_mut()
+							&& last[1] == zone_start_tri
+						{
+							last[1] = zone_end_tri;
+						} else {
+							existing.ranges.push([zone_start_tri, zone_end_tri]);
+						}
+					} else {
+						zones.push(crate::surface::ZoneRange {
+							name: zone_name.clone(),
+							ranges: vec![[zone_start_tri, zone_end_tri]],
+						});
+					}
+				}
 			}
 
 			// Compute per-vertex tangents orthogonalized against normal.
@@ -1208,6 +1247,7 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 					surf.submeshes[0].joints = vert_joints;
 					surf.submeshes[0].weights = vert_weights;
 				}
+				surf.submeshes[0].zones = zones;
 				surf
 			} else {
 				let mut surf = Surface::from_mesh_with_biome(
@@ -1225,6 +1265,7 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 					surf.submeshes[0].joints = vert_joints;
 					surf.submeshes[0].weights = vert_weights;
 				}
+				surf.submeshes[0].zones = zones;
 				surf
 			};
 

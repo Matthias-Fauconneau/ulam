@@ -413,7 +413,162 @@ def parse_args() -> argparse.Namespace:
         default=768,
         help="Max image dimension for fine scale search (default: 768).",
     )
+    parser.add_argument(
+        "--model",
+        type=Path,
+        default=None,
+        help="Path to the .glb model when using --zones for per-zone overhang scoring.",
+    )
+    parser.add_argument(
+        "--zones",
+        type=str,
+        default=None,
+        help="Comma-separated zone names (or 'auto' to read from GLB extras.ulam) to score via glbviewer --only-part --keep-full-bounds --no-trim.",
+    )
+    parser.add_argument(
+        "--glbviewer",
+        type=str,
+        default="glbviewer",
+        help="Path or name of the glbviewer executable (default: glbviewer).",
+    )
+    parser.add_argument(
+        "--zone-size",
+        type=str,
+        default="1200x1200",
+        help="Render size used by glbviewer for --zones (default: 1200x1200).",
+    )
     return parser.parse_args()
+
+
+def read_glb_zones(glb_path: Path) -> list[str]:
+    """Read unique zone/submesh names from a GLB's embedded `extras.ulam` JSON chunk."""
+    import json
+    import struct
+
+    data = glb_path.read_bytes()
+    if len(data) < 20 or data[:4] != b"glTF":
+        raise ValueError(f"{glb_path} is not a valid GLB file")
+    chunk_len, chunk_type = struct.unpack_from("<II", data, 12)
+    if chunk_type != 0x4E4F534A:  # JSON
+        raise ValueError(f"{glb_path} missing leading JSON chunk")
+    gltf = json.loads(data[20 : 20 + chunk_len].decode("utf-8"))
+    ulam = gltf.get("extras", {}).get("ulam", {})
+    if not ulam:
+        for node in gltf.get("nodes", []):
+            candidate = node.get("extras", {}).get("ulam")
+            if candidate:
+                ulam = candidate
+                break
+    names: list[str] = []
+    seen: set[str] = set()
+    for sm in ulam.get("submeshes", []):
+        zones = sm.get("zones", [])
+        if zones:
+            for z in zones:
+                zname = z.get("name")
+                if zname and zname not in seen:
+                    seen.add(zname)
+                    names.append(zname)
+        else:
+            sname = sm.get("name")
+            if sname and sname not in seen:
+                seen.add(sname)
+                names.append(sname)
+    return names
+
+
+def infer_view_from_name(name: str) -> str | None:
+    lower = name.lower()
+    for view in ("front", "back", "right", "left", "top", "bottom"):
+        if f"_{view}" in lower or lower.endswith(view):
+            return view
+    return None
+
+
+def score_zones_for_pair(
+    args: argparse.Namespace,
+    pair: ImagePair,
+    view: str,
+    zone_names: list[str],
+    shared_scale: float,
+    tx: int,
+    ty: int,
+) -> None:
+    """Render each zone with glbviewer --ortho --only-part --keep-full-bounds --no-trim
+    and report how much of each zone lies inside vs. overhanging the reference silhouette.
+    """
+    import subprocess
+    import tempfile
+
+    ref_h, ref_w = pair.ref_mask.shape
+    with tempfile.TemporaryDirectory(prefix="align_zones_") as tmpdir:
+        tmp = Path(tmpdir)
+        full_png = tmp / "full.png"
+        subprocess.run(
+            [
+                args.glbviewer,
+                str(args.model),
+                "--ortho",
+                "--no-trim",
+                "--size",
+                args.zone_size,
+                "--view",
+                view,
+                "-o",
+                str(full_png),
+                "-f",
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        full_rgba = np.asarray(Image.open(full_png).convert("RGBA"), dtype=np.uint8)
+        full_mask = full_rgba[..., 3] > args.alpha_threshold
+        ys, xs = np.nonzero(full_mask)
+        if len(xs) == 0:
+            return
+        trim_x0 = int(xs.min())
+        trim_y0 = int(ys.min())
+        trim_x1 = int(xs.max()) + 1
+        trim_y1 = int(ys.max()) + 1
+
+        print(f"    zones ({view}):")
+        for zname in zone_names:
+            zpng = tmp / f"{zname}.png"
+            subprocess.run(
+                [
+                    args.glbviewer,
+                    str(args.model),
+                    "--ortho",
+                    "--keep-full-bounds",
+                    "--no-trim",
+                    "--size",
+                    args.zone_size,
+                    "--view",
+                    view,
+                    "--only-part",
+                    zname,
+                    "-o",
+                    str(zpng),
+                    "-f",
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            zrgba = np.asarray(Image.open(zpng).convert("RGBA"), dtype=np.uint8)
+            zcrop = zrgba[trim_y0:trim_y1, trim_x0:trim_x1]
+            zaligned = place_rgba_on_canvas(zcrop, ref_w, ref_h, shared_scale, tx, ty)
+            zmask = zaligned[..., 3] > args.alpha_threshold
+            total = int(zmask.sum())
+            if total == 0:
+                continue
+            inside = int((zmask & pair.ref_mask).sum())
+            overhang = total - inside
+            pct_inside = 100.0 * inside / float(total)
+            print(
+                f"      {zname:<16} pixels={total:6d} inside_ref={pct_inside:5.1f}% overhang={overhang:5d}px"
+            )
 
 
 def main() -> int:
@@ -500,6 +655,16 @@ def main() -> int:
             aligned_path = out_dir / f"{pair.render_path.stem}{args.aligned_suffix}.png"
             Image.fromarray(aligned_rgba, mode="RGBA").save(aligned_path)
             print(f"    aligned -> {aligned_path}")
+
+        if args.zones is not None and args.model is not None:
+            view = infer_view_from_name(pair.name)
+            if view is not None:
+                znames = (
+                    read_glb_zones(args.model)
+                    if args.zones.strip().lower() == "auto"
+                    else [z.strip() for z in args.zones.split(",") if z.strip()]
+                )
+                score_zones_for_pair(args, pair, view, znames, shared_scale, tx, ty)
 
     mean_iou = sum(iou_values) / len(iou_values) if iou_values else 0.0
     print(f"Mean IoU: {mean_iou:.4f}")

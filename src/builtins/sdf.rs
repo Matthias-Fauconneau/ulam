@@ -1235,6 +1235,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 						instance_normals: Vec::new(),
 						instance_joints: Vec::new(),
 						instance_weights: Vec::new(),
+						zones: Vec::new(),
 					});
 				}
 				out
@@ -1258,6 +1259,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 					instance_normals: Vec::new(),
 					instance_joints: Vec::new(),
 					instance_weights: Vec::new(),
+					zones: Vec::new(),
 				}]
 			};
 

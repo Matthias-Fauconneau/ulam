@@ -8,12 +8,56 @@ type Band = (
     v1: float,
     crease: bool,
     u_closed: bool,
+    zone: string,
 );
 
 type Loop = (
 	points: [(position: Vec3, normal: Vec3, uv: uv)],
 	closed: bool,
 );
+
+/// Cross-section control point consumed by `sweep_rail`.
+type RailProfilePoint = (x: float, y: float, crease: bool);
+
+/// Bevelled rectangular trim bar for armhole rims, plate borders, and structural frames.
+fn chamfered_bar(half_width: float, height: float, bevel: float = 0.004) -> [RailProfilePoint] {
+    b = min_f(bevel, min_f(half_width * 0.45, height * 0.45));
+    [
+        (x: -half_width,     y: 0.0,            crease: true),
+        (x:  half_width,     y: 0.0,            crease: true),
+        (x:  half_width,     y: height - b,     crease: true),
+        (x:  half_width - b, y: height,         crease: true),
+        (x: -half_width + b, y: height,         crease: true),
+        (x: -half_width,     y: height - b,     crease: true),
+    ]
+}
+
+/// Smoothly rounded lip profile for rolled rims and soft edges.
+fn rolled_rim(half_width: float, height: float) -> [RailProfilePoint] {
+    [
+        (x: -half_width,        y: 0.0,           crease: true),
+        (x:  half_width,        y: 0.0,           crease: true),
+        (x:  half_width,        y: height * 0.55, crease: false),
+        (x:  half_width * 0.65, y: height * 0.92, crease: false),
+        (x:  0.0,               y: height,        crease: false),
+        (x: -half_width * 0.65, y: height * 0.92, crease: false),
+        (x: -half_width,        y: height * 0.55, crease: false),
+    ]
+}
+
+/// Hard-edged ridged cross-section in normalized span `[0, 1]` for two-rail `sweep_rail` lofts.
+fn ridged_plate(thickness: float, bevel_frac: float = 0.14) -> [RailProfilePoint] {
+    b = clamp(bevel_frac, 0.02, 0.4);
+    [
+        (x: 0.0,     y: thickness * 0.25, crease: true),
+        (x: b,       y: thickness,        crease: true),
+        (x: 0.5,     y: thickness * 1.15, crease: true),
+        (x: 1.0 - b, y: thickness,        crease: true),
+        (x: 1.0,     y: thickness * 0.25, crease: true),
+        (x: 1.0,     y: 0.0,              crease: true),
+        (x: 0.0,     y: 0.0,              crease: true),
+    ]
+}
   
 type Station = (v: float, profile: fn(float) -> Vec3, color: Color);
 
@@ -26,7 +70,8 @@ type LoftBand = (
     ease: fn(float) -> float,
     blend: fn(Color, Color, float) -> Color,
     crease: bool,
-    u_closed: bool
+    u_closed: bool,
+    zone: string,
 );
 
 fn linear(t: float) -> float = t;
@@ -57,6 +102,7 @@ fn loft_bands(res_u: int, bands: [LoftBand]) -> (surface: Surface, loops: [Loop]
             v1: s.v1,
             crease: s.crease,
             u_closed: s.u_closed,
+            zone: s.zone,
         )
     };
     mapped_bands |> bandmesh(res_u: res_u)
@@ -71,7 +117,8 @@ fn loft(
     ease: fn(float) -> float = linear,
     blend: fn(Color, Color, float) -> Color = step_color,
     creases: [bool] = [],
-    u_closed: [bool] = []
+    u_closed: [bool] = [],
+    zones: [string] = []
 ) -> (surface: Surface, loops: [Loop]) {
     n = len(stations) - 1;
     total_dv = v1 - v0;
@@ -90,6 +137,7 @@ fn loft(
             v1: v0 + t1 * total_dv,
             crease: if i < len(creases) { creases[i] } else { false },
             u_closed: if i < len(u_closed) { u_closed[i] } else { false },
+            zone: if i < len(zones) { zones[i] } else { "" },
         )
     };
     mapped_bands |> bandmesh(res_u: res_u)

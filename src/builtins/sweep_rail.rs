@@ -213,10 +213,15 @@ fn resample_rail(samples: &[RailSample], closed: bool, target_count: usize) -> V
 	out
 }
 
+fn is_two_arg_fn(val: &Value<'_>) -> bool {
+	matches!(val, Value::Function { parameters, .. } if parameters.len() == 2)
+}
+
 fn eval_scalar_param<'t>(
 	env: &mut Environment<'t>,
 	val: &Value<'t>,
-	t: f32,
+	u: f32,
+	v: f32,
 	default: f32,
 	span: Span,
 ) -> Result<'t, f32> {
@@ -224,12 +229,31 @@ fn eval_scalar_param<'t>(
 		Value::Bool(false) => Ok(default),
 		Value::Float(f) => Ok(*f),
 		Value::Integer(i) => Ok(*i as f32),
+		Value::Function { parameters, .. } if parameters.len() == 2 => {
+			let out = env.invoke_callable(
+				Spanned::new(val.clone(), span),
+				&[
+					EvaluatedArg {
+						name: None,
+						value: Spanned::new(Value::Float(u), span),
+						span,
+					},
+					EvaluatedArg {
+						name: None,
+						value: Spanned::new(Value::Float(v), span),
+						span,
+					},
+				],
+				span,
+			)?;
+			f32::from_value(&out, span)
+		},
 		Value::Function { .. } | Value::Builtin(_) => {
 			let out = env.invoke_callable(
 				Spanned::new(val.clone(), span),
 				&[EvaluatedArg {
 					name: None,
-					value: Spanned::new(Value::Float(t), span),
+					value: Spanned::new(Value::Float(v), span),
 					span,
 				}],
 				span,
@@ -457,6 +481,12 @@ pub(super) fn register_sweep_rail<'t>(env: &mut Environment<'t>) {
 			let mut ring_colors: Vec<Vec<[f32; 3]>> = Vec::with_capacity(n);
 			let mut station_v = Vec::with_capacity(n);
 
+			let off_2d = is_two_arg_fn(&offset_val);
+			let tilt_2d = is_two_arg_fn(&tilt_val);
+			let width_2d = is_two_arg_fn(&width_val);
+			let thickness_2d = is_two_arg_fn(&thickness_val);
+			let ridge_2d = is_two_arg_fn(&ridge_val);
+
 			for i in 0..n {
 				let v = if is_closed {
 					i as f32 / n as f32
@@ -465,11 +495,31 @@ pub(super) fn register_sweep_rail<'t>(env: &mut Environment<'t>) {
 				};
 				station_v.push(v);
 
-				let off = eval_scalar_param(env, &offset_val, v, 0.0, span)?;
-				let tilt_angle = eval_scalar_param(env, &tilt_val, v, 0.0, span)?;
-				let wid = eval_scalar_param(env, &width_val, v, 1.0, span)?;
-				let thk = eval_scalar_param(env, &thickness_val, v, 1.0, span)?;
-				let rdg = eval_scalar_param(env, &ridge_val, v, 0.0, span)?;
+				let off_v = if off_2d {
+					0.0
+				} else {
+					eval_scalar_param(env, &offset_val, 0.5, v, 0.0, span)?
+				};
+				let tilt_v = if tilt_2d {
+					0.0
+				} else {
+					eval_scalar_param(env, &tilt_val, 0.5, v, 0.0, span)?
+				};
+				let wid_v = if width_2d {
+					1.0
+				} else {
+					eval_scalar_param(env, &width_val, 0.5, v, 1.0, span)?
+				};
+				let thk_v = if thickness_2d {
+					1.0
+				} else {
+					eval_scalar_param(env, &thickness_val, 0.5, v, 1.0, span)?
+				};
+				let rdg_v = if ridge_2d {
+					0.0
+				} else {
+					eval_scalar_param(env, &ridge_val, 0.5, v, 0.0, span)?
+				};
 
 				let tangent = if let Some(ref sb) = samples_b {
 					let ta = compute_station_tangent(&samples_a, i, is_closed);
@@ -479,8 +529,6 @@ pub(super) fn register_sweep_rail<'t>(env: &mut Environment<'t>) {
 					compute_station_tangent(&samples_a, i, is_closed)
 				};
 				station_tangents.push(tangent);
-
-				let (sin_t, cos_t) = tilt_angle.sin_cos();
 
 				let mut row_pos = Vec::with_capacity(m);
 				let mut row_col = Vec::with_capacity(m);
@@ -493,6 +541,33 @@ pub(super) fn register_sweep_rail<'t>(env: &mut Environment<'t>) {
 						0.5
 					};
 					let ridge_factor = 1.0 - (2.0 * s_norm - 1.0).abs();
+
+					let off = if off_2d {
+						eval_scalar_param(env, &offset_val, s_norm, v, 0.0, span)?
+					} else {
+						off_v
+					};
+					let tilt_angle = if tilt_2d {
+						eval_scalar_param(env, &tilt_val, s_norm, v, 0.0, span)?
+					} else {
+						tilt_v
+					};
+					let wid = if width_2d {
+						eval_scalar_param(env, &width_val, s_norm, v, 1.0, span)?
+					} else {
+						wid_v
+					};
+					let thk = if thickness_2d {
+						eval_scalar_param(env, &thickness_val, s_norm, v, 1.0, span)?
+					} else {
+						thk_v
+					};
+					let rdg = if ridge_2d {
+						eval_scalar_param(env, &ridge_val, s_norm, v, 0.0, span)?
+					} else {
+						rdg_v
+					};
+					let (sin_t, cos_t) = tilt_angle.sin_cos();
 
 					let world_pos = if let Some(ref sb) = samples_b {
 						let a = samples_a[i];
