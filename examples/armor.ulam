@@ -41,26 +41,50 @@ fn catmull_rom_scalar(p0: float, p1: float, p2: float, p3: float, t: float) -> f
     )
 }
 
-// Sculpted lower hem edge: long gothic center-front point, flanking scalloped wave points,
-// high curved hip arches on the sides, and a sharp center-back tail point.
+// Evaluates one concave gothic arch segment between a sharp cusp tip (`a_tip, y_tip`)
+// and a smooth arch peak (`a_arch, y_arch`): steep non-zero slope at the tip (true C0 cusp)
+// and zero slope at the peak (smooth C1 tangent across the arch crest).
+fn cusp_arch_segment(a: float, a_tip: float, y_tip: float, a_arch: float, y_arch: float, power: float) -> float {
+    t = clamp((a - a_tip) / (a_arch - a_tip), 0.0, 1.0);
+    s = 1.0 - pow(1.0 - t, power);
+    y_tip + (y_arch - y_tip) * s
+}
+
+// Sculpted lower hem edge: piecewise concave gothic cusp curve defined by explicit
+// (angle, y) knots symmetrically from center-front (0) to center-back (pi).
 fn hem_edge_offset(signed_angle: float) -> float {
-    abs_angle = abs(signed_angle);
-    back_diff = pi - abs_angle;
+    a = abs(signed_angle);
+    // Knot angles (rad):
+    a_front_tip   = 0.00;
+    a_front_arch  = 0.34;
+    a_front_flank = 0.68;
+    a_hip_arch    = 1.57;
+    a_back_flank  = 2.46;
+    a_back_arch   = 2.80;
+    a_back_tip    = pi;
 
-    // Dramatic center-front and center-back points (sharper exponent for gothic point).
-    front_point = -0.136 * pow(bump(signed_angle, 0.0, 0.20), 1.40);
-    back_point = -0.125 * pow(bump(back_diff, 0.0, 0.21), 1.40);
+    // Knot heights (m relative to y=0.0):
+    y_front_tip   = -0.136;
+    y_front_arch  =  0.024;
+    y_front_flank = -0.024;
+    y_hip_arch    =  0.114;
+    y_back_flank  = -0.018;
+    y_back_arch   =  0.020;
+    y_back_tip    = -0.125;
 
-    // Flanking secondary wave points along front-sides and back-sides.
-    front_flank_point = -0.014 * pow(bump(abs_angle, 0.66, 0.18), 1.30);
-    back_flank_point = -0.008 * pow(bump(back_diff, 0.62, 0.17), 1.30);
-
-    // High concave arches sweeping up cleanly over the hips in side profile.
-    side_hip_arch = 0.114 * bump(abs_angle, 1.57, 0.56);
-    front_arch = 0.036 * bump(abs_angle, 0.34, 0.14);
-    back_arch = 0.034 * bump(back_diff, 0.34, 0.14);
-
-    front_point + back_point + front_flank_point + back_flank_point + side_hip_arch + front_arch + back_arch
+    if a < a_front_arch {
+        cusp_arch_segment(a, a_front_tip, y_front_tip, a_front_arch, y_front_arch, 2.2)
+    } else if a < a_front_flank {
+        cusp_arch_segment(a, a_front_flank, y_front_flank, a_front_arch, y_front_arch, 2.0)
+    } else if a < a_hip_arch {
+        cusp_arch_segment(a, a_front_flank, y_front_flank, a_hip_arch, y_hip_arch, 1.8)
+    } else if a < a_back_flank {
+        cusp_arch_segment(a, a_back_flank, y_back_flank, a_hip_arch, y_hip_arch, 1.8)
+    } else if a < a_back_arch {
+        cusp_arch_segment(a, a_back_flank, y_back_flank, a_back_arch, y_back_arch, 2.0)
+    } else {
+        cusp_arch_segment(a, a_back_tip, y_back_tip, a_back_arch, y_back_arch, 2.2)
+    }
 }
 
 // High standing gorget collar rim: gentle notch at center-front, curved sides,
