@@ -52,11 +52,11 @@ fn hem_edge_offset(signed_angle: float) -> float {
     back_point = -0.125 * pow(bump(back_diff, 0.0, 0.21), 1.40);
 
     // Flanking secondary wave points along front-sides and back-sides.
-    front_flank_point = -0.022 * pow(bump(abs_angle, 0.66, 0.18), 1.30);
-    back_flank_point = -0.012 * pow(bump(back_diff, 0.62, 0.17), 1.30);
+    front_flank_point = -0.014 * pow(bump(abs_angle, 0.66, 0.18), 1.30);
+    back_flank_point = -0.008 * pow(bump(back_diff, 0.62, 0.17), 1.30);
 
     // High concave arches sweeping up cleanly over the hips in side profile.
-    side_hip_arch = 0.106 * bump(abs_angle, 1.57, 0.56);
+    side_hip_arch = 0.114 * bump(abs_angle, 1.57, 0.56);
     front_arch = 0.036 * bump(abs_angle, 0.34, 0.14);
     back_arch = 0.034 * bump(back_diff, 0.34, 0.14);
 
@@ -85,11 +85,11 @@ fn armhole_sdf(p: Vec3) -> float {
     }
 }
 
-// Gentle V-dip at the throat and subtle downward slope at the outer shoulders.
+// Gentle V-dip at the throat and downward slope at the outer shoulders.
 fn clavicle_offset(signed_angle: float) -> float {
     abs_angle = abs(signed_angle);
-    front_dip = -0.040 * bump(signed_angle, 0.0, 0.40);
-    shoulder_round = -0.025 * bump(abs_angle, 1.57, 0.55);
+    front_dip = -0.042 * bump(signed_angle, 0.0, 0.40);
+    shoulder_round = -0.046 * bump(abs_angle, 1.57, 0.58);
     front_dip + shoulder_round
 }
 
@@ -421,7 +421,7 @@ fn build_armor_loft() -> Surface {
     knots = [
         (
             y: 0.00,
-            radius_x: 0.296,
+            radius_x: 0.280,
             front_depth: 0.195,
             back_depth: 0.200,
             center_z: -0.015,
@@ -484,10 +484,10 @@ fn build_armor_loft() -> Surface {
             color: color_bust,
         ),
         (
-            y: 0.90,
-            radius_x: 0.258,
+            y: 0.875,
+            radius_x: 0.252,
             front_depth: 0.088,
-            back_depth: 0.146,
+            back_depth: 0.144,
             center_z: -0.036,
             front_flatten: 0.36,
             bust_projection: 0.0,
