@@ -80,5 +80,23 @@ python3 scripts/render-compare.py examples/<name>.glb \
 - Use `--no-sheet` when iterating on a single `--ref` comparison to skip rendering the full multi-view contact sheet.
 - Use `--prev <old.png>` to report before/after pixel diff (`mean_abs`, `changed%`, `<name>_diff.png`) and flag near-zero changes.
 - **Never rationalize an invisible change**: If a texture, alpha mask, material, or shader edit does not produce an obvious visual difference, run `scripts/audit-glb.py` and render a tight close-up before attributing it to resolution, distance, or antialiasing.
+- **Deterministic curve & cusp extraction (prefer over eyeballing PNGs)**: When matching orthographic silhouette curves (e.g., scalloped hems, collars, waists, fins, crowns), extract the exact boundary (`y_bottom(x)`, `y_top(x)`, `x_left(y)`/`x_right(y)`) from the reference RGBA alpha mask with `numpy`/`scipy`, average symmetric halves if applicable, and detect cusps/arches deterministically with `scipy.signal.find_peaks` before mapping pixels back to world knots:
+
+```python
+import numpy as np
+from PIL import Image
+from scipy.signal import find_peaks
+
+mask = np.asarray(Image.open("ref.png").convert("RGBA"))[..., 3] > 16
+y_bot = np.array([
+    np.nonzero(mask[:, x])[0][-1] if mask[:, x].any() else np.nan
+    for x in range(mask.shape[1])
+])
+cusps, _ = find_peaks(y_bot, prominence=2.0, distance=12)    # downward tips (+y is down)
+arches, _ = find_peaks(-y_bot, prominence=1.5, distance=12)  # concave arch crests
+# With --ortho, invert (dx, y) linearly to world (X, Y) and ang = asin(clamp(X / radius_x, -1, 1)).
+```
+
+  Use `--ortho --ortho-grid` on `glbviewer` to verify world-space knot coordinates directly on the render, and `--zones auto --model <GLB>` on `scripts/align-renders.py` to score per-zone overhang (`inside_ref%`, `overhang_px`) via `glbviewer --only-part --keep-full-bounds --no-trim`.
 - Reference comparisons include an **`overlay (ref=cyan, clay=red)`** contour panel (highlights proportion/silhouette mismatches immediately) and a **`palette`** panel (dark-to-light foreground luminance quantiles for `reference` vs. `lit`).
 - Pass `--vision-map` (with `BypassSandbox: true`, since `scripts/vision-map.py` uses `/opt/ml-venv/bin/python` and `/var/cache/huggingface` offline) to generate `DepthPro` `ref depth` and `ref normals` panels on the cropped `--ref` (or pass precomputed `.png`/`.exr` maps via `--ref-depth` / `--ref-normals`). Always crop tightly with `--ref-crop` or `--vision-detect` so background depth does not compress the subject's depth range.
