@@ -19,6 +19,9 @@ pub mod jit {
 	pub fn compile_closure_checked<'t>(_: &super::Value<'t>) -> Result<CompiledClosure, String> {
 		Err("JIT disabled (built without `full` feature)".to_string())
 	}
+	pub fn compile_closures_checked<'t>(_: &[&super::Value<'t>]) -> Result<Vec<CompiledClosure>, String> {
+		Err("JIT disabled (built without `full` feature)".to_string())
+	}
 	pub fn compile_closure<'t>(_: &super::Value<'t>) -> Option<CompiledClosure> { None }
 	pub fn disabled() -> bool { true }
 	pub fn try_invoke<'t>(_: &super::Value<'t>, _: &[super::EvaluatedArg<'t>]) -> Option<super::Value<'t>> { None }

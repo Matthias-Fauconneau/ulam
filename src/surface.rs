@@ -2939,15 +2939,21 @@ impl Surface {
 			};
 
 			let len_sq = |a: [f32; 3]| -> f32 { a[0] * a[0] + a[1] * a[1] + a[2] * a[2] };
-			// Compute smoothed outward direction per boundary vertex when beveling so corners stay watertight.
+			// Compute smoothed outward direction and shortest adjacent edge per boundary vertex
+			// when beveling so corners stay watertight without overshooting sharp cusps.
 			let mut outward_acc: HashMap<u32, [f32; 3]> = HashMap::new();
+			let mut min_adj_edge: HashMap<u32, f32> = HashMap::new();
 			if bevel_dist > 1e-6 && !boundary_edges.is_empty() {
 				for &(a, b) in &boundary_edges {
 					let (ia, ib) = (a as usize, b as usize);
 					let edge = sub(positions[ib], positions[ia]);
-					if len_sq(edge) <= 1e-16 {
+					let elen_sq = len_sq(edge);
+					if elen_sq <= 1e-16 {
 						continue;
 					}
+					let elen = elen_sq.sqrt();
+					min_adj_edge.entry(a).and_modify(|m| *m = m.min(elen)).or_insert(elen);
+					min_adj_edge.entry(b).and_modify(|m| *m = m.min(elen)).or_insert(elen);
 					let avg_n = norm(add(normals[ia], normals[ib]));
 					let out_raw = cross(edge, avg_n);
 					if len_sq(out_raw) <= 1e-16 {
@@ -2974,18 +2980,27 @@ impl Surface {
 				if bevel_dist > 1e-6 {
 					let avg_n = norm(add(normals[ia], normals[ib]));
 					let edge_out = norm(cross(edge, avg_n));
-					let pick_out = |v_idx: u32| -> [f32; 3] {
-						match outward_acc.get(&v_idx) {
-							Some(&acc) if len_sq(acc) > 1e-12 => norm(acc),
+					let dot = |u: [f32; 3], v: [f32; 3]| -> f32 { u[0] * v[0] + u[1] * v[1] + u[2] * v[2] };
+					let pick_out = |v_idx: u32| -> ([f32; 3], f32) {
+						let dir = match outward_acc.get(&v_idx) {
+							Some(&acc) if len_sq(acc) > 1e-12 => {
+								let candidate = norm(acc);
+								if dot(candidate, edge_out) > 0.0 { candidate } else { edge_out }
+							},
 							_ => edge_out,
-						}
+						};
+						let max_push = min_adj_edge
+							.get(&v_idx)
+							.map(|&elen| elen * 0.35)
+							.unwrap_or(bevel_dist * 0.5);
+						(dir, (bevel_dist * 0.5).min(max_push))
 					};
-					let oa = pick_out(a);
-					let ob = pick_out(b);
+					let (oa, push_a) = pick_out(a);
+					let (ob, push_b) = pick_out(b);
 					let na = normals[ia];
 					let nb = normals[ib];
-					let ma = add(fa, add(scale(oa, bevel_dist * 0.5), scale(na, -bevel_dist)));
-					let mb = add(fb, add(scale(ob, bevel_dist * 0.5), scale(nb, -bevel_dist)));
+					let ma = add(fa, add(scale(oa, push_a), scale(na, -bevel_dist)));
+					let mb = add(fb, add(scale(ob, push_b), scale(nb, -bevel_dist)));
 
 					// Upper bevel quad: fa -> ma -> mb -> fb
 					let bnrm = norm(cross(sub(ma, fa), sub(mb, fa)));
@@ -3036,6 +3051,177 @@ impl Surface {
 				instance_weights: sm.instance_weights.clone(),
 				zones: sm.zones.clone(),
 			});
+		}
+
+		Surface {
+			submeshes: out_submeshes,
+			joints: self.joints.clone(),
+			skins: self.skins.clone(),
+			placements: self.placements.clone(),
+		}
+	}
+
+	/// Pushes any vertex of `self` that lies inside or closer than `clearance` along the
+	/// closest triangle normal of `base` (within `max_dist`) outward to `hit_pos + normal * clearance`.
+	/// Optionally restricts `base` triangles to a named material/part (`part_filter`).
+	pub fn ensure_clearance(
+		&self,
+		base: &Surface,
+		clearance: f32,
+		max_dist: f32,
+		part_filter: Option<&str>,
+	) -> Self {
+		let max_d = max_dist.max(0.0);
+		if max_d <= 1e-7 {
+			return self.clone();
+		}
+		let max_d_sq = max_d * max_d;
+		let dot = |a: [f32; 3], b: [f32; 3]| -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] };
+		let sub = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] };
+		let add = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] };
+		let scale = |a: [f32; 3], s: f32| -> [f32; 3] { [a[0] * s, a[1] * s, a[2] * s] };
+		let cross = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] {
+			[
+				a[1] * b[2] - a[2] * b[1],
+				a[2] * b[0] - a[0] * b[2],
+				a[0] * b[1] - a[1] * b[0],
+			]
+		};
+		let norm = |a: [f32; 3]| -> [f32; 3] {
+			let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+			if l > 1e-8 { [a[0] / l, a[1] / l, a[2] / l] } else { [0.0, 1.0, 0.0] }
+		};
+		let closest_bary = |p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]| -> [f32; 3] {
+			let ab = sub(b, a);
+			let ac = sub(c, a);
+			let ap = sub(p, a);
+			let d1 = dot(ab, ap);
+			let d2 = dot(ac, ap);
+			if d1 <= 0.0 && d2 <= 0.0 {
+				return [1.0, 0.0, 0.0];
+			}
+			let bp = sub(p, b);
+			let d3 = dot(ab, bp);
+			let d4 = dot(ac, bp);
+			if d3 >= 0.0 && d4 <= d3 {
+				return [0.0, 1.0, 0.0];
+			}
+			let vc = d1 * d4 - d3 * d2;
+			if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+				let v = d1 / (d1 - d3);
+				return [1.0 - v, v, 0.0];
+			}
+			let cp = sub(p, c);
+			let d5 = dot(ab, cp);
+			let d6 = dot(ac, cp);
+			if d6 >= 0.0 && d5 <= d6 {
+				return [0.0, 0.0, 1.0];
+			}
+			let vb = d5 * d2 - d1 * d6;
+			if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+				let w = d2 / (d2 - d6);
+				return [1.0 - w, 0.0, w];
+			}
+			let va = d3 * d6 - d5 * d4;
+			if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+				let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+				return [0.0, 1.0 - w, w];
+			}
+			let denom = 1.0 / (va + vb + vc);
+			let v = vb * denom;
+			let w = vc * denom;
+			[1.0 - v - w, v, w]
+		};
+
+		struct BaseTri {
+			min: [f32; 3],
+			max: [f32; 3],
+			a: [f32; 3],
+			b: [f32; 3],
+			c: [f32; 3],
+			na: [f32; 3],
+			nb: [f32; 3],
+			nc: [f32; 3],
+		}
+		let mut base_tris: Vec<BaseTri> = Vec::new();
+		for sm in &base.submeshes {
+			if let Some(filter) = part_filter {
+				if sm.material.name.as_deref() != Some(filter) {
+					continue;
+				}
+			}
+			let has_n = sm.normals.len() == sm.positions.len();
+			for tri in &sm.indices {
+				let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+				if i0 >= sm.positions.len() || i1 >= sm.positions.len() || i2 >= sm.positions.len() {
+					continue;
+				}
+				let (a, b, c) = (sm.positions[i0], sm.positions[i1], sm.positions[i2]);
+				let face_n = norm(cross(sub(b, a), sub(c, a)));
+				let (na, nb, nc) = if has_n {
+					(norm(sm.normals[i0]), norm(sm.normals[i1]), norm(sm.normals[i2]))
+				} else {
+					(face_n, face_n, face_n)
+				};
+				let min = [
+					a[0].min(b[0]).min(c[0]),
+					a[1].min(b[1]).min(c[1]),
+					a[2].min(b[2]).min(c[2]),
+				];
+				let max = [
+					a[0].max(b[0]).max(c[0]),
+					a[1].max(b[1]).max(c[1]),
+					a[2].max(b[2]).max(c[2]),
+				];
+				base_tris.push(BaseTri { min, max, a, b, c, na, nb, nc });
+			}
+		}
+		if base_tris.is_empty() {
+			return self.clone();
+		}
+
+		let mut out_submeshes = Vec::with_capacity(self.submeshes.len());
+		for sm in &self.submeshes {
+			let mut positions = sm.positions.clone();
+			for p in &mut positions {
+				let mut best_sq = max_d_sq;
+				let mut best_hit: Option<([f32; 3], [f32; 3])> = None;
+				for bt in &base_tris {
+					let dx = if p[0] < bt.min[0] { bt.min[0] - p[0] } else if p[0] > bt.max[0] { p[0] - bt.max[0] } else { 0.0 };
+					if dx * dx > best_sq { continue; }
+					let dy = if p[1] < bt.min[1] { bt.min[1] - p[1] } else if p[1] > bt.max[1] { p[1] - bt.max[1] } else { 0.0 };
+					if dx * dx + dy * dy > best_sq { continue; }
+					let dz = if p[2] < bt.min[2] { bt.min[2] - p[2] } else if p[2] > bt.max[2] { p[2] - bt.max[2] } else { 0.0 };
+					if dx * dx + dy * dy + dz * dz > best_sq { continue; }
+
+					let bary = closest_bary(*p, bt.a, bt.b, bt.c);
+					let q = [
+						bt.a[0] * bary[0] + bt.b[0] * bary[1] + bt.c[0] * bary[2],
+						bt.a[1] * bary[0] + bt.b[1] * bary[1] + bt.c[1] * bary[2],
+						bt.a[2] * bary[0] + bt.b[2] * bary[1] + bt.c[2] * bary[2],
+					];
+					let diff = sub(*p, q);
+					let d_sq = dot(diff, diff);
+					if d_sq < best_sq {
+						best_sq = d_sq;
+						let n = norm([
+							bt.na[0] * bary[0] + bt.nb[0] * bary[1] + bt.nc[0] * bary[2],
+							bt.na[1] * bary[0] + bt.nb[1] * bary[1] + bt.nc[1] * bary[2],
+							bt.na[2] * bary[0] + bt.nb[2] * bary[1] + bt.nc[2] * bary[2],
+						]);
+						best_hit = Some((q, n));
+					}
+				}
+				if let Some((q, n)) = best_hit {
+					let signed_dist = dot(sub(*p, q), n);
+					if signed_dist < clearance {
+						*p = add(q, scale(n, clearance));
+					}
+				}
+			}
+			let mut next = sm.clone();
+			next.positions = positions;
+			out_submeshes.push(next);
 		}
 
 		Surface {

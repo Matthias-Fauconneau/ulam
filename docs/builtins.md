@@ -36,6 +36,10 @@ fn ceil(x: float) -> float
 fn closest_point(surface: Surface, point: vec3, max_dist: float = 1000000.0, part: string = "") -> (hit: bool, position: vec3, normal: vec3, uv: uv, distance: float, part: string)
 fn combine(surfaces: [Surface]) -> Surface
 fn cos(x: float) -> float
+/// Pushes any vertex of `surface` that lies inside or closer than `clearance` along the
+/// closest triangle normal of `base` (within `max_dist`) outward to `hit_pos + normal * clearance`.
+/// Optional `part` restricts `base` triangles to the named material/part.
+fn ensure_clearance(surface: Surface, base: Surface, clearance: float = 0.002, max_dist: float = 0.1, part: string = "") -> Surface
 fn eval_frame(curve: CubicPath, t: float) -> frame
 fn eval_tangent_frame(curve: CubicPath, t: float) -> frame
 fn exp(x: float) -> float

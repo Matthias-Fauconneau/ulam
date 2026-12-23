@@ -1279,6 +1279,7 @@ pub fn compile_sdf_regions<'t>(
 							globals: entry_info.globals.clone(),
 							spline_globals,
 							list_globals: entry_info.list_globals.clone(),
+							field_callee_keys: entry_info.field_callee_keys.clone(),
 						},
 					));
 					id

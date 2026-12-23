@@ -1113,9 +1113,11 @@ fn main() -> ExitCode {
     let mut gap_tol = 0.015f32;
     let mut check_attached = false;
     let mut self_overlap = false;
+    let mut sort_depth = false;
+    let mut summary = false;
     let mut quiet = false;
     let mut json_out = false;
-    let usage = "Usage: glb-audit.rs <model.glb> [--part NAME]... [--ignore-pair A,B] [--self-overlap] [--check-attached] [--gap-tol G] [--min-depth D] [--contact-tol T] [--quiet] [--json]";
+    let usage = "Usage: glb-audit.rs <model.glb> [--part NAME]... [--ignore-pair A,B] [--self-overlap] [--check-attached] [--gap-tol G] [--min-depth D] [--contact-tol T] [--sort-depth] [--summary] [--quiet] [--json]";
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -1164,6 +1166,8 @@ fn main() -> ExitCode {
                 }
             }
             "--self-overlap" => self_overlap = true,
+            "--sort-depth" => sort_depth = true,
+            "--summary" => summary = true,
             "--check-attached" => check_attached = true,
             "--gap-tol" => {
                 i += 1;
@@ -1228,7 +1232,18 @@ fn main() -> ExitCode {
         }
         out
     };
-    let mut json_findings: Vec<String> = Vec::new();
+    struct Finding {
+        is_self: bool,
+        is_clip: bool,
+        a: String,
+        a_kind: &'static str,
+        b: String,
+        b_kind: &'static str,
+        pairs: usize,
+        max_depth: f32,
+        sample: [f32; 3],
+    }
+    let mut findings: Vec<Finding> = Vec::new();
     let mut json_attachments: Vec<String> = Vec::new();
 
     let mut clips = 0usize;
@@ -1252,48 +1267,22 @@ fn main() -> ExitCode {
                 let kind_a = if a.is_closed { "closed" } else { "sheet" };
                 let kind_b = if b.is_closed { "closed" } else { "sheet" };
                 let is_clip = stats.max_depth >= contact_tol;
-                if json_out {
-                    json_findings.push(format!(
-                        "{{\"type\":\"{}\",\"a\":\"{}\",\"a_kind\":\"{kind_a}\",\"b\":\"{}\",\"b_kind\":\"{kind_b}\",\"pairs\":{},\"max_depth\":{:.6},\"sample\":[{:.6},{:.6},{:.6}]}}",
-                        if is_clip { "clip" } else { "contact" },
-                        json_esc(&a.name),
-                        json_esc(&b.name),
-                        stats.pairs,
-                        stats.max_depth,
-                        stats.sample[0],
-                        stats.sample[1],
-                        stats.sample[2]
-                    ));
-                }
                 if is_clip {
                     clips += 1;
-                    if !json_out {
-                        eprintln!(
-                            "CLIP: '{}' [{kind_a}] vs '{}' [{kind_b}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4})",
-                            a.name,
-                            b.name,
-                            stats.pairs,
-                            stats.max_depth,
-                            stats.sample[0],
-                            stats.sample[1],
-                            stats.sample[2]
-                        );
-                    }
                 } else {
                     contacts += 1;
-                    if !quiet {
-                        println!(
-                            "CONTACT: '{}' [{kind_a}] vs '{}' [{kind_b}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4})",
-                            a.name,
-                            b.name,
-                            stats.pairs,
-                            stats.max_depth,
-                            stats.sample[0],
-                            stats.sample[1],
-                            stats.sample[2]
-                        );
-                    }
                 }
+                findings.push(Finding {
+                    is_self: false,
+                    is_clip,
+                    a: a.name.clone(),
+                    a_kind: kind_a,
+                    b: b.name.clone(),
+                    b_kind: kind_b,
+                    pairs: stats.pairs,
+                    max_depth: stats.max_depth,
+                    sample: stats.sample,
+                });
             }
         }
     }
@@ -1310,47 +1299,109 @@ fn main() -> ExitCode {
             if let Some(stats) = check_self_bvh(prim, min_depth) {
                 let kind = if prim.is_closed { "closed" } else { "sheet" };
                 let is_clip = stats.max_depth >= contact_tol;
-                if json_out {
-                    json_findings.push(format!(
-                        "{{\"type\":\"{}\",\"a\":\"{}\",\"a_kind\":\"{kind}\",\"b\":\"{}\",\"b_kind\":\"{kind}\",\"pairs\":{},\"max_depth\":{:.6},\"sample\":[{:.6},{:.6},{:.6}]}}",
-                        if is_clip { "self_clip" } else { "self_contact" },
-                        json_esc(&prim.name),
-                        json_esc(&prim.name),
-                        stats.pairs,
-                        stats.max_depth,
-                        stats.sample[0],
-                        stats.sample[1],
-                        stats.sample[2]
-                    ));
-                }
                 if is_clip {
                     clips += 1;
-                    if !json_out {
-                        eprintln!(
-                            "SELF-CLIP: '{}' [{kind}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4})",
-                            prim.name,
-                            stats.pairs,
-                            stats.max_depth,
-                            stats.sample[0],
-                            stats.sample[1],
-                            stats.sample[2]
-                        );
-                    }
                 } else {
                     contacts += 1;
-                    if !quiet {
-                        println!(
-                            "SELF-CONTACT: '{}' [{kind}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4})",
-                            prim.name,
-                            stats.pairs,
-                            stats.max_depth,
-                            stats.sample[0],
-                            stats.sample[1],
-                            stats.sample[2]
-                        );
-                    }
                 }
+                findings.push(Finding {
+                    is_self: true,
+                    is_clip,
+                    a: prim.name.clone(),
+                    a_kind: kind,
+                    b: prim.name.clone(),
+                    b_kind: kind,
+                    pairs: stats.pairs,
+                    max_depth: stats.max_depth,
+                    sample: stats.sample,
+                });
             }
+        }
+    }
+
+    if sort_depth {
+        findings.sort_by(|x, y| y.max_depth.total_cmp(&x.max_depth));
+    }
+
+    let mut json_findings: Vec<String> = Vec::with_capacity(findings.len());
+    for f in &findings {
+        if json_out {
+            let ty = match (f.is_self, f.is_clip) {
+                (false, true) => "clip",
+                (false, false) => "contact",
+                (true, true) => "self_clip",
+                (true, false) => "self_contact",
+            };
+            json_findings.push(format!(
+                "{{\"type\":\"{ty}\",\"a\":\"{}\",\"a_kind\":\"{}\",\"b\":\"{}\",\"b_kind\":\"{}\",\"pairs\":{},\"max_depth\":{:.6},\"sample\":[{:.6},{:.6},{:.6}]}}",
+                json_esc(&f.a),
+                f.a_kind,
+                json_esc(&f.b),
+                f.b_kind,
+                f.pairs,
+                f.max_depth,
+                f.sample[0],
+                f.sample[1],
+                f.sample[2]
+            ));
+        } else if f.is_self {
+            if f.is_clip {
+                eprintln!(
+                    "SELF-CLIP: '{}' [{}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4})",
+                    f.a, f.a_kind, f.pairs, f.max_depth, f.sample[0], f.sample[1], f.sample[2]
+                );
+            } else if !quiet {
+                println!(
+                    "SELF-CONTACT: '{}' [{}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4})",
+                    f.a, f.a_kind, f.pairs, f.max_depth, f.sample[0], f.sample[1], f.sample[2]
+                );
+            }
+        } else if f.is_clip {
+            eprintln!(
+                "CLIP: '{}' [{}] vs '{}' [{}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4})",
+                f.a, f.a_kind, f.b, f.b_kind, f.pairs, f.max_depth, f.sample[0], f.sample[1], f.sample[2]
+            );
+        } else if !quiet {
+            println!(
+                "CONTACT: '{}' [{}] vs '{}' [{}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4})",
+                f.a, f.a_kind, f.b, f.b_kind, f.pairs, f.max_depth, f.sample[0], f.sample[1], f.sample[2]
+            );
+        }
+    }
+
+    if summary && !json_out && !findings.is_empty() {
+        #[derive(Default)]
+        struct PartStat {
+            clips: usize,
+            contacts: usize,
+            worst_depth: f32,
+            worst_partner: String,
+        }
+        let mut stats_map: HashMap<String, PartStat> = HashMap::new();
+        for f in &findings {
+            let mut record = |name: &str, partner: &str| {
+                let entry = stats_map.entry(name.to_string()).or_default();
+                if f.is_clip { entry.clips += 1; } else { entry.contacts += 1; }
+                if f.max_depth > entry.worst_depth {
+                    entry.worst_depth = f.max_depth;
+                    entry.worst_partner = partner.to_string();
+                }
+            };
+            if f.is_self {
+                record(&f.a, "SELF");
+            } else {
+                record(&f.a, &f.b);
+                record(&f.b, &f.a);
+            }
+        }
+        let mut rows: Vec<(String, PartStat)> = stats_map.into_iter().collect();
+        rows.sort_by(|x, y| y.1.worst_depth.total_cmp(&x.1.worst_depth));
+        println!("Summary by part (worst depth first):");
+        for (name, st) in rows {
+            println!(
+                "  {name:<18} clips={:<3} contacts={:<3} worst={:.4} (vs {})",
+                st.clips, st.contacts, st.worst_depth, st.worst_partner
+            );
         }
     }
 

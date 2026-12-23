@@ -1041,14 +1041,19 @@ fn build_armor_loft() -> Surface {
 
     // 3. Distinct named armor plate sub-assemblies for clean part isolation.
     collar_plates_surface = build_collar_plates(params_list, plate_color, trim_color)
+        |> ensure_clearance(base_torso, clearance: 0.002, max_dist: 0.05)
         |> material(roughness: 0.28, metallic: 0.45, name: "CollarPlates");
     breastplates_surface = build_bust_plates(params_list, plate_color, trim_color)
+        |> ensure_clearance(base_torso, clearance: 0.002, max_dist: 0.05)
         |> material(roughness: 0.28, metallic: 0.45, name: "Breastplates");
     front_chevrons_surface = build_chevron_plates(params_list, 0.0, 0.92, true, plate_color, trim_color)
+        |> ensure_clearance(base_torso, clearance: 0.002, max_dist: 0.05)
         |> material(roughness: 0.28, metallic: 0.45, name: "FrontChevrons");
     back_scapula_surface = build_back_scapula_plates(params_list, plate_color, trim_color)
+        |> ensure_clearance(base_torso, clearance: 0.002, max_dist: 0.05)
         |> material(roughness: 0.28, metallic: 0.45, name: "BackScapula");
     back_chevrons_surface = build_chevron_plates(params_list, pi, 0.88, false, plate_color, trim_color)
+        |> ensure_clearance(base_torso, clearance: 0.002, max_dist: 0.05)
         |> material(roughness: 0.28, metallic: 0.45, name: "BackChevrons");
 
     // 4. Snug waist/ribcage side straps and 3D rectangular buckles.
@@ -1061,6 +1066,7 @@ fn build_armor_loft() -> Surface {
     // 5. Layered flared hip tasset plates.
     tasset_parts = build_hip_tassets(params_list, plate_color, trim_color, rivet_color);
     tassets_surface = tasset_parts.tassets
+        |> ensure_clearance(base_torso, clearance: 0.002, max_dist: 0.05)
         |> material(roughness: 0.28, metallic: 0.45, name: "HipTassets");
 
     // 6. Riveted shoulder collar trim and three-tier flaring pauldrons.

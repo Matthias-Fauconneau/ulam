@@ -435,10 +435,8 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 				])));
 			}
 
-			let mut bands: Vec<BandSpec<'t>> = Vec::with_capacity(raw_bands.len());
-			let mut v_min = f32::INFINITY;
-			let mut v_max = f32::NEG_INFINITY;
-
+			let mut parsed_bands: Vec<(Value<'t>, usize, f32, f32, bool, bool, Option<String>)> =
+				Vec::with_capacity(raw_bands.len());
 			for (band_index, item) in raw_bands.iter().enumerate() {
 				let Value::Record(fields) = item else {
 					return Err(TypeError::Mismatch {
@@ -455,20 +453,34 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 				let zone = opt_zone(fields, span)?;
 
 				check_band_param_names(band_index, &field);
+				parsed_bands.push((field, res_v, v0, v1, crease, u_closed, zone));
+			}
 
-				let jit = if !crate::eval::jit::disabled() {
-					let closure =
-						crate::eval::jit::compile_closure_checked(&field).map_err(|reason| {
+			let compiled_closures: Vec<Option<crate::eval::jit::CompiledClosure>> =
+				if !crate::eval::jit::disabled() {
+					let field_refs: Vec<&Value<'t>> =
+						parsed_bands.iter().map(|(field, ..)| field).collect();
+					let closures =
+						crate::eval::jit::compile_closures_checked(&field_refs).map_err(|reason| {
 							TypeError::JitCompileError {
 								context: "bandmesh(field)",
 								reason,
 								span,
 							}
 						})?;
-					BandmeshJit::new(closure)
+					closures.into_iter().map(Some).collect()
 				} else {
-					None
+					(0..parsed_bands.len()).map(|_| None).collect()
 				};
+
+			let mut bands: Vec<BandSpec<'t>> = Vec::with_capacity(parsed_bands.len());
+			let mut v_min = f32::INFINITY;
+			let mut v_max = f32::NEG_INFINITY;
+
+			for ((field, res_v, v0, v1, crease, u_closed, zone), closure) in
+				parsed_bands.into_iter().zip(compiled_closures)
+			{
+				let jit = closure.and_then(BandmeshJit::new);
 
 				v_min = v_min.min(v0.min(v1));
 				v_max = v_max.max(v0.max(v1));

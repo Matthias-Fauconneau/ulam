@@ -3131,6 +3131,51 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
+	/// Pushes any vertex of `surface` that lies inside or closer than `clearance` along the
+	/// closest triangle normal of `base` (within `max_dist`) outward to `hit_pos + normal * clearance`.
+	/// Optional `part` restricts `base` triangles to the named material/part.
+	register(
+		env,
+		"ensure_clearance",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("base"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("clearance"),
+				ty: nospan(Type::anonymous(TypeKind::Float)),
+				default: Some(nospan(crate::ast::Expr::Float(0.002))),
+			},
+			Parameter {
+				name: nospan("max_dist"),
+				ty: nospan(Type::anonymous(TypeKind::Float)),
+				default: Some(nospan(crate::ast::Expr::Float(0.1))),
+			},
+			Parameter {
+				name: nospan("part"),
+				ty: nospan(Type::anonymous(TypeKind::String)),
+				default: Some(nospan(crate::ast::Expr::String(String::new()))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let base = args.get::<Rc<Surface>>("base")?;
+			let clearance = args.get_or::<f32>("clearance", 0.002)?;
+			let max_dist = args.get_or::<f32>("max_dist", 0.1)?;
+			let part = args.get_or::<String>("part", String::new())?;
+			let filter = if part.is_empty() { None } else { Some(part.as_str()) };
+			Ok(Value::Surface(Rc::new(surface.ensure_clearance(&base, clearance, max_dist, filter))))
+		},
+	);
+
 	io::register_io(env);
 	sweep_rail::register_sweep_rail(env);
 	#[cfg(feature = "full")]

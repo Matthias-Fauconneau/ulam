@@ -442,6 +442,8 @@ pub(crate) struct FnInfo<'t> {
 	pub(crate) spline_globals: HashMap<&'t str, Rc<crate::cubic_path::CubicPath>>,
 	/// Read-only list globals stored as `(elem_type, element_count, packed_u64_slots)`.
 	pub(crate) list_globals: HashMap<&'t str, (JType<'t>, usize, Vec<u64>)>,
+	/// Disambiguated `infos` key for each captured record-field callee `(base, field)`.
+	pub(crate) field_callee_keys: HashMap<(&'t str, &'t str), String>,
 }
 
 const SCALAR_BUILTINS: [&str; 15] = [
@@ -634,6 +636,7 @@ fn make_fn_info<'t>(
 			globals: HashMap::new(),
 			spline_globals: HashMap::new(),
 			list_globals: HashMap::new(),
+			field_callee_keys: HashMap::new(),
 		},
 		walker,
 	))
@@ -763,7 +766,8 @@ pub(crate) fn collect_fn_inner<'t>(
 	}
 	let field_callees: Vec<(&'t str, &'t str)> = walker.field_callees.iter().copied().collect();
 	for (base_name, field_name) in field_callees {
-		let key = format!("{base_name}.{field_name}");
+		let key = format!("{name}#{base_name}.{field_name}");
+		info.field_callee_keys.insert((base_name, field_name), key.clone());
 		if infos.contains_key(&key) {
 			continue;
 		}
@@ -812,19 +816,24 @@ pub(crate) fn collect_fn_inner<'t>(
 // ---------------------------------------------------------------------------
 // Compilation
 
-pub(crate) struct CompiledFn {
+pub(crate) struct ModuleMemory {
 	// Kept alive for the process lifetime: dropping it would unmap the JIT code.
 	#[allow(dead_code)]
 	module: JITModule,
+	#[allow(dead_code)]
+	spline_buffers: Vec<Box<[[f32; 3]]>>,
+	#[allow(dead_code)]
+	list_buffers: Vec<Box<[u64]>>,
+}
+
+pub(crate) struct CompiledFn {
+	#[allow(dead_code)]
+	memory: Rc<ModuleMemory>,
 	addr: usize,
 	param_names: Vec<String>,
 	param_tys: Vec<OwnedJType>,
 	ret_ty: OwnedJType,
 	flat_ret: Vec<JKind>,
-	#[allow(dead_code)]
-	spline_buffers: Vec<Box<[[f32; 3]]>>,
-	#[allow(dead_code)]
-	list_buffers: Vec<Box<[u64]>>,
 }
 
 thread_local! {
@@ -839,20 +848,25 @@ type CallFn = unsafe extern "C" fn(i64, i64) -> i64;
 /// JIT builder targeting a baseline ISA (no native CPU features such as
 /// FMA/AVX), ensuring deterministic, contraction-free FP codegen.
 fn jit_builder_baseline() -> Option<JITBuilder> {
-	let mut flag_builder = cranelift_codegen::settings::builder();
-	flag_builder.set("use_colocated_libcalls", "false").ok()?;
-	flag_builder.set("is_pic", if cfg!(target_arch = "x86_64") { "true" } else { "false" }).ok()?;
-	let triple_name = match (std::env::consts::ARCH, std::env::consts::OS) {
-		("x86_64", "linux") => "x86_64-unknown-linux-gnu",
-		("aarch64", "linux") => "aarch64-unknown-linux-gnu",
-		("x86_64", "macos") => "x86_64-apple-darwin",
-		("aarch64", "macos") => "aarch64-apple-darwin",
-		("x86_64", "windows") => "x86_64-pc-windows-msvc",
-		("aarch64", "windows") => "aarch64-pc-windows-msvc",
-		_ => return None,
-	};
-	let isa_builder = cranelift_codegen::isa::lookup_by_name(triple_name).ok()?;
-	let isa = isa_builder.finish(cranelift_codegen::settings::Flags::new(flag_builder)).ok()?;
+	static BASELINE_ISA: OnceLock<Option<std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>>> = OnceLock::new();
+	let isa = BASELINE_ISA
+		.get_or_init(|| {
+			let mut flag_builder = cranelift_codegen::settings::builder();
+			flag_builder.set("use_colocated_libcalls", "false").ok()?;
+			flag_builder.set("is_pic", if cfg!(target_arch = "x86_64") { "true" } else { "false" }).ok()?;
+			let triple_name = match (std::env::consts::ARCH, std::env::consts::OS) {
+				("x86_64", "linux") => "x86_64-unknown-linux-gnu",
+				("aarch64", "linux") => "aarch64-unknown-linux-gnu",
+				("x86_64", "macos") => "x86_64-apple-darwin",
+				("aarch64", "macos") => "aarch64-apple-darwin",
+				("x86_64", "windows") => "x86_64-pc-windows-msvc",
+				("aarch64", "windows") => "aarch64-pc-windows-msvc",
+				_ => return None,
+			};
+			let isa_builder = cranelift_codegen::isa::lookup_by_name(triple_name).ok()?;
+			isa_builder.finish(cranelift_codegen::settings::Flags::new(flag_builder)).ok()
+		})
+		.clone()?;
 	Some(JITBuilder::with_isa(isa, default_libcall_names()))
 }
 
@@ -1085,16 +1099,134 @@ pub(crate) fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key:
 	let owned_params: Vec<OwnedJType> = entry.params.iter().map(|(_, ty)| OwnedJType::from_borrowed(ty)).collect();
 	let mut flat_ret = Vec::new();
 	actual_ret.flat_kinds(&mut flat_ret);
-	Some(Rc::new(CompiledFn {
+	let memory = Rc::new(ModuleMemory {
 		module,
+		spline_buffers,
+		list_buffers,
+	});
+	Some(Rc::new(CompiledFn {
+		memory,
 		addr,
 		param_names,
 		param_tys: owned_params,
 		ret_ty: OwnedJType::from_borrowed(&actual_ret),
 		flat_ret,
+	}))
+}
+
+fn compile_module_batch<'t>(
+	infos: &HashMap<String, FnInfo<'t>>,
+	entry_keys: &[String],
+) -> Option<Vec<Rc<CompiledFn>>> {
+	if entry_keys.is_empty() {
+		return Some(Vec::new());
+	}
+	let mut max_in = 0usize;
+	let mut max_out = 0usize;
+	for info in infos.values() {
+		let mut kinds = Vec::new();
+		for (_, ty) in &info.params {
+			ty.flat_kinds(&mut kinds);
+		}
+		max_in = max_in.max(kinds.len());
+		let mut ret_kinds = Vec::new();
+		info.ret.flat_kinds(&mut ret_kinds);
+		max_out = max_out.max(ret_kinds.len());
+	}
+	let slot_bytes = (max_in.max(max_out).max(4) * 8) as u32;
+
+	let mut builder = jit_builder_baseline()?;
+	builder.symbol("ulam_worley", crate::builtins::ulam_worley as *const u8);
+	builder.symbol("ulam_noise", crate::builtins::ulam_noise as *const u8);
+	builder.symbol("ulam_sdf_capsule_chain", crate::builtins::ulam_sdf_capsule_chain as *const u8);
+	builder.symbol("ulam_float_to_int", crate::builtins::ulam_float_to_int as *const u8);
+	let mut module = JITModule::new(builder);
+	let sig = abi_signature(&module);
+
+	let entry_set: HashSet<&str> = entry_keys.iter().map(|s| s.as_str()).collect();
+	let mut order: Vec<String> = infos.keys().cloned().collect();
+	order.sort();
+	let mut func_ids: HashMap<String, cranelift_module::FuncId> = HashMap::new();
+	for (idx, name) in order.iter().enumerate() {
+		let id = module
+			.declare_function(&format!("ulam_jit_b_{idx}_{}", sanitize_symbol(name)), Linkage::Export, &sig)
+			.ok()?;
+		func_ids.insert(name.clone(), id);
+	}
+
+	let ptr_ty = module.target_config().pointer_type();
+	let mut spline_buffers: Vec<Box<[[f32; 3]]>> = Vec::new();
+	let mut list_buffers: Vec<Box<[u64]>> = Vec::new();
+	let mut entry_actual_rets: HashMap<String, JType<'t>> = HashMap::new();
+	for name in order.iter() {
+		let info = &infos[name];
+		let is_entry = entry_set.contains(name.as_str());
+		let func_id = func_ids[name];
+		let mut ctx = Context::new();
+		ctx.func.signature = sig.clone();
+		ctx.func.name = cranelift_codegen::ir::UserFuncName::user(0, func_id.as_u32()).into();
+		{
+			let mut fbc = FunctionBuilderContext::new();
+			let fb = FunctionBuilder::new(&mut ctx.func, &mut fbc);
+			let result = {
+				let mut codegen = CodeGen {
+					fb,
+					infos,
+					func_ids: &func_ids,
+					module_ptr_ty: ptr_ty,
+					slot_bytes,
+					imports: HashMap::new(),
+					leak_stack: Vec::new(),
+					leak_bail: HashSet::new(),
+					sealed_blocks: HashSet::new(),
+					spline_buffers: &mut spline_buffers,
+					list_buffers: &mut list_buffers,
+					list_global_slices: HashMap::new(),
+					inline_stack: Vec::new(),
+				};
+				let r = codegen.gen_function(info, is_entry, &mut module);
+				codegen.fb.finalize(module.isa().frontend_config());
+				r
+			};
+			let actual_ret = result?;
+			if is_entry {
+				entry_actual_rets.insert(name.clone(), actual_ret);
+			}
+		}
+		module.define_function(func_id, &mut ctx).ok()?;
+	}
+
+	module.finalize_definitions().ok()?;
+	let addrs: Vec<usize> = entry_keys
+		.iter()
+		.map(|key| module.get_finalized_function(func_ids[key]) as usize)
+		.collect();
+	let memory = Rc::new(ModuleMemory {
+		module,
 		spline_buffers,
 		list_buffers,
-	}))
+	});
+	let out = entry_keys
+		.iter()
+		.zip(addrs)
+		.map(|(key, addr)| {
+			let entry = &infos[key];
+			let actual_ret = entry_actual_rets.get(key).unwrap_or(&entry.ret);
+			let param_names: Vec<String> = entry.params.iter().map(|(name, _)| name.to_string()).collect();
+			let owned_params: Vec<OwnedJType> = entry.params.iter().map(|(_, ty)| OwnedJType::from_borrowed(ty)).collect();
+			let mut flat_ret = Vec::new();
+			actual_ret.flat_kinds(&mut flat_ret);
+			Rc::new(CompiledFn {
+				memory: Rc::clone(&memory),
+				addr,
+				param_names,
+				param_tys: owned_params,
+				ret_ty: OwnedJType::from_borrowed(actual_ret),
+				flat_ret,
+			})
+		})
+		.collect();
+	Some(out)
 }
 
 fn compile_entry<'t>(
@@ -1674,7 +1806,11 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 	) -> GenResult<(JType<'t>, Vec<CVal>)> {
 		if let Expr::FieldAccess { base, field } = &callee.inner {
 			if let Expr::Ident(base_name) = &base.inner {
-				let dep_name = format!("{base_name}.{}", field.inner);
+				let dep_name = info
+					.field_callee_keys
+					.get(&(*base_name, field.inner))
+					.cloned()
+					.unwrap_or_else(|| format!("{base_name}.{}", field.inner));
 				if let Some(dep) = self.infos.get(&dep_name) {
 					let dep_params: Vec<(&'t str, JType<'t>)> = dep.params.clone();
 					let dep_ret = dep.ret.clone();
@@ -2762,6 +2898,86 @@ pub fn compile_closure_checked<'t>(callee: &Value<'t>) -> Result<CompiledClosure
 
 pub fn compile_closure<'t>(callee: &Value<'t>) -> Option<CompiledClosure> {
 	compile_closure_checked(callee).ok()
+}
+
+/// Compiles a batch of closures into a single shared Cranelift `JITModule`,
+/// compiling shared helper functions once and reusing cached closures.
+pub fn compile_closures_checked<'t>(callees: &[&Value<'t>]) -> Result<Vec<CompiledClosure>, String> {
+	if disabled() {
+		return Err("JIT disabled by ULAM_NO_JIT".to_string());
+	}
+	if callees.len() <= 1 {
+		return callees.iter().map(|c| compile_closure_checked(c)).collect();
+	}
+	let mut results: Vec<Option<CompiledClosure>> = (0..callees.len()).map(|_| None).collect();
+	let mut uncached_indices: Vec<usize> = Vec::new();
+	let mut entry_keys: Vec<String> = Vec::new();
+	let mut bodies: Vec<Rc<Spanned<Expr<'t>>>> = Vec::new();
+	let mut body_keys: Vec<usize> = Vec::new();
+	let mut infos: HashMap<String, FnInfo<'t>> = HashMap::new();
+
+	LAST_BAIL_REASON.with(|cell| *cell.borrow_mut() = None);
+	for (idx, callee) in callees.iter().enumerate() {
+		let (parameters, return_type, body, captured) = match callee {
+			Value::Function { name, parameters, return_type, body, captured_env, .. } => {
+				if let Some(n) = name {
+					if excluded(n) {
+						return Err(format!("function `{n}` is excluded via ULAM_NO_JIT_NAMES"));
+					}
+				}
+				(parameters.clone(), (**return_type).clone(), body.clone(), captured_env.clone())
+			},
+			_ => return Err("callback is not a function or closure".to_string()),
+		};
+		let body_key = Rc::as_ptr(&body) as usize;
+		let cached = JIT_CACHE.with(|cache| {
+			let cache = cache.borrow();
+			if let Some((cached_body, Some(c))) = cache.get(&body_key) {
+				if Rc::as_ptr(cached_body) as usize == body_key {
+					return Some(c.clone());
+				}
+			}
+			None
+		});
+		if let Some(keepalive) = cached {
+			results[idx] = Some(CompiledClosure { _keepalive: keepalive });
+			continue;
+		}
+		let entry_key = format!("#entry#{body_key:x}");
+		let mut stack = vec![entry_key.clone()];
+		if collect_fn_inner(&entry_key, &parameters, &return_type, body.clone(), &captured, &mut stack, &mut infos).is_none() {
+			return Err(take_last_bail());
+		}
+		uncached_indices.push(idx);
+		entry_keys.push(entry_key);
+		bodies.push(body);
+		body_keys.push(body_key);
+	}
+
+	if !entry_keys.is_empty() {
+		let Some(compiled_batch) = compile_module_batch(&infos, &entry_keys) else {
+			// Fall back individually so any single failure reports accurately.
+			return callees.iter().map(|c| compile_closure_checked(c)).collect();
+		};
+		JIT_CACHE.with(|cache| {
+			let mut cache = cache.borrow_mut();
+			if cache.len() + compiled_batch.len() >= 4096 {
+				cache.clear();
+			}
+			for (((idx, body), body_key), compiled) in uncached_indices
+				.into_iter()
+				.zip(bodies.into_iter())
+				.zip(body_keys.into_iter())
+				.zip(compiled_batch.into_iter())
+			{
+				let owned_body: Rc<Spanned<Expr<'static>>> = unsafe { std::mem::transmute(body) };
+				cache.insert(body_key, (owned_body, Some(compiled.clone())));
+				results[idx] = Some(CompiledClosure { _keepalive: compiled });
+			}
+		});
+	}
+
+	Ok(results.into_iter().map(|r| r.expect("all closures compiled")).collect())
 }
 
 // ---------------------------------------------------------------------------
