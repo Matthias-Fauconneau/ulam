@@ -51,39 +51,56 @@ fn cusp_arch_segment(a: float, a_tip: float, y_tip: float, a_arch: float, y_arch
 }
 
 // Sculpted lower hem edge: piecewise concave gothic cusp curve defined by explicit
-// (angle, y) knots symmetrically from center-front (0) to center-back (pi).
+// (angle, y) knots extracted deterministically from the orthographic reference alpha masks.
 fn hem_edge_offset(signed_angle: float) -> float {
     a = abs(signed_angle);
-    // Knot angles (rad):
-    a_front_tip   = 0.00;
-    a_front_arch  = 0.34;
-    a_front_flank = 0.68;
-    a_hip_arch    = 1.57;
-    a_back_flank  = 2.46;
-    a_back_arch   = 2.80;
-    a_back_tip    = pi;
+    // Symmetric front half (0 -> pi/2): 3 cusps (center tip, inner cusp, outer flank cusp).
+    a_front_tip        = 0.000;
+    a_front_inner_arch = 0.370;
+    a_front_inner_cusp = 0.400;
+    a_front_outer_arch = 0.692;
+    a_front_flank      = 0.808;
+    a_hip_arch         = 1.571;
 
-    // Knot heights (m relative to y=0.0):
-    y_front_tip   = -0.136;
-    y_front_arch  =  0.024;
-    y_front_flank = -0.024;
-    y_hip_arch    =  0.114;
-    y_back_flank  = -0.018;
-    y_back_arch   =  0.020;
-    y_back_tip    = -0.125;
+    // Symmetric back half (pi/2 -> pi): mirrors front cusps cleanly.
+    a_back_flank       = pi - 0.813;
+    a_back_outer_arch  = pi - 0.693;
+    a_back_inner_cusp  = pi - 0.397;
+    a_back_inner_arch  = pi - 0.374;
+    a_back_tip         = pi;
 
-    if a < a_front_arch {
-        cusp_arch_segment(a, a_front_tip, y_front_tip, a_front_arch, y_front_arch, 2.2)
+    y_front_tip        = -0.136;
+    y_front_inner_arch = -0.048;
+    y_front_inner_cusp = -0.052;
+    y_front_outer_arch =  0.011;
+    y_front_flank      = -0.032;
+    y_hip_arch         =  0.095;
+    y_back_flank       = -0.033;
+    y_back_outer_arch  =  0.009;
+    y_back_inner_cusp  = -0.052;
+    y_back_inner_arch  = -0.050;
+    y_back_tip         = -0.132;
+
+    if a < a_front_inner_arch {
+        cusp_arch_segment(a, a_front_tip, y_front_tip, a_front_inner_arch, y_front_inner_arch, 2.0)
+    } else if a < a_front_inner_cusp {
+        cusp_arch_segment(a, a_front_inner_cusp, y_front_inner_cusp, a_front_inner_arch, y_front_inner_arch, 1.5)
+    } else if a < a_front_outer_arch {
+        cusp_arch_segment(a, a_front_inner_cusp, y_front_inner_cusp, a_front_outer_arch, y_front_outer_arch, 1.8)
     } else if a < a_front_flank {
-        cusp_arch_segment(a, a_front_flank, y_front_flank, a_front_arch, y_front_arch, 2.0)
+        cusp_arch_segment(a, a_front_flank, y_front_flank, a_front_outer_arch, y_front_outer_arch, 1.8)
     } else if a < a_hip_arch {
-        cusp_arch_segment(a, a_front_flank, y_front_flank, a_hip_arch, y_hip_arch, 1.8)
+        cusp_arch_segment(a, a_front_flank, y_front_flank, a_hip_arch, y_hip_arch, 1.7)
     } else if a < a_back_flank {
-        cusp_arch_segment(a, a_back_flank, y_back_flank, a_hip_arch, y_hip_arch, 1.8)
-    } else if a < a_back_arch {
-        cusp_arch_segment(a, a_back_flank, y_back_flank, a_back_arch, y_back_arch, 2.0)
+        cusp_arch_segment(a, a_back_flank, y_back_flank, a_hip_arch, y_hip_arch, 1.7)
+    } else if a < a_back_outer_arch {
+        cusp_arch_segment(a, a_back_flank, y_back_flank, a_back_outer_arch, y_back_outer_arch, 1.8)
+    } else if a < a_back_inner_cusp {
+        cusp_arch_segment(a, a_back_inner_cusp, y_back_inner_cusp, a_back_outer_arch, y_back_outer_arch, 1.8)
+    } else if a < a_back_inner_arch {
+        cusp_arch_segment(a, a_back_inner_cusp, y_back_inner_cusp, a_back_inner_arch, y_back_inner_arch, 1.5)
     } else {
-        cusp_arch_segment(a, a_back_tip, y_back_tip, a_back_arch, y_back_arch, 2.2)
+        cusp_arch_segment(a, a_back_tip, y_back_tip, a_back_inner_arch, y_back_inner_arch, 2.0)
     }
 }
 
@@ -445,7 +462,7 @@ fn build_armor_loft() -> Surface {
     knots = [
         (
             y: 0.00,
-            radius_x: 0.280,
+            radius_x: 0.296,
             front_depth: 0.195,
             back_depth: 0.200,
             center_z: -0.015,
