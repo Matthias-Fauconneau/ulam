@@ -1009,6 +1009,90 @@ pub(crate) struct ModuleMemory {
 	spline_buffers: Vec<Box<[[f32; 3]]>>,
 	#[allow(dead_code)]
 	list_buffers: Vec<Box<[u64]>>,
+	#[allow(dead_code)]
+	imported_memories: Vec<Rc<ModuleMemory>>,
+}
+
+struct CachedHelper {
+	body: Rc<Spanned<Expr<'static>>>,
+	globals_sig: Vec<(String, Vec<u64>)>,
+	sym_name: String,
+	addr: usize,
+	memory: Rc<ModuleMemory>,
+}
+
+static NEXT_HELPER_SYM_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+
+thread_local! {
+	static JIT_HELPER_CACHE: RefCell<HashMap<usize, CachedHelper>> = RefCell::new(HashMap::new());
+}
+
+fn is_cacheable_helper<'t>(name: &str, info: &FnInfo<'t>) -> bool {
+	!name.starts_with('#')
+		&& info.spline_globals.is_empty()
+		&& info.list_globals.is_empty()
+		&& info.field_callee_keys.is_empty()
+}
+
+fn globals_signature<'t>(info: &FnInfo<'t>) -> Vec<(String, Vec<u64>)> {
+	let mut out: Vec<(String, Vec<u64>)> = info
+		.globals
+		.iter()
+		.map(|(k, (_, vals))| {
+			let packed: Vec<u64> = vals.iter().map(|v| v.pack()).collect();
+			((*k).to_string(), packed)
+		})
+		.collect();
+	out.sort_by(|a, b| a.0.cmp(&b.0));
+	out
+}
+
+fn lookup_cached_helper<'t>(name: &str, info: &FnInfo<'t>) -> Option<(String, usize, Rc<ModuleMemory>)> {
+	if !is_cacheable_helper(name, info) {
+		return None;
+	}
+	let body_key = Rc::as_ptr(&info.body) as usize;
+	let sig = globals_signature(info);
+	JIT_HELPER_CACHE.with(|cache| {
+		let cache = cache.borrow();
+		let entry = cache.get(&body_key)?;
+		if Rc::as_ptr(&entry.body) as usize == body_key && entry.globals_sig == sig {
+			Some((entry.sym_name.clone(), entry.addr, Rc::clone(&entry.memory)))
+		} else {
+			None
+		}
+	})
+}
+
+fn insert_cached_helper<'t>(
+	name: &str,
+	info: &FnInfo<'t>,
+	sym_name: String,
+	addr: usize,
+	memory: &Rc<ModuleMemory>,
+) {
+	if !is_cacheable_helper(name, info) {
+		return;
+	}
+	let body_key = Rc::as_ptr(&info.body) as usize;
+	let sig = globals_signature(info);
+	let owned_body: Rc<Spanned<Expr<'static>>> = unsafe { std::mem::transmute(Rc::clone(&info.body)) };
+	JIT_HELPER_CACHE.with(|cache| {
+		let mut cache = cache.borrow_mut();
+		if cache.len() >= 4096 {
+			cache.clear();
+		}
+		cache.insert(
+			body_key,
+			CachedHelper {
+				body: owned_body,
+				globals_sig: sig,
+				sym_name,
+				addr,
+				memory: Rc::clone(memory),
+			},
+		);
+	});
 }
 
 pub(crate) struct CompiledFn {
@@ -1173,6 +1257,7 @@ pub(crate) fn compile_multi_module<'t>(
 }
 
 pub(crate) fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key: &str) -> Option<Rc<CompiledFn>> {
+	let trace_start = trace_jit_enabled().then(std::time::Instant::now);
 	let mut max_in = 0usize;
 	let mut max_out = 0usize;
 	for info in infos.values() {
@@ -1204,21 +1289,56 @@ pub(crate) fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key:
 	builder.symbol("ulam_sdf_capsule_chain", crate::builtins::ulam_sdf_capsule_chain as *const u8);
 	builder.symbol("ulam_float_to_int", crate::builtins::ulam_float_to_int as *const u8);
 	builder.symbol("ulam_jit_alloc_list", ulam_jit_alloc_list as *const u8);
+	let mut order: Vec<String> = infos.keys().cloned().collect();
+	order.sort();
+
+	let mut cached_helpers: HashMap<String, (String, usize)> = HashMap::new();
+	let mut imported_memories: Vec<Rc<ModuleMemory>> = Vec::new();
+	for name in &order {
+		if name == entry_key {
+			continue;
+		}
+		if let Some((sym, addr, mem)) = lookup_cached_helper(name, &infos[name]) {
+			builder.symbol(&sym, addr as *const u8);
+			cached_helpers.insert(name.clone(), (sym, addr));
+			imported_memories.push(mem);
+		}
+	}
+
 	let mut module = JITModule::new(builder);
 	let sig = abi_signature(&module);
 
-	let mut order: Vec<String> = infos.keys().cloned().collect();
-	order.sort();
 	let mut func_ids: HashMap<String, cranelift_module::FuncId> = HashMap::new();
+	let mut new_helper_syms: Vec<(String, String)> = Vec::new();
 	for (idx, name) in order.iter().enumerate() {
-		let id = match module.declare_function(&format!("ulam_jit_{idx}_{}", sanitize_symbol(name)), Linkage::Export, &sig) {
-			Ok(id) => id,
-			Err(e) => {
-				if trace_jit_enabled() {
-					eprintln!("[jit-bail] declare_function failed for {name}: {e:?}");
-				}
-				return None;
-			},
+		let id = if let Some((sym, _)) = cached_helpers.get(name) {
+			match module.declare_function(sym, Linkage::Import, &sig) {
+				Ok(id) => id,
+				Err(e) => {
+					if trace_jit_enabled() {
+						eprintln!("[jit-bail] declare imported helper {name} failed: {e:?}");
+					}
+					return None;
+				},
+			}
+		} else {
+			let sym = if name != entry_key && is_cacheable_helper(name, &infos[name]) {
+				let sym_id = NEXT_HELPER_SYM_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+				let s = format!("ulam_jit_h_{sym_id}_{}", sanitize_symbol(name));
+				new_helper_syms.push((name.clone(), s.clone()));
+				s
+			} else {
+				format!("ulam_jit_{idx}_{}", sanitize_symbol(name))
+			};
+			match module.declare_function(&sym, Linkage::Export, &sig) {
+				Ok(id) => id,
+				Err(e) => {
+					if trace_jit_enabled() {
+						eprintln!("[jit-bail] declare_function failed for {name}: {e:?}");
+					}
+					return None;
+				},
+			}
 		};
 		func_ids.insert(name.clone(), id);
 	}
@@ -1228,6 +1348,9 @@ pub(crate) fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key:
 	let mut list_buffers: Vec<Box<[u64]>> = Vec::new();
 	let mut entry_actual_ret: Option<JType<'t>> = None;
 	for name in order.iter() {
+		if cached_helpers.contains_key(name) {
+			continue;
+		}
 		let info = &infos[name];
 		let is_entry = name == entry_key;
 		let func_id = func_ids[name];
@@ -1280,6 +1403,13 @@ pub(crate) fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key:
 		return None;
 	}
 	let addr = module.get_finalized_function(func_ids[entry_key]) as usize;
+	let new_helper_addrs: Vec<(String, String, usize)> = new_helper_syms
+		.into_iter()
+		.map(|(name, sym)| {
+			let h_addr = module.get_finalized_function(func_ids[&name]) as usize;
+			(name, sym, h_addr)
+		})
+		.collect();
 	let entry = &infos[entry_key];
 	let actual_ret = entry_actual_ret.unwrap_or_else(|| entry.ret.clone());
 	let param_names: Vec<String> = entry.params.iter().map(|(name, _)| name.to_string()).collect();
@@ -1290,7 +1420,19 @@ pub(crate) fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key:
 		module,
 		spline_buffers,
 		list_buffers,
+		imported_memories,
 	});
+	for (name, sym, h_addr) in new_helper_addrs {
+		insert_cached_helper(&name, &infos[&name], sym, h_addr, &memory);
+	}
+	if let Some(t0) = trace_start {
+		eprintln!(
+			"[jit-time] compile_module {} ({} fns) in {:.2}ms",
+			entry_key,
+			infos.len(),
+			t0.elapsed().as_secs_f64() * 1000.0
+		);
+	}
 	Some(Rc::new(CompiledFn {
 		memory,
 		addr,
@@ -1308,6 +1450,7 @@ fn compile_module_batch<'t>(
 	if entry_keys.is_empty() {
 		return Some(Vec::new());
 	}
+	let trace_start = trace_jit_enabled().then(std::time::Instant::now);
 	let mut max_in = 0usize;
 	let mut max_out = 0usize;
 	for info in infos.values() {
@@ -1328,17 +1471,42 @@ fn compile_module_batch<'t>(
 	builder.symbol("ulam_sdf_capsule_chain", crate::builtins::ulam_sdf_capsule_chain as *const u8);
 	builder.symbol("ulam_float_to_int", crate::builtins::ulam_float_to_int as *const u8);
 	builder.symbol("ulam_jit_alloc_list", ulam_jit_alloc_list as *const u8);
-	let mut module = JITModule::new(builder);
-	let sig = abi_signature(&module);
-
 	let entry_set: HashSet<&str> = entry_keys.iter().map(|s| s.as_str()).collect();
 	let mut order: Vec<String> = infos.keys().cloned().collect();
 	order.sort();
+
+	let mut cached_helpers: HashMap<String, (String, usize)> = HashMap::new();
+	let mut imported_memories: Vec<Rc<ModuleMemory>> = Vec::new();
+	for name in &order {
+		if entry_set.contains(name.as_str()) {
+			continue;
+		}
+		if let Some((sym, addr, mem)) = lookup_cached_helper(name, &infos[name]) {
+			builder.symbol(&sym, addr as *const u8);
+			cached_helpers.insert(name.clone(), (sym, addr));
+			imported_memories.push(mem);
+		}
+	}
+
+	let mut module = JITModule::new(builder);
+	let sig = abi_signature(&module);
+
 	let mut func_ids: HashMap<String, cranelift_module::FuncId> = HashMap::new();
+	let mut new_helper_syms: Vec<(String, String)> = Vec::new();
 	for (idx, name) in order.iter().enumerate() {
-		let id = module
-			.declare_function(&format!("ulam_jit_b_{idx}_{}", sanitize_symbol(name)), Linkage::Export, &sig)
-			.ok()?;
+		let id = if let Some((sym, _)) = cached_helpers.get(name) {
+			module.declare_function(sym, Linkage::Import, &sig).ok()?
+		} else {
+			let sym = if !entry_set.contains(name.as_str()) && is_cacheable_helper(name, &infos[name]) {
+				let sym_id = NEXT_HELPER_SYM_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+				let s = format!("ulam_jit_h_{sym_id}_{}", sanitize_symbol(name));
+				new_helper_syms.push((name.clone(), s.clone()));
+				s
+			} else {
+				format!("ulam_jit_b_{idx}_{}", sanitize_symbol(name))
+			};
+			module.declare_function(&sym, Linkage::Export, &sig).ok()?
+		};
 		func_ids.insert(name.clone(), id);
 	}
 
@@ -1347,6 +1515,9 @@ fn compile_module_batch<'t>(
 	let mut list_buffers: Vec<Box<[u64]>> = Vec::new();
 	let mut entry_actual_rets: HashMap<String, JType<'t>> = HashMap::new();
 	for name in order.iter() {
+		if cached_helpers.contains_key(name) {
+			continue;
+		}
 		let info = &infos[name];
 		let is_entry = entry_set.contains(name.as_str());
 		let func_id = func_ids[name];
@@ -1389,11 +1560,22 @@ fn compile_module_batch<'t>(
 		.iter()
 		.map(|key| module.get_finalized_function(func_ids[key]) as usize)
 		.collect();
+	let new_helper_addrs: Vec<(String, String, usize)> = new_helper_syms
+		.into_iter()
+		.map(|(name, sym)| {
+			let h_addr = module.get_finalized_function(func_ids[&name]) as usize;
+			(name, sym, h_addr)
+		})
+		.collect();
 	let memory = Rc::new(ModuleMemory {
 		module,
 		spline_buffers,
 		list_buffers,
+		imported_memories,
 	});
+	for (name, sym, h_addr) in new_helper_addrs {
+		insert_cached_helper(&name, &infos[&name], sym, h_addr, &memory);
+	}
 	let out = entry_keys
 		.iter()
 		.zip(addrs)
@@ -1414,6 +1596,14 @@ fn compile_module_batch<'t>(
 			})
 		})
 		.collect();
+	if let Some(t0) = trace_start {
+		eprintln!(
+			"[jit-time] compile_module_batch {} entries ({} fns) in {:.2}ms",
+			entry_keys.len(),
+			infos.len(),
+			t0.elapsed().as_secs_f64() * 1000.0
+		);
+	}
 	Some(out)
 }
 

@@ -1540,8 +1540,21 @@ fn main() -> ExitCode {
             pairs_checked += 1;
             if let Some(stats) = check_self_bvh(prim, min_depth) {
                 let kind = if prim.is_closed { "closed" } else { "sheet" };
-                let is_clip = stats.max_depth >= contact_tol;
-                if is_clip {
+                let (is_allowed, is_clip, allowed_max_depth, allowed_exceeded, reason) =
+                    if let Some((ceiling, why)) = find_allowed(prim, prim) {
+                        if let Some(lim) = ceiling
+                            && stats.max_depth > lim
+                        {
+                            (false, true, Some(lim), true, why)
+                        } else {
+                            (true, false, ceiling, false, why)
+                        }
+                    } else {
+                        (false, stats.max_depth >= contact_tol, None, false, None)
+                    };
+                if is_allowed {
+                    allowed += 1;
+                } else if is_clip {
                     clips += 1;
                 } else {
                     contacts += 1;
@@ -1549,10 +1562,10 @@ fn main() -> ExitCode {
                 findings.push(Finding {
                     is_self: true,
                     is_clip,
-                    is_allowed: false,
-                    allowed_max_depth: None,
-                    allowed_exceeded: false,
-                    reason: None,
+                    is_allowed,
+                    allowed_max_depth,
+                    allowed_exceeded,
+                    reason,
                     a: prim.name.clone(),
                     a_kind: kind,
                     b: prim.name.clone(),
@@ -1572,15 +1585,13 @@ fn main() -> ExitCode {
     let mut json_findings: Vec<String> = Vec::with_capacity(findings.len());
     for f in &findings {
         if json_out {
-            let ty = if f.is_allowed {
-                "allowed"
-            } else {
-                match (f.is_self, f.is_clip) {
-                    (false, true) => "clip",
-                    (false, false) => "contact",
-                    (true, true) => "self_clip",
-                    (true, false) => "self_contact",
-                }
+            let ty = match (f.is_self, f.is_allowed, f.is_clip) {
+                (true, true, _) => "self_allowed",
+                (false, true, _) => "allowed",
+                (false, false, true) => "clip",
+                (false, false, false) => "contact",
+                (true, false, true) => "self_clip",
+                (true, false, false) => "self_contact",
             };
             let mut extra = String::new();
             if let Some(lim) = f.allowed_max_depth {
@@ -1606,9 +1617,37 @@ fn main() -> ExitCode {
                 f.sample[2]
             ));
         } else if f.is_self {
-            if f.is_clip {
+            if f.is_allowed {
+                if !quiet {
+                    let mut note_parts: Vec<String> = Vec::new();
+                    if let Some(lim) = f.allowed_max_depth {
+                        note_parts.push(format!("limit={lim:.4}"));
+                    }
+                    if let Some(ref why) = f.reason {
+                        note_parts.push(why.clone());
+                    }
+                    let suffix = if note_parts.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" [{}]", note_parts.join(", "))
+                    };
+                    println!(
+                        "SELF-ALLOWED: '{}' [{}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4}){suffix}",
+                        f.a, f.a_kind, f.pairs, f.max_depth, f.sample[0], f.sample[1], f.sample[2]
+                    );
+                }
+            } else if f.is_clip {
+                let suffix = if f.allowed_exceeded {
+                    let lim = f.allowed_max_depth.unwrap_or(0.0);
+                    match &f.reason {
+                        Some(why) => format!(" [exceeded allowed limit={lim:.4}: {why}]"),
+                        None => format!(" [exceeded allowed limit={lim:.4}]"),
+                    }
+                } else {
+                    String::new()
+                };
                 eprintln!(
-                    "SELF-CLIP: '{}' [{}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4})",
+                    "SELF-CLIP: '{}' [{}] — {} pair(s), max_depth={:.4}, sample=({:.4}, {:.4}, {:.4}){suffix}",
                     f.a, f.a_kind, f.pairs, f.max_depth, f.sample[0], f.sample[1], f.sample[2]
                 );
             } else if !quiet {

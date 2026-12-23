@@ -1081,6 +1081,7 @@ fn build_armor_loft() -> Surface {
         |> allow_contact("Pauldrons", max_depth: 0.035, reason: "pauldron hinges under shoulder trim")
         |> material(roughness: 0.35, metallic: 0.85, name: "ShoulderTrim");
     pauldrons_surface = build_pauldrons(plate_color, trim_color)
+        |> allow_contact("Pauldrons", max_depth: 0.010, reason: "shingled three-tier pauldron overlap")
         |> material(roughness: 0.28, metallic: 0.50, name: "Pauldrons");
 
     // 7. Metallic rivet domes collected cleanly into their own GLB part.
