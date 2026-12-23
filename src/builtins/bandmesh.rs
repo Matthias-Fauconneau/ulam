@@ -1287,6 +1287,88 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 			])))
 		},
 	);
+
+	/// Extracts ordered open-edge boundary loops from any `Surface` (such as a `bandmesh` sheet before `solidify`, a trimmed patch, or a shell). Returns `[Loop]` where each `Loop` is `(points: [(position, normal, uv)], closed)` ordered with consistent triangle-induced winding, ready for `sweep_rail` or rivet/trim placement.
+	let boundary_loops_ret = Type::anonymous(TypeKind::List(Box::new(nospan(loop_type()))));
+	register(
+		env,
+		"boundary_loops",
+		vec![Parameter {
+			name: nospan("surface"),
+			ty: nospan(Rc::<Surface>::expected_type()),
+			default: None,
+		}],
+		boundary_loops_ret,
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let mut all_loops: Vec<Value<'t>> = Vec::new();
+			for sm in &surface.submeshes {
+				let n_verts = sm.positions.len();
+				if n_verts == 0 || sm.indices.is_empty() {
+					continue;
+				}
+				let mut edge_counts: std::collections::HashMap<(u32, u32), (usize, (u32, u32))> =
+					std::collections::HashMap::new();
+				for tri in &sm.indices {
+					for &(a, b) in &[(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+						let key = if a < b { (a, b) } else { (b, a) };
+						edge_counts
+							.entry(key)
+							.and_modify(|entry| entry.0 += 1)
+							.or_insert((1, (a, b)));
+					}
+				}
+				let boundary_edges: Vec<(u32, u32)> = edge_counts
+					.into_values()
+					.filter_map(|(count, dir_edge)| if count == 1 { Some(dir_edge) } else { None })
+					.collect();
+				if boundary_edges.is_empty() {
+					continue;
+				}
+				let normals: Vec<[f32; 3]> = if sm.normals.len() == n_verts {
+					sm.normals.clone()
+				} else {
+					let mut acc = vec![[0.0f32; 3]; n_verts];
+					for tri in &sm.indices {
+						let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+						if i0 >= n_verts || i1 >= n_verts || i2 >= n_verts {
+							continue;
+						}
+						let p0 = sm.positions[i0];
+						let p1 = sm.positions[i1];
+						let p2 = sm.positions[i2];
+						let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+						let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+						let fnrm = [
+							e1[1] * e2[2] - e1[2] * e2[1],
+							e1[2] * e2[0] - e1[0] * e2[2],
+							e1[0] * e2[1] - e1[1] * e2[0],
+						];
+						for idx in [i0, i1, i2] {
+							acc[idx][0] += fnrm[0];
+							acc[idx][1] += fnrm[1];
+							acc[idx][2] += fnrm[2];
+						}
+					}
+					acc.into_iter()
+						.map(|n| {
+							let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+							if len > 1e-8 { [n[0] / len, n[1] / len, n[2] / len] } else { [0.0, 1.0, 0.0] }
+						})
+						.collect()
+				};
+				let uvs: Vec<[f32; 2]> = if sm.uvs.len() == n_verts {
+					sm.uvs.clone()
+				} else {
+					vec![[0.0, 0.0]; n_verts]
+				};
+				if let Value::List(loops) = build_clipped_loop_values(&boundary_edges, &sm.positions, &normals, &uvs) {
+					all_loops.extend(loops.iter().cloned());
+				}
+			}
+			Ok(Value::List(Rc::new(all_loops)))
+		},
+	);
 }
 
 fn build_clipped_loop_values<'t>(

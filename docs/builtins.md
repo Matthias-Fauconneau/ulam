@@ -30,6 +30,7 @@ fn bandmesh(bands: [Band], res_u: int = 4, tex_res: int = 0) -> (surface: Surfac
 /// count is a multiple of 3 (at least 3), the final segment closes back to `points[0]`.
 fn bezier(points: [vec3], closed: bool = false) -> CubicPath
 fn blend_seam(surface: Surface, base: Surface, radius: float = 0.08, flare: float = 0.025) -> Surface
+fn boundary_loops(surface: Surface) -> [Loop]
 fn bounds(surface: Surface) -> (min: vec3, max: vec3, center: vec3, size: vec3)
 /// Constructs a Catmull-Rom cubic spline passing through `points`. `alpha` controls the
 /// parameterization (`0.0` uniform, `0.5` centripetal, `1.0` chordal); `closed` wraps the

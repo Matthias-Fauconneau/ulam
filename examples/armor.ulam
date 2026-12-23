@@ -339,11 +339,12 @@ fn build_conformal_plate(
                 angle = angle_left + s * (angle_right - angle_left);
                 vt = v_top_fn(s);
                 vb = v_bot_fn(s);
-                v_here = lerp(vt, vb, t);
+                t_up = 1.0 - t;
+                v_here = lerp(vt, vb, t_up);
                 // Shingle flare: top tucks gently in (`off_top`), bottom flares cleanly out (`off_bot`).
-                base_lift = lerp(off_top, off_bot, t);
+                base_lift = lerp(off_top, off_bot, t_up);
                 // Crisp gothic center spine ridge peaking at s = 0.5 and fading at top/sides.
-                ridge = ridge_peak * pow(clamp(1.0 - abs(signed_s), 0.0, 1.0), ridge_power) * (0.35 + 0.65 * t);
+                ridge = ridge_peak * pow(clamp(1.0 - abs(signed_s), 0.0, 1.0), ridge_power) * (0.35 + 0.65 * t_up);
                 pt = conformal_point(stations, angle, v_here, base_lift + ridge);
                 (position: pt.position, color: plate_color)
             },
@@ -355,10 +356,15 @@ fn build_conformal_plate(
             zone: zone_name,
         ),
     ];
-    band
+    sheet = band
         |> bandmesh(res_u: res_u)
-        |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
-        |> solidify(thickness: 0.006, bevel: 0.28, center: 0.0)
+        |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface };
+    solid_plate = solidify(sheet, thickness: 0.006, bevel: 0.28, center: 0.0);
+    rim_profile = rolled_rim(0.0026, 0.0036);
+    rims = boundary_loops(sheet) |>> fn(lp: Loop) -> Surface {
+        sweep_rail(lp, rim_profile, offset: -0.0005, solid: true, color: plate_color)
+    };
+    combine([solid_plate, combine(rims)])
 }
 
 // Builds a single flaring arched shoulder tier rail for one pauldron (right side, +X).
@@ -1054,6 +1060,7 @@ fn build_armor_loft() -> Surface {
         |> material(roughness: 0.28, metallic: 0.45, name: "BackScapula");
     collar_plates_surface = build_collar_plates(params_list, plate_color, trim_color)
         |> ensure_clearance([base_torso, back_scapula_surface], clearance: 0.002, max_dist: 0.05)
+        |> allow_contact("CollarPlates", max_depth: 0.010, reason: "shingled collar plate and rim overlap")
         |> allow_contact("BackScapula", max_depth: 0.012, reason: "shingled collar plate overlap")
         |> allow_contact("ShoulderTrim", max_depth: 0.010, reason: "collar plate tucks under shoulder trim")
         |> material(roughness: 0.28, metallic: 0.45, name: "CollarPlates");
