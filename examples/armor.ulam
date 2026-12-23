@@ -1026,6 +1026,9 @@ fn build_armor_loft() -> Surface {
         )
     };
     armhole_trim_surface = combine(armhole_trims)
+        |> allow_contact("ArmorBase", max_depth: 0.015, reason: "armhole trim wraps torso rim")
+        |> allow_contact("SideStraps", max_depth: 0.015, reason: "side straps anchor behind armhole trim")
+        |> allow_contact("ShoulderTrim", max_depth: 0.048, reason: "shoulder trim overlaps armhole junction")
         |> material(roughness: 0.35, metallic: 0.85, name: "ArmholeTrim");
 
     // 2. Rolled collar rim flange around the top knot ring (thinner to hug silhouette).
@@ -1051,6 +1054,8 @@ fn build_armor_loft() -> Surface {
         |> material(roughness: 0.28, metallic: 0.45, name: "BackScapula");
     collar_plates_surface = build_collar_plates(params_list, plate_color, trim_color)
         |> ensure_clearance([base_torso, back_scapula_surface], clearance: 0.002, max_dist: 0.05)
+        |> allow_contact("BackScapula", max_depth: 0.012, reason: "shingled collar plate overlap")
+        |> allow_contact("ShoulderTrim", max_depth: 0.010, reason: "collar plate tucks under shoulder trim")
         |> material(roughness: 0.28, metallic: 0.45, name: "CollarPlates");
     back_chevrons_surface = build_chevron_plates(params_list, pi, 0.88, false, plate_color, trim_color)
         |> ensure_clearance(base_torso, clearance: 0.002, max_dist: 0.05)
@@ -1072,12 +1077,16 @@ fn build_armor_loft() -> Surface {
     // 6. Riveted shoulder collar trim and three-tier flaring pauldrons.
     shoulder_parts = build_shoulder_trim_and_rivets(trim_color, rivet_color);
     shoulder_trim_surface = shoulder_parts.trim
+        |> allow_contact("ArmorBase", max_depth: 0.028, reason: "shoulder trim seats over torso shoulder seam")
+        |> allow_contact("Pauldrons", max_depth: 0.035, reason: "pauldron hinges under shoulder trim")
         |> material(roughness: 0.35, metallic: 0.85, name: "ShoulderTrim");
     pauldrons_surface = build_pauldrons(plate_color, trim_color)
         |> material(roughness: 0.28, metallic: 0.50, name: "Pauldrons");
 
     // 7. Metallic rivet domes collected cleanly into their own GLB part.
     rivets_surface = combine([strap_parts.rivets, tasset_parts.rivets, shoulder_parts.rivets])
+        |> allow_contact("HipTassets", max_depth: 0.010, reason: "rivet domes seated into tassets")
+        |> allow_contact("ShoulderTrim", max_depth: 0.012, reason: "rivet domes seated into shoulder trim")
         |> material(roughness: 0.28, metallic: 0.90, name: "Rivets");
 
     combine([
