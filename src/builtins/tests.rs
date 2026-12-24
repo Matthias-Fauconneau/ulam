@@ -814,6 +814,61 @@ fn main() -> Surface {
 	}
 
 	#[test]
+	fn test_composable_region_faceting_builtins() {
+		let src = r#"
+fn main() -> Surface {
+    sheet = bandmesh(
+        res_u: 6,
+        tex_res: 4,
+        bands: [(
+            res_v: 6,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+                x = u - 0.5;
+                z = t - 0.5;
+                y = 0.25 * (x * x + z * z);
+                (position: (x: x, y: y, z: z), color: (r: 0.2, g: 0.5, b: 0.9))
+            }
+        )]
+    ).surface;
+    region_id = fn(p: (x: float, y: float, z: float)) -> string {
+        if p.x < -0.15 { "left" }
+        else if p.x > 0.15 { "right" }
+        else if p.z >= 0.0 { "center_front" }
+        else { "center_back" }
+    };
+    cut = cut_by_region(sheet, region: region_id, iterations: 6);
+    split = split_by_region(cut, region: region_id);
+    faceted = parts(split) |>> fn(part: Surface) -> Surface {
+        st = surface_stats(part);
+        shrunk = inset_surface(part, distance: 0.01);
+        map_vertices(shrunk, field: fn(p: (x: float, y: float, z: float), n: (x: float, y: float, z: float), uv: (u: float, v: float), c: (r: float, g: float, b: float)) -> (position: (x: float, y: float, z: float), normal: (x: float, y: float, z: float)) {
+            dx = p.x - st.center.x;
+            dy = p.y - st.center.y;
+            dz = p.z - st.center.z;
+            d = dx * st.normal.x + dy * st.normal.y + dz * st.normal.z;
+            flat_p = (x: p.x - st.normal.x * d, y: p.y - st.normal.y * d, z: p.z - st.normal.z * d);
+            (position: flat_p, normal: st.normal)
+        })
+    };
+    merged = merge_submeshes(combine(faceted), name: "FacetedSheet");
+    st_all = surface_stats(merged);
+    if st_all.area > 0.0 && st_all.triangles > 0 { merged } else { sheet }
+}
+"#;
+		let surf = eval_surface(src);
+		assert_eq!(surf.submeshes.len(), 1, "merge_submeshes should collapse into 1 submesh");
+		let sm = &surf.submeshes[0];
+		assert_eq!(sm.material.name.as_deref(), Some("FacetedSheet"));
+		assert!(sm.zones.len() == 4, "expected 4 preserved zones, got {}", sm.zones.len());
+		assert_eq!(sm.normals.len(), sm.positions.len(), "normals must remain aligned");
+		assert!(!sm.indices.is_empty(), "merged surface should have triangles");
+	}
+
+	#[test]
 	fn test_sdf_mesh_uvunwrap_refine_boosts_texel_density() {
 		let src = r#"
 fn main() -> Surface {

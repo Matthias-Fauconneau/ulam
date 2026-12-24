@@ -55,6 +55,12 @@ fn crease_normals(surface: Surface, angle: float = 0.0) -> Surface
 /// vertex attributes across cut edges. Compose with `split_by_region` and `parts` for clean
 /// region/panel separations.
 fn cut_by_field(surface: Surface, field: fn(vec3) -> float, threshold: float = 0.0) -> Surface
+/// Inserts exact polygonal seam edges along the boundaries between arbitrary regions
+/// returned by `region(position)` (`string` or `int`). Every straddling edge is
+/// binary-searched for `iterations` steps to locate the transition point, and every
+/// straddling triangle is split while linearly interpolating all vertex attributes.
+/// Compose with `split_by_region`, `parts`, `surface_stats`, `map_vertices`, and `merge_submeshes`.
+fn cut_by_region(surface: Surface, region: fn(vec3) -> any, iterations: int = 6) -> Surface
 /// Displaces every vertex of `surface` using `field(position, normal, uv)`.
 /// Returning a `float` pushes along the vertex normal; returning a `vec3` applies a
 /// world-space offset directly. Recomputes smooth normals unless `recompute_normals` is false.
@@ -96,6 +102,10 @@ fn fract(x: float) -> float
 fn ik(surface: Surface, targets: [(joint: string, target: vec3, pole: vec3)]) -> Surface
 /// Offsets each point of a `Loop` inward along the tangent-plane binormal `cross(normal, tangent)` by `distance` (negative values offset outward). Preserves `normal`, `uv`, and `closed`. For loops returned by `bandmesh` or `boundary_loops` with consistent CCW triangle-induced winding, positive `distance` moves toward the patch interior—useful for inset rivets, double-line piping, or trim grooves.
 fn inset_loop(loop: Loop, distance: float) -> Loop
+/// Offsets open boundary vertices of each submesh inward along the surface tangent plane
+/// by `distance` (negative values push outward). Inward steps are clamped safely against
+/// adjacent edge lengths so sharp corners stay non-inverted.
+fn inset_surface(surface: Surface, distance: float) -> Surface
 /// Prints a concise summary of `value` (with optional `label`) to stderr and returns `value`
 /// unchanged for zero-friction instrumentation inside `|>` pipelines.
 fn inspect(value: any, label: string = "") -> any
@@ -105,8 +115,17 @@ fn len(list: [any]) -> int
 fn ln(x: float) -> float
 /// Loads a PNG image from disk into a `Texture` (sRGB `rgb` and optional linear `alpha`).
 fn load_image(path: string) -> Texture
+/// Transforms every vertex of `surface` via `field(position, normal, uv, color)`.
+/// Returning a record with optional `position`, `normal`, `color`, or `uv` fields
+/// updates only those attributes; returning a `vec3` updates `position` directly.
+/// Leaves supplied normals intact unless `recompute_normals` is true.
+fn map_vertices(surface: Surface, field: fn(vec3, vec3, (u: float, v: float), rgb3) -> any, recompute_normals: bool = false) -> Surface
 /// Applies PBR material properties (`roughness`, `metallic`, `name`, alpha mode/cutoff, sheen, anisotropy, clearcoat, linear-RGB `emissive`/`emissive_strength`, `normal_scale`, `transmission`, `ior`, `thickness`, `attenuation_color`, `attenuation_distance`, `iridescence`, and `iridescence_ior`) to all submeshes.
 fn material(surface: Surface, roughness: float = 0.6, metallic: float = 0.0, name: string = "", alpha_cutoff: float = -1.0, alpha_mode: string = "", sheen_color: rgb3 = (r: -1.0, g: -1.0, b: -1.0), sheen_roughness: float = -1.0, anisotropy_strength: float = -1.0, anisotropy_rotation: float = 0.0, clearcoat: float = -1.0, clearcoat_roughness: float = -1.0, emissive: rgb3 = (r: -1.0, g: -1.0, b: -1.0), emissive_strength: float = -1.0, normal_scale: float = -1.0, transmission: float = -1.0, ior: float = -1.0, thickness: float = -1.0, attenuation_color: rgb3 = (r: -1.0, g: -1.0, b: -1.0), attenuation_distance: float = -1.0, iridescence: float = -1.0, iridescence_ior: float = -1.0) -> Surface
+/// Collapses all submeshes of `surface` into a single submesh (one GLB draw call/material)
+/// while preserving split vertices, seam normals, vertex attributes, and per-triangle `zone` tags.
+/// Keeps the first submesh's material and texture, overriding `name` when non-empty.
+fn merge_submeshes(surface: Surface, name: string = "") -> Surface
 /// Mirrors `surface` across the plane orthogonal to `axis` (`"x"`, `"y"`, or `"z"`),
 /// negating positions, normals, and tangents along that axis, negating tangent handedness,
 /// and flipping triangle winding to preserve outward-facing normals.
@@ -169,10 +188,13 @@ fn snap_to(surface: Surface, point: vec3) -> frame
 /// `center = 0.0` extrudes inward from the original surface, `0.5` centers symmetrically,
 /// and `1.0` extrudes outward from the original surface.
 fn solidify(surface: Surface, thickness: float = 0.01, bevel: float = 0.0, center: float = 0.0) -> Surface
-/// Splits each submesh into separate named submeshes by evaluating `region(centroid)` per triangle,
 /// preserving original smooth welded normals, tangents, colors, UVs, and skin weights across seams.
 fn split_by_region(surface: Surface, region: fn(vec3) -> string) -> Surface
 fn sqrt(x: float) -> float
+/// Computes aggregate geometric statistics across `surface`:
+/// area-weighted `center` and unit `normal`, bounding box (`min`, `max`, `size`),
+/// total `area`, `vertices`, and `triangles`.
+fn surface_stats(surface: Surface) -> (center: vec3, normal: vec3, min: vec3, max: vec3, size: vec3, area: float, vertices: int, triangles: int)
 /// Sweeps a closed 2D cross-section `profile(u, v)` returning `(x: float, y: float)` along
 /// `curve` using twist-free parallel-transport (RMF) frames. `u` wraps `[0, 1]` around the
 /// closed loop and `v` runs `[0, 1]` from root to tip.

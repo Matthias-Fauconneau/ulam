@@ -768,6 +768,525 @@ impl Surface {
 		})
 	}
 
+	/// Inserts exact polygonal seam edges along the boundaries between arbitrary regions
+	/// returned by `region(position)`. Every edge whose endpoints fall in different regions
+	/// is binary-searched for `iterations` steps to locate the transition point, and every
+	/// straddling triangle is split while linearly interpolating all vertex attributes.
+	pub fn cut_by_region(
+		&self,
+		iterations: usize,
+		mut region: impl FnMut([f32; 3]) -> std::result::Result<String, String>,
+	) -> std::result::Result<Self, String> {
+		let depth = iterations.clamp(1, 16);
+		let mut out_submeshes = Vec::with_capacity(self.submeshes.len());
+		for sm in &self.submeshes {
+			let n_verts = sm.positions.len();
+			let has_normals = sm.normals.len() == n_verts;
+			let has_tangents = sm.tangents.len() == n_verts;
+			let has_colors = sm.colors.len() == n_verts;
+			let has_uvs = sm.uvs.len() == n_verts;
+			let has_biomes = sm.biome_weights.len() == n_verts;
+			let has_joints = sm.joints.len() == n_verts;
+			let has_weights = sm.weights.len() == n_verts;
+
+			let mut labels = Vec::with_capacity(n_verts);
+			for &p in &sm.positions {
+				labels.push(region(p)?);
+			}
+
+			let mut positions = sm.positions.clone();
+			let mut normals = sm.normals.clone();
+			let mut tangents = sm.tangents.clone();
+			let mut colors = sm.colors.clone();
+			let mut uvs = sm.uvs.clone();
+			let mut biome_weights = sm.biome_weights.clone();
+			let mut joints = sm.joints.clone();
+			let mut weights = sm.weights.clone();
+			let mut edge_cache: std::collections::HashMap<(u32, u32), u32> =
+				std::collections::HashMap::new();
+
+			let mut interp_edge = |a: u32, b: u32| -> std::result::Result<u32, String> {
+				let (u, v) = if a < b { (a, b) } else { (b, a) };
+				if let Some(&idx) = edge_cache.get(&(u, v)) {
+					return Ok(idx);
+				}
+				let (ia, ib) = (u as usize, v as usize);
+				let pa = positions[ia];
+				let pb = positions[ib];
+				let label_a = &labels[ia];
+				let mut lo = 0.0f32;
+				let mut hi = 1.0f32;
+				for _ in 0..depth {
+					let mid = 0.5 * (lo + hi);
+					let pm = [
+						pa[0] + (pb[0] - pa[0]) * mid,
+						pa[1] + (pb[1] - pa[1]) * mid,
+						pa[2] + (pb[2] - pa[2]) * mid,
+					];
+					let lm = region(pm)?;
+					if &lm == label_a {
+						lo = mid;
+					} else {
+						hi = mid;
+					}
+				}
+				let t = (0.5 * (lo + hi)).clamp(0.0, 1.0);
+				let lerp3 = |x: [f32; 3], y: [f32; 3]| {
+					[
+						x[0] + (y[0] - x[0]) * t,
+						x[1] + (y[1] - x[1]) * t,
+						x[2] + (y[2] - x[2]) * t,
+					]
+				};
+				let idx = positions.len() as u32;
+				positions.push(lerp3(pa, pb));
+				if has_normals {
+					let n = lerp3(normals[ia], normals[ib]);
+					let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+					normals.push(if len > 1e-8 {
+						[n[0] / len, n[1] / len, n[2] / len]
+					} else {
+						normals[ia]
+					});
+				}
+				if has_tangents {
+					let tg = lerp3(
+						[tangents[ia][0], tangents[ia][1], tangents[ia][2]],
+						[tangents[ib][0], tangents[ib][1], tangents[ib][2]],
+					);
+					let len = (tg[0] * tg[0] + tg[1] * tg[1] + tg[2] * tg[2]).sqrt();
+					let handed = tangents[ia][3];
+					tangents.push(if len > 1e-8 {
+						[tg[0] / len, tg[1] / len, tg[2] / len, handed]
+					} else {
+						tangents[ia]
+					});
+				}
+				if has_colors {
+					colors.push(lerp3(colors[ia], colors[ib]));
+				}
+				if has_uvs {
+					uvs.push([
+						uvs[ia][0] + (uvs[ib][0] - uvs[ia][0]) * t,
+						uvs[ia][1] + (uvs[ib][1] - uvs[ia][1]) * t,
+					]);
+				}
+				if has_biomes {
+					biome_weights.push(biome_weights[ia] + (biome_weights[ib] - biome_weights[ia]) * t);
+				}
+				if has_joints {
+					joints.push(if t < 0.5 { joints[ia] } else { joints[ib] });
+				}
+				if has_weights {
+					weights.push([
+						weights[ia][0] + (weights[ib][0] - weights[ia][0]) * t,
+						weights[ia][1] + (weights[ib][1] - weights[ia][1]) * t,
+						weights[ia][2] + (weights[ib][2] - weights[ia][2]) * t,
+						weights[ia][3] + (weights[ib][3] - weights[ia][3]) * t,
+					]);
+				}
+				edge_cache.insert((u, v), idx);
+				Ok(idx)
+			};
+
+			let mut indices = Vec::with_capacity(sm.indices.len());
+			for &tri in &sm.indices {
+				let l0 = &labels[tri[0] as usize];
+				let l1 = &labels[tri[1] as usize];
+				let l2 = &labels[tri[2] as usize];
+				let eq01 = l0 == l1;
+				let eq12 = l1 == l2;
+				let eq20 = l2 == l0;
+				if eq01 && eq12 {
+					indices.push(tri);
+				} else if eq01 {
+					// Lone vertex is tri[2]
+					let i0 = tri[2];
+					let i1 = tri[0];
+					let i2 = tri[1];
+					let m01 = interp_edge(i0, i1)?;
+					let m02 = interp_edge(i0, i2)?;
+					indices.push([i0, m01, m02]);
+					indices.push([m01, i1, i2]);
+					indices.push([m01, i2, m02]);
+				} else if eq12 {
+					// Lone vertex is tri[0]
+					let i0 = tri[0];
+					let i1 = tri[1];
+					let i2 = tri[2];
+					let m01 = interp_edge(i0, i1)?;
+					let m02 = interp_edge(i0, i2)?;
+					indices.push([i0, m01, m02]);
+					indices.push([m01, i1, i2]);
+					indices.push([m01, i2, m02]);
+				} else if eq20 {
+					// Lone vertex is tri[1]
+					let i0 = tri[1];
+					let i1 = tri[2];
+					let i2 = tri[0];
+					let m01 = interp_edge(i0, i1)?;
+					let m02 = interp_edge(i0, i2)?;
+					indices.push([i0, m01, m02]);
+					indices.push([m01, i1, i2]);
+					indices.push([m01, i2, m02]);
+				} else {
+					// All 3 vertices in distinct regions (triple junction)
+					let m01 = interp_edge(tri[0], tri[1])?;
+					let m12 = interp_edge(tri[1], tri[2])?;
+					let m20 = interp_edge(tri[2], tri[0])?;
+					indices.push([tri[0], m01, m20]);
+					indices.push([m01, tri[1], m12]);
+					indices.push([m20, m12, tri[2]]);
+					indices.push([m01, m12, m20]);
+				}
+			}
+
+			out_submeshes.push(SubMesh {
+				positions,
+				normals,
+				tangents,
+				colors,
+				uvs,
+				biome_weights,
+				joints,
+				weights,
+				skin_index: sm.skin_index,
+				indices,
+				material: sm.material.clone(),
+				texture: sm.texture.clone(),
+				sdf_info: sm.sdf_info,
+				instance_transforms: sm.instance_transforms.clone(),
+				instance_colors: sm.instance_colors.clone(),
+				instance_normals: sm.instance_normals.clone(),
+				instance_joints: sm.instance_joints.clone(),
+				instance_weights: sm.instance_weights.clone(),
+				zones: sm.zones.clone(),
+			});
+		}
+		Ok(Self {
+			submeshes: out_submeshes,
+			joints: self.joints.clone(),
+			skins: self.skins.clone(),
+			placements: self.placements.clone(),
+		})
+	}
+
+	/// Computes aggregate geometric statistics across all submeshes (area-weighted centroid,
+	/// area-weighted unit normal, bounding box, total surface area, vertex & triangle counts).
+	pub fn surface_stats(&self) -> ([f32; 3], [f32; 3], [f32; 3], [f32; 3], f32, usize, usize) {
+		let (min, max) = self.bounds();
+		let mut area_sum = 0.0f64;
+		let mut centroid_acc = [0.0f64; 3];
+		let mut normal_acc = [0.0f64; 3];
+		let mut vert_count = 0usize;
+		let mut tri_count = 0usize;
+		for sm in &self.submeshes {
+			vert_count += sm.positions.len();
+			tri_count += sm.indices.len();
+			for tri in &sm.indices {
+				let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+				if i0 >= sm.positions.len() || i1 >= sm.positions.len() || i2 >= sm.positions.len() {
+					continue;
+				}
+				let p0 = sm.positions[i0];
+				let p1 = sm.positions[i1];
+				let p2 = sm.positions[i2];
+				let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+				let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+				let cx = (e1[1] * e2[2] - e1[2] * e2[1]) as f64;
+				let cy = (e1[2] * e2[0] - e1[0] * e2[2]) as f64;
+				let cz = (e1[0] * e2[1] - e1[1] * e2[0]) as f64;
+				let doubled_area = (cx * cx + cy * cy + cz * cz).sqrt();
+				if doubled_area > 1e-12 {
+					let area = 0.5 * doubled_area;
+					area_sum += area;
+					centroid_acc[0] += ((p0[0] + p1[0] + p2[0]) as f64 / 3.0) * area;
+					centroid_acc[1] += ((p0[1] + p1[1] + p2[1]) as f64 / 3.0) * area;
+					centroid_acc[2] += ((p0[2] + p1[2] + p2[2]) as f64 / 3.0) * area;
+					normal_acc[0] += cx * 0.5;
+					normal_acc[1] += cy * 0.5;
+					normal_acc[2] += cz * 0.5;
+				}
+			}
+		}
+		let center = if area_sum > 1e-12 {
+			[
+				(centroid_acc[0] / area_sum) as f32,
+				(centroid_acc[1] / area_sum) as f32,
+				(centroid_acc[2] / area_sum) as f32,
+			]
+		} else {
+			[
+				0.5 * (min[0] + max[0]),
+				0.5 * (min[1] + max[1]),
+				0.5 * (min[2] + max[2]),
+			]
+		};
+		let nlen = (normal_acc[0] * normal_acc[0]
+			+ normal_acc[1] * normal_acc[1]
+			+ normal_acc[2] * normal_acc[2])
+			.sqrt();
+		let normal = if nlen > 1e-12 {
+			[
+				(normal_acc[0] / nlen) as f32,
+				(normal_acc[1] / nlen) as f32,
+				(normal_acc[2] / nlen) as f32,
+			]
+		} else {
+			[0.0, 1.0, 0.0]
+		};
+		(center, normal, min, max, area_sum as f32, vert_count, tri_count)
+	}
+
+	/// Collapses all submeshes into a single submesh (one GLB draw call/material)
+	/// while preserving split vertices, seam normals, attributes, and per-triangle zones.
+	pub fn merge_submeshes(&self, name: Option<String>) -> Self {
+		let Some(first) = self.submeshes.first() else {
+			return self.clone();
+		};
+		if self.submeshes.len() == 1 {
+			let mut out = self.clone();
+			if let Some(n) = name.filter(|s| !s.is_empty()) {
+				out.submeshes[0].material.name = Some(n);
+			}
+			return out;
+		}
+		let any_normals = self.submeshes.iter().any(|s| s.normals.len() == s.positions.len() && !s.positions.is_empty());
+		let any_tangents = self.submeshes.iter().any(|s| s.tangents.len() == s.positions.len() && !s.positions.is_empty());
+		let any_colors = self.submeshes.iter().any(|s| s.colors.len() == s.positions.len() && !s.positions.is_empty());
+		let any_uvs = self.submeshes.iter().any(|s| s.uvs.len() == s.positions.len() && !s.positions.is_empty());
+		let any_biomes = self.submeshes.iter().any(|s| s.biome_weights.len() == s.positions.len() && !s.positions.is_empty());
+		let any_joints = self.submeshes.iter().any(|s| s.joints.len() == s.positions.len() && !s.positions.is_empty());
+		let any_weights = self.submeshes.iter().any(|s| s.weights.len() == s.positions.len() && !s.positions.is_empty());
+
+		let mut positions = Vec::new();
+		let mut normals = Vec::new();
+		let mut tangents = Vec::new();
+		let mut colors = Vec::new();
+		let mut uvs = Vec::new();
+		let mut biome_weights = Vec::new();
+		let mut joints = Vec::new();
+		let mut weights = Vec::new();
+		let mut indices = Vec::new();
+		let mut zone_map: std::collections::BTreeMap<String, Vec<[usize; 2]>> =
+			std::collections::BTreeMap::new();
+
+		for sm in &self.submeshes {
+			let v_off = positions.len() as u32;
+			let t_off = indices.len();
+			let n = sm.positions.len();
+			positions.extend_from_slice(&sm.positions);
+			if any_normals {
+				if sm.normals.len() == n {
+					normals.extend_from_slice(&sm.normals);
+				} else {
+					normals.resize(normals.len() + n, [0.0, 1.0, 0.0]);
+				}
+			}
+			if any_tangents {
+				if sm.tangents.len() == n {
+					tangents.extend_from_slice(&sm.tangents);
+				} else {
+					tangents.resize(tangents.len() + n, [1.0, 0.0, 0.0, 1.0]);
+				}
+			}
+			if any_colors {
+				if sm.colors.len() == n {
+					colors.extend_from_slice(&sm.colors);
+				} else {
+					colors.resize(colors.len() + n, [1.0, 1.0, 1.0]);
+				}
+			}
+			if any_uvs {
+				if sm.uvs.len() == n {
+					uvs.extend_from_slice(&sm.uvs);
+				} else {
+					uvs.resize(uvs.len() + n, [0.0, 0.0]);
+				}
+			}
+			if any_biomes {
+				if sm.biome_weights.len() == n {
+					biome_weights.extend_from_slice(&sm.biome_weights);
+				} else {
+					biome_weights.resize(biome_weights.len() + n, 0.0);
+				}
+			}
+			if any_joints {
+				if sm.joints.len() == n {
+					joints.extend_from_slice(&sm.joints);
+				} else {
+					joints.resize(joints.len() + n, [0, 0, 0, 0]);
+				}
+			}
+			if any_weights {
+				if sm.weights.len() == n {
+					weights.extend_from_slice(&sm.weights);
+				} else {
+					weights.resize(weights.len() + n, [0.0, 0.0, 0.0, 0.0]);
+				}
+			}
+			for tri in &sm.indices {
+				indices.push([tri[0] + v_off, tri[1] + v_off, tri[2] + v_off]);
+			}
+			if !sm.zones.is_empty() {
+				for z in &sm.zones {
+					let entry = zone_map.entry(z.name.clone()).or_default();
+					for r in &z.ranges {
+						entry.push([r[0] + t_off, r[1] + t_off]);
+					}
+				}
+			} else if let Some(ref sm_name) = sm.material.name {
+				if !sm.indices.is_empty() {
+					zone_map
+						.entry(sm_name.clone())
+						.or_default()
+						.push([t_off, t_off + sm.indices.len()]);
+				}
+			}
+		}
+
+		let zones = zone_map
+			.into_iter()
+			.map(|(zname, ranges)| ZoneRange { name: zname, ranges })
+			.collect();
+		let mut material = first.material.clone();
+		if let Some(n) = name.filter(|s| !s.is_empty()) {
+			material.name = Some(n);
+		}
+		Self {
+			submeshes: vec![SubMesh {
+				positions,
+				normals,
+				tangents,
+				colors,
+				uvs,
+				biome_weights,
+				joints,
+				weights,
+				skin_index: first.skin_index,
+				indices,
+				material,
+				texture: first.texture.clone(),
+				sdf_info: first.sdf_info,
+				instance_transforms: first.instance_transforms.clone(),
+				instance_colors: first.instance_colors.clone(),
+				instance_normals: first.instance_normals.clone(),
+				instance_joints: first.instance_joints.clone(),
+				instance_weights: first.instance_weights.clone(),
+				zones,
+			}],
+			joints: self.joints.clone(),
+			skins: self.skins.clone(),
+			placements: self.placements.clone(),
+		}
+	}
+
+	/// Offsets open boundary vertices of each submesh inward along the surface tangent plane
+	/// by `distance` (negative values push outward). Inward displacements are clamped safely
+	/// against adjacent edge lengths so sharp corners stay non-inverted.
+	pub fn inset_surface(&self, distance: f32) -> Self {
+		let mut out = self.clone();
+		if distance.abs() <= 1e-8 {
+			return out;
+		}
+		for sm in &mut out.submeshes {
+			let n_verts = sm.positions.len();
+			if n_verts == 0 || sm.indices.is_empty() {
+				continue;
+			}
+			let mut edge_counts: std::collections::HashMap<(u32, u32), (usize, u32, u32, [f32; 3])> =
+				std::collections::HashMap::new();
+			let mut min_edge = vec![f32::INFINITY; n_verts];
+
+			for tri in &sm.indices {
+				let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+				if i0 >= n_verts || i1 >= n_verts || i2 >= n_verts {
+					continue;
+				}
+				let p0 = sm.positions[i0];
+				let p1 = sm.positions[i1];
+				let p2 = sm.positions[i2];
+				let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+				let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+				let fnx = e1[1] * e2[2] - e1[2] * e2[1];
+				let fny = e1[2] * e2[0] - e1[0] * e2[2];
+				let fnz = e1[0] * e2[1] - e1[1] * e2[0];
+				let flen = (fnx * fnx + fny * fny + fnz * fnz).sqrt();
+				let fnorm = if flen > 1e-10 {
+					[fnx / flen, fny / flen, fnz / flen]
+				} else {
+					[0.0, 1.0, 0.0]
+				};
+				let pairs = [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])];
+				for (a, b) in pairs {
+					let pa = sm.positions[a as usize];
+					let pb = sm.positions[b as usize];
+					let d = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+					let elen = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+					if elen > 1e-8 {
+						min_edge[a as usize] = min_edge[a as usize].min(elen);
+						min_edge[b as usize] = min_edge[b as usize].min(elen);
+					}
+					let key = if a < b { (a, b) } else { (b, a) };
+					edge_counts
+						.entry(key)
+						.and_modify(|e| e.0 += 1)
+						.or_insert((1, a, b, fnorm));
+				}
+			}
+
+			let mut push = vec![[0.0f32; 3]; n_verts];
+			let mut counts = vec![0usize; n_verts];
+			for (_, (count, a, b, fnorm)) in edge_counts {
+				if count != 1 {
+					continue;
+				}
+				let pa = sm.positions[a as usize];
+				let pb = sm.positions[b as usize];
+				let ed = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+				// CCW outward-facing winding: `fnorm x edge_dir` points into the triangle interior.
+				let ix = fnorm[1] * ed[2] - fnorm[2] * ed[1];
+				let iy = fnorm[2] * ed[0] - fnorm[0] * ed[2];
+				let iz = fnorm[0] * ed[1] - fnorm[1] * ed[0];
+				let ilen = (ix * ix + iy * iy + iz * iz).sqrt();
+				if ilen > 1e-8 {
+					let u = [ix / ilen, iy / ilen, iz / ilen];
+					for vi in [a as usize, b as usize] {
+						push[vi][0] += u[0];
+						push[vi][1] += u[1];
+						push[vi][2] += u[2];
+						counts[vi] += 1;
+					}
+				}
+			}
+
+			for i in 0..n_verts {
+				if counts[i] == 0 {
+					continue;
+				}
+				let px = push[i][0];
+				let py = push[i][1];
+				let pz = push[i][2];
+				let plen = (px * px + py * py + pz * pz).sqrt();
+				if plen <= 1e-8 {
+					continue;
+				}
+				let max_step = if distance > 0.0 && min_edge[i].is_finite() {
+					distance.min(min_edge[i] * 0.45)
+				} else {
+					distance
+				};
+				let s = max_step / plen;
+				sm.positions[i][0] += px * s;
+				sm.positions[i][1] += py * s;
+				sm.positions[i][2] += pz * s;
+			}
+			sm.tangents.clear();
+		}
+		out.recompute_smooth_normals();
+		out
+	}
+
 	/// Splits each submesh into separate named submeshes by evaluating `region_fn` at each
 	/// triangle's centroid, preserving original smooth welded normals, tangents, colors, UVs,
 	/// and skin weights across the region boundaries.

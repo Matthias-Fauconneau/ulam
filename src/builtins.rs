@@ -1426,7 +1426,184 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
-	/// Splits each submesh into separate named submeshes by evaluating `region(centroid)` per triangle,
+	/// Inserts exact polygonal seam edges along the boundaries between arbitrary regions
+	/// returned by `region(position)` (`string` or `int`). Every straddling edge is
+	/// binary-searched for `iterations` steps to locate the transition point, and every
+	/// straddling triangle is split while linearly interpolating all vertex attributes.
+	/// Compose with `split_by_region`, `parts`, `surface_stats`, `map_vertices`, and `merge_submeshes`.
+	register(
+		env,
+		"cut_by_region",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("region"),
+				ty: nospan(Type {
+					kind: TypeKind::Function {
+						parameter_types: vec![nospan(vec3::expected_type())],
+						return_type: Box::new(nospan(Type::anonymous(TypeKind::Any))),
+					},
+					alias: None,
+				}),
+				default: None,
+			},
+			Parameter {
+				name: nospan("iterations"),
+				ty: nospan(i64::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(6))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|evaluator, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let region_fn = args.get::<Value>("region")?;
+			let iterations = args.get_or::<i64>("iterations", 6)?.max(1) as usize;
+			let span = args.call_span;
+			let make_vec3 = |v: [f32; 3]| {
+				Value::Record(Rc::new(vec![
+					("x", Value::Float(v[0])),
+					("y", Value::Float(v[1])),
+					("z", Value::Float(v[2])),
+				]))
+			};
+			let mut eval_error: Option<TypeError<'t>> = None;
+			let cut = surface.cut_by_region(iterations, |pos| {
+				match evaluator.invoke_callable(
+					Spanned::new(region_fn.clone(), span),
+					&[EvaluatedArg {
+						name: None,
+						value: Spanned::new(make_vec3(pos), span),
+						span,
+					}],
+					span,
+				) {
+					Ok(Value::String(name)) => Ok(name),
+					Ok(Value::Integer(id)) => Ok(id.to_string()),
+					Ok(_) => Err("cut_by_region callback must return string or int".to_string()),
+					Err(err) => {
+						eval_error = Some(err);
+						Err("cut_by_region callback failed".to_string())
+					},
+				}
+			});
+			if let Some(err) = eval_error {
+				return Err(err);
+			}
+			let out = cut.map_err(|msg| TypeError::Mismatch {
+				expected: Spanned::new(
+					Type {
+						kind: TypeKind::String,
+						alias: Some(Box::leak(msg.into_boxed_str())),
+					},
+					span,
+				),
+				actual: Spanned::new(Type::anonymous(TypeKind::Surface), span),
+			})?;
+			Ok(Value::Surface(Rc::new(out)))
+		},
+	);
+
+	/// Computes aggregate geometric statistics across `surface`:
+	/// area-weighted `center` and unit `normal`, bounding box (`min`, `max`, `size`),
+	/// total `area`, `vertices`, and `triangles`.
+	register(
+		env,
+		"surface_stats",
+		vec![Parameter {
+			name: nospan("surface"),
+			ty: nospan(Rc::<Surface>::expected_type()),
+			default: None,
+		}],
+		Type::anonymous(TypeKind::Record(vec![
+			("center", nospan(vec3::expected_type())),
+			("normal", nospan(vec3::expected_type())),
+			("min", nospan(vec3::expected_type())),
+			("max", nospan(vec3::expected_type())),
+			("size", nospan(vec3::expected_type())),
+			("area", nospan(f32::expected_type())),
+			("vertices", nospan(i64::expected_type())),
+			("triangles", nospan(i64::expected_type())),
+		])),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let (center, normal, min, max, area, vertices, triangles) = surface.surface_stats();
+			let size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+			let mk_v3 = |v: [f32; 3]| {
+				Value::Record(Rc::new(vec![
+					("x", Value::Float(v[0])),
+					("y", Value::Float(v[1])),
+					("z", Value::Float(v[2])),
+				]))
+			};
+			Ok(Value::Record(Rc::new(vec![
+				("center", mk_v3(center)),
+				("normal", mk_v3(normal)),
+				("min", mk_v3(min)),
+				("max", mk_v3(max)),
+				("size", mk_v3(size)),
+				("area", Value::Float(area)),
+				("vertices", Value::Integer(vertices as i64)),
+				("triangles", Value::Integer(triangles as i64)),
+			])))
+		},
+	);
+
+	/// Collapses all submeshes of `surface` into a single submesh (one GLB draw call/material)
+	/// while preserving split vertices, seam normals, vertex attributes, and per-triangle `zone` tags.
+	/// Keeps the first submesh's material and texture, overriding `name` when non-empty.
+	register(
+		env,
+		"merge_submeshes",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("name"),
+				ty: nospan(String::expected_type()),
+				default: Some(nospan(crate::ast::Expr::String("".to_string()))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let name = args.get_or::<String>("name", String::new())?;
+			let name_opt = if name.is_empty() { None } else { Some(name) };
+			Ok(Value::Surface(Rc::new(surface.merge_submeshes(name_opt))))
+		},
+	);
+
+	/// Offsets open boundary vertices of each submesh inward along the surface tangent plane
+	/// by `distance` (negative values push outward). Inward steps are clamped safely against
+	/// adjacent edge lengths so sharp corners stay non-inverted.
+	register(
+		env,
+		"inset_surface",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("distance"),
+				ty: nospan(f32::expected_type()),
+				default: None,
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let distance = args.get::<f32>("distance")?;
+			Ok(Value::Surface(Rc::new(surface.inset_surface(distance))))
+		},
+	);
 	/// preserving original smooth welded normals, tangents, colors, UVs, and skin weights across seams.
 	register(
 		env,
@@ -3704,6 +3881,187 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					new_positions.push(displaced);
 				}
 				sm.positions = new_positions;
+				sm.tangents.clear();
+			}
+			if recompute {
+				out.recompute_smooth_normals();
+			}
+			Ok(Value::Surface(Rc::new(out)))
+		},
+	);
+
+	/// Transforms every vertex of `surface` via `field(position, normal, uv, color)`.
+	/// Returning a record with optional `position`, `normal`, `color`, or `uv` fields
+	/// updates only those attributes; returning a `vec3` updates `position` directly.
+	/// Leaves supplied normals intact unless `recompute_normals` is true.
+	register(
+		env,
+		"map_vertices",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("field"),
+				ty: nospan(Type {
+					kind: TypeKind::Function {
+						parameter_types: vec![
+							nospan(vec3::expected_type()),
+							nospan(vec3::expected_type()),
+							nospan(Type::anonymous(TypeKind::Record(vec![
+								("u", nospan(f32::expected_type())),
+								("v", nospan(f32::expected_type())),
+							]))),
+							nospan(rgb3::expected_type()),
+						],
+						return_type: Box::new(nospan(Type::anonymous(TypeKind::Any))),
+					},
+					alias: None,
+				}),
+				default: None,
+			},
+			Parameter {
+				name: nospan("recompute_normals"),
+				ty: nospan(bool::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Bool(false))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|evaluator, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let field_fn = args.get::<Value>("field")?;
+			let recompute = args.get_or::<bool>("recompute_normals", false)?;
+			let span = args.call_span;
+
+			let mut out = (*surface).clone();
+			let make_vec3 = |v: [f32; 3]| {
+				Value::Record(Rc::new(vec![
+					("x", Value::Float(v[0])),
+					("y", Value::Float(v[1])),
+					("z", Value::Float(v[2])),
+				]))
+			};
+			let make_rgb = |c: [f32; 3]| {
+				Value::Record(Rc::new(vec![
+					("r", Value::Float(c[0])),
+					("g", Value::Float(c[1])),
+					("b", Value::Float(c[2])),
+				]))
+			};
+			for sm in &mut out.submeshes {
+				let n_verts = sm.positions.len();
+				let has_normals = sm.normals.len() == n_verts;
+				let has_uvs = sm.uvs.len() == n_verts;
+				let has_colors = sm.colors.len() == n_verts;
+				let mut new_positions = Vec::with_capacity(n_verts);
+				let mut new_normals = if has_normals { sm.normals.clone() } else { vec![[0.0, 1.0, 0.0]; n_verts] };
+				let mut new_colors = if has_colors { sm.colors.clone() } else { vec![[1.0, 1.0, 1.0]; n_verts] };
+				let mut new_uvs = if has_uvs { sm.uvs.clone() } else { vec![[0.0, 0.0]; n_verts] };
+				let mut wrote_normal = false;
+				let mut wrote_color = false;
+				let mut wrote_uv = false;
+				for i in 0..n_verts {
+					let pos = sm.positions[i];
+					let norm = if has_normals { sm.normals[i] } else { [0.0, 1.0, 0.0] };
+					let uv = if has_uvs { sm.uvs[i] } else { [0.0, 0.0] };
+					let col = if has_colors { sm.colors[i] } else { [1.0, 1.0, 1.0] };
+					let res = evaluator.invoke_callable(
+						Spanned::new(field_fn.clone(), span),
+						&[
+							crate::eval::EvaluatedArg {
+								name: None,
+								value: Spanned::new(make_vec3(pos), span),
+								span,
+							},
+							crate::eval::EvaluatedArg {
+								name: None,
+								value: Spanned::new(make_vec3(norm), span),
+								span,
+							},
+							crate::eval::EvaluatedArg {
+								name: None,
+								value: Spanned::new(
+									Value::Record(Rc::new(vec![
+										("u", Value::Float(uv[0])),
+										("v", Value::Float(uv[1])),
+									])),
+									span,
+								),
+								span,
+							},
+							crate::eval::EvaluatedArg {
+								name: None,
+								value: Spanned::new(make_rgb(col), span),
+								span,
+							},
+						],
+						span,
+					)?;
+					let mut next_pos = pos;
+					if let Value::Record(ref fields) = res {
+						let is_pos_override = fields.iter().any(|(k, _)| matches!(*k, "position" | "normal" | "color" | "uv"));
+						if is_pos_override {
+							for (k, v) in fields.iter() {
+								match *k {
+									"position" => {
+										let vec3(p) = vec3::from_value(v, span)?;
+										next_pos = p;
+									},
+									"normal" => {
+										let vec3(n) = vec3::from_value(v, span)?;
+										let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+										new_normals[i] = if l > 1e-8 { [n[0] / l, n[1] / l, n[2] / l] } else { n };
+										wrote_normal = true;
+									},
+									"color" => {
+										let rgb3(c) = rgb3::from_value(v, span)?;
+										new_colors[i] = c;
+										wrote_color = true;
+									},
+									"uv" => {
+										if let Value::Record(uf) = v {
+											let mut u = new_uvs[i][0];
+											let mut vv = new_uvs[i][1];
+											for (uk, uv_val) in uf.iter() {
+												match (*uk, uv_val) {
+													("u", Value::Float(f)) => u = *f,
+													("u", Value::Integer(x)) => u = *x as f32,
+													("v", Value::Float(f)) => vv = *f,
+													("v", Value::Integer(x)) => vv = *x as f32,
+													_ => {},
+												}
+											}
+											new_uvs[i] = [u, vv];
+											wrote_uv = true;
+										}
+									},
+									_ => {},
+								}
+							}
+						} else {
+							let vec3(p) = vec3::from_value(&res, span)?;
+							next_pos = p;
+						}
+					} else {
+						return Err(TypeError::Mismatch {
+							expected: Spanned::new(Type::anonymous(TypeKind::Any), span),
+							actual: Spanned::new(res.type_of(), span),
+						});
+					}
+					new_positions.push(next_pos);
+				}
+				sm.positions = new_positions;
+				if has_normals || wrote_normal {
+					sm.normals = new_normals;
+				}
+				if has_colors || wrote_color {
+					sm.colors = new_colors;
+				}
+				if has_uvs || wrote_uv {
+					sm.uvs = new_uvs;
+				}
 				sm.tangents.clear();
 			}
 			if recompute {
