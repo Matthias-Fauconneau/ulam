@@ -2,4 +2,5 @@
 - **Keep names accurate when aggregating features**: When adding a capability to an existing function, builtin, or type, verify that its name still accurately describes the combined behavior (rename rather than silently broadening a narrow name).
 - **Role-specific rules**: Follow `src/AGENTS.md` when working on the Rust compiler, and `examples/AGENTS.md` when authoring or editing `.ulam` models.
 - **Prefer clean root-cause fixes over workarounds**: Fix the underlying bug or limitation directly (e.g., in the compiler/library rather than restructuring callers to dodge it); if a clean fix is blocked or out of scope, stop and ask before introducing a workaround.
+- **Keep the compiler lean**: Always implement helpers in `.ulam` (e.g., `examples/common.ulam` or `examples/loft.ulam`) when existing builtins already suffice; only add a Rust builtin when it requires compiler/runtime access or cannot be expressed cleanly in `.ulam`.
 - **Never work around a tool failure**: When a script, build step, or tool fails, diagnose and fix the failure (or stop and report it if blocked) rather than silently falling back to a manual workaround.

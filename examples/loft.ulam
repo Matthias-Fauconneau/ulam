@@ -16,6 +16,21 @@ type Loop = (
 	closed: bool,
 );
 
+/// Projects each point of `loop` onto the closest triangle of `target` within `max_dist`,
+/// optionally filtered to `part`, lifting the hit position along its normal by `offset`.
+fn project_loop(loop: Loop, target: Surface, offset: float = 0.0, max_dist: float = 0.1, part: string = "") -> Loop {
+    pts = loop.points |>> fn(pt: (position: Vec3, normal: Vec3, uv: uv)) -> (position: Vec3, normal: Vec3, uv: uv) {
+        hit = closest_point(target, pt.position, max_dist: max_dist, part: part);
+        if hit.hit {
+            n = hit.normal;
+            (position: add3(hit.position, scale3(n, offset)), normal: n, uv: pt.uv)
+        } else {
+            pt
+        }
+    };
+    (points: pts, closed: loop.closed)
+}
+
 /// Cross-section control point consumed by `sweep_rail`.
 type RailProfilePoint = (x: float, y: float, crease: bool);
 

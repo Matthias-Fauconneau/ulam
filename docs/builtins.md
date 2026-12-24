@@ -146,8 +146,6 @@ fn place(model: Surface, on: frame) -> Surface
 /// Applies joint pose overrides (intrinsic YXZ yaw/pitch/roll in degrees, matching
 /// `glbviewer --pose`) to every skin and scene-placement handle attached to `surface`.
 fn pose(surface: Surface, poses: [(joint: string, yaw: float, pitch: float)]) -> Surface
-/// Projects each point of a `Loop` onto the closest triangle of `target` within `max_dist`, optionally restricted to a named `part`, lifting the hit position along its normal by `offset`. Unmatched points are left unchanged. Preserves `uv` and `closed`—useful for seating trim rails, straps, or rivet loops flush onto curved armor plates.
-fn project_loop(loop: Loop, target: Surface, offset: float = 0.0, max_dist: float = 0.1, part: string = "") -> Loop
 fn rand(seed: int, x: int, y: int, z: int) -> float
 fn range(start: int, stop: int) -> [int]
 /// Casts a directional ray from `origin` along `dir` against triangles of `surface`

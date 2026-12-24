@@ -1114,26 +1114,27 @@ fn build_hip_tassets(stations: [TorsoParams], plate_color: Color, trim_color: Co
     )
 }
 
-// Upward-swept gothic inner shoulder crest fins flanking the collar above each pauldron.
+// Integrated low haute-piece collar guard rising seamlessly out of the inner rim of ShoulderTrim.
+// Protects the neck/shoulder junction from outward-deflected blows without floating off the frame.
 fn build_shoulder_crest(trim_color: Color) -> Surface {
-    crest_prof = ridged_plate(0.007, bevel_frac: 0.22);
+    crest_prof = ridged_plate(0.008, bevel_frac: 0.24);
     top_pts = [
-        (position: v3(0.172, 0.902, -0.100), normal: norm3(v3(0.45, 0.48, -0.72)), uv: (u: 0.0, v: 0.0)),
-        (position: v3(0.184, 0.968, -0.028), normal: norm3(v3(0.65, 0.72,  0.00)), uv: (u: 0.5, v: 0.5)),
-        (position: v3(0.174, 0.898,  0.044), normal: norm3(v3(0.45, 0.48,  0.72)), uv: (u: 1.0, v: 1.0)),
+        (position: v3(0.208, 0.922, -0.106), normal: norm3(v3(0.62, 0.54, -0.57)), uv: (u: 0.0, v: 0.0)),
+        (position: v3(0.232, 0.976, -0.024), normal: norm3(v3(0.76, 0.65,  0.00)), uv: (u: 0.5, v: 0.5)),
+        (position: v3(0.210, 0.918,  0.056), normal: norm3(v3(0.62, 0.54,  0.57)), uv: (u: 1.0, v: 1.0)),
     ];
     bot_pts = [
-        (position: v3(0.194, 0.848, -0.110), normal: norm3(v3(0.72, 0.28, -0.62)), uv: (u: 0.0, v: 0.0)),
-        (position: v3(0.214, 0.872, -0.028), normal: norm3(v3(0.92, 0.38,  0.00)), uv: (u: 0.5, v: 0.5)),
-        (position: v3(0.196, 0.848,  0.050), normal: norm3(v3(0.72, 0.28,  0.62)), uv: (u: 1.0, v: 1.0)),
+        (position: v3(0.222, 0.888, -0.116), normal: norm3(v3(0.74, 0.42, -0.52)), uv: (u: 0.0, v: 0.0)),
+        (position: v3(0.264, 0.924, -0.024), normal: norm3(v3(0.84, 0.54,  0.00)), uv: (u: 0.5, v: 0.5)),
+        (position: v3(0.224, 0.886,  0.064), normal: norm3(v3(0.74, 0.42,  0.52)), uv: (u: 1.0, v: 1.0)),
     ];
     right_crest = sweep_rail(
         (points: top_pts, closed: false),
         crest_prof,
         rail_b: (points: bot_pts, closed: false),
         res_v: 18,
-        thickness: fn(t: float) -> float { 0.24 + 0.76 * sin(t * pi) },
-        ridge: fn(t: float) -> float { 0.009 * sin(t * pi) },
+        thickness: fn(t: float) -> float { 0.30 + 0.70 * sin(t * pi) },
+        ridge: fn(t: float) -> float { 0.008 * sin(t * pi) },
         solid: true,
         color: trim_color,
     );
@@ -1170,26 +1171,20 @@ fn build_throat_clasp(stations: [TorsoParams], plate_color: Color, trim_color: C
         |> crease_normals(angle: 12.0)
 }
 
-// Curved steel shoulder collar frame with rivets, projected flush onto the smooth upper pauldron dome.
+// Curved steel shoulder mounting arch with rivets, running smoothly along the pauldron's top-outside rim
+// so it physically pins the dome to the torso yoke and catches blows along the upper shoulder curve.
 fn build_shoulder_trim_and_rivets(trim_color: Color, rivet_color: Color, pauldron_target: Surface) -> (trim: Surface, rivets: Surface) {
-    band_prof = chamfered_bar(0.016, 0.009, bevel: 0.0028);
-    band_pts = range(0, 17) |>> fn(i: int) -> (position: Vec3, normal: Vec3, uv: uv) {
-        s = i / 16.0;
-        signed_s = s * 2.0 - 1.0;
-        ang = signed_s * 1.08;
-        ca = cos(ang);
-        sa = sin(ang);
-        px = 0.228 + 0.082 * ca;
-        py = 0.905 + 0.048 * (1.0 - 0.80 * signed_s * signed_s);
-        pz = -0.024 + 0.148 * sa;
-        n = norm3(v3(0.68 * ca + 0.22, 0.66, sa * 0.66));
-        (position: v3(px, py, pz), normal: n, uv: (u: s, v: 0.5))
-    };
-    raw_loop = (points: band_pts, closed: false);
-    // Project onto the smooth upper pauldron dome surface (before Worley displacement) to prevent edge kinks.
-    band_loop = project_loop(raw_loop, pauldron_target, offset: 0.0075, max_dist: 0.09);
-    right_band = sweep_rail(band_loop, band_prof, res_v: 20, offset: 0.0, solid: true, color: trim_color);
-    right_rivets = rivets_along_loop(band_loop, 5, 0.0090, 0.0052, 0.0038, rivet_color);
+    band_prof = chamfered_bar(0.019, 0.011, bevel: 0.0032);
+    // Analytic match to pauldron tier 0's upper-outside arc so normals stay completely smooth (no rim-edge flipping).
+    band_loop = pauldron_arc_loop(
+        0.130, 0.886, -0.024,
+        0.150, 0.098, 0.174,
+        0.042, 0.022,
+        1.18 * 0.90,
+        21,
+    );
+    right_band = sweep_rail(band_loop, band_prof, res_v: 24, offset: 0.002, solid: true, color: trim_color);
+    right_rivets = rivets_along_loop(band_loop, 5, 0.0125, 0.0052, 0.0038, rivet_color);
     crest = build_shoulder_crest(trim_color);
     (
         trim: combine([right_band, mirror(right_band, axis: "x"), crest]),
@@ -1657,7 +1652,7 @@ fn build_armor_loft() -> Surface {
         |> unwrap(mode: "uvunwrap")
         |> bake(rays: 0, target: "texture", resolution: 512, samples: 4, shade: crystal_shade_fn(31, 9.6))
         |> allow_contact("Pauldrons", max_depth: 0.045, reason: "shingled three-tier pauldron overlap")
-        |> allow_contact("Rivets", max_depth: 0.012, reason: "shoulder trim rivets sit above pauldron dome")
+        |> allow_contact("Rivets", max_depth: 0.018, reason: "shoulder trim rivets sit above pauldron dome")
         |> material(roughness: 0.14, metallic: 0.28, clearcoat: 0.62, clearcoat_roughness: 0.07, normal_scale: 1.40, transmission: 0.20, ior: 1.34, thickness: 0.075, attenuation_color: rgb(0.05, 0.28, 0.86), attenuation_distance: 0.13, iridescence: 0.28, iridescence_ior: 1.38, name: "Pauldrons");
 
     // 7. Metallic rivet domes collected cleanly into their own GLB part.
