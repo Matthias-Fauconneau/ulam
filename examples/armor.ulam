@@ -304,14 +304,16 @@ fn facet_hash(id: int) -> float {
     fract(sin(id * 127.1 + 311.7) * 43758.5453)
 }
 
-// Asymmetric triangular cut-gem planes radiating from an apex (no concentric ring).
+// Asymmetric triangular cut-gem planes radiating from an apex with diagonal
+// secondary chord sub-facets on the outer portion of each sector (no concentric ring).
 // Matches the sculpted low-poly crystal dome on breastplates, scapula, and top pauldrons.
 fn apex_plane_facet(
     dx: float,
     dy: float,
     base_id: int,
     num_planes: int,
-    twist: float
+    twist: float,
+    sub_ring_radius: float = 0.072
 ) -> (id: int, edge_dist: float, shade: float) {
     r = sqrt(dx * dx + dy * dy);
     ang = atan2(dy, dx) + twist;
@@ -326,11 +328,21 @@ fn apex_plane_facet(
     dist_sec_a = min_f(local_a, sector_w - local_a);
     edge_radial = r * sin(dist_sec_a);
 
-    id = base_id + sec_i;
+    // True straight-line chord cut per sector (planar projection onto the sector's skewed normal)
+    // breaks each wedge into an inner apex plane and a clean straight-edged outer sub-facet.
+    sec_hash = facet_hash(base_id + sec_i + 19);
+    chord_ang = (sec_i + 0.5) * sector_w - twist + (sec_hash - 0.5) * 0.42;
+    chord_proj = dx * cos(chord_ang) + dy * sin(chord_ang);
+    chord_d = sub_ring_radius * (0.86 + 0.24 * sec_hash);
+    signed_chord = chord_proj - chord_d;
+    is_outer = signed_chord > 0.0;
+    id = if is_outer { base_id + num_planes + sec_i } else { base_id + sec_i };
+    edge_dist = min_f(edge_radial, abs(signed_chord));
     raw_h = facet_hash(id);
-    // Keep high contrast between adjacent planes (some deep cobalt, some bright cerulean).
-    shade = clamp(0.12 + 0.84 * raw_h, 0.0, 1.0);
-    (id: id, edge_dist: edge_radial, shade: shade)
+    // Gentle directional bias (upper inner planes slightly brighter) avoids harsh checkerboard jumps.
+    dir_bias = clamp(0.5 + 0.35 * (dy / max_f(sub_ring_radius, 0.04)) - (if is_outer { 0.14 } else { 0.0 }), 0.0, 1.0);
+    shade = clamp(0.18 + 0.48 * raw_h + 0.28 * dir_bias, 0.0, 1.0);
+    (id: id, edge_dist: edge_dist, shade: shade)
 }
 
 // Broad V-swept diagonal crystal planes symmetric across `x = 0` (no horizontal grid).
@@ -375,15 +387,15 @@ fn band_plane_facet(
 fn eval_crystal_facet(zone: string, p: Vec3) -> (id: int, edge_dist: float, shade: float) {
     ax = abs(p.x);
     if zone == "breastplate" {
-        // Bold asymmetric cut planes meeting at each bust cup apex (no bullseye ring).
-        apex_plane_facet(ax - 0.128, (p.y - 0.648) * 1.12, 100, 5, 0.36)
+        // Bold asymmetric cut planes + clean diagonal sub-facets around each bust cup apex.
+        apex_plane_facet(ax - 0.128, (p.y - 0.648) * 1.12, 100, 5, 0.36, sub_ring_radius: 0.084)
     } else if zone == "back_scapula" {
-        // Broad faceted planes radiating from each shoulder-blade apex.
-        apex_plane_facet(ax - 0.118, (p.y - 0.646) * 1.10, 200, 5, 0.58)
+        // Broad faceted planes + clean diagonal sub-facets around each shoulder-blade apex.
+        apex_plane_facet(ax - 0.118, (p.y - 0.646) * 1.10, 200, 5, 0.58, sub_ring_radius: 0.082)
     } else if zone == "pauldron" {
-        // Top pauldron dome: broad front-to-back crest planes; lower tiers: flaring vertical planes.
+        // Top pauldron dome: crest planes with diagonal sub-facets; lower tiers: flaring vertical planes.
         if p.y > 0.77 {
-            apex_plane_facet(p.z + 0.024, (p.y - 0.858) * 1.25, 300, 5, 0.42)
+            apex_plane_facet(p.z + 0.024, (p.y - 0.858) * 1.25, 300, 5, 0.42, sub_ring_radius: 0.084)
         } else {
             band_plane_facet(p.z + 0.024, p.y - 0.72, 350, 0.088, 0.24)
         }
@@ -391,9 +403,12 @@ fn eval_crystal_facet(zone: string, p: Vec3) -> (id: int, edge_dist: float, shad
         swept_chevron_facet(ax, p.y, 400, 0.62, 0.095)
     } else if zone == "back_chevron" {
         swept_chevron_facet(ax, p.y, 500, 0.58, 0.095)
-    } else if zone == "collar_front" || zone == "collar_back" {
+    } else if zone == "collar_front" {
         ang = atan2(p.x, p.z);
         band_plane_facet(ang * 0.14, p.y - 0.90, 600, 0.072, 0.18)
+    } else if zone == "collar_back" {
+        ang = atan2(p.x, -p.z);
+        band_plane_facet(ang * 0.14, p.y - 0.90, 650, 0.072, 0.18)
     } else if zone == "hip_tasset" {
         swept_chevron_facet(ax, p.y + p.z * 0.30, 700, 0.48, 0.105)
     } else {
@@ -738,29 +753,38 @@ fn build_conformal_plate(
     );
     shaped_sheet = if facet {
         facet_crown = if zone_name == "breastplate" || zone_name == "back_scapula" {
-            0.0052
+            0.0036
         } else {
-            0.0028
+            0.0024
         };
         facet_bevel = if zone_name == "breastplate" || zone_name == "back_scapula" {
             0.018
         } else {
             0.012
         };
+        is_curved_lame = zone_name == "front_chevron"
+            || zone_name == "back_chevron"
+            || zone_name == "collar_front"
+            || zone_name == "collar_back"
+            || zone_name == "hip_tasset";
+        facet_normal_flatten = if is_curved_lame { 0.35 } else { 0.94 };
         facet_by_region(
             sheet,
             region: fn(p: Vec3) -> int {
-                eval_crystal_facet(zone_name, p).id
+                // Separate left and right sides so symmetric region IDs (using `abs(p.x)`)
+                // never merge across x = 0 and cancel their normals in `surface_stats`.
+                side_bucket = if p.x < 0.0 { 1 } else { 0 };
+                eval_crystal_facet(zone_name, p).id * 2 + side_bucket
             },
             iterations: 4,
             inset: 0.0,
             // Keep `flatten: 0.0` so adjacent facet borders remain watertight while `normal_flatten`
-            // assigns crisp flat-per-facet planar crystal normals and `crown` lifts each facet center.
+            // blends toward each facet's planar normal without collapsing curved lames flat.
             flatten: 0.0,
             crown: facet_crown,
             bevel_width: facet_bevel,
             merge_name: "",
-            normal_flatten: 0.94,
+            normal_flatten: facet_normal_flatten,
         )
     } else {
         sheet
@@ -1419,7 +1443,7 @@ fn build_pauldrons(plate_color: Color, trim_color: Color) -> Surface {
             crown: 0.0046,
             bevel_width: 0.018,
             merge_name: "pauldron",
-            normal_flatten: 0.94,
+            normal_flatten: 0.42,
         );
         solid_plate = solidify(faceted_shell, thickness: 0.0065, bevel: 0.25, center: 1.0);
         lip_trim = sweep_rail(
@@ -1729,7 +1753,7 @@ fn build_armor_loft() -> Surface {
 
     // Structured gem-cut crystal shader driven by the same `eval_crystal_facet(zone, p)`
     // geometry used by `facet_by_region` so painted luminous ridges lock 1:1 to mesh creases.
-    crystal_shade_fn = fn(p: Vec3, n: Vec3, _uv: uv, vc: Color, zone: string, _border_dist: float, texel_world_size: float) -> (color: Color, normal: Vec3, roughness: float, metallic: float, emissive: Color) {
+    crystal_shade_fn = fn(p: Vec3, n: Vec3, _uv: uv, vc: Color, zone: string, border_dist: float, texel_world_size: float) -> (color: Color, normal: Vec3, roughness: float, metallic: float, emissive: Color) {
         is_plate = zone != "";
         if is_plate {
             facet = eval_crystal_facet(zone, p);
@@ -1754,48 +1778,55 @@ fn build_armor_loft() -> Surface {
             px_w = max_f(0.0009, texel_world_size * 1.05);
 
             // Broken, razor-thin specular edge glint along real facet creases.
-            edge_break = smoothstep(0.26, 0.78, frost_n);
-            ridge_line = (1.0 - smoothstep(0.0, px_w * 1.25, facet.edge_dist)) * (0.30 + 0.70 * edge_break);
-            ridge_bevel = (1.0 - smoothstep(0.0, max_f(0.0032, px_w * 2.2), facet.edge_dist)) * 0.28;
+            edge_break = smoothstep(0.28, 0.80, frost_n);
+            ridge_line = (1.0 - smoothstep(0.0, px_w * 1.15, facet.edge_dist)) * (0.35 + 0.65 * edge_break);
+            ridge_bevel = (1.0 - smoothstep(0.0, max_f(0.0024, px_w * 1.8), facet.edge_dist)) * 0.22;
+
+            // Razor-thin bright cyan glint strictly along each plate's downward-facing bottom lip.
+            lip_orientation = smoothstep(0.06, -0.42, n.y);
+            rim_band = (1.0 - smoothstep(0.0, max_f(0.0038, px_w * 3.0), border_dist)) * lip_orientation;
+            rim_line = (1.0 - smoothstep(0.0, max_f(0.0018, px_w * 1.8), border_dist)) * lip_orientation;
 
             // Subtle crisp frost fractures concentrated near facet edges rather than flat centers.
-            edge_bias = 0.35 + 0.65 * (1.0 - smoothstep(0.0, 0.045, facet.edge_dist));
-            micro_crack = (1.0 - smoothstep(0.0, max_f(0.0040, px_w * 7.5), micro_crack_raw.edge)) * 0.22 * edge_bias;
-            hair_crack = (1.0 - smoothstep(0.0, max_f(0.0032, px_w * 10.0), hair_crack_raw.edge)) * 0.12 * edge_bias;
-            vein = clamp(ridge_line * 0.48 + micro_crack + hair_crack, 0.0, 1.0);
+            edge_bias = 0.25 + 0.75 * (1.0 - smoothstep(0.0, 0.038, facet.edge_dist));
+            micro_crack = (1.0 - smoothstep(0.0, max_f(0.0032, px_w * 6.0), micro_crack_raw.edge)) * 0.18 * edge_bias;
+            hair_crack = (1.0 - smoothstep(0.0, max_f(0.0026, px_w * 8.0), hair_crack_raw.edge)) * 0.10 * edge_bias;
+            vein = clamp(ridge_line * 0.55 + micro_crack + hair_crack, 0.0, 1.0);
 
-            // Reference-matched linear-RGB palette: deep ink-teal navy -> rich azure-cerulean -> bright ice cyan.
-            // Moderate per-facet albedo swing so adjacent chevrons don't jump like painted stripes.
-            vertical_lift = clamp((p.y - 0.15) * 0.65, 0.0, 0.50);
-            facet_t = clamp(0.26 + facet.shade * 0.38 + vertical_lift * 0.28 + grain * 0.12, 0.0, 1.0);
-            deep_navy = rgb(0.002, 0.015, 0.052);
-            cerulean = rgb(0.008 * bright, 0.165 * bright, 0.395 * bright);
-            ice_cyan = rgb(0.075 * bright, 0.520 * bright, 0.880 * bright);
-            frost = rgb(0.76, 0.96, 1.00);
+            // Reference-matched linear-RGB palette: deep ink-sapphire navy -> royal cerulean -> bright ice cyan.
+            // Balanced per-facet range so real PBR lighting + normal tilt drive plane contrast.
+            vertical_lift = clamp((p.y - 0.18) * 0.55, 0.0, 0.42);
+            facet_t = clamp(facet.shade * 0.62 + vertical_lift * 0.22 + grain * 0.08 - 0.06, 0.0, 1.0);
+            deep_navy = rgb(0.001, 0.010, 0.045);
+            cerulean = rgb(0.006 * bright, 0.115 * bright, 0.340 * bright);
+            ice_cyan = rgb(0.065 * bright, 0.480 * bright, 0.880 * bright);
+            bright_lip_cyan = rgb(0.42, 0.88, 1.00);
+            frost = rgb(0.80, 0.96, 1.00);
             base_c = if facet_t < 0.52 {
                 lerp_color(deep_navy, cerulean, facet_t / 0.52)
             } else {
                 lerp_color(cerulean, ice_cyan, (facet_t - 0.52) / 0.48)
             };
             // Crevice / cavity darkening derived from pre-baked vertex curvature.
-            cavity = clamp(0.56 + 0.44 * (vc.b / 0.46), 0.50, 1.16);
-            lit = lerp_color(base_c, ice_cyan, ridge_bevel * 0.30 + grain * 0.06);
-            raw_c = lerp_color(lit, frost, vein * 0.58);
+            cavity = clamp(0.48 + 0.52 * (vc.b / 0.46), 0.44, 1.18);
+            lit = lerp_color(base_c, ice_cyan, ridge_bevel * 0.28 + grain * 0.05);
+            lip_lit = lerp_color(lit, bright_lip_cyan, clamp(rim_band * 0.34 + rim_line * 0.58, 0.0, 0.82));
+            raw_c = lerp_color(lip_lit, frost, vein * 0.52);
             final_c = rgb(raw_c.r * cavity, raw_c.g * cavity, raw_c.b * cavity);
 
             // Crisp facet-to-facet normal tilt so real PBR lighting creates natural light/dark planes.
-            tilt_x = (facet_hash(facet.id + 3) - 0.5) * 0.22;
-            tilt_y = (facet_hash(facet.id + 17) - 0.5) * 0.22;
-            tilt_z = (facet_hash(facet.id + 29) - 0.5) * 0.22;
+            tilt_x = (facet_hash(facet.id + 3) - 0.5) * 0.28;
+            tilt_y = (facet_hash(facet.id + 17) - 0.5) * 0.28;
+            tilt_z = (facet_hash(facet.id + 29) - 0.5) * 0.28;
             perturbed_n = norm3(v3(
-                n.x + tilt_x + (grain - 0.5) * 0.03,
-                n.y + tilt_y + (grain - 0.5) * 0.03,
+                n.x + tilt_x + (grain - 0.5) * 0.02,
+                n.y + tilt_y + (grain - 0.5) * 0.02,
                 n.z + tilt_z
             ));
-            rough = lerp(0.04 + 0.09 * (1.0 - facet_t), 0.22, vein);
-            em_s = clamp(ridge_line * 0.24 + micro_crack * 0.16 + hair_crack * 0.10, 0.0, 1.0) * cavity;
-            em_c = lerp_color(rgb(0.0, 0.0, 0.0), rgb(0.26, 0.72, 1.00), em_s);
-            (color: final_c, normal: perturbed_n, roughness: rough, metallic: 0.32, emissive: em_c)
+            rough = lerp(0.04 + 0.08 * (1.0 - facet_t), 0.20, vein);
+            em_s = clamp(ridge_line * 0.20 + micro_crack * 0.12 + hair_crack * 0.08 + rim_line * 0.28, 0.0, 1.0) * cavity;
+            em_c = lerp_color(rgb(0.0, 0.0, 0.0), rgb(0.28, 0.76, 1.00), em_s);
+            (color: final_c, normal: perturbed_n, roughness: rough, metallic: 0.34, emissive: em_c)
         } else {
             streak = noise(71, p.x * 48.0, p.y * 120.0, p.z * 48.0);
             steel_c = lerp_color(rgb(0.055, 0.076, 0.118), rgb(0.165, 0.210, 0.290), streak);

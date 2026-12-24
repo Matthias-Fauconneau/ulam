@@ -1375,6 +1375,7 @@ impl Surface {
 
 	/// Computes exact Euclidean distance from each vertex in `sm` to the nearest open
 	/// boundary or zone-seam edge (`1000.0` when the submesh is closed and unzoned).
+	/// Uses a segment BVH so large meshes run in O(V log E) instead of O(V * E).
 	pub fn submesh_border_distances(sm: &SubMesh) -> Vec<f32> {
 		let n_verts = sm.positions.len();
 		if n_verts == 0 || sm.indices.is_empty() {
@@ -1408,7 +1409,7 @@ impl Surface {
 					.or_insert((1, zname));
 			}
 		}
-		let border_edges: Vec<([f32; 3], [f32; 3])> = edge_map
+		let mut border_edges: Vec<([f32; 3], [f32; 3])> = edge_map
 			.into_iter()
 			.filter(|(_, (count, _))| *count == 1 || *count == usize::MAX)
 			.map(|((a, b), _)| (sm.positions[a as usize], sm.positions[b as usize]))
@@ -1416,27 +1417,154 @@ impl Surface {
 		if border_edges.is_empty() {
 			return vec![1000.0; n_verts];
 		}
+
+		struct EdgeBvhNode {
+			min: [f32; 3],
+			max: [f32; 3],
+			left_or_start: usize,
+			right_or_count: usize,
+			is_leaf: bool,
+		}
+		fn build_edge_bvh(
+			edges: &mut [([f32; 3], [f32; 3])],
+			start: usize,
+			end: usize,
+			nodes: &mut Vec<EdgeBvhNode>,
+		) -> usize {
+			let mut min = [f32::INFINITY; 3];
+			let mut max = [f32::NEG_INFINITY; 3];
+			for &(a, b) in &edges[start..end] {
+				for k in 0..3 {
+					min[k] = min[k].min(a[k]).min(b[k]);
+					max[k] = max[k].max(a[k]).max(b[k]);
+				}
+			}
+			let node_idx = nodes.len();
+			let count = end - start;
+			if count <= 8 {
+				nodes.push(EdgeBvhNode {
+					min,
+					max,
+					left_or_start: start,
+					right_or_count: count,
+					is_leaf: true,
+				});
+				return node_idx;
+			}
+			let extents = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+			let axis = if extents[0] >= extents[1] && extents[0] >= extents[2] {
+				0
+			} else if extents[1] >= extents[2] {
+				1
+			} else {
+				2
+			};
+			let mid = start + count / 2;
+			edges[start..end].select_nth_unstable_by(mid - start, |ea, eb| {
+				let ca = ea.0[axis] + ea.1[axis];
+				let cb = eb.0[axis] + eb.1[axis];
+				ca.partial_cmp(&cb).unwrap_or(std::cmp::Ordering::Equal)
+			});
+			nodes.push(EdgeBvhNode {
+				min,
+				max,
+				left_or_start: 0,
+				right_or_count: 0,
+				is_leaf: false,
+			});
+			let left = build_edge_bvh(edges, start, mid, nodes);
+			let right = build_edge_bvh(edges, mid, end, nodes);
+			nodes[node_idx].left_or_start = left;
+			nodes[node_idx].right_or_count = right;
+			node_idx
+		}
+		#[inline]
+		fn point_aabb_dist_sq(p: [f32; 3], min: [f32; 3], max: [f32; 3]) -> f32 {
+			let dx = if p[0] < min[0] {
+				min[0] - p[0]
+			} else if p[0] > max[0] {
+				p[0] - max[0]
+			} else {
+				0.0
+			};
+			let dy = if p[1] < min[1] {
+				min[1] - p[1]
+			} else if p[1] > max[1] {
+				p[1] - max[1]
+			} else {
+				0.0
+			};
+			let dz = if p[2] < min[2] {
+				min[2] - p[2]
+			} else if p[2] > max[2] {
+				p[2] - max[2]
+			} else {
+				0.0
+			};
+			dx * dx + dy * dy + dz * dz
+		}
+		#[inline]
+		fn point_segment_dist_sq(p: [f32; 3], a: [f32; 3], b: [f32; 3]) -> f32 {
+			let abx = b[0] - a[0];
+			let aby = b[1] - a[1];
+			let abz = b[2] - a[2];
+			let denom = abx * abx + aby * aby + abz * abz;
+			let t = if denom > 1e-12 {
+				(((p[0] - a[0]) * abx + (p[1] - a[1]) * aby + (p[2] - a[2]) * abz) / denom)
+					.clamp(0.0, 1.0)
+			} else {
+				0.0
+			};
+			let dx = p[0] - (a[0] + abx * t);
+			let dy = p[1] - (a[1] + aby * t);
+			let dz = p[2] - (a[2] + abz * t);
+			dx * dx + dy * dy + dz * dz
+		}
+
+		let edge_count = border_edges.len();
+		let mut bvh_nodes: Vec<EdgeBvhNode> = Vec::with_capacity(edge_count);
+		let root = build_edge_bvh(&mut border_edges, 0, edge_count, &mut bvh_nodes);
+
+		let mut stack: Vec<usize> = Vec::with_capacity(64);
 		sm.positions
 			.iter()
-			.map(|p| {
+			.map(|&p| {
 				let mut best_sq = f32::INFINITY;
-				for &(a, b) in &border_edges {
-					let abx = b[0] - a[0];
-					let aby = b[1] - a[1];
-					let abz = b[2] - a[2];
-					let denom = abx * abx + aby * aby + abz * abz;
-					let t = if denom > 1e-12 {
-						(((p[0] - a[0]) * abx + (p[1] - a[1]) * aby + (p[2] - a[2]) * abz) / denom)
-							.clamp(0.0, 1.0)
+				stack.clear();
+				stack.push(root);
+				while let Some(ni) = stack.pop() {
+					let node = &bvh_nodes[ni];
+					if point_aabb_dist_sq(p, node.min, node.max) >= best_sq {
+						continue;
+					}
+					if node.is_leaf {
+						let end = node.left_or_start + node.right_or_count;
+						for &(a, b) in &border_edges[node.left_or_start..end] {
+							let d2 = point_segment_dist_sq(p, a, b);
+							if d2 < best_sq {
+								best_sq = d2;
+							}
+						}
 					} else {
-						0.0
-					};
-					let dx = p[0] - (a[0] + abx * t);
-					let dy = p[1] - (a[1] + aby * t);
-					let dz = p[2] - (a[2] + abz * t);
-					let d2 = dx * dx + dy * dy + dz * dz;
-					if d2 < best_sq {
-						best_sq = d2;
+						let l = node.left_or_start;
+						let r = node.right_or_count;
+						let dl = point_aabb_dist_sq(p, bvh_nodes[l].min, bvh_nodes[l].max);
+						let dr = point_aabb_dist_sq(p, bvh_nodes[r].min, bvh_nodes[r].max);
+						if dl < dr {
+							if dr < best_sq {
+								stack.push(r);
+							}
+							if dl < best_sq {
+								stack.push(l);
+							}
+						} else {
+							if dl < best_sq {
+								stack.push(l);
+							}
+							if dr < best_sq {
+								stack.push(r);
+							}
+						}
 					}
 				}
 				best_sq.sqrt()
@@ -2657,6 +2785,14 @@ impl Surface {
 							}
 						}
 
+						// Precompute vertex border distances once per submesh (BVH-accelerated)
+						// and barycentrically interpolate per sample inside the texel loop.
+						let vertex_border_dists: Vec<f32> = if want_border_distance {
+							Self::submesh_border_distances(sm)
+						} else {
+							Vec::new()
+						};
+
 						for (idx, sample) in samples.iter().enumerate() {
 							let Some((tri_idx, pos, norm, tan, uv, vcol)) = sample else {
 								continue;
@@ -2720,65 +2856,44 @@ impl Surface {
 								}
 							};
 
-							let border_edges: Vec<([f32; 3], [f32; 3])> = if want_border_distance {
-								let mut edge_map: std::collections::HashMap<(u32, u32), (usize, &str)> =
-									std::collections::HashMap::new();
-								for (ti, tri) in sm.indices.iter().enumerate() {
-									let zname = tri_zones[ti];
-									for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
-										let key = if a < b { (a, b) } else { (b, a) };
-										edge_map
-											.entry(key)
-											.and_modify(|e| {
-												if e.1 != zname {
-													// Mark zone-seam edges by storing count = usize::MAX
-													e.0 = usize::MAX;
-												} else if e.0 != usize::MAX {
-													e.0 += 1;
-												}
-											})
-											.or_insert((1, zname));
-									}
-								}
-								edge_map
-									.into_iter()
-									.filter(|(_, (count, _))| *count == 1 || *count == usize::MAX)
-									.map(|((a, b), _)| (sm.positions[a as usize], sm.positions[b as usize]))
-									.collect()
-							} else {
-								Vec::new()
-							};
-							let border_dist_at = |p: [f32; 3]| -> f32 {
-								if border_edges.is_empty() {
-									return 1000.0;
-								}
-								let mut best_sq = f32::INFINITY;
-								for &(a, b) in &border_edges {
-									let abx = b[0] - a[0];
-									let aby = b[1] - a[1];
-									let abz = b[2] - a[2];
-									let denom = abx * abx + aby * aby + abz * abz;
-									let t = if denom > 1e-12 {
-										(((p[0] - a[0]) * abx + (p[1] - a[1]) * aby + (p[2] - a[2]) * abz) / denom)
-											.clamp(0.0, 1.0)
-									} else {
-										0.0
-									};
-									let dx = p[0] - (a[0] + abx * t);
-									let dy = p[1] - (a[1] + aby * t);
-									let dz = p[2] - (a[2] + abz * t);
-									let d2 = dx * dx + dy * dy + dz * dz;
-									if d2 < best_sq {
-										best_sq = d2;
-									}
-								}
-								best_sq.sqrt()
-							};
-							// Approximate world-space width of one texel on this triangle so
-							// procedural shaders can keep hairline edges anti-aliased at any UV scale.
 							let tri_texel = sm.indices[*tri_idx];
 							let (ti0, ti1, ti2) = (tri_texel[0] as usize, tri_texel[1] as usize, tri_texel[2] as usize);
 							let (tp0, tp1, tp2) = (sm.positions[ti0], sm.positions[ti1], sm.positions[ti2]);
+							let interp_border_dist = |w0: f32, w1: f32, w2: f32| -> f32 {
+								if vertex_border_dists.is_empty() {
+									1000.0
+								} else {
+									vertex_border_dists[ti0] * w0
+										+ vertex_border_dists[ti1] * w1
+										+ vertex_border_dists[ti2] * w2
+								}
+							};
+							let center_border_dist = if vertex_border_dists.is_empty() {
+								1000.0
+							} else {
+								let e0 = [tp1[0] - tp0[0], tp1[1] - tp0[1], tp1[2] - tp0[2]];
+								let e1 = [tp2[0] - tp0[0], tp2[1] - tp0[1], tp2[2] - tp0[2]];
+								let e2 = [pos[0] - tp0[0], pos[1] - tp0[1], pos[2] - tp0[2]];
+								let d00 = dot(e0, e0);
+								let d01 = dot(e0, e1);
+								let d11 = dot(e1, e1);
+								let d20 = dot(e2, e0);
+								let d21 = dot(e2, e1);
+								let denom = d00 * d11 - d01 * d01;
+								if denom.abs() > 1e-12 {
+									let inv = 1.0 / denom;
+									let v = ((d11 * d20 - d01 * d21) * inv).clamp(0.0, 1.0);
+									let w = ((d00 * d21 - d01 * d20) * inv).clamp(0.0, 1.0);
+									let u = (1.0 - v - w).clamp(0.0, 1.0);
+									let s = (u + v + w).max(1e-6);
+									interp_border_dist(u / s, v / s, w / s)
+								} else {
+									(vertex_border_dists[ti0] + vertex_border_dists[ti1] + vertex_border_dists[ti2])
+										/ 3.0
+								}
+							};
+							// Approximate world-space width of one texel on this triangle so
+							// procedural shaders can keep hairline edges anti-aliased at any UV scale.
 							let e1 = [tp1[0] - tp0[0], tp1[1] - tp0[1], tp1[2] - tp0[2]];
 							let e2 = [tp2[0] - tp0[0], tp2[1] - tp0[1], tp2[2] - tp0[2]];
 							let cx = e1[1] * e2[2] - e1[2] * e2[1];
@@ -2795,7 +2910,7 @@ impl Surface {
 								0.0
 							};
 							if grid_n == 1 {
-								let s = shade_fn(*pos, unit_n, *uv, *vcol, zone, border_dist_at(*pos), texel_world_size)?;
+								let s = shade_fn(*pos, unit_n, *uv, *vcol, zone, center_border_dist, texel_world_size)?;
 								accumulate(s, unit_n);
 							} else {
 								let tri = sm.indices[*tri_idx];
@@ -2850,14 +2965,14 @@ impl Surface {
 											} else {
 												*vcol
 											};
-											let s = shade_fn(spos, snorm, suv, svcol, zone, border_dist_at(spos), texel_world_size)?;
+											let s = shade_fn(spos, snorm, suv, svcol, zone, interp_border_dist(w0, w1, w2), texel_world_size)?;
 											accumulate(s, snorm);
 											hits += 1;
 										}
 									}
 								}
 								if hits == 0 {
-									let s = shade_fn(*pos, unit_n, *uv, *vcol, zone, border_dist_at(*pos), texel_world_size)?;
+									let s = shade_fn(*pos, unit_n, *uv, *vcol, zone, center_border_dist, texel_world_size)?;
 									accumulate(s, unit_n);
 								}
 							}
