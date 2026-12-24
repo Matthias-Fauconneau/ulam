@@ -16,8 +16,8 @@ or exit 1
 
 set -l files $argv
 if test (count $files) -eq 0
-    # Default to only the PNGs referenced in README.md's gallery
-    set files (grep -oE 'gh-assets/master/ulam/[^"]+\.png' "$readme" | sed 's|gh-assets/master/ulam/||' | sort -u)
+    # Default to only the images referenced in README.md's gallery
+    set files (grep -oE 'gh-assets/master/ulam/[^"]+\.(png|webp)' "$readme" | sed 's|gh-assets/master/ulam/||' | sort -u)
 end
 
 mkdir -p "$dest_dir"
@@ -48,7 +48,7 @@ else
     for line in $status_lines
         set -l code (string sub -l 2 -- "$line")
         set -l path (string sub -s 4 -- "$line")
-        set -l stem (basename "$path" .png)
+        set -l stem (string replace -r '\.(png|webp)$' '' -- (basename "$path"))
         switch $code
             case '??' 'A*' '*A'
                 set -a added $stem

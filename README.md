@@ -1,18 +1,18 @@
 <table>
   <tr>
-    <td><a href="examples/european_beech.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/european_beech.png" alt="european_beech" /></a></td>
+    <td><a href="examples/european_beech.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/european_beech.webp" alt="european_beech" /></a></td>
     <td><a href="examples/crab.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/crab.png" alt="crab" /></a></td>
     <td><a href="examples/protein.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/protein.png" alt="protein" /></a></td>
-    <td><a href="examples/mangrove_hex_tile.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/mangrove_hex_tile.png" alt="mangrove_hex_tile" /></a></td>
+    <td><a href="examples/mangrove_hex_tile.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/mangrove_hex_tile.webp" alt="mangrove_hex_tile" /></a></td>
   </tr>
   <tr>
-    <td><a href="examples/forest.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/forest.png" alt="forest" /></a></td>
+    <td><a href="examples/forest.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/forest.webp" alt="forest" /></a></td>
     <td><a href="examples/snake.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/snake.png" alt="snake" /></a></td>
     <td><a href="examples/turtle.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/turtle.png" alt="turtle" /></a></td>
     <td><a href="examples/train.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/train.png" alt="train" /></a></td>
   </tr>
   <tr>
-    <td><a href="examples/anemone.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/anemone.png" alt="anemone" /></a></td>
+    <td><a href="examples/anemone.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/anemone.webp" alt="anemone" /></a></td>
     <td><a href="examples/pagoda_lotus_pond.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/pagoda_lotus_pond.png" alt="pagoda_lotus_pond" /></a></td>
     <td><a href="examples/orrery.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/orrery.png" alt="orrery" /></a></td>
     <td><a href="examples/jellyfish.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/jellyfish.png" alt="jellyfish" /></a></td>
@@ -26,20 +26,23 @@
   <tr>
     <td><a href="examples/dna.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/dna.png" alt="dna" /></a></td>
     <td><a href="examples/steinway_piano.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/steinway_piano.png" alt="steinway_piano" /></a></td>
-    <td><a href="examples/nautilus.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/nautilus.png" alt="nautilus" /></a></td>
+    <td><a href="examples/nautilus.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/nautilus.webp" alt="nautilus" /></a></td>
     <td><a href="examples/windmill.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/windmill.png" alt="windmill" /></a></td>
   </tr>
   <tr>
     <td><a href="examples/fern_plant.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/fern_plant.png" alt="fern_plant" /></a></td>
     <td><a href="examples/angelfish.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/angelfish.png" alt="angelfish" /></a></td>
-    <td><a href="examples/schloss_tuerelbach.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/schloss_tuerelbach.png" alt="schloss_tuerelbach" /></a></td>
+    <td><a href="examples/schloss_tuerelbach.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/schloss_tuerelbach.webp" alt="schloss_tuerelbach" /></a></td>
     <td><a href="examples/paxtons_tower.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/paxtons_tower.png" alt="paxtons_tower" /></a></td>
   </tr>
   <tr>
     <td><a href="examples/marienburg.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/marienburg.png" alt="marienburg" /></a></td>
     <td><a href="examples/schloss_marienburg.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/schloss_marienburg.png" alt="schloss_marienburg" /></a></td>
-    <td><a href="examples/lion.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/lion.png" alt="lion" /></a></td>
-    <td><a href="examples/frog_pond.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/frog_pond.png" alt="frog_pond" /></a></td>
+    <td><a href="examples/lion.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/lion.webp" alt="lion" /></a></td>
+    <td><a href="examples/frog_pond.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/frog_pond.webp" alt="frog_pond" /></a></td>
+  </tr>
+  <tr>
+    <td><a href="examples/armored_mannequin.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/armored_mannequin.webp" alt="armored_mannequin" /></a></td>
   </tr>
 </table>
 
