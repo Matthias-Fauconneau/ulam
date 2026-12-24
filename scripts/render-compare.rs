@@ -106,6 +106,9 @@ struct Cli {
     /// Optional crop box 'x0,y0,x1,y1' (0..1 normalized or pixels) for comparison renders
     #[arg(long)]
     render_crop: Option<String>,
+    /// Auto-crop both --ref and comparison renders tightly to their non-white foreground bounding box
+    #[arg(long)]
+    fit_bbox: bool,
     /// Run scripts/crop.rs --union on both --ref and lit render for symmetric landmark framing
     #[arg(long)]
     crop_prompt: Option<String>,
@@ -459,6 +462,39 @@ fn sobel_edges(image: &RgbImage, blur_radius: f32) -> RgbImage {
         }
     }
     output
+}
+
+fn foreground_bbox(image: &RgbImage, pad_frac: f32) -> Option<(u32, u32, u32, u32)> {
+    let (width, height) = image.dimensions();
+    let mut min_x = width;
+    let mut min_y = height;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    let mut found = false;
+    for y in 0..height {
+        for x in 0..width {
+            let px = image.get_pixel(x, y);
+            if px[0] < 245 || px[1] < 245 || px[2] < 245 {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x + 1);
+                max_y = max_y.max(y + 1);
+                found = true;
+            }
+        }
+    }
+    if !found {
+        return None;
+    }
+    let bw = (max_x - min_x) as f32;
+    let bh = (max_y - min_y) as f32;
+    let px_pad = (bw.max(bh) * pad_frac).round() as u32;
+    Some((
+        min_x.saturating_sub(px_pad),
+        min_y.saturating_sub(px_pad),
+        (max_x + px_pad).min(width),
+        (max_y + px_pad).min(height),
+    ))
 }
 
 fn edge_overlay(ref_image: &RgbImage, clay_image: &RgbImage, blur_radius: f32) -> RgbImage {
@@ -1312,8 +1348,27 @@ fn build_reference_comparison(
             ref_image = crop_rgb(&ref_image, box_px);
             Some(box_px)
         }
+        None if cli.fit_bbox => {
+            let box_px = foreground_bbox(&ref_image, 0.02);
+            if let Some(b) = box_px {
+                ref_image = crop_rgb(&ref_image, b);
+            }
+            box_px
+        }
         None => None,
     };
+
+    let mut auto_render_crop_px: Option<(u32, u32, u32, u32)> = None;
+    if render_crop.is_none() && cli.fit_bbox {
+        let raw_lit = image::open(&lit_path)
+            .map_err(|error| format!("Failed to open {}: {error}", lit_path.display()))?;
+        let rgb_lit = composite_on_neutral(&raw_lit, [255, 255, 255]);
+        if let Some(b) = foreground_bbox(&rgb_lit, 0.02) {
+            auto_render_crop_px = Some(b);
+            render_crop = Some(format!("{},{},{},{}", b.0, b.1, b.2, b.3));
+        }
+    }
+    let _ = auto_render_crop_px;
 
     let mut ref_depth = cli.ref_depth.clone();
     let mut ref_normals = cli.ref_normals.clone();

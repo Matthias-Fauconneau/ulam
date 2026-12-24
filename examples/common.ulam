@@ -422,10 +422,17 @@ fn hash3(seed: int, x: float, y: float, z: float = 0.0) -> float {
 /// Partitions `surface` into regions via `region(position[, normal[, uv]])` (returning `string`
 /// or `int`), optionally insets each open region inward along the surface tangent plane by `inset`,
 /// projects each region's vertices toward its area-weighted best-fit plane by `flatten` in `[0, 1]`,
+/// Cuts `surface` along the boundaries of `region`, optionally insets each cell,
+/// optionally flattens each cell onto its area-weighted plane (keeping borders watertight when `flatten: 0.0`),
 /// optionally crowns/bevels each region along its open boundary via `crown` and `bevel_width`,
 /// assigns each region's blended flat normal (using `normal_flatten` when `>= 0.0`, otherwise `flatten`,
 /// so `flatten: 0.0, normal_flatten: 0.9` keeps borders watertight while giving crisp planar normals),
 /// and merges the result back into a single submesh while preserving sharp seam normals and `zone` tags.
+///
+/// Prefer passing a single-sided open sheet before `solidify(...)`. When faceting an already-closed
+/// mesh, set `split_by_normal: true` so front and back faces are separated by dominant normal axis
+/// and do not cancel inside `surface_stats(part).normal`. When `merge_name` is empty, the input's
+/// `part_name(surface)` is preserved automatically so a single material is not split into many primitives.
 fn facet_by_region(
     surface: Surface,
     region: fn(Vec3) -> int,
@@ -435,10 +442,31 @@ fn facet_by_region(
     crown: float = 0.0,
     bevel_width: float = 0.0,
     merge_name: string = "",
-    normal_flatten: float = -1.0
+    normal_flatten: float = -1.0,
+    split_by_normal: bool = false
 ) -> Surface {
-    cut = cut_by_region(surface, region: region, iterations: iterations);
-    split = split_by_region(cut, region: region);
+    region_key = if split_by_normal {
+        fn(position: Vec3, normal: Vec3) -> int {
+            base_id = region(position);
+            ax = abs(normal.x);
+            ay = abs(normal.y);
+            az = abs(normal.z);
+            axis_bucket = if ax >= ay && ax >= az {
+                if normal.x >= 0.0 { 0 } else { 1 }
+            } else if ay >= ax && ay >= az {
+                if normal.y >= 0.0 { 2 } else { 3 }
+            } else {
+                if normal.z >= 0.0 { 4 } else { 5 }
+            };
+            base_id * 6 + axis_bucket
+        }
+    } else {
+        fn(position: Vec3, _normal: Vec3) -> int {
+            region(position)
+        }
+    };
+    cut = cut_by_region(surface, region: region_key, iterations: iterations);
+    split = split_by_region(cut, region: region_key);
     amount = clamp(flatten, 0.0, 1.0);
     normal_amount = if normal_flatten >= 0.0 { clamp(normal_flatten, 0.0, 1.0) } else { amount };
     faceted = parts(split) |>> fn(part: Surface) -> Surface {
@@ -459,5 +487,7 @@ fn facet_by_region(
         })
     };
     combined = combine(faceted);
-    if merge_name == "" { combined } else { merge_submeshes(combined, name: merge_name) }
+    original_name = part_name(surface);
+    target_name = if merge_name != "" { merge_name } else { original_name };
+    if target_name == "" { combined } else { merge_submeshes(combined, name: target_name) }
 }
