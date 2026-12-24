@@ -1286,6 +1286,7 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 					metallic_roughness_rgb: if has_mr { Some(mr_buf) } else { None },
 					biome_mask: if has_mask { Some(mask) } else { None },
 					occlusion: None,
+					emissive_rgb: None,
 				});
 				let mut surf = Surface::from_textured_mesh(positions, uvs, indices, tex);
 				if has_normal {

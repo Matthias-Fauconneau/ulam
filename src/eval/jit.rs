@@ -2915,7 +2915,7 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 	) -> GenResult<(JType<'t>, Vec<CVal>)> {
 		let (seed, x, y, z_val, has_z_val) = self.gen_spatial_noise_args(args, frames, info, module)?;
 
-		let out_slot = self.fb.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+		let out_slot = self.fb.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 32, 3));
 		let out_addr = self.fb.ins().stack_addr(self.module_ptr_ty, out_slot, 0);
 		let mut sig = Signature::new(module.target_config().default_call_conv);
 		sig.params.push(AbiParam::new(ct::I64));
@@ -2936,6 +2936,9 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 		let d2 = load_f(self, 1);
 		let edge = load_f(self, 2);
 		let hash = load_f(self, 3);
+		let dx = load_f(self, 4);
+		let dy = load_f(self, 5);
+		let dz = load_f(self, 6);
 		Some((
 			JType::Record(vec![
 				("d1", JType::Float),
@@ -2943,8 +2946,11 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 				("edge", JType::Float),
 				("hash", JType::Float),
 				("id", JType::Int),
+				("dx", JType::Float),
+				("dy", JType::Float),
+				("dz", JType::Float),
 			]),
-			vec![d1, d2, edge, hash, id],
+			vec![d1, d2, edge, hash, id, dx, dy, dz],
 		))
 	}
 

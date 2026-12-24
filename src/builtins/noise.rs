@@ -35,14 +35,18 @@ fn hash_u64(seed: u64, x: i64, y: i64, z: i64) -> u64 {
 	}
 
 /// Core Worley noise shared by the `worley` builtin and the JIT extern
-/// helper below. Returns `(d1, d2, edge, hash, cell_id)`.
-pub fn worley_core(seed: u64, px: f32, py: f32, pz_opt: Option<f32>) -> (f32, f32, f32, f32, i64) {
+/// helper below. Returns `(d1, d2, edge, hash, cell_id, dx, dy, dz)` where
+/// `(dx, dy, dz)` is the vector from the nearest cell center to the query point.
+pub fn worley_core(seed: u64, px: f32, py: f32, pz_opt: Option<f32>) -> (f32, f32, f32, f32, i64, f32, f32, f32) {
 	let ix = px.floor() as i64;
 	let iy = py.floor() as i64;
 
 	let mut d1_sq = f32::INFINITY;
 	let mut d2_sq = f32::INFINITY;
 	let mut best_hash = 0u64;
+	let mut best_dx = 0.0f32;
+	let mut best_dy = 0.0f32;
+	let mut best_dz = 0.0f32;
 
 	let mut eval_cell = |cx: i64, cy: i64, cz: i64, pz_val: Option<f32>| {
 		let h_base = hash_u64(seed, cx, cy, cz);
@@ -62,6 +66,9 @@ pub fn worley_core(seed: u64, px: f32, py: f32, pz_opt: Option<f32>) -> (f32, f3
 			d2_sq = d1_sq;
 			d1_sq = dist_sq;
 			best_hash = h_base;
+			best_dx = dx;
+			best_dy = dy;
+			best_dz = dz;
 		} else if dist_sq < d2_sq {
 			d2_sq = dist_sq;
 		}
@@ -89,19 +96,23 @@ pub fn worley_core(seed: u64, px: f32, py: f32, pz_opt: Option<f32>) -> (f32, f3
 	let edge = d2 - d1;
 	let cell_id = (best_hash & 0x7fff_ffff_ffff_ffff) as i64;
 	let cell_hash = ((best_hash >> 11) as f64 / ((1u64 << 53) as f64)) as f32;
-	(d1, d2, edge, cell_hash, cell_id)
+	(d1, d2, edge, cell_hash, cell_id, best_dx, best_dy, best_dz)
 }
 
 /// C ABI entry for JIT-compiled code: `ulam_worley(seed, x, y, z, has_z, out)`
-/// writes `(d1, d2, edge, hash)` to `out[0..4]` and returns the cell id.
+/// writes `(d1, d2, edge, hash, dx, dy, dz)` to `out[0..7]` and returns the cell id.
 #[unsafe(no_mangle)]
 pub extern "C" fn ulam_worley(seed: u64, x: f32, y: f32, z: f32, has_z: i32, out: *mut f32) -> i64 {
-	let (d1, d2, edge, hash, id) = worley_core(seed, x, y, if has_z != 0 { Some(z) } else { None });
+	let (d1, d2, edge, hash, id, dx, dy, dz) =
+		worley_core(seed, x, y, if has_z != 0 { Some(z) } else { None });
 	unsafe {
 		*out = d1;
 		*out.add(1) = d2;
 		*out.add(2) = edge;
 		*out.add(3) = hash;
+		*out.add(4) = dx;
+		*out.add(5) = dy;
+		*out.add(6) = dz;
 	}
 	id
 }
@@ -229,6 +240,9 @@ pub(super) fn register_noise<'t>(env: &mut Environment<'t>) {
 			("edge", nospan(f32::expected_type())),
 			("hash", nospan(f32::expected_type())),
 			("id", nospan(i64::expected_type())),
+			("dx", nospan(f32::expected_type())),
+			("dy", nospan(f32::expected_type())),
+			("dz", nospan(f32::expected_type())),
 		]),
 		alias: Some("WorleyCell"),
 	};
@@ -263,7 +277,7 @@ pub(super) fn register_noise<'t>(env: &mut Environment<'t>) {
 			let px = args.get::<f32>("x")?;
 			let py = args.get::<f32>("y")?;
 			let pz_opt = args.named::<f32>("z")?;
-			let (d1, d2, edge, cell_hash, cell_id) = worley_core(seed, px, py, pz_opt);
+			let (d1, d2, edge, cell_hash, cell_id, dx, dy, dz) = worley_core(seed, px, py, pz_opt);
 
 			Ok(Value::Record(Rc::new(vec![
 				("d1", Value::Float(d1)),
@@ -271,6 +285,9 @@ pub(super) fn register_noise<'t>(env: &mut Environment<'t>) {
 				("edge", Value::Float(edge)),
 				("hash", Value::Float(cell_hash)),
 				("id", Value::Integer(cell_id)),
+				("dx", Value::Float(dx)),
+				("dy", Value::Float(dy)),
+				("dz", Value::Float(dz)),
 			])))
 		},
 	);

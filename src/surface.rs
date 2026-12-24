@@ -34,6 +34,7 @@ pub struct PbrMaterial {
 	pub clearcoat_roughness: Option<f32>,
 	pub emissive: Option<[f32; 3]>,
 	pub emissive_strength: Option<f32>,
+	pub normal_scale: Option<f32>,
 	/// True when normals were transferred from a donor volume surface (disables backface normal flipping).
 	pub transferred_normals: bool,
 	/// Intentional contact/overlap allowances exported to glTF material `extras.allowed_contacts`.
@@ -56,6 +57,7 @@ impl Default for PbrMaterial {
 			clearcoat_roughness: None,
 			emissive: None,
 			emissive_strength: None,
+			normal_scale: None,
 			transferred_normals: false,
 			allowed_contacts: Vec::new(),
 		}
@@ -78,6 +80,8 @@ pub struct TextureData {
 	pub biome_mask: Option<Vec<u8>>,
 	/// Optional row-major linear ambient occlusion channel (width * height * 1)
 	pub occlusion: Option<Vec<u8>>,
+	/// Optional row-major sRGB emissive texture (width * height * 3)
+	pub emissive_rgb: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -463,6 +467,13 @@ impl Surface {
 								&mut overwritten,
 								"occlusion",
 							);
+							let emissive_rgb = pick_channel(
+								"emissive",
+								&existing.emissive_rgb,
+								&texture.emissive_rgb,
+								&mut overwritten,
+								"emissive",
+							);
 							if !overwritten.is_empty() {
 								let label = sm
 									.material
@@ -485,6 +496,7 @@ impl Surface {
 								metallic_roughness_rgb,
 								biome_mask,
 								occlusion,
+								emissive_rgb,
 							})
 						},
 						Some(existing) if mode == TextureMergeMode::Merge && channels.is_empty() => {
@@ -517,6 +529,7 @@ impl Surface {
 							},
 							biome_mask: if allow("biome_mask") { texture.biome_mask.clone() } else { None },
 							occlusion: if allow("occlusion") { texture.occlusion.clone() } else { None },
+							emissive_rgb: if allow("emissive") { texture.emissive_rgb.clone() } else { None },
 						}),
 						_ => Rc::clone(&texture),
 					};
@@ -1066,11 +1079,13 @@ impl Surface {
 		bias: f32,
 		target: AoTarget,
 		resolution: usize,
+		curvature: f32,
 		mut shade: Option<&mut dyn FnMut([f32; 3], [f32; 3]) -> std::result::Result<ShadeSample, String>>,
 	) -> std::result::Result<Self, String> {
 		use rayon::prelude::*;
 		let do_ao = rays > 0 && radius > 0.0 && strength > 0.0;
-		if !do_ao && shade.is_none() {
+		let do_curvature = curvature.abs() > 1e-6;
+		if !do_ao && !do_curvature && shade.is_none() {
 			return Ok(self.clone());
 		}
 
@@ -1389,6 +1404,53 @@ impl Surface {
 							col[1] *= ao;
 							col[2] *= ao;
 						});
+					}
+					if do_curvature && !sm.indices.is_empty() {
+						let n_verts = sm.positions.len();
+						let mut accum = vec![[0.0f32; 3]; n_verts];
+						let mut counts = vec![0u32; n_verts];
+						let mut edge_len_sum = vec![0.0f32; n_verts];
+						for tri in &sm.indices {
+							let edges = [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])];
+							for (a, b) in edges {
+								let ai = a as usize;
+								let bi = b as usize;
+								let pa = sm.positions[ai];
+								let pb = sm.positions[bi];
+								let d = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+								let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+								accum[ai][0] += pb[0];
+								accum[ai][1] += pb[1];
+								accum[ai][2] += pb[2];
+								counts[ai] += 1;
+								edge_len_sum[ai] += len;
+								accum[bi][0] += pa[0];
+								accum[bi][1] += pa[1];
+								accum[bi][2] += pa[2];
+								counts[bi] += 1;
+								edge_len_sum[bi] += len;
+							}
+						}
+						let strength_c = curvature;
+						for vi in 0..n_verts {
+							if counts[vi] == 0 {
+								continue;
+							}
+							let inv = 1.0 / counts[vi] as f32;
+							let avg_p = [accum[vi][0] * inv, accum[vi][1] * inv, accum[vi][2] * inv];
+							let avg_len = (edge_len_sum[vi] * inv).max(1e-6);
+							let p = sm.positions[vi];
+							let n = normals[vi];
+							// Positive when vertex juts outward relative to neighbors (convex ridge),
+							// negative in crevices (concave cavity).
+							let lap = [p[0] - avg_p[0], p[1] - avg_p[1], p[2] - avg_p[2]];
+							let signed_curv = ((lap[0] * n[0] + lap[1] * n[1] + lap[2] * n[2]) / avg_len)
+								.clamp(-1.0, 1.0);
+							let mult = (1.0 + signed_curv * strength_c).clamp(0.15, 2.0);
+							colors[vi][0] = (colors[vi][0] * mult).clamp(0.0, 1.0);
+							colors[vi][1] = (colors[vi][1] * mult).clamp(0.0, 1.0);
+							colors[vi][2] = (colors[vi][2] * mult).clamp(0.0, 1.0);
+						}
 					}
 					out_submeshes.push(SubMesh {
 						positions: sm.positions.clone(),
@@ -1758,6 +1820,7 @@ impl Surface {
 							metallic_roughness_rgb: baked_mr,
 							biome_mask: None,
 							occlusion: baked_occlusion,
+							emissive_rgb: None,
 						}),
 					};
 
@@ -1823,6 +1886,7 @@ impl Surface {
 			None,
 			None,
 			None,
+			None,
 		)
 	}
 
@@ -1842,6 +1906,7 @@ impl Surface {
 		clearcoat_roughness: Option<f32>,
 		emissive: Option<[f32; 3]>,
 		emissive_strength: Option<f32>,
+		normal_scale: Option<f32>,
 	) -> Self {
 		let r = roughness.clamp(0.0, 1.0);
 		let m = metallic.clamp(0.0, 1.0);
@@ -1853,6 +1918,7 @@ impl Surface {
 		let cc_r = clearcoat_roughness.map(|v| v.clamp(0.0, 1.0));
 		let em = emissive.map(|c| [c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0)]);
 		let em_s = emissive_strength.map(|v| v.max(0.0));
+		let ns = normal_scale.map(|v| v.max(0.0));
 		Self {
 			submeshes: self
 				.submeshes
@@ -1882,6 +1948,7 @@ impl Surface {
 						clearcoat_roughness: cc_r.or(sm.material.clearcoat_roughness),
 						emissive: em.or(sm.material.emissive),
 						emissive_strength: em_s.or(sm.material.emissive_strength),
+						normal_scale: ns.or(sm.material.normal_scale),
 						transferred_normals: sm.material.transferred_normals,
 						allowed_contacts: sm.material.allowed_contacts.clone(),
 					},
@@ -2167,6 +2234,7 @@ impl Surface {
 					(
 						Option<[u32; 3]>,
 						Option<u32>,
+						Option<u32>,
 						bool,
 						Vec<(&str, Option<u32>, Option<&str>)>,
 					),
@@ -2186,6 +2254,7 @@ impl Surface {
 						(
 							opt_rgb_bits(mat.emissive),
 							opt_f32_bits(mat.emissive_strength),
+							opt_f32_bits(mat.normal_scale),
 							mat.transferred_normals,
 							mat.allowed_contacts
 								.iter()
@@ -3108,6 +3177,208 @@ impl Surface {
 		part_filter: Option<&str>,
 	) -> Self {
 		self.ensure_clearance_against(&[base], clearance, max_dist, part_filter, false, None, false).0
+	}
+
+	/// Recomputes vertex normals per submesh, splitting vertices across edges whose
+	/// dihedral angle exceeds `angle_deg` degrees (`0.0` produces fully flat-faceted shading).
+	pub fn crease_normals(&self, angle_deg: f32) -> Self {
+		let angle = angle_deg.clamp(0.0, 180.0);
+		let cos_thresh = angle.to_radians().cos();
+		let fully_flat = angle <= 1e-4;
+
+		let submeshes = self
+			.submeshes
+			.iter()
+			.map(|sm| {
+				if sm.positions.is_empty() || sm.indices.is_empty() {
+					return sm.clone();
+				}
+				let tri_count = sm.indices.len();
+				let mut weighted_normals = Vec::with_capacity(tri_count);
+				let mut unit_normals = Vec::with_capacity(tri_count);
+				for tri in &sm.indices {
+					let p0 = sm.positions[tri[0] as usize];
+					let p1 = sm.positions[tri[1] as usize];
+					let p2 = sm.positions[tri[2] as usize];
+					let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+					let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+					let wn = [
+						e1[1] * e2[2] - e1[2] * e2[1],
+						e1[2] * e2[0] - e1[0] * e2[2],
+						e1[0] * e2[1] - e1[1] * e2[0],
+					];
+					let len = (wn[0] * wn[0] + wn[1] * wn[1] + wn[2] * wn[2]).sqrt();
+					let un = if len > 1e-10 {
+						[wn[0] / len, wn[1] / len, wn[2] / len]
+					} else {
+						[0.0, 1.0, 0.0]
+					};
+					weighted_normals.push(wn);
+					unit_normals.push(un);
+				}
+
+				let mut incident: Vec<Vec<usize>> = vec![Vec::new(); sm.positions.len()];
+				if !fully_flat {
+					for (ti, tri) in sm.indices.iter().enumerate() {
+						for &vi in tri {
+							incident[vi as usize].push(ti);
+						}
+					}
+				}
+
+				let has_colors = sm.colors.len() == sm.positions.len();
+				let has_uvs = sm.uvs.len() == sm.positions.len();
+				let has_biome = sm.biome_weights.len() == sm.positions.len();
+				let has_joints = sm.joints.len() == sm.positions.len();
+				let has_weights = sm.weights.len() == sm.positions.len();
+
+				let mut new_positions = Vec::with_capacity(tri_count * 3);
+				let mut new_normals = Vec::with_capacity(tri_count * 3);
+				let mut new_colors = if has_colors { Vec::with_capacity(tri_count * 3) } else { Vec::new() };
+				let mut new_uvs = if has_uvs { Vec::with_capacity(tri_count * 3) } else { Vec::new() };
+				let mut new_biome = if has_biome { Vec::with_capacity(tri_count * 3) } else { Vec::new() };
+				let mut new_joints = if has_joints { Vec::with_capacity(tri_count * 3) } else { Vec::new() };
+				let mut new_weights = if has_weights { Vec::with_capacity(tri_count * 3) } else { Vec::new() };
+				let mut new_indices = Vec::with_capacity(tri_count);
+
+				let mut dedup: std::collections::HashMap<(u32, i32, i32, i32), u32> =
+					std::collections::HashMap::new();
+
+				let mut push_corner = |orig_v: u32, n: [f32; 3]| -> u32 {
+					let key = (
+						orig_v,
+						(n[0] * 1000.0).round() as i32,
+						(n[1] * 1000.0).round() as i32,
+						(n[2] * 1000.0).round() as i32,
+					);
+					if let Some(&existing) = dedup.get(&key) {
+						return existing;
+					}
+					let idx = new_positions.len() as u32;
+					let vi = orig_v as usize;
+					new_positions.push(sm.positions[vi]);
+					new_normals.push(n);
+					if has_colors {
+						new_colors.push(sm.colors[vi]);
+					}
+					if has_uvs {
+						new_uvs.push(sm.uvs[vi]);
+					}
+					if has_biome {
+						new_biome.push(sm.biome_weights[vi]);
+					}
+					if has_joints {
+						new_joints.push(sm.joints[vi]);
+					}
+					if has_weights {
+						new_weights.push(sm.weights[vi]);
+					}
+					dedup.insert(key, idx);
+					idx
+				};
+
+				for (ti, tri) in sm.indices.iter().enumerate() {
+					let un_i = unit_normals[ti];
+					let mut out_tri = [0u32; 3];
+					for (k, &orig_v) in tri.iter().enumerate() {
+						let n = if fully_flat {
+							un_i
+						} else {
+							let mut acc = [0.0f32; 3];
+							for &tj in &incident[orig_v as usize] {
+								let un_j = unit_normals[tj];
+								let dot = un_i[0] * un_j[0] + un_i[1] * un_j[1] + un_i[2] * un_j[2];
+								if dot >= cos_thresh {
+									let wn_j = weighted_normals[tj];
+									acc[0] += wn_j[0];
+									acc[1] += wn_j[1];
+									acc[2] += wn_j[2];
+								}
+							}
+							let len = (acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2]).sqrt();
+							if len > 1e-10 {
+								[acc[0] / len, acc[1] / len, acc[2] / len]
+							} else {
+								un_i
+							}
+						};
+						out_tri[k] = push_corner(orig_v, n);
+					}
+					new_indices.push(out_tri);
+				}
+
+				SubMesh {
+					positions: new_positions,
+					normals: new_normals,
+					tangents: Vec::new(),
+					colors: new_colors,
+					uvs: new_uvs,
+					biome_weights: new_biome,
+					joints: new_joints,
+					weights: new_weights,
+					skin_index: sm.skin_index,
+					indices: new_indices,
+					material: sm.material.clone(),
+					texture: sm.texture.clone(),
+					sdf_info: sm.sdf_info,
+					instance_transforms: sm.instance_transforms.clone(),
+					instance_colors: sm.instance_colors.clone(),
+					instance_normals: sm.instance_normals.clone(),
+					instance_joints: sm.instance_joints.clone(),
+					instance_weights: sm.instance_weights.clone(),
+					zones: sm.zones.clone(),
+				}
+			})
+			.collect();
+
+		Self {
+			submeshes,
+			skins: self.skins.clone(),
+			joints: self.joints.clone(),
+			placements: self.placements.clone(),
+		}
+	}
+
+	/// Recomputes area-weighted smooth vertex normals per submesh and clears stale tangents.
+	pub fn recompute_smooth_normals(&mut self) {
+		for sm in &mut self.submeshes {
+			if sm.positions.is_empty() || sm.indices.is_empty() {
+				continue;
+			}
+			let mut normals = vec![[0.0f32; 3]; sm.positions.len()];
+			for tri in &sm.indices {
+				let i0 = tri[0] as usize;
+				let i1 = tri[1] as usize;
+				let i2 = tri[2] as usize;
+				let p0 = sm.positions[i0];
+				let p1 = sm.positions[i1];
+				let p2 = sm.positions[i2];
+				let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+				let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+				let wn = [
+					e1[1] * e2[2] - e1[2] * e2[1],
+					e1[2] * e2[0] - e1[0] * e2[2],
+					e1[0] * e2[1] - e1[1] * e2[0],
+				];
+				for idx in [i0, i1, i2] {
+					normals[idx][0] += wn[0];
+					normals[idx][1] += wn[1];
+					normals[idx][2] += wn[2];
+				}
+			}
+			for n in &mut normals {
+				let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+				if len > 1e-10 {
+					n[0] /= len;
+					n[1] /= len;
+					n[2] /= len;
+				} else {
+					*n = [0.0, 1.0, 0.0];
+				}
+			}
+			sm.normals = normals;
+			sm.tangents.clear();
+		}
 	}
 
 	/// Pushes any vertex of `self` that lies inside or closer than `clearance` along the

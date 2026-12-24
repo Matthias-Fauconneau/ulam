@@ -623,6 +623,7 @@ fn export_submeshes_glb_with_skins<P: AsRef<Path>>(
         mr: Option<usize>,
         normal: Option<usize>,
         occ: Option<usize>,
+        emissive: Option<usize>,
     }
     let mut tex_cache: std::collections::HashMap<*const crate::surface::TextureData, EmbeddedTexIndices> =
         std::collections::HashMap::new();
@@ -934,6 +935,7 @@ fn export_submeshes_glb_with_skins<P: AsRef<Path>>(
                     mr: None,
                     normal: None,
                     occ: None,
+                    emissive: None,
                 };
                 match (&tex.rgb, &tex.alpha) {
                     (Some(rgb), Some(alpha)) => {
@@ -1010,6 +1012,16 @@ fn export_submeshes_glb_with_skins<P: AsRef<Path>>(
                         &mut textures_json,
                     ));
                 }
+                if let Some(ref emissive_rgb) = tex.emissive_rgb {
+                    let em_png = encode_png_rgb_bytes(emissive_rgb, tex.width, tex.height)?;
+                    entry.emissive = Some(embed_png_texture(
+                        &em_png,
+                        &mut bin_data,
+                        &mut buffer_views_json,
+                        &mut images_json,
+                        &mut textures_json,
+                    ));
+                }
                 tex_cache.insert(tex_key, entry);
                 entry
             };
@@ -1023,10 +1035,21 @@ fn export_submeshes_glb_with_skins<P: AsRef<Path>>(
                 pbr_tex_json.push_str(&format!(r#","metallicRoughnessTexture":{{"index":{}}}"#, mr_idx));
             }
             if let Some(n_idx) = cached.normal {
-                mat_extra_json.push_str(&format!(r#","normalTexture":{{"index":{}}}"#, n_idx));
+                if let Some(scale) = sm.material.normal_scale {
+                    mat_extra_json.push_str(&format!(
+                        r#","normalTexture":{{"index":{},"scale":{}}}"#,
+                        n_idx,
+                        json_f32(scale)
+                    ));
+                } else {
+                    mat_extra_json.push_str(&format!(r#","normalTexture":{{"index":{}}}"#, n_idx));
+                }
             }
             if let Some(m_idx) = cached.occ {
                 mat_extra_json.push_str(&format!(r#","occlusionTexture":{{"index":{}}}"#, m_idx));
+            }
+            if let Some(em_idx) = cached.emissive {
+                mat_extra_json.push_str(&format!(r#","emissiveTexture":{{"index":{}}}"#, em_idx));
             }
         }
 
@@ -1055,6 +1078,12 @@ fn export_submeshes_glb_with_skins<P: AsRef<Path>>(
                 json_f32(em[1]),
                 json_f32(em[2])
             ));
+        } else if sm
+            .texture
+            .as_ref()
+            .is_some_and(|t| t.emissive_rgb.is_some())
+        {
+            mat_extra_json.push_str(r#","emissiveFactor":[1,1,1]"#);
         }
 
         let mut mat_extensions_json = Vec::new();
@@ -1698,6 +1727,7 @@ mod tests {
             metallic_roughness_rgb: None,
             biome_mask: None,
             occlusion: None,
+            emissive_rgb: None,
         });
         let s = Surface::from_textured_mesh(
             vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
@@ -1729,6 +1759,7 @@ mod tests {
             metallic_roughness_rgb: Some(vec![[0, 200, 0]; 4].into_iter().flatten().collect()),
             biome_mask: None,
             occlusion: None,
+            emissive_rgb: None,
         });
         let s = Surface::from_textured_mesh(
             vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
@@ -1823,7 +1854,7 @@ mod tests {
             vec![[1.0, 1.0, 1.0]; 3],
             vec![[0, 1, 2]],
         )
-        .with_material_ext(0.5, 0.2, Some("Collar".to_string()), None, None, None, None, None, None, None, None, None, None)
+        .with_material_ext(0.5, 0.2, Some("Collar".to_string()), None, None, None, None, None, None, None, None, None, None, None)
         .with_allowed_contact("Back".to_string(), Some(0.015), Some("shingled overlap".to_string()))
         .with_allowed_contact("Trim".to_string(), None, None);
         export_surface_glb(&path, &s).expect("export should succeed");
@@ -1848,6 +1879,7 @@ mod tests {
             metallic_roughness_rgb: None,
             biome_mask: None,
             occlusion: Some(vec![255, 180, 120, 60]),
+            emissive_rgb: None,
         });
         let surface = Surface {
             submeshes: vec![SubMesh {
@@ -1909,6 +1941,7 @@ mod tests {
             Some(0.1),
             Some([0.5, 0.75, 0.9]),
             Some(2.5),
+            Some(1.4),
         );
         export_surface_glb(&path, &surface).expect("pbr extensions export should succeed");
 

@@ -1137,6 +1137,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 						metallic_roughness_rgb: Some(mr_rgb),
 						biome_mask: None,
 						occlusion: None,
+						emissive_rgb: None,
 					});
 					(uvs, Some(tex))
 				},

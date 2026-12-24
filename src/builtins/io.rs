@@ -549,6 +549,7 @@ pub fn register_io<'t>(env: &mut Environment<'t>) {
 				metallic_roughness_rgb: None,
 				biome_mask: None,
 				occlusion: None,
+				emissive_rgb: None,
 			})))
 		},
 	);

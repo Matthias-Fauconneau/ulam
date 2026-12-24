@@ -157,7 +157,7 @@ pub fn format_builtins_markdown() -> String {
 	out.push_str("// type vec3       = (x: float, y: float, z: float)\n");
 	out.push_str("// type rgb3       = (r: float, g: float, b: float)\n");
 	out.push_str("// type frame      = (position: vec3, right: vec3, up: vec3, forward: vec3, scale: vec3)\n");
-	out.push_str("// type WorleyCell = (d1: float, d2: float, edge: float, hash: float, id: int)\n\n");
+	out.push_str("// type WorleyCell = (d1: float, d2: float, edge: float, hash: float, id: int, dx: float, dy: float, dz: float)\n\n");
 	for (name, params, ret) in builtins {
 		if let Some(lines) = doc_comments.get(&name) {
 			for line in lines {

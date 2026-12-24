@@ -223,7 +223,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
-	/// Applies PBR material properties (`roughness`, `metallic`, `name`, alpha mode/cutoff, sheen, anisotropy, clearcoat, and linear-RGB `emissive`/`emissive_strength`) to all submeshes.
+	/// Applies PBR material properties (`roughness`, `metallic`, `name`, alpha mode/cutoff, sheen, anisotropy, clearcoat, linear-RGB `emissive`/`emissive_strength`, and `normal_scale`) to all submeshes.
 	register(
 		env,
 		"material",
@@ -306,6 +306,11 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				ty: nospan(f32::expected_type()),
 				default: Some(nospan(crate::ast::Expr::Float(-1.0))),
 			},
+			Parameter {
+				name: nospan("normal_scale"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(-1.0))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_, args: &mut Args| {
@@ -346,6 +351,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let clearcoat_roughness = args.named::<f32>("clearcoat_roughness")?;
 			let emissive = args.named::<rgb3>("emissive")?.map(|rgb3(c)| c);
 			let emissive_strength = args.named::<f32>("emissive_strength")?;
+			let normal_scale = args.named::<f32>("normal_scale")?;
 			Ok(Value::Surface(Rc::new(surface.with_material_ext(
 				roughness,
 				metallic,
@@ -360,6 +366,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				clearcoat_roughness,
 				emissive,
 				emissive_strength,
+				normal_scale,
 			))))
 		},
 	);
@@ -1056,10 +1063,12 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let mut alpha_buf = vec![255u8; total];
 			let mut normal_buf = vec![128u8; total * 3];
 			let mut mr_buf = vec![0u8; total * 3];
+			let mut emissive_buf = vec![0u8; total * 3];
 			let mut has_color = false;
 			let mut has_alpha = false;
 			let mut has_normal = false;
 			let mut has_mr = false;
+			let mut has_emissive = false;
 
 			let to_srgb_u8 = |c: f32| -> u8 {
 				let c = c.clamp(0.0, 1.0);
@@ -1139,6 +1148,13 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						mr_buf[idx * 3 + 2] = (m * 255.0).round() as u8;
 						has_mr = true;
 					}
+					if let Some(em_val) = crate::eval::args::get(fields, "emissive") {
+						let rgb3(c) = rgb3::from_value(em_val, args.call_span)?;
+						emissive_buf[idx * 3] = to_srgb_u8(c[0]);
+						emissive_buf[idx * 3 + 1] = to_srgb_u8(c[1]);
+						emissive_buf[idx * 3 + 2] = to_srgb_u8(c[2]);
+						has_emissive = true;
+					}
 				}
 			}
 
@@ -1151,6 +1167,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				metallic_roughness_rgb: has_mr.then_some(mr_buf),
 				biome_mask: None,
 				occlusion: None,
+				emissive_rgb: has_emissive.then_some(emissive_buf),
 			})))
 		},
 	);
@@ -1206,13 +1223,13 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			for ch in &channels {
 				if !matches!(
 					ch.as_str(),
-					"color" | "alpha" | "normal" | "metallic_roughness" | "biome_mask" | "occlusion"
+					"color" | "alpha" | "normal" | "metallic_roughness" | "biome_mask" | "occlusion" | "emissive"
 				) {
 					return Err(TypeError::Mismatch {
 						expected: Spanned::new(
 							Type {
 								kind: TypeKind::String,
-								alias: Some("channel (\"color\" | \"alpha\" | \"normal\" | \"metallic_roughness\" | \"biome_mask\" | \"occlusion\")"),
+								alias: Some("channel (\"color\" | \"alpha\" | \"normal\" | \"metallic_roughness\" | \"biome_mask\" | \"occlusion\" | \"emissive\")"),
 							},
 							args.call_span,
 						),
@@ -1503,6 +1520,11 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				ty: nospan(usize::expected_type()),
 				default: Some(nospan(crate::ast::Expr::Integer(0))),
 			},
+			Parameter {
+				name: nospan("curvature"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.0))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|evaluator, args: &mut Args| {
@@ -1518,6 +1540,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				.named::<Value>("shade")?
 				.filter(|val| !matches!(val, Value::Bool(false)));
 			let resolution = args.get_or::<usize>("resolution", 0)?;
+			let curvature = args.get_or::<f32>("curvature", 0.0)?;
 			let span = args.call_span;
 
 			let target = match target_str.as_str() {
@@ -1767,6 +1790,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					bias,
 					target,
 					resolution,
+					curvature,
 					shade_arg,
 				)
 				.map_err(|_| {
@@ -3314,6 +3338,147 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let reason_raw = args.get_or::<String>("reason", String::new())?;
 			let reason = if reason_raw.is_empty() { None } else { Some(reason_raw) };
 			Ok(Value::Surface(Rc::new(surface.with_allowed_contact(partner, max_depth, reason))))
+		},
+	);
+
+	/// Displaces every vertex of `surface` using `field(position, normal, uv)`.
+	/// Returning a `float` pushes along the vertex normal; returning a `vec3` applies a
+	/// world-space offset directly. Recomputes smooth normals unless `recompute_normals` is false.
+	register(
+		env,
+		"displace",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("field"),
+				ty: nospan(Type {
+					kind: TypeKind::Function {
+						parameter_types: vec![
+							nospan(vec3::expected_type()),
+							nospan(vec3::expected_type()),
+							nospan(Type::anonymous(TypeKind::Record(vec![
+								("u", nospan(f32::expected_type())),
+								("v", nospan(f32::expected_type())),
+							]))),
+						],
+						return_type: Box::new(nospan(Type::anonymous(TypeKind::Any))),
+					},
+					alias: None,
+				}),
+				default: None,
+			},
+			Parameter {
+				name: nospan("recompute_normals"),
+				ty: nospan(bool::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Bool(true))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|evaluator, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let field_fn = args.get::<Value>("field")?;
+			let recompute = args.get_or::<bool>("recompute_normals", true)?;
+			let span = args.call_span;
+
+			let mut out = (*surface).clone();
+			let make_vec3 = |v: [f32; 3]| {
+				Value::Record(Rc::new(vec![
+					("x", Value::Float(v[0])),
+					("y", Value::Float(v[1])),
+					("z", Value::Float(v[2])),
+				]))
+			};
+			for sm in &mut out.submeshes {
+				let n_verts = sm.positions.len();
+				let has_normals = sm.normals.len() == n_verts;
+				let has_uvs = sm.uvs.len() == n_verts;
+				let mut new_positions = Vec::with_capacity(n_verts);
+				for i in 0..n_verts {
+					let pos = sm.positions[i];
+					let norm = if has_normals { sm.normals[i] } else { [0.0, 1.0, 0.0] };
+					let uv = if has_uvs { sm.uvs[i] } else { [0.0, 0.0] };
+					let res = evaluator.invoke_callable(
+						Spanned::new(field_fn.clone(), span),
+						&[
+							crate::eval::EvaluatedArg {
+								name: None,
+								value: Spanned::new(make_vec3(pos), span),
+								span,
+							},
+							crate::eval::EvaluatedArg {
+								name: None,
+								value: Spanned::new(make_vec3(norm), span),
+								span,
+							},
+							crate::eval::EvaluatedArg {
+								name: None,
+								value: Spanned::new(
+									Value::Record(Rc::new(vec![
+										("u", Value::Float(uv[0])),
+										("v", Value::Float(uv[1])),
+									])),
+									span,
+								),
+								span,
+							},
+						],
+						span,
+					)?;
+					let displaced = match res {
+						Value::Float(d) => [pos[0] + norm[0] * d, pos[1] + norm[1] * d, pos[2] + norm[2] * d],
+						Value::Integer(d) => {
+							let d = d as f32;
+							[pos[0] + norm[0] * d, pos[1] + norm[1] * d, pos[2] + norm[2] * d]
+						},
+						Value::Record(ref fields) => {
+							let vec3(off) = vec3::from_value(&Value::Record(fields.clone()), span)?;
+							[pos[0] + off[0], pos[1] + off[1], pos[2] + off[2]]
+						},
+						other => {
+							return Err(TypeError::Mismatch {
+								expected: Spanned::new(Type::anonymous(TypeKind::Float), span),
+								actual: Spanned::new(other.type_of(), span),
+							});
+						},
+					};
+					new_positions.push(displaced);
+				}
+				sm.positions = new_positions;
+				sm.tangents.clear();
+			}
+			if recompute {
+				out.recompute_smooth_normals();
+			}
+			Ok(Value::Surface(Rc::new(out)))
+		},
+	);
+
+	/// Recomputes vertex normals per submesh, splitting vertices across edges whose dihedral
+	/// angle exceeds `angle` degrees (`0.0` produces fully flat-faceted shading).
+	register(
+		env,
+		"crease_normals",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("angle"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.0))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let angle = args.get_or::<f32>("angle", 0.0)?;
+			Ok(Value::Surface(Rc::new(surface.crease_normals(angle))))
 		},
 	);
 

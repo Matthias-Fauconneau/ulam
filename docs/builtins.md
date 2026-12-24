@@ -7,7 +7,7 @@
 // type vec3       = (x: float, y: float, z: float)
 // type rgb3       = (r: float, g: float, b: float)
 // type frame      = (position: vec3, right: vec3, up: vec3, forward: vec3, scale: vec3)
-// type WorleyCell = (d1: float, d2: float, edge: float, hash: float, id: int)
+// type WorleyCell = (d1: float, d2: float, edge: float, hash: float, id: int, dx: float, dy: float, dz: float)
 
 fn abs(x: float) -> float
 fn acos(x: float) -> float
@@ -23,7 +23,7 @@ fn advect_curve(origin: vec3, direction: vec3, field: fn(vec3, float) -> vec3, s
 fn allow_contact(surface: Surface, partner: string, max_depth: float = -1.0, reason: string = "") -> Surface
 fn asin(x: float) -> float
 fn atan2(y: float, x: float) -> float
-fn bake(surface: Surface, against: [Surface] = [], self_occlude: bool = true, rays: int = 16, radius: float = 0.25, strength: float = 1.0, bias: float = 0.002, target: string = "vertex", shade: fn(vec3, vec3) -> any = false, resolution: int = 0) -> Surface
+fn bake(surface: Surface, against: [Surface] = [], self_occlude: bool = true, rays: int = 16, radius: float = 0.25, strength: float = 1.0, bias: float = 0.002, target: string = "vertex", shade: fn(vec3, vec3) -> any = false, resolution: int = 0, curvature: float = 0.0) -> Surface
 fn bandmesh(bands: [Band], res_u: int = 4, tex_res: int = 0) -> (surface: Surface, loops: [Loop])
 /// Constructs a piecewise cubic Bezier path from chained control points
 /// `[p0, h0_out, h1_in, p1, h1_out, h2_in, p2, ...]`. When `closed` is true and the point
@@ -43,6 +43,13 @@ fn ceil(x: float) -> float
 fn closest_point(surface: Surface, point: vec3, max_dist: float = 1000000.0, part: string = "") -> (hit: bool, position: vec3, normal: vec3, uv: uv, distance: float, part: string)
 fn combine(surfaces: [Surface]) -> Surface
 fn cos(x: float) -> float
+/// Recomputes vertex normals per submesh, splitting vertices across edges whose dihedral
+/// angle exceeds `angle` degrees (`0.0` produces fully flat-faceted shading).
+fn crease_normals(surface: Surface, angle: float = 0.0) -> Surface
+/// Displaces every vertex of `surface` using `field(position, normal, uv)`.
+/// Returning a `float` pushes along the vertex normal; returning a `vec3` applies a
+/// world-space offset directly. Recomputes smooth normals unless `recompute_normals` is false.
+fn displace(surface: Surface, field: fn(vec3, vec3, (u: float, v: float)) -> any, recompute_normals: bool = true) -> Surface
 /// Pushes any vertex of `surface` that lies inside or closer than `clearance` along the
 /// closest triangle normal of `base` (`Surface` or `[Surface]`, within `max_dist`) outward
 /// to `hit_pos + normal * clearance`. Optional `part` restricts base triangles to the named
@@ -89,8 +96,8 @@ fn len(list: [any]) -> int
 fn ln(x: float) -> float
 /// Loads a PNG image from disk into a `Texture` (sRGB `rgb` and optional linear `alpha`).
 fn load_image(path: string) -> Texture
-/// Applies PBR material properties (`roughness`, `metallic`, `name`, alpha mode/cutoff, sheen, anisotropy, clearcoat, and linear-RGB `emissive`/`emissive_strength`) to all submeshes.
-fn material(surface: Surface, roughness: float = 0.6, metallic: float = 0.0, name: string = "", alpha_cutoff: float = -1.0, alpha_mode: string = "", sheen_color: rgb3 = (r: -1.0, g: -1.0, b: -1.0), sheen_roughness: float = -1.0, anisotropy_strength: float = -1.0, anisotropy_rotation: float = 0.0, clearcoat: float = -1.0, clearcoat_roughness: float = -1.0, emissive: rgb3 = (r: -1.0, g: -1.0, b: -1.0), emissive_strength: float = -1.0) -> Surface
+/// Applies PBR material properties (`roughness`, `metallic`, `name`, alpha mode/cutoff, sheen, anisotropy, clearcoat, linear-RGB `emissive`/`emissive_strength`, and `normal_scale`) to all submeshes.
+fn material(surface: Surface, roughness: float = 0.6, metallic: float = 0.0, name: string = "", alpha_cutoff: float = -1.0, alpha_mode: string = "", sheen_color: rgb3 = (r: -1.0, g: -1.0, b: -1.0), sheen_roughness: float = -1.0, anisotropy_strength: float = -1.0, anisotropy_rotation: float = 0.0, clearcoat: float = -1.0, clearcoat_roughness: float = -1.0, emissive: rgb3 = (r: -1.0, g: -1.0, b: -1.0), emissive_strength: float = -1.0, normal_scale: float = -1.0) -> Surface
 /// Mirrors `surface` across the plane orthogonal to `axis` (`"x"`, `"y"`, or `"z"`),
 /// negating positions, normals, and tangents along that axis, negating tangent handedness,
 /// and flipping triangle winding to preserve outward-facing normals.
