@@ -595,7 +595,7 @@ fn build_conformal_plate(
                 hinge_axis: pivot_axis,
             )
         } else {
-            ensure_clearance(displaced_sheet, underlayers, clearance: clearance, max_dist: 0.06, rigid: rigid)
+            ensure_clearance(displaced_sheet, underlayers, clearance: clearance, max_dist: 0.06, rigid: rigid, front_only: true)
         }
     } else {
         displaced_sheet
@@ -772,9 +772,8 @@ fn build_flank_lames(stations: [TorsoParams], flank_color: Color, underlayers: [
 
 // Sculpted conformal angular diamond/heart breastplate shells framing the sternum cleft.
 fn build_bust_plates(stations: [TorsoParams], plate_color: Color, trim_color: Color, underlayers: [Surface] = []) -> Surface {
-    // Clear only against the smooth continuous underlayers (torso + flank lames) so sharp
-    // rims of overlapping plates never inject jagged snapping craters into convex bust/scapula domes.
-    // Radial layer offsets below guarantee clean monotonic stacking over front chevrons & collar yoke.
+    // Clear only against smooth continuous underlayers with `front_only: true` so opposing
+    // back-faces and thin solidified rim walls never snap vertices into craters.
     right_plate = build_conformal_plate(
         stations,
         0.008,
@@ -799,7 +798,7 @@ fn build_bust_plates(stations: [TorsoParams], plate_color: Color, trim_color: Co
         clearance: 0.0020,
         thickness: 0.0040,
         hinge_top: false,
-        armhole_pad: 0.25,
+        armhole_pad: 0.42,
         displace_seed: 19,
         displace_scale: 12.0,
         displace_amp: 0.0028,
@@ -812,13 +811,13 @@ fn build_back_scapula_plates(stations: [TorsoParams], plate_color: Color, trim_c
     right_plate = build_conformal_plate(
         stations,
         pi - 0.90,
-        pi - 0.018,
+        pi - 0.008,
         fn(s: float) -> float {
             // u = 0 at spine centerline, u = 1 at outer shoulder edge.
             u = 1.0 - s;
-            // Smooth winged shoulder peak tapering cleanly toward outer edge and collar yoke.
-            shoulder_peak = pow(clamp(1.0 - abs(u - 0.48) / 0.52, 0.0, 1.0), 1.48);
-            0.556 + 0.098 * shoulder_peak - 0.022 * u
+            // Smooth winged shoulder peak meeting the collar yoke cleanly with zero center gap.
+            shoulder_peak = pow(clamp(1.0 - abs(u - 0.46) / 0.54, 0.0, 1.0), 1.38);
+            0.568 + 0.092 * shoulder_peak - 0.020 * u
         },
         fn(s: float) -> float {
             u = 1.0 - s;
@@ -937,8 +936,8 @@ fn build_buckle_at(
         (position: pos, normal: n, uv: (u: 0.5, v: 0.5))
     };
 
-    frame_prof = chamfered_bar(0.0062, 0.0076, bevel: 0.0018);
-    prong_prof = chamfered_bar(0.0032, 0.0052, bevel: 0.0012);
+    frame_prof = chamfered_bar(0.0040, 0.0062, bevel: 0.0018);
+    prong_prof = chamfered_bar(0.0024, 0.0044, bevel: 0.0010);
     frame_loop = (
         points: [
             mk_pt(-half_w, -half_h),
@@ -1102,12 +1101,12 @@ fn build_throat_clasp(stations: [TorsoParams], plate_color: Color, trim_color: C
         (
             field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
                 signed_s = u * 2.0 - 1.0;
-                diamond = pow(sin(t * pi), 1.05);
-                angle = signed_s * 0.21 * diamond;
-                v_here = lerp(0.668, 0.806, t);
+                diamond = 1.0 - abs(2.0 * t - 1.0);
+                angle = signed_s * 0.20 * diamond;
+                v_here = lerp(0.668, 0.808, t);
                 crown = (1.0 - abs(signed_s)) * diamond;
                 // Lift outside CollarPlates front middle tier (~0.0155 outer face) so the clasp reads cleanly.
-                pt = conformal_point(stations, angle, v_here, 0.0165 + 0.0085 * crown);
+                pt = conformal_point(stations, angle, v_here, 0.0165 + 0.0105 * crown);
                 c = lerp_color(trim_color, plate_color, clamp(0.18 + 0.82 * crown, 0.0, 1.0));
                 (position: pt.position, normal: pt.normal, color: c)
             },
@@ -1126,17 +1125,17 @@ fn build_throat_clasp(stations: [TorsoParams], plate_color: Color, trim_color: C
         |> crease_normals(angle: 12.0)
 }
 
-// Wide curved steel shoulder collar band with rivets, framing the inner pauldron rim visibly.
+// Wide curved steel shoulder collar band with rivets, seated flush onto the inner pauldron dome.
 fn build_shoulder_trim_and_rivets(trim_color: Color, rivet_color: Color) -> (trim: Surface, rivets: Surface) {
-    band_prof = chamfered_bar(0.018, 0.016, bevel: 0.004);
+    band_prof = chamfered_bar(0.015, 0.012, bevel: 0.0038);
     band_pts = range(0, 17) |>> fn(i: int) -> (position: Vec3, normal: Vec3, uv: uv) {
         s = i / 16.0;
         signed_s = s * 2.0 - 1.0;
         ang = signed_s * 1.18;
         ca = cos(ang);
         sa = sin(ang);
-        px = 0.214 + 0.082 * ca;
-        py = 0.880 + 0.052 * (1.0 - 0.84 * signed_s * signed_s);
+        px = 0.212 + 0.090 * ca;
+        py = 0.864 + 0.048 * (1.0 - 0.84 * signed_s * signed_s);
         pz = -0.024 + 0.148 * sa;
         n = norm3(v3(0.68 * ca + 0.25, 0.56, sa * 0.72));
         (position: v3(px, py, pz), normal: n, uv: (u: s, v: 0.5))
@@ -1445,16 +1444,16 @@ fn build_armor_loft() -> Surface {
         |> material(roughness: 0.30, metallic: 0.85, name: "ArmholeTrim")
         |> with_texture(dark_steel_tex, mode: "merge");
 
-    // 2. Rolled collar rim flange around the top knot ring (thinner to hug silhouette).
+    // Rolled collar rim flange around the top knot ring (darker slate to match reference lining).
     collar_loop = torso_ring_loop(params_list, 1.0, 64);
     collar_rim = sweep_rail(
         collar_loop,
-        rolled_rim(0.004, 0.006),
+        rolled_rim(0.0036, 0.0052),
         res_v: 64,
         offset: -0.001,
         solid: true,
-        color: trim_color,
-    ) |> material(roughness: 0.30, metallic: 0.85, name: "CollarRim")
+        color: rgb(0.035, 0.050, 0.078),
+    ) |> material(roughness: 0.34, metallic: 0.78, name: "CollarRim")
       |> with_texture(dark_steel_tex, mode: "merge");
 
     // 3. Bottom-up layer stack: each plate clears all layers beneath it BEFORE solidify(center: 1.0).
@@ -1478,19 +1477,20 @@ fn build_armor_loft() -> Surface {
                 crack2 = 1.0 - smoothstep(0.0, 0.018, c2.edge);
                 bevel1 = 1.0 - smoothstep(0.0, 0.09, c1.edge);
                 vein = clamp(crack1 * 0.78 + crack2 * 0.28, 0.0, 1.0);
-                facet_t = clamp(c1.hash * 0.80 + c2.hash * 0.20, 0.0, 1.0);
-                abyss = rgb(0.004, 0.018, 0.095);
-                sapphire = rgb(0.014, 0.088, 0.320);
-                cyan = rgb(0.075, 0.420, 0.860);
-                frost = rgb(0.62, 0.90, 1.00);
-                base_c = if facet_t < 0.54 {
-                    lerp_color(abyss, sapphire, facet_t / 0.54)
+                // Higher-contrast abyss-navy -> sapphire -> electric glacial-cyan facets.
+                facet_t = clamp(c1.hash * 0.82 + c2.hash * 0.18, 0.0, 1.0);
+                abyss = rgb(0.002, 0.010, 0.062);
+                sapphire = rgb(0.010, 0.072, 0.290);
+                cyan = rgb(0.095, 0.480, 0.940);
+                frost = rgb(0.66, 0.92, 1.00);
+                base_c = if facet_t < 0.56 {
+                    lerp_color(abyss, sapphire, facet_t / 0.56)
                 } else {
-                    lerp_color(sapphire, cyan, (facet_t - 0.54) / 0.46)
+                    lerp_color(sapphire, cyan, (facet_t - 0.56) / 0.44)
                 };
-                crown = clamp(1.0 - c1.d1 * 1.35, 0.0, 1.0);
-                lit = lerp_color(base_c, cyan, crown * 0.14 + bevel1 * 0.16);
-                final_c = lerp_color(lit, frost, vein);
+                crown = clamp(1.0 - c1.d1 * 1.40, 0.0, 1.0);
+                lit = lerp_color(base_c, cyan, crown * 0.18 + bevel1 * 0.12);
+                final_c = lerp_color(lit, frost, vein * 0.82);
                 d_safe = max_f(c1.d1, 0.001);
                 push = bevel1 * 0.30;
                 // Distinct per-cell planar facet normal tilt so shards catch crisp light/dark planes.

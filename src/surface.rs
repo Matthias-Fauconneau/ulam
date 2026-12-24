@@ -4410,7 +4410,7 @@ impl Surface {
 		max_dist: f32,
 		part_filter: Option<&str>,
 	) -> Self {
-		self.ensure_clearance_against(&[base], clearance, max_dist, part_filter, false, None, false).0
+		self.ensure_clearance_against(&[base], clearance, max_dist, part_filter, false, None, false, false).0
 	}
 
 	/// Recomputes vertex normals per submesh, splitting vertices across edges whose
@@ -4650,6 +4650,7 @@ impl Surface {
 		rigid: bool,
 		hinge: Option<([f32; 3], [f32; 3])>,
 		inside: bool,
+		front_only: bool,
 	) -> (Self, (usize, usize, f32)) {
 		let total_vertices: usize = self.submeshes.iter().map(|sm| sm.positions.len()).sum();
 		let max_d = max_dist.max(0.0);
@@ -4830,7 +4831,13 @@ impl Surface {
 		let use_hinge = hinge_axis.is_some();
 		for sm in &self.submeshes {
 			let mut positions = sm.positions.clone();
-			for p in &mut positions {
+			let has_sm_normals = sm.normals.len() == sm.positions.len();
+			for (vi, p) in positions.iter_mut().enumerate() {
+				let vert_n = if front_only && has_sm_normals {
+					Some(norm(sm.normals[vi]))
+				} else {
+					None
+				};
 				let mut best_sq = max_d_sq;
 				let mut best_hit: Option<([f32; 3], [f32; 3])> = None;
 				stack.clear();
@@ -4856,12 +4863,17 @@ impl Surface {
 							let diff = sub(*p, q);
 							let d_sq = dot(diff, diff);
 							if d_sq < best_sq {
-								best_sq = d_sq;
 								let n = norm([
 									bt.na[0] * bary[0] + bt.nb[0] * bary[1] + bt.nc[0] * bary[2],
 									bt.na[1] * bary[0] + bt.nb[1] * bary[1] + bt.nc[1] * bary[2],
 									bt.na[2] * bary[0] + bt.nb[2] * bary[1] + bt.nc[2] * bary[2],
 								]);
+								if let Some(vn) = vert_n {
+									if dot(vn, n) <= 0.0 {
+										continue;
+									}
+								}
+								best_sq = d_sq;
 								best_hit = Some((q, n));
 							}
 						}

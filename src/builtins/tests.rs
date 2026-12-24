@@ -923,6 +923,41 @@ fn main() -> Surface {
 	}
 
 	#[test]
+	fn test_trailing_comma_fn_params_and_ensure_clearance_front_only() {
+		let src = r#"
+fn make_plate(
+    y_offset: float,
+    half_size: float = 0.5,
+) -> Surface {
+    bandmesh(
+        res_u: 2,
+        bands: [(
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+                (position: (x: (u * 2.0 - 1.0) * half_size, y: y_offset, z: ((1.0 - t) * 2.0 - 1.0) * half_size), color: (r: 1.0, g: 1.0, b: 1.0))
+            },
+            res_v: 2,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+        )]
+    ).surface
+}
+
+fn main() -> Surface {
+    // Solidify a wider base so it has opposing back-faces below y=0.0; front_only should ignore them.
+    base = solidify(make_plate(0.0, half_size: 1.0), thickness: 0.05, center: 0.0);
+    top = make_plate(0.01, half_size: 0.5);
+    cleared_front = ensure_clearance(top, base, clearance: 0.02, max_dist: 0.1, front_only: true);
+    cleared_front
+}
+"#;
+		let surf = eval_surface(src);
+		let min_y = surf.submeshes[0].positions.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+		assert!(min_y >= 0.019, "expected front_only clearance to lift plate to >= 0.02, got {min_y}");
+	}
+
+	#[test]
 	fn test_bake_border_distance_and_ensure_clearance_thickness_margin() {
 		let src = r#"
 fn main() -> Surface {

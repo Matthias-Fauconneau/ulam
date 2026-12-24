@@ -517,10 +517,11 @@ pub fn parser<'t>() -> impl Parser<'t, &'t str, Program<'t>, Err<Rich<'t, char>>
 		.map(|((name, ty), default)| Parameter { name, ty, default });
 
 	let parameters = parameter
-		.separated_by(just(','))
+		.padded_by(ws.clone())
+		.separated_by(just(',').padded_by(ws.clone()))
 		.allow_trailing()
 		.collect::<Vec<_>>()
-		.delimited_by(just('('), just(')'))
+		.delimited_by(just('(').padded_by(ws.clone()), just(')').padded_by(ws.clone()))
 		.padded_by(ws);
 
 	let fn_header = text::keyword("fn")

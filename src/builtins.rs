@@ -3669,6 +3669,8 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 	/// (keeping points along the hinge axis fixed).
 	/// When `inside` is true, flips the target side to enforce clearance along `-normal`
 	/// (keeping vertices inside or behind `base` rather than outside).
+	/// When `front_only` is true, ignores `base` triangles whose normal opposes the vertex normal
+	/// (preventing back-faces or thin solidified rim walls from snapping vertices incorrectly).
 	/// When `verbose` is true, logs moved vertex count and max push distance to stderr.
 	register(
 		env,
@@ -3737,6 +3739,11 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				ty: nospan(Type::anonymous(TypeKind::Float)),
 				default: Some(nospan(crate::ast::Expr::Float(0.0))),
 			},
+			Parameter {
+				name: nospan("front_only"),
+				ty: nospan(Type::anonymous(TypeKind::Bool)),
+				default: Some(nospan(crate::ast::Expr::Bool(false))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_, args: &mut Args| {
@@ -3770,13 +3777,14 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let hinge_origin = args.get_or::<vec3>("hinge_origin", vec3([0.0, 0.0, 0.0]))?.0;
 			let hinge_axis = args.get_or::<vec3>("hinge_axis", vec3([0.0, 0.0, 0.0]))?.0;
 			let inside = args.get_or::<bool>("inside", false)?;
+			let front_only = args.get_or::<bool>("front_only", false)?;
 			let thickness_margin = args.get_or::<f32>("thickness_margin", 0.0)?.max(0.0);
 			let effective_clearance = clearance + thickness_margin;
 			let axis_len_sq = hinge_axis[0] * hinge_axis[0] + hinge_axis[1] * hinge_axis[1] + hinge_axis[2] * hinge_axis[2];
 			let hinge = (axis_len_sq > 1e-12).then_some((hinge_origin, hinge_axis));
 			let filter = if part.is_empty() { None } else { Some(part.as_str()) };
 			let (result, (total, moved, max_push)) =
-				surface.ensure_clearance_against(&base_refs, effective_clearance, max_dist, filter, rigid, hinge, inside);
+				surface.ensure_clearance_against(&base_refs, effective_clearance, max_dist, filter, rigid, hinge, inside, front_only);
 			if verbose {
 				let label = if part.is_empty() { "" } else { part.as_str() };
 				if label.is_empty() {

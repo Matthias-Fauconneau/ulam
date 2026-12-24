@@ -76,8 +76,10 @@ fn displace(surface: Surface, field: fn(vec3, vec3, (u: float, v: float)) -> any
 /// (keeping points along the hinge axis fixed).
 /// When `inside` is true, flips the target side to enforce clearance along `-normal`
 /// (keeping vertices inside or behind `base` rather than outside).
+/// When `front_only` is true, ignores `base` triangles whose normal opposes the vertex normal
+/// (preventing back-faces or thin solidified rim walls from snapping vertices incorrectly).
 /// When `verbose` is true, logs moved vertex count and max push distance to stderr.
-fn ensure_clearance(surface: Surface, base: any, clearance: float = 0.002, max_dist: float = 0.1, part: string = "", verbose: bool = false, rigid: bool = false, hinge_origin: vec3 = (x: 0.0, y: 0.0, z: 0.0), hinge_axis: vec3 = (x: 0.0, y: 0.0, z: 0.0), inside: bool = false, thickness_margin: float = 0.0) -> Surface
+fn ensure_clearance(surface: Surface, base: any, clearance: float = 0.002, max_dist: float = 0.1, part: string = "", verbose: bool = false, rigid: bool = false, hinge_origin: vec3 = (x: 0.0, y: 0.0, z: 0.0), hinge_axis: vec3 = (x: 0.0, y: 0.0, z: 0.0), inside: bool = false, thickness_margin: float = 0.0, front_only: bool = false) -> Surface
 fn eval_frame(curve: CubicPath, t: float) -> frame
 fn eval_tangent_frame(curve: CubicPath, t: float) -> frame
 fn exp(x: float) -> float
