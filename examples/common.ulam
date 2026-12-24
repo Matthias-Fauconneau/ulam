@@ -395,6 +395,18 @@ fn sdf_round(distance: float, radius: float) -> float = distance - radius;
 fn sdf_smooth_subtract(base_distance: float, cutter_distance: float, blend_radius: float) -> float =
     smax(base_distance, -cutter_distance, blend_radius);
 
+/// Smooth X-axis reflection using `sqrt(x^2 + softness^2)` so SDF primitives near the midline
+/// have zero X-gradient at `x = 0` instead of a sharp C0 normal crease.
+fn sdf_mirror_x(point: Vec3, softness: float = 0.010) -> Vec3 =
+    v3(sqrt(point.x * point.x + softness * softness), point.y, point.z);
+
+/// Subtle deterministic clay-brush surface relief displacement (returns signed offset around `0.0`).
+fn clay_brush_relief(point: Vec3, frequency: float = 28.0, amplitude: float = 0.0008, seed: int = 17) -> float {
+    coarse = noise(seed, point.x * frequency, point.y * (frequency * 0.55), point.z * frequency) - 0.5;
+    fine = noise(seed + 31, point.x * (frequency * 2.1), point.y * (frequency * 1.4), point.z * (frequency * 2.1)) - 0.5;
+    (coarse * 0.68 + fine * 0.32) * amplitude
+}
+
 /// Exact SDF for a capped torus arc in the local XY plane centered around `+Y` with span `2 * half_angle`.
 fn sdf_capped_torus_local(position: Vec3, major_radius: float, minor_radius: float, half_angle: float) -> float {
     sin_angle = sin(half_angle);

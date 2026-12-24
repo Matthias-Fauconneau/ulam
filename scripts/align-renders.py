@@ -29,6 +29,7 @@ class ImagePair:
     ref_rgba: np.ndarray
     render_mask: np.ndarray
     ref_mask: np.ndarray
+    ignore_mask: np.ndarray | None = None
 
 
 @dataclass
@@ -292,18 +293,29 @@ def make_silhouette_diff(
 def build_diff_image(result: AlignmentResult, aligned_rgba: np.ndarray, mode: str) -> Image.Image:
     aligned_mask = aligned_rgba[..., 3] > 16
     ref_mask = result.pair.ref_mask
+    if result.pair.ignore_mask is not None:
+        aligned_mask = aligned_mask & ~result.pair.ignore_mask
 
     if mode == "overlay":
         diff_rgb = make_overlay_diff(
             result.pair.ref_rgba, aligned_rgba, ref_mask, aligned_mask
         )
+        if result.pair.ignore_mask is not None:
+            ignored = result.pair.ignore_mask
+            diff_rgb[ignored] = (diff_rgb[ignored].astype(np.float32) * 0.35 + 230.0 * 0.65).astype(np.uint8)
     elif mode == "silhouette":
         diff_rgb = make_silhouette_diff(ref_mask, aligned_mask)
+        if result.pair.ignore_mask is not None:
+            diff_rgb[result.pair.ignore_mask] = (220, 224, 230)
     else:
         left = make_overlay_diff(
             result.pair.ref_rgba, aligned_rgba, ref_mask, aligned_mask
         )
         right = make_silhouette_diff(ref_mask, aligned_mask)
+        if result.pair.ignore_mask is not None:
+            ignored = result.pair.ignore_mask
+            left[ignored] = (left[ignored].astype(np.float32) * 0.35 + 230.0 * 0.65).astype(np.uint8)
+            right[ignored] = (220, 224, 230)
         diff_rgb = np.concatenate([left, right], axis=1)
 
     return Image.fromarray(diff_rgb, mode="RGB")
@@ -436,6 +448,24 @@ def parse_args() -> argparse.Namespace:
         type=str,
         default="1200x1200",
         help="Render size used by glbviewer for --zones (default: 1200x1200).",
+    )
+    parser.add_argument(
+        "--ignore-mask",
+        action="append",
+        metavar="NAME=PATH",
+        help=(
+            "Exclude masked reference pixels from IoU/scale scoring (repeatable). "
+            "Matches render stem (or '*' for all pairs); white/bright pixels are ignored."
+        ),
+    )
+    parser.add_argument(
+        "--ignore-box",
+        action="append",
+        metavar="NAME=X0,Y0,X1,Y1",
+        help=(
+            "Exclude a normalized [0..1] reference box from IoU/scale scoring (repeatable). "
+            "Matches render stem (or '*' for all pairs), useful for far-limb perspective artifacts."
+        ),
     )
     return parser.parse_args()
 
@@ -571,6 +601,55 @@ def score_zones_for_pair(
             )
 
 
+def build_ignore_mask(
+    name: str,
+    ref_shape: tuple[int, int],
+    ignore_masks: list[str] | None,
+    ignore_boxes: list[str] | None,
+) -> np.ndarray | None:
+    """Build a boolean mask of reference pixels to exclude from IoU/scale scoring."""
+    height, width = ref_shape
+    combined: np.ndarray | None = None
+
+    for spec in ignore_masks or []:
+        if "=" not in spec:
+            raise ValueError(f"Invalid --ignore-mask '{spec}': expected NAME=PATH")
+        target, mask_path_str = spec.split("=", 1)
+        if target not in ("*", name):
+            continue
+        mask_path = Path(mask_path_str)
+        if not mask_path.exists():
+            raise FileNotFoundError(f"Ignore mask not found: {mask_path}")
+        gray = Image.open(mask_path).convert("L").resize(
+            (width, height), Image.Resampling.NEAREST
+        )
+        excluded = np.asarray(gray, dtype=np.uint8) >= 128
+        combined = excluded if combined is None else (combined | excluded)
+
+    for spec in ignore_boxes or []:
+        if "=" not in spec:
+            raise ValueError(
+                f"Invalid --ignore-box '{spec}': expected NAME=X0,Y0,X1,Y1"
+            )
+        target, coords_str = spec.split("=", 1)
+        if target not in ("*", name):
+            continue
+        parts = [float(p.strip()) for p in coords_str.split(",")]
+        if len(parts) != 4:
+            raise ValueError(
+                f"Invalid --ignore-box '{spec}': expected 4 comma-separated floats"
+            )
+        x0 = max(0, min(width, int(round(parts[0] * width))))
+        y0 = max(0, min(height, int(round(parts[1] * height))))
+        x1 = max(0, min(width, int(round(parts[2] * width))))
+        y1 = max(0, min(height, int(round(parts[3] * height))))
+        excluded = np.zeros((height, width), dtype=bool)
+        excluded[y0:y1, x0:x1] = True
+        combined = excluded if combined is None else (combined | excluded)
+
+    return combined
+
+
 def main() -> int:
     args = parse_args()
     try:
@@ -584,7 +663,18 @@ def main() -> int:
         render_rgba = np.asarray(Image.open(render_path).convert("RGBA"), dtype=np.uint8)
         ref_rgba = np.asarray(Image.open(ref_path).convert("RGBA"), dtype=np.uint8)
         render_mask = extract_foreground_mask(render_rgba, args.alpha_threshold)
-        ref_mask = extract_foreground_mask(ref_rgba, args.alpha_threshold)
+        ref_mask_raw = extract_foreground_mask(ref_rgba, args.alpha_threshold)
+        try:
+            ignore_mask = build_ignore_mask(
+                render_path.stem,
+                ref_mask_raw.shape,
+                args.ignore_mask,
+                args.ignore_box,
+            )
+        except (FileNotFoundError, ValueError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        ref_mask = ref_mask_raw & ~ignore_mask if ignore_mask is not None else ref_mask_raw
         loaded_pairs.append(
             ImagePair(
                 name=render_path.stem,
@@ -594,6 +684,7 @@ def main() -> int:
                 ref_rgba=ref_rgba,
                 render_mask=render_mask,
                 ref_mask=ref_mask,
+                ignore_mask=ignore_mask,
             )
         )
 
@@ -621,9 +712,10 @@ def main() -> int:
             pair.render_rgba, ref_w, ref_h, shared_scale, tx, ty
         )
         aligned_mask = aligned_rgba[..., 3] > args.alpha_threshold
-        both_count = int((pair.ref_mask & aligned_mask).sum())
-        ref_only_count = int((pair.ref_mask & ~aligned_mask).sum())
-        ren_only_count = int((aligned_mask & ~pair.ref_mask).sum())
+        active_mask = ~pair.ignore_mask if pair.ignore_mask is not None else np.ones_like(pair.ref_mask, dtype=bool)
+        both_count = int((pair.ref_mask & aligned_mask & active_mask).sum())
+        ref_only_count = int((pair.ref_mask & ~aligned_mask & active_mask).sum())
+        ren_only_count = int((aligned_mask & ~pair.ref_mask & active_mask).sum())
         union_count = both_count + ref_only_count + ren_only_count
         iou = both_count / float(union_count) if union_count > 0 else 0.0
         ref_only_frac = ref_only_count / float(union_count) if union_count > 0 else 0.0
