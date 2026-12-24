@@ -31,6 +31,36 @@ fn project_loop(loop: Loop, target: Surface, offset: float = 0.0, max_dist: floa
     (points: pts, closed: loop.closed)
 }
 
+/// Sweeps trim rails around selected edges of `sheet`: `"all"` rims every open boundary loop,
+/// `"bottom"` rims only `bottom_loop` projected onto `sheet`, and `"top_bottom"` rims both
+/// `top_loop` and `bottom_loop` projected onto `sheet` (preventing tucked vertical side rims
+/// from protruding through neighboring armor plates).
+fn build_edge_rims(
+    sheet: Surface,
+    profile: [RailProfilePoint],
+    bottom_loop: Loop,
+    top_loop: Loop,
+    rim_mode: string = "all",
+    offset: float = 0.0014,
+    top_offset: float = 0.0012,
+    all_offset: float = 0.0018,
+    max_dist: float = 0.06,
+    color: Color = rgb(0.04, 0.06, 0.09)
+) -> [Surface] {
+    if rim_mode == "bottom" {
+        [sweep_rail(project_loop(bottom_loop, sheet, offset: 0.0, max_dist: max_dist), profile, offset: offset, solid: true, color: color)]
+    } else if rim_mode == "top_bottom" {
+        [
+            sweep_rail(project_loop(bottom_loop, sheet, offset: 0.0, max_dist: max_dist), profile, offset: offset, solid: true, color: color),
+            sweep_rail(project_loop(top_loop, sheet, offset: 0.0, max_dist: max_dist), profile, offset: top_offset, solid: true, color: color),
+        ]
+    } else {
+        boundary_loops(sheet) |>> fn(lp: Loop) -> Surface {
+            sweep_rail(lp, profile, offset: all_offset, solid: true, color: color)
+        }
+    }
+}
+
 /// Cross-section control point consumed by `sweep_rail`.
 type RailProfilePoint = (x: float, y: float, crease: bool);
 

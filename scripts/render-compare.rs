@@ -79,6 +79,18 @@ struct Cli {
     /// Use orthographic projection
     #[arg(long)]
     ortho: bool,
+    /// Optional lighting preset forwarded to glbviewer (studio, outdoor, neutral)
+    #[arg(long)]
+    light_preset: Option<String>,
+    /// Optional directional key-light intensity forwarded to glbviewer
+    #[arg(long)]
+    key_intensity: Option<String>,
+    /// Optional constant ambient fill intensity forwarded to glbviewer
+    #[arg(long)]
+    ambient_intensity: Option<String>,
+    /// Optional pre-tonemap exposure multiplier forwarded to glbviewer
+    #[arg(long)]
+    exposure: Option<String>,
     /// Enable wireframe overlay
     #[arg(long)]
     wireframe: bool,
@@ -1164,6 +1176,18 @@ fn build_reference_comparison(
     if cli.ortho {
         common.push("--ortho".to_string());
     }
+    if let Some(ref light_preset) = cli.light_preset {
+        common.extend(["--light-preset".to_string(), light_preset.clone()]);
+    }
+    if let Some(ref key_intensity) = cli.key_intensity {
+        common.extend(["--key-intensity".to_string(), key_intensity.clone()]);
+    }
+    if let Some(ref ambient_intensity) = cli.ambient_intensity {
+        common.extend(["--ambient-intensity".to_string(), ambient_intensity.clone()]);
+    }
+    if let Some(ref exposure) = cli.exposure {
+        common.extend(["--exposure".to_string(), exposure.clone()]);
+    }
 
     let mut lit_args = common.clone();
     lit_args.extend([
@@ -1614,6 +1638,18 @@ fn run() -> Result<i32, String> {
         }
         if cli.ortho {
             args.push("--ortho".to_string());
+        }
+        if let Some(ref light_preset) = cli.light_preset {
+            args.extend(["--light-preset".to_string(), light_preset.clone()]);
+        }
+        if let Some(ref key_intensity) = cli.key_intensity {
+            args.extend(["--key-intensity".to_string(), key_intensity.clone()]);
+        }
+        if let Some(ref ambient_intensity) = cli.ambient_intensity {
+            args.extend(["--ambient-intensity".to_string(), ambient_intensity.clone()]);
+        }
+        if let Some(ref exposure) = cli.exposure {
+            args.extend(["--exposure".to_string(), exposure.clone()]);
         }
         if cli.wireframe {
             args.push("--wireframe".to_string());

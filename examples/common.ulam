@@ -423,8 +423,9 @@ fn hash3(seed: int, x: float, y: float, z: float = 0.0) -> float {
 /// or `int`), optionally insets each open region inward along the surface tangent plane by `inset`,
 /// projects each region's vertices toward its area-weighted best-fit plane by `flatten` in `[0, 1]`,
 /// optionally crowns/bevels each region along its open boundary via `crown` and `bevel_width`,
-/// assigns each region's blended flat normal, and merges the result back into a single submesh
-/// while preserving sharp seam normals and `zone` tags.
+/// assigns each region's blended flat normal (using `normal_flatten` when `>= 0.0`, otherwise `flatten`,
+/// so `flatten: 0.0, normal_flatten: 0.9` keeps borders watertight while giving crisp planar normals),
+/// and merges the result back into a single submesh while preserving sharp seam normals and `zone` tags.
 fn facet_by_region(
     surface: Surface,
     region: fn(Vec3) -> int,
@@ -433,11 +434,13 @@ fn facet_by_region(
     flatten: float = 1.0,
     crown: float = 0.0,
     bevel_width: float = 0.0,
-    merge_name: string = ""
+    merge_name: string = "",
+    normal_flatten: float = -1.0
 ) -> Surface {
     cut = cut_by_region(surface, region: region, iterations: iterations);
     split = split_by_region(cut, region: region);
     amount = clamp(flatten, 0.0, 1.0);
+    normal_amount = if normal_flatten >= 0.0 { clamp(normal_flatten, 0.0, 1.0) } else { amount };
     faceted = parts(split) |>> fn(part: Surface) -> Surface {
         stats = surface_stats(part);
         base_part = if inset > 0.0 { inset_surface(part, distance: inset) } else { part };
@@ -451,7 +454,7 @@ fn facet_by_region(
             } else {
                 0.0
             };
-            blended_normal = norm3(lerp3(normal, stats.normal, amount));
+            blended_normal = norm3(lerp3(normal, stats.normal, normal_amount));
             (position: add3(projected, scale3(stats.normal, lift)), normal: blended_normal)
         })
     };
