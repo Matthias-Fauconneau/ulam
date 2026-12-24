@@ -513,7 +513,8 @@ fn build_conformal_plate(
     trim_color: Color = rgb(0.04, 0.06, 0.09),
     displace_seed: int = 0,
     displace_scale: float = 0.0,
-    displace_amp: float = 0.0
+    displace_amp: float = 0.0,
+    facet: bool = false
 ) -> Surface {
     raw_sheet = if armhole_pad >= 0.0 {
         band = [
@@ -600,11 +601,29 @@ fn build_conformal_plate(
     } else {
         displaced_sheet
     };
-    solid_plate = solidify(sheet, thickness: thickness, bevel: 0.25, center: 1.0);
     rim_profile = rolled_rim(0.0018, 0.0024);
     rims = boundary_loops(sheet) |>> fn(lp: Loop) -> Surface {
         sweep_rail(lp, rim_profile, offset: 0.0005, solid: true, color: trim_color)
     };
+    shaped_sheet = if facet && displace_scale > 0.0 {
+        facet_by_region(
+            sheet,
+            region: fn(p: Vec3) -> int {
+                worley(displace_seed, p.x * displace_scale, p.y * displace_scale, p.z * displace_scale).id
+            },
+            iterations: 4,
+            inset: 0.0,
+            // Keep `flatten: 0.0` so adjacent shard borders remain watertight while `crown`
+            // raises each cell smoothly inward from its zero-lift seam edge via `border_distance`.
+            flatten: 0.0,
+            crown: 0.0032,
+            bevel_width: 0.016,
+            merge_name: zone_name,
+        )
+    } else {
+        sheet
+    };
+    solid_plate = solidify(shaped_sheet, thickness: thickness, bevel: 0.25, center: 1.0);
     combine([solid_plate, combine(rims)])
 }
 
@@ -801,7 +820,8 @@ fn build_bust_plates(stations: [TorsoParams], plate_color: Color, trim_color: Co
         armhole_pad: 0.42,
         displace_seed: 19,
         displace_scale: 12.0,
-        displace_amp: 0.0028,
+        displace_amp: 0.0018,
+        facet: true,
     );
     combine([right_plate, mirror(right_plate, axis: "x")])
 }
@@ -839,7 +859,8 @@ fn build_back_scapula_plates(stations: [TorsoParams], plate_color: Color, trim_c
         armhole_pad: 0.26,
         displace_seed: 23,
         displace_scale: 12.0,
-        displace_amp: 0.0026,
+        displace_amp: 0.0016,
+        facet: true,
     );
     combine([right_plate, mirror(right_plate, axis: "x")])
 }
@@ -861,7 +882,31 @@ fn build_collar_plates(stations: [TorsoParams], plate_color: Color, trim_color: 
         (v_top: 0.720, v_bot: 0.608, arc: 0.88, dip: 0.046, power: 1.42, off_top: 0.0016, off_bot: 0.0028, ridge: 0.003),
     ];
     front_plates = build_shingle_stack(stations, 0.0, front_tiers, 0.32, 26, 8, 1.25, plate_color, "collar_front", underlayers: underlayers, clearance: 0.0010, thickness: 0.0024);
-    combine([back_plates, front_plates])
+    // Winged cheek plates sweeping upward and slightly outward flanking the neck.
+    right_wing = build_conformal_plate(
+        stations,
+        0.52,
+        1.48,
+        fn(s: float) -> float {
+            1.000 + 0.068 * pow(sin(s * pi), 0.85)
+        },
+        fn(s: float) -> float {
+            0.840 - 0.032 * sin(s * pi)
+        },
+        14,
+        6,
+        0.014,
+        0.009,
+        0.007,
+        1.30,
+        plate_color,
+        "collar_front",
+        underlayers: underlayers,
+        clearance: 0.0014,
+        thickness: 0.0028,
+    );
+    wings = combine([right_wing, mirror(right_wing, axis: "x")]);
+    combine([back_plates, front_plates, wings])
 }
 
 // Evaluates normalized height `v` along a sloped/arched side strap at `angle`.
@@ -1020,8 +1065,8 @@ fn build_side_straps_and_buckles(stations: [TorsoParams], strap_color: Color, bu
 // and nested underneath FrontChevrons/BackChevrons in the radial layer stack.
 fn build_hip_tassets(stations: [TorsoParams], plate_color: Color, trim_color: Color, rivet_color: Color, underlayers: [Surface] = []) -> (tassets: Surface, rivets: Surface) {
     tiers = [
-        (v_top: 0.178, v_bot: 0.098, angle_start: 0.46, angle_end: 2.68, arch: 0.016, dip: 0.010, off_top: 0.0056, off_bot: 0.0070, ridge: 0.002),
-        (v_top: 0.114, v_bot: 0.002, angle_start: 0.38, angle_end: 2.76, arch: 0.022, dip: 0.022, off_top: 0.0034, off_bot: 0.0048, ridge: 0.002),
+        (v_top: 0.178, v_bot: 0.094, angle_start: 0.44, angle_end: 2.70, arch: 0.016, dip: 0.010, off_top: 0.0056, off_bot: 0.0070, ridge: 0.002),
+        (v_top: 0.114, v_bot: 0.000, angle_start: 0.34, angle_end: 2.80, arch: 0.020, dip: 0.018, off_top: 0.0034, off_bot: 0.0046, ridge: 0.002),
     ];
     results = tiers |>> fn(tier: (v_top: float, v_bot: float, angle_start: float, angle_end: float, arch: float, dip: float, off_top: float, off_bot: float, ridge: float)) -> (plate: Surface, rivets: Surface) {
         plate = build_conformal_plate(

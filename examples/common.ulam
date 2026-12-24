@@ -427,7 +427,7 @@ fn hash3(seed: int, x: float, y: float, z: float = 0.0) -> float {
 /// while preserving sharp seam normals and `zone` tags.
 fn facet_by_region(
     surface: Surface,
-    region: any,
+    region: fn(Vec3) -> int,
     iterations: int = 6,
     inset: float = 0.0,
     flatten: float = 1.0,
