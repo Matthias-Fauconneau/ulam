@@ -1820,7 +1820,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
-	/// Bakes ambient occlusion, curvature, and optional procedural `shade(pos, norm[, uv[, color[, zone]]])`
+	/// Bakes ambient occlusion, curvature, and optional procedural `shade(pos, norm[, uv[, color[, zone[, border_distance]]]])`
 	/// into vertex attributes (`target: "vertex"`) or PBR textures (`target: "texture"`).
 	/// Returns `color`, `roughness`, `metallic`, `normal`, and `emissive` channels when present.
 	/// Set `samples` (e.g. `4` for 2x2 stratified supersampling) to anti-alias procedural texture shading.
@@ -2032,7 +2032,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			}
 
 			let mut shade_error: Option<TypeError<'t>> = None;
-			let mut invoke_shade = |pos: [f32; 3], norm: [f32; 3], uv: [f32; 2], vcol: [f32; 3], zone: &str| -> std::result::Result<crate::surface::ShadeSample, String> {
+			let mut invoke_shade = |pos: [f32; 3], norm: [f32; 3], uv: [f32; 2], vcol: [f32; 3], zone: &str, border_distance: f32| -> std::result::Result<crate::surface::ShadeSample, String> {
 				if let Some(jit) = bake_jit.as_ref() {
 					let mut slots = [0u64; 64];
 					slots[jit.px_slot] = pos[0].to_bits() as u64;
@@ -2116,6 +2116,13 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					call_args.push(EvaluatedArg {
 						name: None,
 						value: Spanned::new(Value::String(zone.to_string()), span),
+						span,
+					});
+				}
+				if shade_arity >= 6 {
+					call_args.push(EvaluatedArg {
+						name: None,
+						value: Spanned::new(Value::Float(border_distance), span),
 						span,
 					});
 				}
@@ -2206,7 +2213,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			};
 
 			let against_refs: Vec<&Surface> = against_surfaces.iter().map(|s| s.as_ref()).collect();
-			let shade_arg: Option<&mut dyn FnMut([f32; 3], [f32; 3], [f32; 2], [f32; 3], &str) -> std::result::Result<crate::surface::ShadeSample, String>> =
+			let shade_arg: Option<&mut dyn FnMut([f32; 3], [f32; 3], [f32; 2], [f32; 3], &str, f32) -> std::result::Result<crate::surface::ShadeSample, String>> =
 				if shade_value.is_some() {
 					Some(&mut invoke_shade)
 				} else {
@@ -2225,6 +2232,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					curvature,
 					shade_samples,
 					shade_arg,
+					shade_arity >= 6,
 				)
 				.map_err(|_| {
 					if let Some(err) = shade_error.take() {
@@ -3680,6 +3688,11 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				ty: nospan(Type::anonymous(TypeKind::Bool)),
 				default: Some(nospan(crate::ast::Expr::Bool(false))),
 			},
+			Parameter {
+				name: nospan("thickness_margin"),
+				ty: nospan(Type::anonymous(TypeKind::Float)),
+				default: Some(nospan(crate::ast::Expr::Float(0.0))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_, args: &mut Args| {
@@ -3713,11 +3726,13 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let hinge_origin = args.get_or::<vec3>("hinge_origin", vec3([0.0, 0.0, 0.0]))?.0;
 			let hinge_axis = args.get_or::<vec3>("hinge_axis", vec3([0.0, 0.0, 0.0]))?.0;
 			let inside = args.get_or::<bool>("inside", false)?;
+			let thickness_margin = args.get_or::<f32>("thickness_margin", 0.0)?.max(0.0);
+			let effective_clearance = clearance + thickness_margin;
 			let axis_len_sq = hinge_axis[0] * hinge_axis[0] + hinge_axis[1] * hinge_axis[1] + hinge_axis[2] * hinge_axis[2];
 			let hinge = (axis_len_sq > 1e-12).then_some((hinge_origin, hinge_axis));
 			let filter = if part.is_empty() { None } else { Some(part.as_str()) };
 			let (result, (total, moved, max_push)) =
-				surface.ensure_clearance_against(&base_refs, clearance, max_dist, filter, rigid, hinge, inside);
+				surface.ensure_clearance_against(&base_refs, effective_clearance, max_dist, filter, rigid, hinge, inside);
 			if verbose {
 				let label = if part.is_empty() { "" } else { part.as_str() };
 				if label.is_empty() {

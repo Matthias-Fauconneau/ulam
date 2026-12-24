@@ -1294,6 +1294,98 @@ fn load_glb(path: &str) -> Result<(Json, Vec<u8>), String> {
     Ok((gltf, bin_bytes))
 }
 
+fn write_clip_markers_glb(path: &str, samples: &[[f32; 3]], radius: f32) -> std::io::Result<()> {
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    let mut pmin = [f32::INFINITY; 3];
+    let mut pmax = [f32::NEG_INFINITY; 3];
+
+    if samples.is_empty() {
+        positions.push([0.0, 0.0, 0.0]);
+        pmin = [0.0, 0.0, 0.0];
+        pmax = [0.0, 0.0, 0.0];
+    } else {
+        let oct_verts: [[f32; 3]; 6] = [
+            [radius, 0.0, 0.0],
+            [-radius, 0.0, 0.0],
+            [0.0, radius, 0.0],
+            [0.0, -radius, 0.0],
+            [0.0, 0.0, radius],
+            [0.0, 0.0, -radius],
+        ];
+        let oct_tris: [[u32; 3]; 8] = [
+            [0, 2, 4], [4, 2, 1], [1, 2, 5], [5, 2, 0],
+            [4, 3, 0], [1, 3, 4], [5, 3, 1], [0, 3, 5],
+        ];
+        for s in samples {
+            let base = positions.len() as u32;
+            for v in oct_verts {
+                let p = [s[0] + v[0], s[1] + v[1], s[2] + v[2]];
+                for k in 0..3 {
+                    pmin[k] = pmin[k].min(p[k]);
+                    pmax[k] = pmax[k].max(p[k]);
+                }
+                positions.push(p);
+            }
+            for t in oct_tris {
+                indices.push(base + t[0]);
+                indices.push(base + t[1]);
+                indices.push(base + t[2]);
+            }
+        }
+    }
+
+    let mut bin: Vec<u8> = Vec::with_capacity(positions.len() * 12 + indices.len() * 4);
+    for p in &positions {
+        for c in p {
+            bin.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    let idx_offset = bin.len();
+    for idx in &indices {
+        bin.extend_from_slice(&idx.to_le_bytes());
+    }
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+
+    let json_str = if indices.is_empty() {
+        format!(
+            r#"{{"asset":{{"version":"2.0","generator":"glb-audit"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"name":"ClipMarkers"}}],"meshes":[{{"name":"ClipMarkers","primitives":[]}}],"buffers":[{{"byteLength":{}}}]}}"#,
+            bin.len()
+        )
+    } else {
+        format!(
+            r#"{{"asset":{{"version":"2.0","generator":"glb-audit"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"name":"ClipMarkers"}}],"materials":[{{"name":"ClipMarker","pbrMetallicRoughness":{{"baseColorFactor":[1.0,0.08,0.22,1.0],"metallicFactor":0.0,"roughnessFactor":0.4}},"emissiveFactor":[1.0,0.08,0.22]}}],"meshes":[{{"name":"ClipMarkers","primitives":[{{"attributes":{{"POSITION":0}},"indices":1,"material":0}}]}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":{},"type":"VEC3","min":[{:.6},{:.6},{:.6}],"max":[{:.6},{:.6},{:.6}]}},{{"bufferView":1,"componentType":5125,"count":{},"type":"SCALAR"}}],"bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":{},"target":34962}},{{"buffer":0,"byteOffset":{},"byteLength":{},"target":34963}}],"buffers":[{{"byteLength":{}}}]}}"#,
+            positions.len(),
+            pmin[0], pmin[1], pmin[2],
+            pmax[0], pmax[1], pmax[2],
+            indices.len(),
+            idx_offset,
+            idx_offset,
+            indices.len() * 4,
+            bin.len()
+        )
+    };
+    let mut json_bytes = json_str.into_bytes();
+    while !json_bytes.len().is_multiple_of(4) {
+        json_bytes.push(b' ');
+    }
+
+    let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
+    let mut out = Vec::with_capacity(total_len);
+    out.extend_from_slice(&0x46546C67u32.to_le_bytes()); // "glTF"
+    out.extend_from_slice(&2u32.to_le_bytes()); // version 2
+    out.extend_from_slice(&(total_len as u32).to_le_bytes());
+    out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x4E4F534Au32.to_le_bytes()); // "JSON"
+    out.extend_from_slice(&json_bytes);
+    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x004E4942u32.to_le_bytes()); // "BIN\0"
+    out.extend_from_slice(&bin);
+    std::fs::write(path, out)
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let mut model_path: Option<String> = None;
@@ -1309,7 +1401,9 @@ fn main() -> ExitCode {
     let mut quiet = false;
     let mut json_out = false;
     let mut compare_path: Option<String> = None;
-    let usage = "Usage: glb-audit.rs <model.glb> [--part NAME]... [--ignore-pair A,B] [--self-overlap] [--check-attached] [--gap-tol G] [--min-depth D] [--contact-tol T] [--sort-depth] [--summary] [--compare BASELINE.json] [--quiet] [--json]";
+    let mut markers_glb_path: Option<String> = None;
+    let mut marker_radius: f32 = 0.015;
+    let usage = "Usage: glb-audit.rs <model.glb> [--part NAME]... [--ignore-pair A,B] [--self-overlap] [--check-attached] [--gap-tol G] [--min-depth D] [--contact-tol T] [--sort-depth] [--summary] [--compare BASELINE.json] [--markers-glb OUT.glb] [--marker-radius R] [--quiet] [--json]";
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -1377,6 +1471,27 @@ fn main() -> ExitCode {
                     compare_path = Some(p.to_string());
                 } else {
                     eprintln!("error: --compare expects a baseline JSON path");
+                    return ExitCode::FAILURE;
+                }
+            }
+            "--markers-glb" => {
+                i += 1;
+                if let Some(p) = args.get(i) {
+                    markers_glb_path = Some(p.to_string());
+                } else {
+                    eprintln!("error: --markers-glb expects an output .glb path");
+                    return ExitCode::FAILURE;
+                }
+            }
+            "--marker-radius" => {
+                i += 1;
+                if let Some(raw) = args.get(i)
+                    && let Ok(val) = raw.parse::<f32>()
+                    && val > 0.0
+                {
+                    marker_radius = val;
+                } else {
+                    eprintln!("error: --marker-radius expects a positive float");
                     return ExitCode::FAILURE;
                 }
             }
@@ -1729,6 +1844,24 @@ fn main() -> ExitCode {
             println!(
                 "  {name:<18} clips={:<3} contacts={:<3} worst={:.4} (vs {})",
                 st.clips, st.contacts, st.worst_depth, st.worst_partner
+            );
+        }
+    }
+
+    if let Some(out_path) = markers_glb_path.as_deref() {
+        let clip_samples: Vec<[f32; 3]> = findings
+            .iter()
+            .filter(|f| f.is_clip && !f.is_allowed)
+            .map(|f| f.sample)
+            .collect();
+        if let Err(err) = write_clip_markers_glb(out_path, &clip_samples, marker_radius) {
+            eprintln!("error: failed to write markers GLB '{out_path}': {err}");
+            return ExitCode::FAILURE;
+        }
+        if !quiet {
+            println!(
+                "Wrote {} clip marker(s) (radius={marker_radius:.4}) to {out_path}",
+                clip_samples.len()
             );
         }
     }

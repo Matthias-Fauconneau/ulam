@@ -1791,7 +1791,7 @@ impl Surface {
 	}
 
 	/// Unified baker combining ambient occlusion (from `against` occluders and optionally `self`
-	/// in a single BVH and ray-casting pass) and optional `shade(world_pos, world_norm[, uv[, color[, zone]]])`
+	/// in a single BVH and ray-casting pass) and optional `shade(world_pos, world_norm[, uv[, color[, zone[, border_distance]]]])`
 	/// evaluation, targeting either vertex attributes or `TextureData` channels.
 	#[allow(clippy::too_many_arguments)]
 	pub fn bake(
@@ -1806,7 +1806,8 @@ impl Surface {
 		resolution: usize,
 		curvature: f32,
 		shade_samples: usize,
-		mut shade: Option<&mut dyn FnMut([f32; 3], [f32; 3], [f32; 2], [f32; 3], &str) -> std::result::Result<ShadeSample, String>>,
+		mut shade: Option<&mut dyn FnMut([f32; 3], [f32; 3], [f32; 2], [f32; 3], &str, f32) -> std::result::Result<ShadeSample, String>>,
+		want_border_distance: bool,
 	) -> std::result::Result<Self, String> {
 		use rayon::prelude::*;
 		let do_ao = rays > 0 && radius > 0.0 && strength > 0.0;
@@ -2117,7 +2118,7 @@ impl Surface {
 						for (vi, (&pos, &norm)) in sm.positions.iter().zip(normals.iter()).enumerate() {
 							let uv = sm.uvs.get(vi).copied().unwrap_or([0.0, 0.0]);
 							let vcol = sm.colors.get(vi).copied().unwrap_or([1.0, 1.0, 1.0]);
-							let s = shade_fn(pos, norm, uv, vcol, vert_zones[vi])?;
+							let s = shade_fn(pos, norm, uv, vcol, vert_zones[vi], 1000.0)?;
 							if let Some(c) = s.color {
 								colors[vi] = c;
 							}
@@ -2534,8 +2535,62 @@ impl Surface {
 								}
 							};
 
+							let border_edges: Vec<([f32; 3], [f32; 3])> = if want_border_distance {
+								let mut edge_map: std::collections::HashMap<(u32, u32), (usize, &str)> =
+									std::collections::HashMap::new();
+								for (ti, tri) in sm.indices.iter().enumerate() {
+									let zname = tri_zones[ti];
+									for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+										let key = if a < b { (a, b) } else { (b, a) };
+										edge_map
+											.entry(key)
+											.and_modify(|e| {
+												if e.1 != zname {
+													// Mark zone-seam edges by storing count = usize::MAX
+													e.0 = usize::MAX;
+												} else if e.0 != usize::MAX {
+													e.0 += 1;
+												}
+											})
+											.or_insert((1, zname));
+									}
+								}
+								edge_map
+									.into_iter()
+									.filter(|(_, (count, _))| *count == 1 || *count == usize::MAX)
+									.map(|((a, b), _)| (sm.positions[a as usize], sm.positions[b as usize]))
+									.collect()
+							} else {
+								Vec::new()
+							};
+							let border_dist_at = |p: [f32; 3]| -> f32 {
+								if border_edges.is_empty() {
+									return 1000.0;
+								}
+								let mut best_sq = f32::INFINITY;
+								for &(a, b) in &border_edges {
+									let abx = b[0] - a[0];
+									let aby = b[1] - a[1];
+									let abz = b[2] - a[2];
+									let denom = abx * abx + aby * aby + abz * abz;
+									let t = if denom > 1e-12 {
+										(((p[0] - a[0]) * abx + (p[1] - a[1]) * aby + (p[2] - a[2]) * abz) / denom)
+											.clamp(0.0, 1.0)
+									} else {
+										0.0
+									};
+									let dx = p[0] - (a[0] + abx * t);
+									let dy = p[1] - (a[1] + aby * t);
+									let dz = p[2] - (a[2] + abz * t);
+									let d2 = dx * dx + dy * dy + dz * dz;
+									if d2 < best_sq {
+										best_sq = d2;
+									}
+								}
+								best_sq.sqrt()
+							};
 							if grid_n == 1 {
-								let s = shade_fn(*pos, unit_n, *uv, *vcol, zone)?;
+								let s = shade_fn(*pos, unit_n, *uv, *vcol, zone, border_dist_at(*pos))?;
 								accumulate(s, unit_n);
 							} else {
 								let tri = sm.indices[*tri_idx];
@@ -2590,14 +2645,14 @@ impl Surface {
 											} else {
 												*vcol
 											};
-											let s = shade_fn(spos, snorm, suv, svcol, zone)?;
+											let s = shade_fn(spos, snorm, suv, svcol, zone, border_dist_at(spos))?;
 											accumulate(s, snorm);
 											hits += 1;
 										}
 									}
 								}
 								if hits == 0 {
-									let s = shade_fn(*pos, unit_n, *uv, *vcol, zone)?;
+									let s = shade_fn(*pos, unit_n, *uv, *vcol, zone, border_dist_at(*pos))?;
 									accumulate(s, unit_n);
 								}
 							}

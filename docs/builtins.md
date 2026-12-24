@@ -23,7 +23,7 @@ fn advect_curve(origin: vec3, direction: vec3, field: fn(vec3, float) -> vec3, s
 fn allow_contact(surface: Surface, partner: string, max_depth: float = -1.0, reason: string = "") -> Surface
 fn asin(x: float) -> float
 fn atan2(y: float, x: float) -> float
-/// Bakes ambient occlusion, curvature, and optional procedural `shade(pos, norm[, uv[, color[, zone]]])`
+/// Bakes ambient occlusion, curvature, and optional procedural `shade(pos, norm[, uv[, color[, zone[, border_distance]]]])`
 /// into vertex attributes (`target: "vertex"`) or PBR textures (`target: "texture"`).
 /// Returns `color`, `roughness`, `metallic`, `normal`, and `emissive` channels when present.
 /// Set `samples` (e.g. `4` for 2x2 stratified supersampling) to anti-alias procedural texture shading.
@@ -76,7 +76,7 @@ fn displace(surface: Surface, field: fn(vec3, vec3, (u: float, v: float)) -> any
 /// When `inside` is true, flips the target side to enforce clearance along `-normal`
 /// (keeping vertices inside or behind `base` rather than outside).
 /// When `verbose` is true, logs moved vertex count and max push distance to stderr.
-fn ensure_clearance(surface: Surface, base: any, clearance: float = 0.002, max_dist: float = 0.1, part: string = "", verbose: bool = false, rigid: bool = false, hinge_origin: vec3 = (x: 0.0, y: 0.0, z: 0.0), hinge_axis: vec3 = (x: 0.0, y: 0.0, z: 0.0), inside: bool = false) -> Surface
+fn ensure_clearance(surface: Surface, base: any, clearance: float = 0.002, max_dist: float = 0.1, part: string = "", verbose: bool = false, rigid: bool = false, hinge_origin: vec3 = (x: 0.0, y: 0.0, z: 0.0), hinge_axis: vec3 = (x: 0.0, y: 0.0, z: 0.0), inside: bool = false, thickness_margin: float = 0.0) -> Surface
 fn eval_frame(curve: CubicPath, t: float) -> frame
 fn eval_tangent_frame(curve: CubicPath, t: float) -> frame
 fn exp(x: float) -> float

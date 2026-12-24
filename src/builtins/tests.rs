@@ -869,6 +869,61 @@ fn main() -> Surface {
 	}
 
 	#[test]
+	fn test_bake_border_distance_and_ensure_clearance_thickness_margin() {
+		let src = r#"
+fn main() -> Surface {
+    base = bandmesh(
+        res_u: 4,
+        tex_res: 4,
+        bands: [(
+            res_v: 4,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+                (position: (x: u - 0.5, y: 0.0, z: t - 0.5), color: (r: 0.5, g: 0.5, b: 0.5))
+            }
+        )]
+    ).surface;
+    sheet = bandmesh(
+        res_u: 4,
+        tex_res: 4,
+        bands: [(
+            res_v: 4,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+                (position: (x: u - 0.5, y: 0.001, z: t - 0.5), color: (r: 0.2, g: 0.5, b: 0.9))
+            }
+        )]
+    ).surface;
+    cleared = ensure_clearance(sheet, base, clearance: 0.005, thickness_margin: 0.010, max_dist: 0.05);
+    baked = bake(
+        cleared,
+        rays: 0,
+        target: "texture",
+        resolution: 16,
+        shade: fn(p: (x: float, y: float, z: float), n: (x: float, y: float, z: float), uv: (u: float, v: float), c: (r: float, g: float, b: float), zone: string, border_distance: float) -> (color: (r: float, g: float, b: float)) {
+            raw = border_distance / 0.15;
+            t = if raw < 0.0 { 0.0 } else if raw > 1.0 { 1.0 } else { raw };
+            (color: (r: t, g: t, b: 1.0))
+        }
+    );
+    baked
+}
+"#;
+		let surf = eval_surface(src);
+		let sm = &surf.submeshes[0];
+		let max_abs_y = sm.positions.iter().map(|p| p[1].abs()).fold(0.0f32, f32::max);
+		assert!(max_abs_y >= 0.0149, "expected thickness_margin + clearance push >= 0.0149, got {max_abs_y}");
+		let tex = sm.texture.as_ref().expect("baked texture");
+		assert!(tex.rgb.is_some(), "expected baked rgb texture");
+	}
+
+	#[test]
 	fn test_sdf_mesh_uvunwrap_refine_boosts_texel_density() {
 		let src = r#"
 fn main() -> Surface {

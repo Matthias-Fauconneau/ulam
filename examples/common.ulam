@@ -411,3 +411,33 @@ fn sdf_capped_torus_local(position: Vec3, major_radius: float, minor_radius: flo
 /// Exact SDF for an oriented capped torus arc centered at `center` with Euler angles `angles` (X -> Y -> Z).
 fn sdf_capped_torus_rot(position: Vec3, center: Vec3, major_radius: float, minor_radius: float, half_angle: float, angles: Vec3) -> float =
     sdf_capped_torus_local(inv_rot3_euler(sub3(position, center), angles), major_radius, minor_radius, half_angle);
+
+/// Partitions `surface` into regions via `region(position)`, optionally insets each open region
+/// inward along the surface tangent plane by `inset`, projects each region's vertices toward its
+/// area-weighted best-fit plane by `flatten` in `[0, 1]`, assigns each region's flat normal,
+/// and merges the result back into a single submesh while preserving sharp seam normals and zones.
+fn facet_by_region(
+    surface: Surface,
+    region: fn(Vec3) -> string,
+    iterations: int = 6,
+    inset: float = 0.0,
+    flatten: float = 1.0,
+    merge_name: string = "",
+) -> Surface {
+    cut = cut_by_region(surface, region: region, iterations: iterations);
+    split = split_by_region(cut, region: region);
+    amount = clamp(flatten, 0.0, 1.0);
+    faceted = parts(split) |>> fn(part: Surface) -> Surface {
+        stats = surface_stats(part);
+        base_part = if inset > 0.0 { inset_surface(part, distance: inset) } else { part };
+        map_vertices(base_part, field: fn(position: Vec3, normal: Vec3, uv: uv, color: Color) -> (position: Vec3, normal: Vec3) {
+            delta = sub3(position, stats.center);
+            signed_dist = dot3(delta, stats.normal);
+            projected = sub3(position, scale3(stats.normal, signed_dist * amount));
+            blended_normal = norm3(lerp3(normal, stats.normal, amount));
+            (position: projected, normal: blended_normal)
+        })
+    };
+    combined = combine(faceted);
+    if merge_name == "" { combined } else { merge_submeshes(combined, name: merge_name) }
+}
