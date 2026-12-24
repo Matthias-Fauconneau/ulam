@@ -1,0 +1,515 @@
+#!/usr/bin/env -S ulam common.ulam loft.ulam human.ulam
+
+// Pure lofted human mannequin study matching `examples/human_*_ref.png`.
+// Primary volumes are Catmull-Rom lofted cross-sections along 3D rails parameterized by
+// one shared landmark block. Silhouette, spine S-curve, and proportions only
+// (no SDF joint blends, bounded plane cuts, or creases).
+
+// --- Shared Anatomical Landmark Block (meters, +Y up, +Z front, y = 0 sole) ---
+
+let human_landmarks = (
+    total_height: 1.800,
+    clay_color: rgb(0.35, 0.27, 0.20),
+
+    // Vertical heights (y)
+    y_sole: 0.000,
+    y_ankle: 0.095,
+    y_shin_low: 0.175,
+    y_calf_low: 0.255,
+    y_calf_peak: 0.360,
+    y_calf_high: 0.435,
+    y_knee_low: 0.495,
+    y_knee: 0.540,
+    y_thigh_low: 0.612,
+    y_thigh_mid: 0.720,
+    y_thigh_high: 0.805,
+    y_crotch: 0.798,
+    y_pelvis_low: 0.840,
+    y_glute_peak: 0.905,
+    y_hip_crest: 0.975,
+    y_waist: 1.048,
+    y_ribs_low: 1.120,
+    y_ribs_mid: 1.185,
+    y_chest_low: 1.245,
+    y_chest_peak: 1.300,
+    y_chest_upper: 1.365,
+    y_shoulder: 1.408,
+    y_acromion: 1.442,
+    y_trap_slope: 1.474,
+    y_neck_base: 1.508,
+    y_neck_mid: 1.552,
+    y_chin: 1.576,
+    y_jaw: 1.602,
+    y_nose: 1.630,
+    y_cheek: 1.658,
+    y_brow: 1.692,
+    y_cranium: 1.738,
+    y_crown_shoulder: 1.778,
+    y_crown: 1.800,
+
+    // Arm vertical heights (y)
+    y_deltoid_top: 1.438,
+    y_deltoid_peak: 1.362,
+    y_bicep_mid: 1.248,
+    y_elbow: 1.105,
+    y_forearm_peak: 1.010,
+    y_forearm_mid: 0.948,
+    y_wrist: 0.884,
+    y_palm_mid: 0.826,
+    y_knuckle: 0.784,
+    y_finger_mid: 0.740,
+    y_finger_tip: 0.706,
+
+    // Torso, neck, and head lateral half-widths (x)
+    x_pelvis_floor: 0.088,
+    x_pelvis_low: 0.176,
+    x_glute_peak: 0.184,
+    x_hip_crest: 0.172,
+    x_waist: 0.152,
+    x_ribs_low: 0.152,
+    x_ribs_mid: 0.166,
+    x_chest_low: 0.186,
+    x_chest_peak: 0.198,
+    x_chest_upper: 0.208,
+    x_shoulder_body: 0.202,
+    x_acromion: 0.164,
+    x_trap_slope: 0.118,
+    x_neck_base: 0.072,
+    x_neck_mid: 0.064,
+    x_chin: 0.056,
+    x_jaw: 0.074,
+    x_nose: 0.085,
+    x_cheek: 0.092,
+    x_brow: 0.096,
+    x_cranium: 0.094,
+    x_crown_shoulder: 0.064,
+
+    // Spine S-curve front/back depths (z; +Z forward, -Z back)
+    z_pelvis_low_back: -0.118,
+    z_pelvis_low_front: 0.100,
+    z_glute_back: -0.156,
+    z_glute_front: 0.104,
+    z_hip_crest_back: -0.132,
+    z_hip_crest_front: 0.110,
+    z_waist_back: -0.088,
+    z_waist_front: 0.112,
+    z_ribs_low_back: -0.108,
+    z_ribs_low_front: 0.112,
+    z_ribs_mid_back: -0.128,
+    z_ribs_mid_front: 0.115,
+    z_chest_low_back: -0.144,
+    z_chest_low_front: 0.118,
+    z_chest_peak_back: -0.158,
+    z_chest_peak_front: 0.118,
+    z_chest_upper_back: -0.164,
+    z_chest_upper_front: 0.098,
+    z_shoulder_back: -0.152,
+    z_shoulder_front: 0.070,
+    z_acromion_back: -0.136,
+    z_acromion_front: 0.048,
+    z_trap_back: -0.118,
+    z_trap_front: 0.036,
+    z_neck_base_back: -0.094,
+    z_neck_base_front: 0.038,
+    z_neck_mid_back: -0.078,
+    z_neck_mid_front: 0.044,
+    z_chin_back: -0.082,
+    z_chin_front: 0.112,
+    z_jaw_back: -0.088,
+    z_jaw_front: 0.116,
+    z_nose_back: -0.098,
+    z_nose_front: 0.126,
+    z_cheek_back: -0.110,
+    z_cheek_front: 0.120,
+    z_brow_back: -0.118,
+    z_brow_front: 0.116,
+    z_cranium_back: -0.108,
+    z_cranium_front: 0.096,
+    z_crown_shoulder_back: -0.074,
+    z_crown_shoulder_front: 0.072,
+
+    // Leg centerline offsets (x), lateral half-widths (rx), and front/back depths (z)
+    x_leg_ankle: 0.132,
+    x_leg_shin: 0.128,
+    x_leg_calf: 0.124,
+    x_leg_knee: 0.107,
+    x_leg_thigh_low: 0.108,
+    x_leg_thigh_mid: 0.102,
+    x_leg_thigh_high: 0.096,
+    x_leg_hip: 0.092,
+
+    rx_ankle: 0.039,
+    rx_shin: 0.038,
+    rx_calf_low: 0.050,
+    rx_calf_peak: 0.068,
+    rx_calf_high: 0.062,
+    rx_knee_low: 0.058,
+    rx_knee: 0.065,
+    rx_thigh_low: 0.078,
+    rx_thigh_mid: 0.093,
+    rx_thigh_high: 0.096,
+    rx_hip: 0.090,
+
+    z_ankle_back: -0.102,
+    z_ankle_front: -0.012,
+    z_shin_back: -0.118,
+    z_shin_front: -0.018,
+    z_calf_low_back: -0.132,
+    z_calf_low_front: -0.016,
+    z_calf_peak_back: -0.142,
+    z_calf_peak_front: -0.002,
+    z_calf_high_back: -0.130,
+    z_calf_high_front: 0.014,
+    z_knee_low_back: -0.106,
+    z_knee_low_front: 0.040,
+    z_knee_back: -0.094,
+    z_knee_front: 0.052,
+    z_thigh_low_back: -0.098,
+    z_thigh_low_front: 0.072,
+    z_thigh_mid_back: -0.104,
+    z_thigh_mid_front: 0.096,
+    z_thigh_high_back: -0.114,
+    z_thigh_high_front: 0.102,
+    z_hip_back: -0.130,
+    z_hip_front: 0.098,
+
+    // Foot dimensions
+    foot_toe_out_rad: 0.24,
+    foot_center_z: -0.022,
+    foot_heel_z: -0.108,
+    foot_toe_z: 0.156,
+    foot_heel_width: 0.039,
+    foot_arch_width: 0.044,
+    foot_ball_width: 0.054,
+    foot_toe_width: 0.046,
+
+    // Arm centerline (x, z) and radii (rx lateral, rz front/back)
+    x_arm_top: 0.184,
+    x_deltoid: 0.220,
+    x_bicep: 0.244,
+    x_elbow: 0.270,
+    x_forearm_peak: 0.284,
+    x_forearm_mid: 0.292,
+    x_wrist: 0.296,
+
+    z_arm_top: -0.052,
+    z_deltoid: -0.050,
+    z_bicep: -0.062,
+    z_elbow: -0.088,
+    z_forearm_peak: -0.056,
+    z_forearm_mid: -0.028,
+    z_wrist: -0.002,
+
+    rx_deltoid: 0.068,
+    rx_bicep: 0.054,
+    rx_elbow: 0.052,
+    rx_forearm_peak: 0.052,
+    rx_forearm_mid: 0.043,
+    rx_wrist: 0.032,
+
+    rz_deltoid: 0.076,
+    rz_bicep: 0.064,
+    rz_elbow: 0.056,
+    rz_forearm_peak: 0.054,
+    rz_forearm_mid: 0.045,
+    rz_wrist: 0.035,
+
+    // Hand proportions
+    x_palm: 0.298,
+    z_palm: 0.008,
+    x_knuckle: 0.294,
+    z_knuckle: 0.018,
+    x_finger_mid: 0.282,
+    z_finger_mid: 0.022,
+    x_finger_tip: 0.266,
+    z_finger_tip: 0.014,
+);
+
+// --- Catmull-Rom 3D Rail & Cross-Section Loft Helpers ---
+
+type SectionKey = (
+    axis: float,
+    center_x: float,
+    half_width: float,
+    bound_neg: float,
+    bound_pos: float,
+    squareness: float,
+    front_bulge: float,
+    back_groove: float,
+);
+
+fn section_key(
+    axis: float,
+    center_x: float,
+    half_width: float,
+    bound_neg: float,
+    bound_pos: float,
+    squareness: float = 0.92,
+    front_bulge: float = 0.0,
+    back_groove: float = 0.0,
+) -> SectionKey = (
+    axis: axis,
+    center_x: center_x,
+    half_width: half_width,
+    bound_neg: bound_neg,
+    bound_pos: bound_pos,
+    squareness: squareness,
+    front_bulge: front_bulge,
+    back_groove: back_groove,
+);
+
+fn signed_pow(value: float, exponent: float) -> float {
+    if value < 0.0 { -pow(-value, exponent) } else { pow(value, exponent) }
+}
+
+fn catmull_rom(p0: float, p1: float, p2: float, p3: float, t: float) -> float {
+    t2 = t * t;
+    t3 = t2 * t;
+    0.5 * (
+        (2.0 * p1)
+        + (-p0 + p2) * t
+        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
+    )
+}
+
+/// Smoothly lofts closed horizontal cross-sections along a vertical Catmull-Rom rail (`axis = y`, `neg/pos = z`).
+fn loft_vertical_rail(keys: [SectionKey], res_u: int, steps: int = 4) -> Surface {
+    c = human_landmarks.clay_color;
+    n = len(keys) - 1;
+    bands = range(0, n) |>> fn(i: int) -> Band {
+        k0 = keys[if i > 0 { i - 1 } else { 0 }];
+        k1 = keys[i];
+        k2 = keys[i + 1];
+        k3 = keys[if i + 2 <= n { i + 2 } else { n }];
+        (
+            field: fn(u: float, t: float) -> Vertex {
+                t2 = t * t;
+                t3 = t2 * t;
+                w0 = 0.5 * (-t + 2.0 * t2 - t3);
+                w1 = 0.5 * (2.0 - 5.0 * t2 + 3.0 * t3);
+                w2 = 0.5 * (t + 4.0 * t2 - 3.0 * t3);
+                w3 = 0.5 * (-t2 + t3);
+                y = k0.axis * w0 + k1.axis * w1 + k2.axis * w2 + k3.axis * w3;
+                cx = k0.center_x * w0 + k1.center_x * w1 + k2.center_x * w2 + k3.center_x * w3;
+                hw = max_f(0.002, k0.half_width * w0 + k1.half_width * w1 + k2.half_width * w2 + k3.half_width * w3);
+                zn = k0.bound_neg * w0 + k1.bound_neg * w1 + k2.bound_neg * w2 + k3.bound_neg * w3;
+                zp = k0.bound_pos * w0 + k1.bound_pos * w1 + k2.bound_pos * w2 + k3.bound_pos * w3;
+                sq = clamp(k0.squareness * w0 + k1.squareness * w1 + k2.squareness * w2 + k3.squareness * w3, 0.55, 1.15);
+                fb = k0.front_bulge * w0 + k1.front_bulge * w1 + k2.front_bulge * w2 + k3.front_bulge * w3;
+                bg = k0.back_groove * w0 + k1.back_groove * w1 + k2.back_groove * w2 + k3.back_groove * w3;
+                theta = u * 2.0 * pi;
+                ct = cos(theta);
+                st = sin(theta);
+                sx = if ct < 0.0 { -pow(-ct, sq) } else { pow(ct, sq) };
+                sz = if st < 0.0 { -pow(-st, sq) } else { pow(st, sq) };
+                z_center = 0.5 * (zn + zp);
+                half_depth = max_f(0.002, 0.5 * (zp - zn));
+                front_w = max_f(0.0, st);
+                back_w = max_f(0.0, -st);
+                local_z = sz * half_depth
+                    + fb * pow(front_w, 5.0)
+                    + bg * pow(back_w, 3.0) * (1.0 - min_f(1.0, ct * ct * 3.5));
+                (position: v3(cx + sx * hw, y, z_center + local_z), color: c)
+            },
+            res_v: steps,
+            v0: i / n,
+            v1: (i + 1) / n,
+            crease: false,
+            u_closed: true,
+            zone: "",
+        )
+    };
+    (bands |> bandmesh(res_u: res_u)).surface
+}
+
+/// Smoothly lofts closed coronal cross-sections along a horizontal foot rail (`axis = z`, `neg/pos = y`).
+fn loft_foot_rail(keys: [SectionKey], res_u: int, steps: int = 4) -> Surface {
+    c = human_landmarks.clay_color;
+    y_sole = human_landmarks.y_sole;
+    n = len(keys) - 1;
+    bands = range(0, n) |>> fn(i: int) -> Band {
+        k0 = keys[if i > 0 { i - 1 } else { 0 }];
+        k1 = keys[i];
+        k2 = keys[i + 1];
+        k3 = keys[if i + 2 <= n { i + 2 } else { n }];
+        (
+            field: fn(u: float, t: float) -> Vertex {
+                t2 = t * t;
+                t3 = t2 * t;
+                w0 = 0.5 * (-t + 2.0 * t2 - t3);
+                w1 = 0.5 * (2.0 - 5.0 * t2 + 3.0 * t3);
+                w2 = 0.5 * (t + 4.0 * t2 - 3.0 * t3);
+                w3 = 0.5 * (-t2 + t3);
+                z = k0.axis * w0 + k1.axis * w1 + k2.axis * w2 + k3.axis * w3;
+                cx = k0.center_x * w0 + k1.center_x * w1 + k2.center_x * w2 + k3.center_x * w3;
+                hw = max_f(0.002, k0.half_width * w0 + k1.half_width * w1 + k2.half_width * w2 + k3.half_width * w3);
+                yn = k0.bound_neg * w0 + k1.bound_neg * w1 + k2.bound_neg * w2 + k3.bound_neg * w3;
+                yp = k0.bound_pos * w0 + k1.bound_pos * w1 + k2.bound_pos * w2 + k3.bound_pos * w3;
+                sq = clamp(k0.squareness * w0 + k1.squareness * w1 + k2.squareness * w2 + k3.squareness * w3, 0.55, 1.15);
+                theta = u * 2.0 * pi;
+                ct = cos(theta);
+                st = sin(theta);
+                sx = if ct < 0.0 { -pow(-ct, sq) } else { pow(ct, sq) };
+                sy = if st < 0.0 { -pow(-st, sq) } else { pow(st, sq) };
+                y_center = 0.5 * (yn + yp);
+                half_height = max_f(0.002, 0.5 * (yp - yn));
+                grounded_y = max_f(y_sole, y_center + sy * half_height);
+                (position: v3(cx + sx * hw, grounded_y, z), color: c)
+            },
+            res_v: steps,
+            v0: i / n,
+            v1: (i + 1) / n,
+            crease: false,
+            u_closed: true,
+            zone: "",
+        )
+    };
+    (bands |> bandmesh(res_u: res_u)).surface
+}
+
+// --- Primary Lofted Volumes ---
+
+fn build_torso_neck_head() -> Surface {
+    h = human_landmarks;
+    keys = [
+        // Rounded crotch floor tapering smoothly down to close cleanly between the thighs
+        section_key(h.y_crotch - 0.008, 0.0, 0.004, -0.025, 0.015, 1.0),
+        section_key(h.y_crotch + 0.014, 0.0, h.x_pelvis_floor, -0.088, 0.072, 0.92, 0.0, 0.006),
+        section_key(h.y_pelvis_low, 0.0, h.x_pelvis_low, h.z_pelvis_low_back, h.z_pelvis_low_front, 0.88, 0.0, 0.012),
+        section_key(h.y_glute_peak, 0.0, h.x_glute_peak, h.z_glute_back, h.z_glute_front, 0.84, 0.0, 0.016),
+        section_key(h.y_hip_crest, 0.0, h.x_hip_crest, h.z_hip_crest_back, h.z_hip_crest_front, 0.86, 0.0, 0.010),
+        // Lumbar waist (S-curve hollows forward at the back)
+        section_key(h.y_waist, 0.0, h.x_waist, h.z_waist_back, h.z_waist_front, 0.86, 0.0, 0.008),
+        // Ribcage sweeping back into thoracic kyphosis
+        section_key(h.y_ribs_low, 0.0, h.x_ribs_low, h.z_ribs_low_back, h.z_ribs_low_front, 0.84, 0.0, 0.008),
+        section_key(h.y_ribs_mid, 0.0, h.x_ribs_mid, h.z_ribs_mid_back, h.z_ribs_mid_front, 0.82, 0.0, 0.008),
+        section_key(h.y_chest_low, 0.0, h.x_chest_low, h.z_chest_low_back, h.z_chest_low_front, 0.80, 0.0, 0.008),
+        section_key(h.y_chest_peak, 0.0, h.x_chest_peak, h.z_chest_peak_back, h.z_chest_peak_front, 0.78, 0.008, 0.008),
+        section_key(h.y_chest_upper, 0.0, h.x_chest_upper, h.z_chest_upper_back, h.z_chest_upper_front, 0.82, 0.0, 0.006),
+        // Broad shoulders sloping smoothly into trapezius
+        section_key(h.y_shoulder, 0.0, h.x_shoulder_body, h.z_shoulder_back, h.z_shoulder_front, 0.88, 0.0, 0.004),
+        section_key(h.y_acromion, 0.0, h.x_acromion, h.z_acromion_back, h.z_acromion_front, 0.92),
+        section_key(h.y_trap_slope, 0.0, h.x_trap_slope, h.z_trap_back, h.z_trap_front, 0.95),
+        // Cervical neck leaning forward off thoracic curve
+        section_key(h.y_neck_base, 0.0, h.x_neck_base, h.z_neck_base_back, h.z_neck_base_front, 0.96),
+        section_key(h.y_neck_mid, 0.0, h.x_neck_mid, h.z_neck_mid_back, h.z_neck_mid_front, 0.96),
+        // Head silhouette (chin, jaw, nose, cheek, brow, cranium, crown)
+        section_key(h.y_chin, 0.0, h.x_chin, h.z_chin_back, h.z_chin_front, 0.92, 0.004),
+        section_key(h.y_jaw, 0.0, h.x_jaw, h.z_jaw_back, h.z_jaw_front, 0.90, 0.003),
+        section_key(h.y_nose, 0.0, h.x_nose, h.z_nose_back, h.z_nose_front, 0.92, 0.011),
+        section_key(h.y_cheek, 0.0, h.x_cheek, h.z_cheek_back, h.z_cheek_front, 0.94, 0.003),
+        section_key(h.y_brow, 0.0, h.x_brow, h.z_brow_back, h.z_brow_front, 0.96, 0.003),
+        section_key(h.y_cranium, 0.0, h.x_cranium, h.z_cranium_back, h.z_cranium_front, 0.98),
+        section_key(h.y_crown_shoulder, 0.0, h.x_crown_shoulder, h.z_crown_shoulder_back, h.z_crown_shoulder_front, 0.98),
+        section_key(h.y_crown, 0.0, 0.003, -0.004, 0.004, 1.0),
+    ];
+    loft_vertical_rail(keys, res_u: 56, steps: 4)
+}
+
+fn build_leg(side: float) -> Surface {
+    h = human_landmarks;
+    keys = [
+        // Seated cleanly inside the heel/arch of the foot
+        section_key(0.048, side * h.x_leg_ankle, 0.004, -0.064, -0.048, 1.0),
+        section_key(0.060, side * h.x_leg_ankle, h.rx_ankle * 0.98, h.z_ankle_back - 0.010, h.z_ankle_front + 0.018, 0.88),
+        section_key(h.y_ankle, side * h.x_leg_ankle, h.rx_ankle, h.z_ankle_back, h.z_ankle_front, 0.92),
+        section_key(h.y_shin_low, side * h.x_leg_shin, h.rx_shin, h.z_shin_back, h.z_shin_front, 0.94),
+        section_key(h.y_calf_low, side * h.x_leg_calf, h.rx_calf_low, h.z_calf_low_back, h.z_calf_low_front, 0.92),
+        section_key(h.y_calf_peak, side * h.x_leg_calf, h.rx_calf_peak, h.z_calf_peak_back, h.z_calf_peak_front, 0.90),
+        section_key(h.y_calf_high, side * h.x_leg_calf, h.rx_calf_high, h.z_calf_high_back, h.z_calf_high_front, 0.92),
+        section_key(h.y_knee_low, side * h.x_leg_knee, h.rx_knee_low, h.z_knee_low_back, h.z_knee_low_front, 0.92),
+        section_key(h.y_knee, side * h.x_leg_knee, h.rx_knee, h.z_knee_back, h.z_knee_front, 0.90),
+        section_key(h.y_thigh_low, side * h.x_leg_thigh_low, h.rx_thigh_low, h.z_thigh_low_back, h.z_thigh_low_front, 0.92),
+        section_key(h.y_thigh_mid, side * h.x_leg_thigh_mid, h.rx_thigh_mid, h.z_thigh_mid_back, h.z_thigh_mid_front, 0.90),
+        section_key(h.y_thigh_high, side * h.x_leg_thigh_high, h.rx_thigh_high, h.z_thigh_high_back, h.z_thigh_high_front, 0.90),
+        // Upper hip blends gracefully upward inside the pelvis loft without a flat step
+        section_key(h.y_glute_peak, side * h.x_leg_hip, h.rx_hip, h.z_hip_back, h.z_hip_front, 0.92),
+        section_key(h.y_hip_crest - 0.015, side * (h.x_leg_hip - 0.022), 0.044, -0.056, 0.038, 0.96),
+        section_key(h.y_hip_crest, side * (h.x_leg_hip - 0.036), 0.004, -0.016, -0.004, 1.0),
+    ];
+    loft_vertical_rail(keys, res_u: 36, steps: 4)
+}
+
+fn build_foot(side: float) -> Surface {
+    h = human_landmarks;
+    keys = [
+        section_key(h.foot_heel_z, 0.0, 0.004, 0.014, 0.028, 1.0),
+        section_key(h.foot_heel_z + 0.016, 0.0, h.foot_heel_width * 0.88, h.y_sole, 0.068, 0.78),
+        section_key(-0.056, 0.0, h.foot_heel_width, h.y_sole, 0.090, 0.76),
+        section_key(-0.006, side * 0.004, h.foot_arch_width, h.y_sole + 0.002, 0.084, 0.76),
+        section_key(0.048, side * 0.007, h.foot_ball_width * 0.96, h.y_sole, 0.056, 0.72),
+        section_key(0.104, side * 0.007, h.foot_ball_width, h.y_sole, 0.036, 0.68),
+        section_key(0.138, side * 0.003, h.foot_toe_width, h.y_sole, 0.026, 0.66),
+        section_key(h.foot_toe_z, 0.0, 0.006, 0.006, 0.016, 1.0),
+    ];
+    local_foot = loft_foot_rail(keys, res_u: 28, steps: 4);
+    rotated = rotate_y(local_foot, side * h.foot_toe_out_rad);
+    translate_surface(rotated, v3(side * h.x_leg_ankle, 0.0, h.foot_center_z))
+}
+
+fn build_arm(side: float) -> Surface {
+    h = human_landmarks;
+    keys = [
+        // Wrist bottom tucked cleanly into palm
+        section_key(h.y_wrist - 0.012, side * h.x_wrist, 0.004, h.z_wrist - 0.004, h.z_wrist + 0.004, 1.0),
+        section_key(h.y_wrist, side * h.x_wrist, h.rx_wrist, h.z_wrist - h.rz_wrist, h.z_wrist + h.rz_wrist, 0.92),
+        section_key(h.y_forearm_mid, side * h.x_forearm_mid, h.rx_forearm_mid, h.z_forearm_mid - h.rz_forearm_mid, h.z_forearm_mid + h.rz_forearm_mid, 0.92),
+        section_key(h.y_forearm_peak, side * h.x_forearm_peak, h.rx_forearm_peak, h.z_forearm_peak - h.rz_forearm_peak, h.z_forearm_peak + h.rz_forearm_peak, 0.90),
+        // Slight rear bend at the elbow matching `human_right_ref.png`
+        section_key(h.y_elbow, side * h.x_elbow, h.rx_elbow, h.z_elbow - h.rz_elbow, h.z_elbow + h.rz_elbow, 0.90),
+        section_key(h.y_bicep_mid, side * h.x_bicep, h.rx_bicep, h.z_bicep - h.rz_bicep, h.z_bicep + h.rz_bicep, 0.92),
+        // Full rounded deltoid cap curving gracefully upward into the shoulder/trapezius line
+        section_key(h.y_deltoid_peak, side * h.x_deltoid, h.rx_deltoid, h.z_deltoid - h.rz_deltoid, h.z_deltoid + h.rz_deltoid, 0.90),
+        section_key(h.y_shoulder + 0.008, side * (h.x_arm_top + 0.016), 0.048, h.z_arm_top - 0.056, h.z_arm_top + 0.056, 0.94),
+        section_key(h.y_deltoid_top, side * h.x_arm_top, 0.024, h.z_arm_top - 0.032, h.z_arm_top + 0.032, 0.98),
+        section_key(h.y_deltoid_top + 0.012, side * (h.x_arm_top - 0.018), 0.004, h.z_arm_top - 0.006, h.z_arm_top + 0.006, 1.0),
+    ];
+    loft_vertical_rail(keys, res_u: 32, steps: 4)
+}
+
+fn build_hand(side: float) -> Surface {
+    h = human_landmarks;
+    // Palm and gently curled finger mass
+    palm_keys = [
+        section_key(h.y_finger_tip, side * h.x_finger_tip, 0.003, h.z_finger_tip - 0.006, h.z_finger_tip + 0.006, 1.0),
+        section_key(h.y_finger_tip + 0.012, side * (h.x_finger_tip + 0.005), 0.010, h.z_finger_tip - 0.026, h.z_finger_tip + 0.030, 0.72),
+        section_key(h.y_finger_mid, side * h.x_finger_mid, 0.014, h.z_finger_mid - 0.040, h.z_finger_mid + 0.042, 0.68),
+        section_key(h.y_knuckle, side * h.x_knuckle, 0.018, h.z_knuckle - 0.044, h.z_knuckle + 0.046, 0.68),
+        section_key(h.y_palm_mid, side * h.x_palm, 0.022, h.z_palm - 0.042, h.z_palm + 0.044, 0.72),
+        section_key(h.y_wrist + 0.006, side * h.x_wrist, 0.026, h.z_wrist - 0.032, h.z_wrist + 0.032, 0.85),
+        section_key(h.y_wrist + 0.018, side * h.x_wrist, 0.004, h.z_wrist - 0.006, h.z_wrist + 0.006, 1.0),
+    ];
+    palm = loft_vertical_rail(palm_keys, res_u: 24, steps: 4);
+
+    // Opposable thumb curving inward and forward off the palm
+    thumb_keys = [
+        section_key(h.y_finger_mid - 0.012, side * 0.256, 0.003, 0.056 - 0.003, 0.056 + 0.003, 1.0),
+        section_key(h.y_finger_mid + 0.002, side * 0.259, 0.009, 0.055 - 0.010, 0.055 + 0.010, 0.90),
+        section_key(h.y_knuckle - 0.012, side * 0.268, 0.012, 0.050 - 0.013, 0.050 + 0.013, 0.88),
+        section_key(h.y_palm_mid - 0.010, side * 0.280, 0.015, 0.042 - 0.016, 0.042 + 0.016, 0.86),
+        section_key(h.y_palm_mid + 0.018, side * 0.290, 0.016, 0.026 - 0.018, 0.026 + 0.018, 0.88),
+        section_key(h.y_palm_mid + 0.028, side * 0.294, 0.004, 0.022 - 0.004, 0.022 + 0.004, 1.0),
+    ];
+    thumb = loft_vertical_rail(thumb_keys, res_u: 18, steps: 3);
+
+    combine([palm, thumb])
+}
+
+fn main() -> Surface = {
+    combine([
+        build_torso_neck_head(),
+        build_leg(1.0),
+        build_leg(-1.0),
+        build_foot(1.0),
+        build_foot(-1.0),
+        build_arm(1.0),
+        build_arm(-1.0),
+        build_hand(1.0),
+        build_hand(-1.0),
+    ]) |> material(
+        name: "clay",
+        roughness: 0.78,
+        metallic: 0.0,
+    )
+};
