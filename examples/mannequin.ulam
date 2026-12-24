@@ -1,0 +1,195 @@
+#!/usr/bin/env -S ulam common.ulam mannequin.ulam
+// Athletic Anatomical Mannequin (Rigged)
+// Matched to examples/mannequin.jpg (8-head canon, neutral relaxed A-pose, smooth clay).
+// Canonical object space: +Z forward, +Y up, feet resting cleanly on y = 0.0.
+// Proportioned to wear examples/armor.ulam at MANNEQUIN_TORSO_BASE_Y = 1.02.
+
+let MANNEQUIN_TORSO_BASE_Y: float = 1.02;
+
+// 22-joint humanoid skeleton aligned to anatomical landmarks from examples/mannequin.jpg.
+// Shared directly with examples/armored_mannequin.ulam to skin and pose the armor.
+let MANNEQUIN_JOINTS = [
+    (name: "root",       parent: -1, position: (x:  0.000, y: 1.100, z: -0.018), radius: 0.24),
+    (name: "pelvis",     parent:  0, position: (x:  0.000, y: 1.120, z: -0.018), radius: 0.24),
+    (name: "waist",      parent:  1, position: (x:  0.000, y: 1.380, z:  0.008), radius: 0.20),
+    (name: "chest",      parent:  2, position: (x:  0.000, y: 1.665, z: -0.014), radius: 0.26),
+    (name: "neck",       parent:  3, position: (x:  0.000, y: 1.920, z: -0.048), radius: 0.11),
+    (name: "head",       parent:  4, position: (x:  0.000, y: 2.070, z: -0.046), radius: 0.24),
+    // Left arm (+X)
+    (name: "l_shoulder", parent:  3, position: (x:  0.245, y: 1.775, z: -0.032), radius: 0.21),
+    (name: "l_elbow",    parent:  6, position: (x:  0.390, y: 1.445, z: -0.048), radius: 0.09),
+    (name: "l_hand",     parent:  7, position: (x:  0.490, y: 1.125, z: -0.010), radius: 0.09),
+    (name: "l_fingers",  parent:  8, position: (x:  0.515, y: 0.945, z:  0.010), radius: 0.001),
+    // Right arm (-X)
+    (name: "r_shoulder", parent:  3, position: (x: -0.245, y: 1.775, z: -0.032), radius: 0.21),
+    (name: "r_elbow",    parent: 10, position: (x: -0.390, y: 1.445, z: -0.048), radius: 0.09),
+    (name: "r_hand",     parent: 11, position: (x: -0.490, y: 1.125, z: -0.010), radius: 0.09),
+    (name: "r_fingers",  parent: 12, position: (x: -0.515, y: 0.945, z:  0.010), radius: 0.001),
+    // Left leg (+X)
+    (name: "l_hip",      parent:  1, position: (x:  0.128, y: 1.095, z: -0.018), radius: 0.16),
+    (name: "l_knee",     parent: 14, position: (x:  0.148, y: 0.620, z:  0.002), radius: 0.12),
+    (name: "l_ankle",    parent: 15, position: (x:  0.168, y: 0.118, z: -0.028), radius: 0.09),
+    (name: "l_foot",     parent: 16, position: (x:  0.175, y: 0.032, z:  0.145), radius: 0.14),
+    // Right leg (-X)
+    (name: "r_hip",      parent:  1, position: (x: -0.128, y: 1.095, z: -0.018), radius: 0.16),
+    (name: "r_knee",     parent: 18, position: (x: -0.148, y: 0.620, z:  0.002), radius: 0.12),
+    (name: "r_ankle",    parent: 19, position: (x: -0.168, y: 0.118, z: -0.028), radius: 0.09),
+    (name: "r_foot",     parent: 20, position: (x: -0.175, y: 0.032, z:  0.145), radius: 0.14),
+];
+
+/// Evaluates the sculpted athletic mannequin body SDF matching examples/mannequin.jpg.
+fn mannequin_body_sdf(point: Vec3) -> float {
+    symmetric = v3(abs(point.x), point.y, point.z);
+
+    // --- Pelvis, abdomen, ribcage, upper chest, lats, and trapezius ---
+    pelvis_core = sdf_ellipsoid(symmetric, v3(0.0, 1.150, -0.016), v3(0.184, 0.138, 0.112));
+    iliac_crest = sdf_ellipsoid_rot(symmetric, v3(0.124, 1.245, 0.014), v3(0.066, 0.085, 0.086), v3(0.0, 0.0, -0.24));
+    groin_pad = sdf_ellipsoid(symmetric, v3(0.0, 1.072, 0.032), v3(0.054, 0.080, 0.058));
+    glute = sdf_ellipsoid_rot(symmetric, v3(0.096, 1.105, -0.080), v3(0.102, 0.116, 0.092), v3(-0.10, 0.08, 0.0));
+    // Soft gluteal cleft (shallow, blended).
+    glute_cleft = sdf_capsule(symmetric, v3(0.0, 1.045, -0.162), v3(0.0, 1.215, -0.164), 0.020);
+
+    // Flatter athletic abdomen + subtle tapered ribcage (eliminates belly bulge in profile).
+    waist_core = sdf_ellipsoid(symmetric, v3(0.0, 1.355, -0.010), v3(0.156, 0.168, 0.108));
+    oblique = sdf_ellipsoid_rot(symmetric, v3(0.120, 1.345, 0.004), v3(0.062, 0.122, 0.084), v3(0.0, 0.0, 0.12));
+    ribcage = sdf_ellipsoid(symmetric, v3(0.0, 1.605, -0.018), v3(0.194, 0.205, 0.120));
+    // Solid upper-chest shelf so clavicles and neck base sit seamlessly flush with no gap.
+    upper_chest = sdf_ellipsoid(symmetric, v3(0.0, 1.765, -0.026), v3(0.205, 0.115, 0.104));
+
+    // Broad, athletic flat-bottomed pectorals (subtle projection, natural cleft from pairing).
+    pectoral = sdf_ellipsoid_rot(symmetric, v3(0.096, 1.685, 0.046), v3(0.102, 0.068, 0.056), v3(0.08, -0.14, 0.04));
+
+    // Subtle rectus abdominis plates (natural shallow midline without harsh trench cuts).
+    ab_upper = sdf_ellipsoid(symmetric, v3(0.042, 1.525, 0.072), v3(0.042, 0.048, 0.028));
+    ab_mid = sdf_ellipsoid(symmetric, v3(0.040, 1.430, 0.076), v3(0.040, 0.045, 0.028));
+    ab_lower = sdf_ellipsoid(symmetric, v3(0.038, 1.325, 0.072), v3(0.038, 0.062, 0.026));
+    navel = sdf_sphere(symmetric, v3(0.0, 1.372, 0.108), 0.012);
+
+    // Broad back lats, soft scapula planes, and gentle shallow spinal furrow.
+    lat = sdf_ellipsoid_rot(symmetric, v3(0.142, 1.635, -0.058), v3(0.098, 0.185, 0.084), v3(0.0, 0.18, -0.26));
+    scapula = sdf_ellipsoid_rot(symmetric, v3(0.096, 1.725, -0.096), v3(0.082, 0.108, 0.048), v3(0.06, 0.22, -0.14));
+    spine_groove = sdf_capsule(symmetric, v3(0.0, 1.290, -0.168), v3(0.0, 1.785, -0.182), 0.026);
+    trapezius = sdf_tapered_capsule(symmetric, v3(0.052, 1.910, -0.064), v3(0.222, 1.805, -0.046), 0.064, 0.066);
+    // Subtle collarbones blended smoothly into upper chest.
+    clavicle = sdf_tapered_capsule(symmetric, v3(0.026, 1.812, 0.042), v3(0.195, 1.818, -0.008), 0.020, 0.022);
+    sternocleido = sdf_tapered_capsule(symmetric, v3(0.022, 1.835, 0.026), v3(0.058, 1.985, -0.054), 0.022, 0.018);
+
+    pelvis_0 = smin(pelvis_core, iliac_crest, 0.048);
+    pelvis_1 = smin(pelvis_0, groin_pad, 0.042);
+    pelvis_2 = smin(pelvis_1, glute, 0.052);
+    pelvis = sdf_smooth_subtract(pelvis_2, glute_cleft, 0.026);
+
+    mid_0 = smin(waist_core, oblique, 0.046);
+    mid_1 = smin(mid_0, ribcage, 0.060);
+    mid_2 = smin(mid_1, upper_chest, 0.052);
+    mid_3 = smin(mid_2, pectoral, 0.040);
+    mid_4 = smin(mid_3, smin(smin(ab_upper, ab_mid, 0.024), ab_lower, 0.024), 0.026);
+    mid_5 = smin(mid_4, smin(lat, scapula, 0.042), 0.050);
+    mid_6 = smin(mid_5, trapezius, 0.048);
+    mid_7 = smin(mid_6, smin(clavicle, sternocleido, 0.024), 0.032);
+    mid_8 = sdf_smooth_subtract(mid_7, navel, 0.010);
+    mid_9 = sdf_smooth_subtract(mid_8, spine_groove, 0.032);
+    torso = smin(pelvis, mid_9, 0.054);
+
+    // --- Neck & calm sculpted head matching the 8-head profile ---
+    neck = sdf_tapered_capsule(symmetric, v3(0.0, 1.855, -0.050), v3(0.0, 2.085, -0.048), 0.072, 0.064);
+    cranium = sdf_ellipsoid(symmetric, v3(0.0, 2.215, -0.048), v3(0.094, 0.125, 0.114));
+    forehead = sdf_ellipsoid(symmetric, v3(0.0, 2.240, 0.006), v3(0.078, 0.072, 0.074));
+    brow = sdf_tapered_capsule(symmetric, v3(0.0, 2.208, 0.050), v3(0.060, 2.204, 0.032), 0.020, 0.018);
+    cheekbone = sdf_ellipsoid(symmetric, v3(0.052, 2.155, 0.032), v3(0.040, 0.038, 0.044));
+    jaw = sdf_ellipsoid_rot(symmetric, v3(0.030, 2.108, 0.002), v3(0.058, 0.072, 0.078), v3(-0.20, 0.12, 0.0));
+    chin = sdf_ellipsoid(symmetric, v3(0.0, 2.062, 0.042), v3(0.034, 0.030, 0.036));
+    // Very shallow orbital hollows so eyes read as calm sculptural planes.
+    eye_socket = sdf_ellipsoid(symmetric, v3(0.038, 2.182, 0.090), v3(0.028, 0.019, 0.020));
+    nose_bridge = sdf_tapered_capsule(symmetric, v3(0.0, 2.204, 0.056), v3(0.0, 2.144, 0.074), 0.013, 0.016);
+    nose_wing = sdf_sphere(symmetric, v3(0.014, 2.140, 0.064), 0.013);
+    lips = sdf_tapered_capsule(symmetric, v3(0.0, 2.102, 0.064), v3(0.026, 2.100, 0.054), 0.014, 0.010);
+    // Subtle close-set ears tucked neatly along the skull sides.
+    ear = sdf_ellipsoid_rot(symmetric, v3(0.088, 2.172, -0.048), v3(0.012, 0.034, 0.022), v3(-0.18, 0.14, 0.0));
+
+    head_0 = smin(cranium, forehead, 0.032);
+    head_1 = smin(head_0, brow, 0.024);
+    head_2 = smin(head_1, cheekbone, 0.026);
+    head_3 = smin(head_2, smin(jaw, chin, 0.026), 0.030);
+    head_4 = sdf_smooth_subtract(head_3, eye_socket, 0.024);
+    head_5 = smin(head_4, smin(nose_bridge, nose_wing, 0.014), 0.016);
+    head_6 = smin(head_5, lips, 0.018);
+    head = smin(head_6, ear, 0.014);
+    torso_and_head = smin(torso, smin(neck, head, 0.032), 0.042);
+
+    // --- Athletic arms & smoothly joined relaxed open hands ---
+    deltoid = sdf_ellipsoid_rot(symmetric, v3(0.245, 1.775, -0.032), v3(0.072, 0.090, 0.074), v3(0.0, 0.0, 0.24));
+    upper_arm = sdf_tapered_capsule(symmetric, v3(0.245, 1.775, -0.032), v3(0.390, 1.445, -0.048), 0.058, 0.048);
+    bicep = sdf_ellipsoid_rot(symmetric, v3(0.312, 1.605, -0.008), v3(0.044, 0.092, 0.046), v3(0.0, 0.0, 0.39));
+    tricep = sdf_ellipsoid_rot(symmetric, v3(0.318, 1.635, -0.066), v3(0.044, 0.088, 0.042), v3(0.0, 0.0, 0.39));
+    forearm_core = sdf_tapered_capsule(symmetric, v3(0.390, 1.445, -0.048), v3(0.490, 1.125, -0.010), 0.048, 0.036);
+    brachioradialis = sdf_ellipsoid_rot(symmetric, v3(0.422, 1.345, -0.026), v3(0.042, 0.084, 0.042), v3(-0.10, 0.0, 0.31));
+    arm_0 = smin(deltoid, upper_arm, 0.024);
+    arm_1 = smin(arm_0, smin(bicep, tricep, 0.018), 0.020);
+    arm_2 = smin(arm_1, smin(forearm_core, brachioradialis, 0.020), 0.022);
+
+    // Smoothly bridged wrist -> palm -> relaxed open fingers & thumb (sized above voxel grid).
+    wrist_bridge = sdf_tapered_capsule(symmetric, v3(0.488, 1.135, -0.010), v3(0.498, 1.065, -0.002), 0.036, 0.032);
+    palm = sdf_ellipsoid_rot(symmetric, v3(0.502, 1.045, 0.000), v3(0.025, 0.066, 0.048), v3(-0.10, 0.06, 0.14));
+    thumb = sdf_tapered_capsule(symmetric, v3(0.486, 1.072, 0.034), v3(0.478, 1.005, 0.068), 0.015, 0.012);
+    idx_f = sdf_tapered_capsule(symmetric, v3(0.506, 0.992, 0.032), v3(0.502, 0.922, 0.040), 0.013, 0.011);
+    mid_f = sdf_tapered_capsule(symmetric, v3(0.510, 0.988, 0.010), v3(0.506, 0.912, 0.016), 0.013, 0.011);
+    rng_f = sdf_tapered_capsule(symmetric, v3(0.508, 0.990, -0.012), v3(0.504, 0.920, -0.006), 0.012, 0.010);
+    pnk_f = sdf_tapered_capsule(symmetric, v3(0.502, 0.998, -0.034), v3(0.498, 0.942, -0.030), 0.011, 0.010);
+    fingers = min_f(min_f(idx_f, mid_f), min_f(rng_f, pnk_f));
+    hand = smin(smin(smin(wrist_bridge, palm, 0.018), thumb, 0.012), fingers, 0.010);
+    arm = smin(arm_2, hand, 0.020);
+
+    // --- Athletic legs & sculpted feet resting flat on y = 0.0 ---
+    thigh_core = sdf_tapered_capsule(symmetric, v3(0.128, 1.095, -0.018), v3(0.148, 0.620, 0.002), 0.104, 0.068);
+    quad_front = sdf_ellipsoid_rot(symmetric, v3(0.138, 0.855, 0.024), v3(0.086, 0.185, 0.072), v3(0.05, 0.0, -0.04));
+    hamstring = sdf_ellipsoid_rot(symmetric, v3(0.136, 0.845, -0.046), v3(0.078, 0.175, 0.068), v3(-0.04, 0.0, -0.04));
+    knee_patella = sdf_ellipsoid(symmetric, v3(0.148, 0.625, 0.038), v3(0.046, 0.052, 0.036));
+    shin_core = sdf_tapered_capsule(symmetric, v3(0.148, 0.620, 0.002), v3(0.168, 0.118, -0.028), 0.064, 0.044);
+    calf_muscle = sdf_ellipsoid(symmetric, v3(0.158, 0.435, -0.044), v3(0.062, 0.132, 0.064));
+    ankle_malleolus = sdf_ellipsoid(symmetric, v3(0.168, 0.116, -0.024), v3(0.048, 0.032, 0.042));
+    heel = sdf_sphere(symmetric, v3(0.168, 0.048, -0.042), 0.046);
+    foot_arch = sdf_tapered_capsule(symmetric, v3(0.168, 0.046, -0.026), v3(0.175, 0.036, 0.145), 0.048, 0.044);
+    forefoot = sdf_ellipsoid(symmetric, v3(0.176, 0.030, 0.150), v3(0.054, 0.030, 0.068));
+    toe_big = sdf_tapered_capsule(symmetric, v3(0.144, 0.022, 0.172), v3(0.146, 0.018, 0.228), 0.018, 0.015);
+    toe_mid = sdf_tapered_capsule(symmetric, v3(0.174, 0.020, 0.176), v3(0.178, 0.016, 0.224), 0.013, 0.011);
+    toe_outer = sdf_tapered_capsule(symmetric, v3(0.204, 0.018, 0.166), v3(0.212, 0.014, 0.206), 0.012, 0.010);
+
+    leg_0 = smin(thigh_core, smin(quad_front, hamstring, 0.032), 0.034);
+    leg_1 = smin(leg_0, knee_patella, 0.022);
+    leg_2 = smin(leg_1, smin(shin_core, calf_muscle, 0.030), 0.026);
+    leg_3 = smin(leg_2, ankle_malleolus, 0.024);
+    foot_raw = smin(smin(heel, smin(foot_arch, forefoot, 0.024), 0.024), min_f(toe_big, min_f(toe_mid, toe_outer)), 0.012);
+    // Flatten sole cleanly on y = 0.0.
+    foot = smax(foot_raw, -point.y, 0.008);
+    leg = smin(leg_3, foot, 0.024);
+
+    smin(smin(torso_and_head, arm, 0.028), leg, 0.036)
+}
+
+/// Returns a smooth neutral cool clay shade matching examples/mannequin.jpg (linear RGB).
+fn mannequin_body_shade(_point: Vec3, _normal: Vec3) -> Color {
+    rgb(0.47, 0.48, 0.49)
+}
+
+/// Builds the rigged mannequin surface (optionally skinned so callers can combine or re-skin).
+fn build_mannequin(skinned: bool = true) -> Surface {
+    body = sdf_mesh(
+        min: v3(-0.58, -0.02, -0.22),
+        max: v3(0.58, 2.38, 0.28),
+        res: 136,
+        eval_sdf: mannequin_body_sdf,
+        shade: mannequin_body_shade,
+        ao_steps: 8,
+        ao_radius: 0.16,
+        ao_strength: 0.45,
+    ) |> material(roughness: 0.44, metallic: 0.0, name: "MannequinBody");
+
+    if skinned {
+        skin(body, MANNEQUIN_JOINTS, sharpness: 3.6)
+    } else {
+        body
+    }
+}
+
+fn main() -> Surface = build_mannequin(true);

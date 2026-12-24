@@ -1,0 +1,20 @@
+#!/usr/bin/env -S ulam common.ulam loft.ulam armor.ulam mannequin.ulam armored_mannequin.ulam
+// Rigged Mannequin Wearing the Ice-Crystal Torso Armor
+// Composes examples/mannequin.ulam and examples/armor.ulam, lifts the armor onto the
+// mannequin's torso (MANNEQUIN_TORSO_BASE_Y = 1.02), and skins both meshes to the shared
+// MANNEQUIN_JOINTS skeleton so `pose(...)`, `ik(...)`, and `glbviewer --pose` move them together.
+
+/// Builds the mannequin dressed in the ice-crystal armor, both rigged to MANNEQUIN_JOINTS.
+fn build_armored_mannequin() -> Surface {
+    mannequin = build_mannequin(false);
+    armor_placed = translate_surface(
+        build_armor_loft(),
+        v3(0.0, MANNEQUIN_TORSO_BASE_Y, 0.0),
+    );
+
+    // Skin mannequin and armor together onto a single shared 22-joint skeleton
+    // so joint names are unique and both meshes deform in lockstep under `pose(...)` / `ik(...)`.
+    skin(combine([mannequin, armor_placed]), MANNEQUIN_JOINTS, sharpness: 4.5)
+}
+
+fn main() -> Surface = build_armored_mannequin();
