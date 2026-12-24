@@ -1864,9 +1864,11 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
-	/// Bakes ambient occlusion, curvature, and optional procedural `shade(pos, norm[, uv[, color[, zone[, border_distance]]]])`
+	/// Bakes ambient occlusion, curvature, and optional procedural `shade(pos, norm[, uv[, color[, zone[, border_distance[, texel_world_size]]]]])`
 	/// into vertex attributes (`target: "vertex"`) or PBR textures (`target: "texture"`).
 	/// Returns `color`, `roughness`, `metallic`, `normal`, and `emissive` channels when present.
+	/// When `shade` accepts a 7th parameter, `texel_world_size` is the approximate world-space width
+	/// of one texel on the current triangle for derivative-aware anti-aliasing of fine procedural edges.
 	/// Set `samples` (e.g. `4` for 2x2 stratified supersampling) to anti-alias procedural texture shading.
 	register(
 		env,
@@ -2076,7 +2078,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			}
 
 			let mut shade_error: Option<TypeError<'t>> = None;
-			let mut invoke_shade = |pos: [f32; 3], norm: [f32; 3], uv: [f32; 2], vcol: [f32; 3], zone: &str, border_distance: f32| -> std::result::Result<crate::surface::ShadeSample, String> {
+			let mut invoke_shade = |pos: [f32; 3], norm: [f32; 3], uv: [f32; 2], vcol: [f32; 3], zone: &str, border_distance: f32, texel_world_size: f32| -> std::result::Result<crate::surface::ShadeSample, String> {
 				if let Some(jit) = bake_jit.as_ref() {
 					let mut slots = [0u64; 64];
 					slots[jit.px_slot] = pos[0].to_bits() as u64;
@@ -2170,6 +2172,13 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						span,
 					});
 				}
+				if shade_arity >= 7 {
+					call_args.push(EvaluatedArg {
+						name: None,
+						value: Spanned::new(Value::Float(texel_world_size), span),
+						span,
+					});
+				}
 				let result = match evaluator.invoke_callable(
 					Spanned::new(shade_fn.clone(), span),
 					&call_args,
@@ -2257,12 +2266,23 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			};
 
 			let against_refs: Vec<&Surface> = against_surfaces.iter().map(|s| s.as_ref()).collect();
-			let shade_arg: Option<&mut dyn FnMut([f32; 3], [f32; 3], [f32; 2], [f32; 3], &str, f32) -> std::result::Result<crate::surface::ShadeSample, String>> =
+			let shade_arg: Option<&mut dyn FnMut([f32; 3], [f32; 3], [f32; 2], [f32; 3], &str, f32, f32) -> std::result::Result<crate::surface::ShadeSample, String>> =
 				if shade_value.is_some() {
 					Some(&mut invoke_shade)
 				} else {
 					None
 				};
+			// Skip expensive per-texel border-edge distance queries when the 6th parameter
+			// is explicitly ignored (prefixed with `_`, e.g. to read the 7th `texel_world_size` arg).
+			let want_border_distance = match shade_value.as_ref() {
+				Some(Value::Function { parameters, .. }) => {
+					parameters.get(5).is_some_and(|p| !p.name.inner.starts_with('_'))
+				},
+				Some(Value::Builtin(b)) => {
+					b.parameters.get(5).is_some_and(|p| !p.name.inner.starts_with('_'))
+				},
+				_ => false,
+			};
 			let baked = surface
 				.bake(
 					&against_refs,
@@ -2276,7 +2296,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					curvature,
 					shade_samples,
 					shade_arg,
-					shade_arity >= 6,
+					want_border_distance,
 				)
 				.map_err(|_| {
 					if let Some(err) = shade_error.take() {

@@ -23,9 +23,11 @@ fn advect_curve(origin: vec3, direction: vec3, field: fn(vec3, float) -> vec3, s
 fn allow_contact(surface: Surface, partner: string, max_depth: float = -1.0, reason: string = "") -> Surface
 fn asin(x: float) -> float
 fn atan2(y: float, x: float) -> float
-/// Bakes ambient occlusion, curvature, and optional procedural `shade(pos, norm[, uv[, color[, zone[, border_distance]]]])`
+/// Bakes ambient occlusion, curvature, and optional procedural `shade(pos, norm[, uv[, color[, zone[, border_distance[, texel_world_size]]]]])`
 /// into vertex attributes (`target: "vertex"`) or PBR textures (`target: "texture"`).
 /// Returns `color`, `roughness`, `metallic`, `normal`, and `emissive` channels when present.
+/// When `shade` accepts a 7th parameter, `texel_world_size` is the approximate world-space width
+/// of one texel on the current triangle for derivative-aware anti-aliasing of fine procedural edges.
 /// Set `samples` (e.g. `4` for 2x2 stratified supersampling) to anti-alias procedural texture shading.
 fn bake(surface: Surface, against: [Surface] = [], self_occlude: bool = true, rays: int = 16, radius: float = 0.25, strength: float = 1.0, bias: float = 0.002, target: string = "vertex", shade: any = false, resolution: int = 0, curvature: float = 0.0, samples: int = 1) -> Surface
 fn bandmesh(bands: [Band], res_u: int = 4, tex_res: int = 0) -> (surface: Surface, loops: [Loop])

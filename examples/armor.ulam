@@ -108,10 +108,10 @@ fn hem_edge_offset(signed_angle: float) -> float {
 // at the sides and rising sharply to a pointed gothic crest at the back.
 fn collar_rim_offset(signed_angle: float) -> float {
     abs_angle = abs(signed_angle);
-    front_dip = -0.040 * bump(signed_angle, 0.0, 0.34);
-    front_side_crest = 0.004 * bump(abs_angle, 0.68, 0.32);
-    side_lift = 0.018 * bump(abs_angle, 1.72, 0.62);
-    back_lift = 0.056 * bump(pi - abs_angle, 0.0, 0.62);
+    front_dip = -0.042 * bump(signed_angle, 0.0, 0.34);
+    front_side_crest = 0.006 * bump(abs_angle, 0.68, 0.32);
+    side_lift = 0.016 * bump(abs_angle, 1.72, 0.62);
+    back_lift = 0.028 * bump(pi - abs_angle, 0.0, 0.72);
     front_dip + front_side_crest + side_lift + back_lift
 }
 
@@ -461,20 +461,20 @@ fn build_sternum_glow(stations: [TorsoParams]) -> Surface {
             field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
                 signed_s = u * 2.0 - 1.0;
                 // Taper smoothly at top and bottom so the glow blooms naturally inside the V-cleft.
-                v_env = pow(sin(t * pi), 0.68);
-                angle = signed_s * 0.056 * v_env;
-                v_here = lerp(0.420, 0.684, t);
+                v_env = pow(sin(t * pi), 0.58);
+                angle = signed_s * 0.068 * v_env;
+                v_here = lerp(0.355, 0.715, t);
                 core = 1.0 - abs(signed_s);
-                pt = conformal_point(stations, angle, v_here, 0.0080 + 0.0038 * core * v_env);
+                pt = conformal_point(stations, angle, v_here, 0.0105 + 0.0048 * core * v_env);
                 // Soft blend from pale lavender-violet halo into vivid icy cyan-white core.
                 c = lerp_color(
-                    rgb(0.42, 0.34, 0.88),
+                    rgb(0.42, 0.34, 0.90),
                     rgb(0.92, 0.98, 1.00),
-                    clamp(core * 0.72 + 0.28 * v_env, 0.0, 1.0)
+                    clamp(core * 0.75 + 0.25 * v_env, 0.0, 1.0)
                 );
                 (position: pt.position, normal: pt.normal, color: c)
             },
-            res_v: 18,
+            res_v: 20,
             v0: 0.0,
             v1: 1.0,
             crease: false,
@@ -514,7 +514,8 @@ fn build_conformal_plate(
     displace_seed: int = 0,
     displace_scale: float = 0.0,
     displace_amp: float = 0.0,
-    facet: bool = false
+    facet: bool = false,
+    rim_mode: string = "all"
 ) -> Surface {
     raw_sheet = if armhole_pad >= 0.0 {
         band = [
@@ -602,8 +603,45 @@ fn build_conformal_plate(
         displaced_sheet
     };
     rim_profile = rolled_rim(0.0022, 0.0030);
-    rims = boundary_loops(sheet) |>> fn(lp: Loop) -> Surface {
-        sweep_rail(lp, rim_profile, offset: 0.0018, solid: true, color: trim_color)
+    // Selective edge rimming: when `rim_mode == "bottom"` (used on chevrons/flanks),
+    // sweep trim only along the exposed lower gothic arch so vertical side edges tucked
+    // into the torso curve never stick out as floating dark arcs in side profile.
+    rims = if rim_mode == "bottom" {
+        bot_pts = range(0, res_u + 1) |>> fn(i: int) -> (position: Vec3, normal: Vec3, uv: uv) {
+            s = i / res_u;
+            signed_s = s * 2.0 - 1.0;
+            angle = angle_left + s * (angle_right - angle_left);
+            v_here = v_bot_fn(s);
+            ridge = ridge_peak * pow(clamp(1.0 - abs(signed_s), 0.0, 1.0), ridge_power);
+            conformal_point(stations, angle, v_here, off_bot + ridge)
+        };
+        projected_bot = project_loop((points: bot_pts, closed: false), sheet, offset: 0.0, max_dist: 0.06);
+        [sweep_rail(projected_bot, rim_profile, offset: 0.0014, solid: true, color: trim_color)]
+    } else if rim_mode == "top_bottom" {
+        bot_pts = range(0, res_u + 1) |>> fn(i: int) -> (position: Vec3, normal: Vec3, uv: uv) {
+            s = i / res_u;
+            signed_s = s * 2.0 - 1.0;
+            angle = angle_left + s * (angle_right - angle_left);
+            v_here = v_bot_fn(s);
+            ridge = ridge_peak * pow(clamp(1.0 - abs(signed_s), 0.0, 1.0), ridge_power);
+            conformal_point(stations, angle, v_here, off_bot + ridge)
+        };
+        top_pts = range(0, res_u + 1) |>> fn(i: int) -> (position: Vec3, normal: Vec3, uv: uv) {
+            s = i / res_u;
+            signed_s = s * 2.0 - 1.0;
+            angle = angle_left + s * (angle_right - angle_left);
+            v_here = v_top_fn(s);
+            ridge = ridge_peak * pow(clamp(1.0 - abs(signed_s), 0.0, 1.0), ridge_power) * 0.35;
+            conformal_point(stations, angle, v_here, off_top + ridge)
+        };
+        [
+            sweep_rail(project_loop((points: bot_pts, closed: false), sheet, offset: 0.0, max_dist: 0.06), rim_profile, offset: 0.0014, solid: true, color: trim_color),
+            sweep_rail(project_loop((points: top_pts, closed: false), sheet, offset: 0.0, max_dist: 0.06), rim_profile, offset: 0.0012, solid: true, color: trim_color),
+        ]
+    } else {
+        boundary_loops(sheet) |>> fn(lp: Loop) -> Surface {
+            sweep_rail(lp, rim_profile, offset: 0.0018, solid: true, color: trim_color)
+        }
     };
     shaped_sheet = if facet && displace_scale > 0.0 {
         facet_by_region(
@@ -703,7 +741,8 @@ fn build_shingle_stack(
     clearance: float = 0.0008,
     thickness: float = 0.004,
     rigid: bool = false,
-    hinge_top: bool = false
+    hinge_top: bool = false,
+    rim_mode: string = "all"
 ) -> Surface {
     n = len(tiers);
     bottom_up = range(0, n) |>> fn(i: int) -> ShingleTier { tiers[n - 1 - i] };
@@ -732,6 +771,7 @@ fn build_shingle_stack(
             underlayers: state.blockers,
             clearance: clearance,
             thickness: thickness,
+            rim_mode: rim_mode,
         );
         // Include newly placed tier as a blocker for upper tiers above it.
         (combined: combine([state.combined, plate]), blockers: [combine(underlayers), combine([state.combined, plate])])
@@ -772,6 +812,7 @@ fn build_chevron_plates(stations: [TorsoParams], center_angle: float, half_arc_b
         underlayers: underlayers,
         clearance: 0.0012,
         thickness: 0.0038,
+        rim_mode: "bottom",
     )
 }
 
@@ -831,35 +872,35 @@ fn build_back_scapula_plates(stations: [TorsoParams], plate_color: Color, trim_c
     right_plate = build_conformal_plate(
         stations,
         pi - 0.90,
-        pi - 0.008,
+        pi - 0.004,
         fn(s: float) -> float {
             // u = 0 at spine centerline, u = 1 at outer shoulder edge.
             u = 1.0 - s;
-            // Smooth winged shoulder peak meeting the collar yoke cleanly with zero center gap.
-            shoulder_peak = pow(clamp(1.0 - abs(u - 0.46) / 0.54, 0.0, 1.0), 1.38);
-            0.568 + 0.092 * shoulder_peak - 0.020 * u
+            // Sleek V-wing upper edge curving gently beneath the collar yoke.
+            wing = pow(clamp(1.0 - abs(u - 0.50) / 0.50, 0.0, 1.0), 1.65);
+            0.578 + 0.068 * wing - 0.024 * u
         },
         fn(s: float) -> float {
             u = 1.0 - s;
-            tip = pow(clamp(1.0 - abs(u - 0.42) / 0.58, 0.0, 1.0), 1.15);
-            0.496 - 0.072 * tip + 0.022 * u
+            tip = pow(clamp(1.0 - abs(u - 0.36) / 0.64, 0.0, 1.0), 1.24);
+            0.494 - 0.070 * tip + 0.022 * u
         },
         20,
         10,
-        0.018,
-        0.022,
-        0.016,
-        1.08,
+        0.017,
+        0.021,
+        0.014,
+        1.14,
         plate_color,
         "back_scapula",
         underlayers: underlayers,
         clearance: 0.0018,
-        thickness: 0.0042,
+        thickness: 0.0040,
         hinge_top: false,
         armhole_pad: 0.26,
         displace_seed: 23,
         displace_scale: 12.0,
-        displace_amp: 0.0016,
+        displace_amp: 0.0014,
         facet: true,
     );
     combine([right_plate, mirror(right_plate, axis: "x")])
@@ -973,8 +1014,8 @@ fn build_buckle_at(
     t_raw = sub3(pt_next.position, pt_prev.position);
     t = norm3(sub3(t_raw, scale3(n, dot3(t_raw, n))));
     b = norm3(cross3(n, t));
-    // Seat buckle frame directly onto the outer strap face (strap spans ~[0.0096, 0.0146]).
-    c = add3(pt.position, scale3(n, 0.0122));
+    // Seat buckle frame directly onto the outer strap face (strap spans ~[0.0118, 0.0168]).
+    c = add3(pt.position, scale3(n, 0.0144));
 
     mk_pt = fn(du: float, dv: float) -> (position: Vec3, normal: Vec3, uv: uv) {
         pos = add3(c, add3(scale3(t, du), scale3(b, dv)));
@@ -1016,11 +1057,11 @@ fn build_side_straps_and_buckles(stations: [TorsoParams], strap_color: Color, bu
     prof = strap_profile(0.015, 0.005);
     strap_specs = [
         // Upper ribcage strap tucked cleanly below the armhole opening (armhole bottom is v ~ 0.469).
-        (v: 0.448, slope: -0.010, arch: 0.003, arc: 0.82, buckle_angle: pi * 0.46, hw: 0.020, hh: 0.021),
+        (v: 0.448, slope: -0.010, arch: 0.003, arc: 0.82, buckle_angle: pi * 0.46, hw: 0.021, hh: 0.022),
         // Middle waist strap (nearly horizontal)
-        (v: 0.352, slope: -0.004, arch: 0.004, arc: 0.86, buckle_angle: pi * 0.44, hw: 0.022, hh: 0.024),
-        // Lower hip belt (sweeps UP from front-side toward back hip, clear above upper hip tasset)
-        (v: 0.228, slope: -0.028, arch: 0.010, arc: 0.88, buckle_angle: pi * 0.41, hw: 0.023, hh: 0.025),
+        (v: 0.340, slope: -0.004, arch: 0.004, arc: 0.86, buckle_angle: pi * 0.44, hw: 0.023, hh: 0.025),
+        // Lower hip belt (sweeps UP gently from front-side toward back hip, prominent buckle)
+        (v: 0.208, slope: -0.016, arch: 0.008, arc: 0.90, buckle_angle: pi * 0.42, hw: 0.026, hh: 0.028),
     ];
     right_straps = strap_specs |>> fn(spec: (v: float, slope: float, arch: float, arc: float, buckle_angle: float, hw: float, hh: float)) -> Surface {
         rail = torso_side_strap_loop(stations, spec.v, spec.slope, spec.arch, pi * 0.5, spec.arc, 20);
@@ -1028,7 +1069,7 @@ fn build_side_straps_and_buckles(stations: [TorsoParams], strap_color: Color, bu
             rail,
             prof,
             res_v: 22,
-            offset: 0.0096,
+            offset: 0.0118,
             solid: true,
             color: strap_color,
         )
@@ -1049,7 +1090,7 @@ fn build_side_straps_and_buckles(stations: [TorsoParams], strap_color: Color, bu
     };
     right_rivets = strap_specs |>> fn(spec: (v: float, slope: float, arch: float, arc: float, buckle_angle: float, hw: float, hh: float)) -> Surface {
         rail = torso_side_strap_loop(stations, spec.v, spec.slope, spec.arch, pi * 0.5, spec.arc * 0.78, 20);
-        rivets_along_loop(rail, 5, 0.0144, 0.0044, 0.0034, rivet_color)
+        rivets_along_loop(rail, 5, 0.0166, 0.0044, 0.0034, rivet_color)
     };
     combined_right_straps = combine(right_straps);
     combined_right_buckles = combine(right_buckles);
@@ -1117,16 +1158,16 @@ fn build_hip_tassets(stations: [TorsoParams], plate_color: Color, trim_color: Co
 // Integrated low haute-piece collar guard rising seamlessly out of the inner rim of ShoulderTrim.
 // Protects the neck/shoulder junction from outward-deflected blows without floating off the frame.
 fn build_shoulder_crest(trim_color: Color) -> Surface {
-    crest_prof = ridged_plate(0.008, bevel_frac: 0.24);
+    crest_prof = ridged_plate(0.006, bevel_frac: 0.24);
     top_pts = [
-        (position: v3(0.208, 0.922, -0.106), normal: norm3(v3(0.62, 0.54, -0.57)), uv: (u: 0.0, v: 0.0)),
-        (position: v3(0.232, 0.976, -0.024), normal: norm3(v3(0.76, 0.65,  0.00)), uv: (u: 0.5, v: 0.5)),
-        (position: v3(0.210, 0.918,  0.056), normal: norm3(v3(0.62, 0.54,  0.57)), uv: (u: 1.0, v: 1.0)),
+        (position: v3(0.198, 0.916, -0.104), normal: norm3(v3(0.62, 0.54, -0.57)), uv: (u: 0.0, v: 0.0)),
+        (position: v3(0.218, 0.952, -0.024), normal: norm3(v3(0.76, 0.65,  0.00)), uv: (u: 0.5, v: 0.5)),
+        (position: v3(0.200, 0.912,  0.054), normal: norm3(v3(0.62, 0.54,  0.57)), uv: (u: 1.0, v: 1.0)),
     ];
     bot_pts = [
-        (position: v3(0.222, 0.888, -0.116), normal: norm3(v3(0.74, 0.42, -0.52)), uv: (u: 0.0, v: 0.0)),
-        (position: v3(0.264, 0.924, -0.024), normal: norm3(v3(0.84, 0.54,  0.00)), uv: (u: 0.5, v: 0.5)),
-        (position: v3(0.224, 0.886,  0.064), normal: norm3(v3(0.74, 0.42,  0.52)), uv: (u: 1.0, v: 1.0)),
+        (position: v3(0.214, 0.884, -0.114), normal: norm3(v3(0.74, 0.42, -0.52)), uv: (u: 0.0, v: 0.0)),
+        (position: v3(0.246, 0.912, -0.024), normal: norm3(v3(0.84, 0.54,  0.00)), uv: (u: 0.5, v: 0.5)),
+        (position: v3(0.216, 0.882,  0.062), normal: norm3(v3(0.74, 0.42,  0.52)), uv: (u: 1.0, v: 1.0)),
     ];
     right_crest = sweep_rail(
         (points: top_pts, closed: false),
@@ -1134,7 +1175,7 @@ fn build_shoulder_crest(trim_color: Color) -> Surface {
         rail_b: (points: bot_pts, closed: false),
         res_v: 18,
         thickness: fn(t: float) -> float { 0.30 + 0.70 * sin(t * pi) },
-        ridge: fn(t: float) -> float { 0.008 * sin(t * pi) },
+        ridge: fn(t: float) -> float { 0.006 * sin(t * pi) },
         solid: true,
         color: trim_color,
     );
@@ -1148,15 +1189,15 @@ fn build_throat_clasp(stations: [TorsoParams], plate_color: Color, trim_color: C
             field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
                 signed_s = u * 2.0 - 1.0;
                 diamond = 1.0 - abs(2.0 * t - 1.0);
-                angle = signed_s * 0.16 * diamond;
-                v_here = lerp(0.674, 0.798, t);
+                angle = signed_s * 0.20 * diamond;
+                v_here = lerp(0.658, 0.818, t);
                 crown = (1.0 - abs(signed_s)) * diamond;
-                // Seat flush over CollarPlates front middle tier with a crisp low diamond bevel.
-                pt = conformal_point(stations, angle, v_here, 0.0140 + 0.0052 * crown);
-                c = lerp_color(trim_color, plate_color, clamp(0.22 + 0.78 * crown, 0.0, 1.0));
+                // Seat flush over CollarPlates front middle tier with a crisp beveled diamond ridge.
+                pt = conformal_point(stations, angle, v_here, 0.0158 + 0.0062 * crown);
+                c = lerp_color(trim_color, plate_color, clamp(0.26 + 0.74 * crown, 0.0, 1.0));
                 (position: pt.position, normal: pt.normal, color: c)
             },
-            res_v: 12,
+            res_v: 14,
             v0: 0.0,
             v1: 1.0,
             crease: false,
@@ -1165,26 +1206,26 @@ fn build_throat_clasp(stations: [TorsoParams], plate_color: Color, trim_color: C
         ),
     ];
     clasp_band
-        |> bandmesh(res_u: 10)
+        |> bandmesh(res_u: 12)
         |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
-        |> solidify(thickness: 0.0034, bevel: 0.0012, center: 1.0)
+        |> solidify(thickness: 0.0038, bevel: 0.0014, center: 1.0)
         |> crease_normals(angle: 12.0)
 }
 
 // Curved steel shoulder mounting arch with rivets, running smoothly along the pauldron's top-outside rim
 // so it physically pins the dome to the torso yoke and catches blows along the upper shoulder curve.
 fn build_shoulder_trim_and_rivets(trim_color: Color, rivet_color: Color, pauldron_target: Surface) -> (trim: Surface, rivets: Surface) {
-    band_prof = chamfered_bar(0.019, 0.011, bevel: 0.0032);
+    band_prof = chamfered_bar(0.016, 0.009, bevel: 0.0028);
     // Analytic match to pauldron tier 0's upper-outside arc so normals stay completely smooth (no rim-edge flipping).
     band_loop = pauldron_arc_loop(
-        0.130, 0.886, -0.024,
-        0.150, 0.098, 0.174,
-        0.042, 0.022,
-        1.18 * 0.90,
+        0.122, 0.878, -0.024,
+        0.144, 0.088, 0.168,
+        0.042, 0.018,
+        1.14 * 0.90,
         21,
     );
-    right_band = sweep_rail(band_loop, band_prof, res_v: 24, offset: 0.002, solid: true, color: trim_color);
-    right_rivets = rivets_along_loop(band_loop, 5, 0.0125, 0.0052, 0.0038, rivet_color);
+    right_band = sweep_rail(band_loop, band_prof, res_v: 24, offset: 0.0018, solid: true, color: trim_color);
+    right_rivets = rivets_along_loop(band_loop, 5, 0.0104, 0.0048, 0.0034, rivet_color);
     crest = build_shoulder_crest(trim_color);
     (
         trim: combine([right_band, mirror(right_band, axis: "x"), crest]),
@@ -1211,10 +1252,10 @@ fn build_pauldrons(plate_color: Color, trim_color: Color) -> Surface {
     prof = pauldron_profile(0.015, bevel_frac: 0.14);
     trim_prof = chamfered_bar(0.0030, 0.0042, bevel: 0.0014);
     tiers = [
-        // Broad domed wing top seated tightly under ShoulderTrim; wider lateral flare matches front/back refs.
-        (inner_x_top: 0.128, inner_x_bot: 0.146, y_top: 0.876, y_bot: 0.742, rx_top: 0.156, rx_bot: 0.308, ry_top: 0.098, ry_bot: 0.042, rz_top: 0.174, rz_bot: 0.204, drop_top: 0.046, drop_bot: 0.160, flare_top: 0.024, flare_bot: 0.088, span: 1.18, off: 0.004, ridge: 0.040),
-        (inner_x_top: 0.146, inner_x_bot: 0.164, y_top: 0.818, y_bot: 0.674, rx_top: 0.198, rx_bot: 0.302, ry_top: 0.060, ry_bot: 0.030, rz_top: 0.168, rz_bot: 0.190, drop_top: 0.058, drop_bot: 0.156, flare_top: 0.024, flare_bot: 0.082, span: 1.08, off: 0.001, ridge: 0.030),
-        (inner_x_top: 0.158, inner_x_bot: 0.176, y_top: 0.742, y_bot: 0.592, rx_top: 0.206, rx_bot: 0.264, ry_top: 0.044, ry_bot: 0.024, rz_top: 0.156, rz_bot: 0.168, drop_top: 0.064, drop_bot: 0.148, flare_top: 0.018, flare_bot: 0.056, span: 1.00, off: -0.002, ridge: 0.024),
+        // Broad domed wing top seated tightly under ShoulderTrim; tucked armpit curve on lower tier.
+        (inner_x_top: 0.124, inner_x_bot: 0.138, y_top: 0.872, y_bot: 0.738, rx_top: 0.156, rx_bot: 0.294, ry_top: 0.092, ry_bot: 0.042, rz_top: 0.172, rz_bot: 0.198, drop_top: 0.044, drop_bot: 0.162, flare_top: 0.022, flare_bot: 0.080, span: 1.16, off: 0.004, ridge: 0.038),
+        (inner_x_top: 0.138, inner_x_bot: 0.146, y_top: 0.814, y_bot: 0.668, rx_top: 0.188, rx_bot: 0.280, ry_top: 0.058, ry_bot: 0.029, rz_top: 0.165, rz_bot: 0.182, drop_top: 0.056, drop_bot: 0.168, flare_top: 0.020, flare_bot: 0.064, span: 1.07, off: 0.001, ridge: 0.029),
+        (inner_x_top: 0.144, inner_x_bot: 0.148, y_top: 0.736, y_bot: 0.582, rx_top: 0.188, rx_bot: 0.232, ry_top: 0.043, ry_bot: 0.023, rz_top: 0.152, rz_bot: 0.160, drop_top: 0.064, drop_bot: 0.166, flare_top: 0.015, flare_bot: 0.040, span: 0.99, off: -0.002, ridge: 0.023),
     ];
     tier_surfaces = tiers |>> fn(tier: (
         inner_x_top: float, inner_x_bot: float,
@@ -1264,10 +1305,10 @@ fn build_torso_params() -> [TorsoParams] {
     knots = [
         (
             y: 0.00,
-            radius_x: 0.296,
-            front_depth: 0.195,
-            back_depth: 0.200,
-            center_z: -0.015,
+            radius_x: 0.312,
+            front_depth: 0.198,
+            back_depth: 0.208,
+            center_z: -0.016,
             front_flatten: 0.18,
             bust_projection: 0.0,
             sternum_indent: 0.0,
@@ -1280,10 +1321,10 @@ fn build_torso_params() -> [TorsoParams] {
         ),
         (
             y: 0.25,
-            radius_x: 0.206,
-            front_depth: 0.176,
-            back_depth: 0.170,
-            center_z: 0.020,
+            radius_x: 0.194,
+            front_depth: 0.174,
+            back_depth: 0.180,
+            center_z: 0.018,
             front_flatten: 0.30,
             bust_projection: 0.0,
             sternum_indent: 0.0,
@@ -1296,10 +1337,10 @@ fn build_torso_params() -> [TorsoParams] {
         ),
         (
             y: 0.45,
-            radius_x: 0.214,
+            radius_x: 0.204,
             front_depth: 0.194,
-            back_depth: 0.184,
-            center_z: 0.008,
+            back_depth: 0.192,
+            center_z: 0.006,
             front_flatten: 0.28,
             bust_projection: 0.006,
             sternum_indent: 0.014,
@@ -1362,8 +1403,8 @@ fn build_torso_params() -> [TorsoParams] {
             y: 1.032,
             radius_x: 0.118,
             front_depth: 0.064,
-            back_depth: 0.098,
-            center_z: -0.066,
+            back_depth: 0.090,
+            center_z: -0.058,
             front_flatten: 0.0,
             bust_projection: 0.0,
             sternum_indent: 0.0,
@@ -1503,55 +1544,65 @@ fn build_armor_loft() -> Surface {
         |> allow_contact("ArmorBase", max_depth: 0.012, reason: "concave waist flank lames hug torso base")
         |> allow_contact("FlankLames", max_depth: 0.014, reason: "shingled flank lame rim overlap")
         |> allow_contact("HipTassets", max_depth: 0.018, reason: "continuous flank lames tuck behind hip tassets")
-        |> allow_contact("SideStraps", max_depth: 0.013, reason: "flank lames sit beneath side straps")
+        |> allow_contact("SideStraps", max_depth: 0.016, reason: "flank lames sit beneath side straps")
         |> allow_contact("FrontChevrons", max_depth: 0.016, reason: "flank lames tuck behind front chevrons")
         |> allow_contact("BackChevrons", max_depth: 0.015, reason: "flank lames tuck behind back chevrons")
         |> material(roughness: 0.32, metallic: 0.68, name: "FlankLames")
         |> with_texture(flank_tex, mode: "merge");
     tasset_parts = build_hip_tassets(params_list, plate_color, trim_color, rivet_color, underlayers: [base_torso, flank_lames_surface]);
-    crystal_shade_fn = fn(seed: int, scale: float) -> fn(Vec3, Vec3, uv, Color, string) -> (color: Color, normal: Vec3, roughness: float, metallic: float, emissive: Color) {
-        fn(p: Vec3, n: Vec3, _uv: uv, _vc: Color, zone: string) -> (color: Color, normal: Vec3, roughness: float, metallic: float, emissive: Color) {
+    crystal_shade_fn = fn(seed: int, scale: float) -> fn(Vec3, Vec3, uv, Color, string, float, float) -> (color: Color, normal: Vec3, roughness: float, metallic: float, emissive: Color) {
+        fn(p: Vec3, n: Vec3, _uv: uv, _vc: Color, zone: string, _border_dist: float, texel_world_size: float) -> (color: Color, normal: Vec3, roughness: float, metallic: float, emissive: Color) {
             is_plate = zone != "";
             if is_plate {
-                c1 = worley(seed, p.x * scale, p.y * scale, p.z * scale);
-                c2 = worley(seed + 37, p.x * (scale * 2.2), p.y * (scale * 2.2), p.z * (scale * 2.2));
-                crack1 = 1.0 - smoothstep(0.0, 0.014, c1.edge);
-                crack2 = 1.0 - smoothstep(0.0, 0.011, c2.edge);
-                bevel1 = 1.0 - smoothstep(0.0, 0.075, c1.edge);
-                vein = clamp(crack1 * 0.56 + crack2 * 0.20, 0.0, 1.0);
+                // Anisotropic domain warp breaks up uniform Voronoi polygons into elongated crystal shards.
+                wx = (noise(seed + 13, p.x * 5.0, p.y * 5.0, p.z * 5.0) - 0.5) * 0.18;
+                wy = (noise(seed + 29, p.x * 5.0, p.y * 5.0, p.z * 5.0) - 0.5) * 0.18;
+                sx = p.x * scale * 1.15 + wx;
+                sy = p.y * scale * 0.78 + wy;
+                sz = p.z * scale * 1.15;
+                c1 = worley(seed, sx, sy, sz);
+                c2 = worley(seed + 37, sx * 2.3, sy * 2.3, sz * 2.3);
+                // Derivative-aware crack width clamped to >= 1.6 texels so cracks never dot or alias.
+                px_w = texel_world_size * scale;
+                w1 = max_f(0.018, px_w * 1.65);
+                w2 = max_f(0.014, px_w * 2.20);
+                crack1 = 1.0 - smoothstep(0.0, w1, c1.edge);
+                crack2 = 1.0 - smoothstep(0.0, w2, c2.edge);
+                bevel1 = 1.0 - smoothstep(0.0, max_f(0.095, w1 * 3.5), c1.edge);
+                vein = clamp(crack1 * 0.72 + crack2 * 0.28, 0.0, 1.0);
                 // Deep midnight-sapphire -> royal blue -> bright electric glacial-cyan facets.
                 facet_t = clamp(c1.hash * 0.86 + c2.hash * 0.14, 0.0, 1.0);
-                abyss = rgb(0.001, 0.007, 0.048);
-                sapphire = rgb(0.008, 0.064, 0.270);
-                cyan = rgb(0.088, 0.500, 0.960);
-                frost = rgb(0.68, 0.94, 1.00);
-                base_c = if facet_t < 0.58 {
-                    lerp_color(abyss, sapphire, facet_t / 0.58)
+                abyss = rgb(0.001, 0.006, 0.044);
+                sapphire = rgb(0.007, 0.058, 0.260);
+                cyan = rgb(0.095, 0.540, 0.980);
+                frost = rgb(0.76, 0.96, 1.00);
+                base_c = if facet_t < 0.56 {
+                    lerp_color(abyss, sapphire, facet_t / 0.56)
                 } else {
-                    lerp_color(sapphire, cyan, (facet_t - 0.58) / 0.42)
+                    lerp_color(sapphire, cyan, (facet_t - 0.56) / 0.44)
                 };
-                crown = clamp(1.0 - c1.d1 * 1.45, 0.0, 1.0);
-                lit = lerp_color(base_c, cyan, crown * 0.14 + bevel1 * 0.10);
+                crown = clamp(1.0 - c1.d1 * 1.40, 0.0, 1.0);
+                lit = lerp_color(base_c, cyan, crown * 0.18 + bevel1 * 0.15);
                 final_c = lerp_color(lit, frost, vein);
                 d_safe = max_f(c1.d1, 0.001);
-                push = bevel1 * 0.34;
+                push = bevel1 * 0.36;
                 // Distinct per-cell planar facet normal tilt so shards catch crisp light/dark planes.
-                fx = (c1.hash - 0.5) * 0.62;
-                fy = (fract(c1.hash * 7.31) - 0.5) * 0.62;
-                fz = (fract(c1.hash * 13.7) - 0.5) * 0.62;
+                fx = (c1.hash - 0.5) * 0.72;
+                fy = (fract(c1.hash * 7.31) - 0.5) * 0.72;
+                fz = (fract(c1.hash * 13.7) - 0.5) * 0.72;
                 perturbed_n = norm3(v3(
                     n.x + fx - (c1.dx / d_safe) * push,
                     n.y + fy - (c1.dy / d_safe) * push,
                     n.z + fz - (c1.dz / d_safe) * push
                 ));
-                rough = lerp(0.06 + 0.14 * (1.0 - facet_t), 0.36, vein);
-                em_s = clamp(crack1 * 0.16 + crack2 * 0.05, 0.0, 1.0);
-                em_c = lerp_color(rgb(0.0, 0.0, 0.0), rgb(0.20, 0.66, 1.00), em_s);
+                rough = lerp(0.05 + 0.12 * (1.0 - facet_t), 0.32, vein);
+                em_s = clamp(crack1 * 0.24 + crack2 * 0.08, 0.0, 1.0);
+                em_c = lerp_color(rgb(0.0, 0.0, 0.0), rgb(0.26, 0.74, 1.00), em_s);
                 (color: final_c, normal: perturbed_n, roughness: rough, metallic: 0.30, emissive: em_c)
             } else {
                 streak = noise(seed + 71, p.x * 48.0, p.y * 120.0, p.z * 48.0);
-                steel_c = lerp_color(rgb(0.085, 0.115, 0.165), rgb(0.205, 0.255, 0.340), streak);
-                (color: steel_c, normal: n, roughness: 0.22 + 0.10 * (1.0 - streak), metallic: 0.92, emissive: rgb(0.0, 0.0, 0.0))
+                steel_c = lerp_color(rgb(0.095, 0.128, 0.182), rgb(0.225, 0.280, 0.370), streak);
+                (color: steel_c, normal: n, roughness: 0.20 + 0.10 * (1.0 - streak), metallic: 0.94, emissive: rgb(0.0, 0.0, 0.0))
             }
         }
     };
@@ -1643,11 +1694,7 @@ fn build_armor_loft() -> Surface {
         |> material(roughness: 0.28, metallic: 0.85, name: "ShoulderTrim")
         |> with_texture(dark_steel_tex, mode: "merge");
     pauldrons_surface = pauldrons_base
-        |> displace(fn(p: Vec3, n: Vec3, uv: uv) -> float {
-            c = worley(31, p.x * 11.0, p.y * 11.0, p.z * 11.0);
-            max_f(0.0, 0.55 - c.d1) * 0.0068
-        })
-        |> crease_normals(angle: 10.0)
+        |> crease_normals(angle: 14.0)
         |> bake(rays: 0, curvature: 0.50)
         |> unwrap(mode: "uvunwrap")
         |> bake(rays: 0, target: "texture", resolution: 512, samples: 4, shade: crystal_shade_fn(31, 9.6))

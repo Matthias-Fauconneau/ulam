@@ -26,10 +26,11 @@ Run `scripts/audit-glb.py` for instant static GLB checks (`alphaMode`, `alphaCut
 
 ```bash
 python3 scripts/audit-glb.py examples/<name>.glb
-./scripts/render-compare.rs examples/<name>.glb \
+CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=/tmp/ulam-render-compare-target ./scripts/render-compare.rs examples/<name>.glb \
   -o /tmp/<name>_sheet.png \
   --views "front;25,10;right"
 ```
+(In sandboxed environments where the global cargo target lock is read-only or network is blocked, prefix `render-compare.rs` with `CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=/tmp/ulam-render-compare-target`.)
 
 - **`--mode normals` / `--mode view-normals`**: `--mode normals` maps world-space orientation (`n.x, n.z, n.y` -> RGB); `--mode view-normals` maps camera-space normals (`R=+X right, G=+Y down, B=+Z toward camera`), matching `vision-map.py` `ref normals` for direct 1:1 comparison.
 - **`--mode clay`**: Neutral matte gray with directional lighting and shadows; use it to read volume, overhangs, and subtle curvature.

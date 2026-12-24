@@ -1976,7 +1976,7 @@ impl Surface {
 	}
 
 	/// Unified baker combining ambient occlusion (from `against` occluders and optionally `self`
-	/// in a single BVH and ray-casting pass) and optional `shade(world_pos, world_norm[, uv[, color[, zone[, border_distance]]]])`
+	/// in a single BVH and ray-casting pass) and optional `shade(world_pos, world_norm[, uv[, color[, zone[, border_distance[, texel_world_size]]]]])`
 	/// evaluation, targeting either vertex attributes or `TextureData` channels.
 	#[allow(clippy::too_many_arguments)]
 	pub fn bake(
@@ -1991,7 +1991,7 @@ impl Surface {
 		resolution: usize,
 		curvature: f32,
 		shade_samples: usize,
-		mut shade: Option<&mut dyn FnMut([f32; 3], [f32; 3], [f32; 2], [f32; 3], &str, f32) -> std::result::Result<ShadeSample, String>>,
+		mut shade: Option<&mut dyn FnMut([f32; 3], [f32; 3], [f32; 2], [f32; 3], &str, f32, f32) -> std::result::Result<ShadeSample, String>>,
 		want_border_distance: bool,
 	) -> std::result::Result<Self, String> {
 		use rayon::prelude::*;
@@ -2303,7 +2303,7 @@ impl Surface {
 						for (vi, (&pos, &norm)) in sm.positions.iter().zip(normals.iter()).enumerate() {
 							let uv = sm.uvs.get(vi).copied().unwrap_or([0.0, 0.0]);
 							let vcol = sm.colors.get(vi).copied().unwrap_or([1.0, 1.0, 1.0]);
-							let s = shade_fn(pos, norm, uv, vcol, vert_zones[vi], 1000.0)?;
+							let s = shade_fn(pos, norm, uv, vcol, vert_zones[vi], 1000.0, 0.0)?;
 							if let Some(c) = s.color {
 								colors[vi] = c;
 							}
@@ -2774,8 +2774,28 @@ impl Surface {
 								}
 								best_sq.sqrt()
 							};
+							// Approximate world-space width of one texel on this triangle so
+							// procedural shaders can keep hairline edges anti-aliased at any UV scale.
+							let tri_texel = sm.indices[*tri_idx];
+							let (ti0, ti1, ti2) = (tri_texel[0] as usize, tri_texel[1] as usize, tri_texel[2] as usize);
+							let (tp0, tp1, tp2) = (sm.positions[ti0], sm.positions[ti1], sm.positions[ti2]);
+							let e1 = [tp1[0] - tp0[0], tp1[1] - tp0[1], tp1[2] - tp0[2]];
+							let e2 = [tp2[0] - tp0[0], tp2[1] - tp0[1], tp2[2] - tp0[2]];
+							let cx = e1[1] * e2[2] - e1[2] * e2[1];
+							let cy = e1[2] * e2[0] - e1[0] * e2[2];
+							let cz = e1[0] * e2[1] - e1[1] * e2[0];
+							let world_area = 0.5 * (cx * cx + cy * cy + cz * cz).sqrt();
+							let (tu0, tu1, tu2) = (sm.uvs[ti0], sm.uvs[ti1], sm.uvs[ti2]);
+							let uv_px_area = 0.5
+								* ((tu1[0] - tu0[0]) * (tu2[1] - tu0[1]) - (tu2[0] - tu0[0]) * (tu1[1] - tu0[1])).abs()
+								* (width as f32 * height as f32);
+							let texel_world_size = if uv_px_area > 1e-8 && world_area > 1e-12 {
+								(world_area / uv_px_area).sqrt()
+							} else {
+								0.0
+							};
 							if grid_n == 1 {
-								let s = shade_fn(*pos, unit_n, *uv, *vcol, zone, border_dist_at(*pos))?;
+								let s = shade_fn(*pos, unit_n, *uv, *vcol, zone, border_dist_at(*pos), texel_world_size)?;
 								accumulate(s, unit_n);
 							} else {
 								let tri = sm.indices[*tri_idx];
@@ -2830,14 +2850,14 @@ impl Surface {
 											} else {
 												*vcol
 											};
-											let s = shade_fn(spos, snorm, suv, svcol, zone, border_dist_at(spos))?;
+											let s = shade_fn(spos, snorm, suv, svcol, zone, border_dist_at(spos), texel_world_size)?;
 											accumulate(s, snorm);
 											hits += 1;
 										}
 									}
 								}
 								if hits == 0 {
-									let s = shade_fn(*pos, unit_n, *uv, *vcol, zone, border_dist_at(*pos))?;
+									let s = shade_fn(*pos, unit_n, *uv, *vcol, zone, border_dist_at(*pos), texel_world_size)?;
 									accumulate(s, unit_n);
 								}
 							}
