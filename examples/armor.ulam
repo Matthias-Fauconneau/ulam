@@ -1096,7 +1096,8 @@ fn side_strap_v_at(
     clamp(v_center - slope_v * signed_s + arch, 0.0, 1.0)
 }
 
-// Builds a side strap loop with optional front-to-back slope and slight upward hip arch.
+// Builds a side strap loop with optional front-to-back slope, slight upward hip arch,
+// and smooth inward radial tuck at both ends so strap ends slide cleanly beneath chevrons.
 fn torso_side_strap_loop(
     stations: [TorsoParams],
     v_center: float,
@@ -1104,7 +1105,9 @@ fn torso_side_strap_loop(
     arch_v: float,
     center_angle: float,
     half_arc_rad: float,
-    count: int
+    count: int,
+    base_offset: float = 0.0,
+    end_tuck: float = 0.0
 ) -> Loop {
     pts = range(0, count) |>> fn(i: int) -> (position: Vec3, normal: Vec3, uv: uv) {
         s = i / (count - 1);
@@ -1112,7 +1115,11 @@ fn torso_side_strap_loop(
         angle = center_angle + signed_s * half_arc_rad;
         u = angle / (2.0 * pi);
         v_here = side_strap_v_at(v_center, slope_v, arch_v, center_angle, half_arc_rad, angle);
-        sample_torso_surface_point(stations, u, v_here)
+        pt = sample_torso_surface_point(stations, u, v_here);
+        n = norm3(pt.normal);
+        tuck = smoothstep(0.45, 0.92, abs(signed_s)) * end_tuck;
+        lift = base_offset - tuck;
+        (position: add3(pt.position, scale3(n, lift)), normal: n, uv: pt.uv)
     };
     (points: pts, closed: false)
 }
@@ -1147,15 +1154,17 @@ fn build_buckle_at(
     t_raw = sub3(pt_next.position, pt_prev.position);
     t = norm3(sub3(t_raw, scale3(n, dot3(t_raw, n))));
     b = norm3(cross3(n, t));
-    c = add3(pt.position, scale3(n, 0.0144));
+    c = add3(pt.position, scale3(n, 0.0086));
     make_point = fn(along_tangent: float, along_bitangent: float) -> (position: Vec3, normal: Vec3, uv: uv) {
         pos = add3(c, add3(scale3(t, along_tangent), scale3(b, along_bitangent)));
         (position: pos, normal: n, uv: (u: 0.5, v: 0.5))
     };
 
-    frame_profile = chamfered_bar(0.0064, 0.0092, bevel: 0.0024);
-    prong_profile = chamfered_bar(0.0032, 0.0055, bevel: 0.0013);
-    offset = 0.0018;
+    // Sleek chamfered gunmetal-steel single-prong rectangular buckle hugging the strap tightly
+    // (no center crossbar dividing it into hollow windows).
+    frame_profile = chamfered_bar(0.0044, 0.0066, bevel: 0.0018);
+    prong_profile = chamfered_bar(0.0028, 0.0046, bevel: 0.0012);
+    offset = 0.0006;
     frame_loop = (
         points: [
             make_point(-half_w, -half_h),
@@ -1166,51 +1175,55 @@ fn build_buckle_at(
         closed: true,
     );
     frame = sweep_rail(frame_loop, frame_profile, res_v: 16, offset: offset, solid: true, color: buckle_color);
-    bar_loop = (
-        points: [
-            make_point(0.0, -half_h * 0.85),
-            make_point(0.0,  half_h * 0.85),
-        ],
-        closed: false,
-    );
-    bar = sweep_rail(bar_loop, prong_profile, res_v: 4, offset: offset + 0.0011, solid: true, color: buckle_color);
+    // Single short horizontal prong anchored on the front edge resting flush across the strap.
     prong_loop = (
         points: [
-            make_point(-half_w * 0.10, 0.0),
-            make_point( half_w * 0.90, 0.0),
+            make_point(-half_w * 0.96, 0.0),
+            make_point(-half_w * 0.06, 0.0),
         ],
         closed: false,
     );
-    prong = sweep_rail(prong_loop, prong_profile, res_v: 4, offset: offset + 0.0026, solid: true, color: buckle_color);
-    keeper_profile = chamfered_bar(0.0052, 0.0058, bevel: 0.0014);
+    prong = sweep_rail(prong_loop, prong_profile, res_v: 4, offset: offset + 0.0018, solid: true, color: buckle_color);
+    // Flush leather inner retainer tucked neatly beneath the front bar (not protruding left).
+    keeper_profile = chamfered_bar(0.0038, 0.0034, bevel: 0.0010);
     keeper_loop = (
         points: [
-            make_point(-half_w * 1.48, -half_h * 0.98),
-            make_point(-half_w * 1.48,  half_h * 0.98),
+            make_point(-half_w * 0.98, -half_h * 0.80),
+            make_point(-half_w * 0.98,  half_h * 0.80),
         ],
         closed: false,
     );
-    keeper = sweep_rail(keeper_loop, keeper_profile, res_v: 4, offset: offset + 0.0015, solid: true, color: keeper_color);
-    (hardware: combine([frame, bar, prong]), keeper: keeper)
+    keeper = sweep_rail(keeper_loop, keeper_profile, res_v: 4, offset: offset - 0.0010, solid: true, color: keeper_color);
+    (hardware: combine([frame, prong]), keeper: keeper)
 }
 
 fn build_side_straps_and_buckles(stations: [TorsoParams], strap_color: Color, buckle_color: Color, rivet_color: Color) -> (straps: Surface, buckles: Surface, rivets: Surface) {
-    prof = strap_profile(0.018, 0.0068);
+    prof = strap_profile(0.018, 0.0052);
     strap_specs = [
-        // Upper ribcage strap visible beneath the pauldron tip.
-        (v: 0.402, slope: -0.010, arch: 0.004, arc: 0.82, buckle_angle: pi * 0.46, hw: 0.024, hh: 0.025),
-        // Middle waist strap (nearly horizontal)
-        (v: 0.318, slope: -0.004, arch: 0.004, arc: 0.86, buckle_angle: pi * 0.44, hw: 0.025, hh: 0.027),
-        // Lower hip belt (sweeps UP gently from front-side toward back hip, prominent buckle)
-        (v: 0.204, slope: -0.016, arch: 0.008, arc: 0.90, buckle_angle: pi * 0.42, hw: 0.028, hh: 0.030),
+        // Upper ribcage strap visible beneath the pauldron tip, extending under both chevrons.
+        (v: 0.402, slope: -0.010, arch: 0.004, arc: 0.96, buckle_angle: pi * 0.46, hw: 0.025, hh: 0.021),
+        // Middle waist strap (nearly horizontal), extending under both chevrons.
+        (v: 0.318, slope: -0.004, arch: 0.004, arc: 1.06, buckle_angle: pi * 0.44, hw: 0.026, hh: 0.022),
+        // Lower hip belt (sweeps UP gently from front-side toward back hip), extending under both chevrons.
+        (v: 0.204, slope: -0.016, arch: 0.008, arc: 1.14, buckle_angle: pi * 0.42, hw: 0.028, hh: 0.023),
     ];
     right_straps = strap_specs |>> fn(spec: (v: float, slope: float, arch: float, arc: float, buckle_angle: float, hw: float, hh: float)) -> Surface {
-        rail = torso_side_strap_loop(stations, spec.v, spec.slope, spec.arch, pi * 0.5, spec.arc, 20);
+        rail = torso_side_strap_loop(
+            stations,
+            spec.v,
+            spec.slope,
+            spec.arch,
+            pi * 0.5,
+            spec.arc,
+            24,
+            base_offset: 0.0076,
+            end_tuck: 0.0046,
+        );
         sweep_rail(
             rail,
             prof,
-            res_v: 22,
-            offset: 0.0118,
+            res_v: 26,
+            offset: 0.0,
             solid: true,
             color: strap_color,
         )
@@ -1233,8 +1246,18 @@ fn build_side_straps_and_buckles(stations: [TorsoParams], strap_color: Color, bu
     right_buckles = right_clasps |>> fn(clasp: (hardware: Surface, keeper: Surface)) -> Surface { clasp.hardware };
     right_keepers = right_clasps |>> fn(clasp: (hardware: Surface, keeper: Surface)) -> Surface { clasp.keeper };
     right_rivets = strap_specs |>> fn(spec: (v: float, slope: float, arch: float, arc: float, buckle_angle: float, hw: float, hh: float)) -> Surface {
-        rail = torso_side_strap_loop(stations, spec.v, spec.slope, spec.arch, pi * 0.5, spec.arc * 0.78, 20);
-        rivets_along_loop(rail, 5, 0.0166, 0.0044, 0.0034, rivet_color)
+        rail = torso_side_strap_loop(
+            stations,
+            spec.v,
+            spec.slope,
+            spec.arch,
+            pi * 0.5,
+            spec.arc * 0.68,
+            20,
+            base_offset: 0.0076,
+            end_tuck: 0.0046,
+        );
+        rivets_along_loop(rail, 4, 0.0022, 0.0038, 0.0028, rivet_color)
     };
     combined_right_straps = combine([combine(right_straps), combine(right_keepers)]);
     combined_right_buckles = combine(right_buckles);
@@ -1480,8 +1503,8 @@ fn build_torso_params() -> [TorsoParams] {
             color: color_hem,
         ),
         (
-            y: 0.25,
-            radius_x: 0.168,
+            y: 0.33,
+            radius_x: 0.208,
             front_depth: 0.172,
             back_depth: 0.182,
             center_z: 0.016,
@@ -1496,8 +1519,8 @@ fn build_torso_params() -> [TorsoParams] {
             color: color_waist,
         ),
         (
-            y: 0.45,
-            radius_x: 0.204,
+            y: 0.47,
+            radius_x: 0.214,
             front_depth: 0.194,
             back_depth: 0.192,
             center_z: 0.006,
@@ -1727,7 +1750,7 @@ fn build_armor_loft() -> Surface {
     // 4. Snug waist/ribcage side straps seated outside FlankLames and tucked cleanly behind chevrons.
     strap_parts = build_side_straps_and_buckles(params_list, strap_color, rivet_color, rivet_color);
     straps_surface = strap_parts.straps
-        |> ensure_clearance([base_torso, flank_lames_surface], clearance: 0.0012, max_dist: 0.03)
+        |> ensure_clearance([base_torso, flank_lames_surface], clearance: 0.0008, max_dist: 0.03)
         |> allow_contact("CrystalPlates", max_depth: 0.016, reason: "side straps tuck smoothly behind crystal plates")
         |> allow_contact("FrontChevrons", max_depth: 0.016, reason: "side straps tuck smoothly behind front chevrons")
         |> allow_contact("BackChevrons", max_depth: 0.015, reason: "side straps tuck smoothly behind back chevrons")
