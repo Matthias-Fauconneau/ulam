@@ -4167,11 +4167,51 @@ impl Surface {
 				acc.into_iter().map(norm).collect()
 			};
 
-			// Count undirected edges and preserve front-face directed orientation for boundary edges.
-			let mut edge_counts: HashMap<(u32, u32), (usize, (u32, u32))> = HashMap::new();
+			// Quantize vertex positions so split-normal seams (e.g. from `facet_by_region` or
+			// `crease_normals`) are treated as connected interior edges during extrusion and
+			// boundary detection, preserving sharp shading normals without cracks or inner walls.
+			let pos_key = |p: [f32; 3]| -> (i64, i64, i64) {
+				(
+					(p[0] as f64 * 1e5).round() as i64,
+					(p[1] as f64 * 1e5).round() as i64,
+					(p[2] as f64 * 1e5).round() as i64,
+				)
+			};
+			let mut extrude_normal_acc: HashMap<(i64, i64, i64), [f32; 3]> = HashMap::with_capacity(n_verts);
+			for i in 0..n_verts {
+				let key = pos_key(sm.positions[i]);
+				let n = norm(base_normals[i]);
+				extrude_normal_acc
+					.entry(key)
+					.and_modify(|acc| *acc = add(*acc, n))
+					.or_insert(n);
+			}
+			let extrude_normals: Vec<[f32; 3]> = (0..n_verts)
+				.map(|i| {
+					let key = pos_key(sm.positions[i]);
+					extrude_normal_acc
+						.get(&key)
+						.map(|&acc| norm(acc))
+						.unwrap_or_else(|| norm(base_normals[i]))
+				})
+				.collect();
+
+			// Count undirected edges by quantized 3D position and preserve front-face directed
+			// vertex-index orientation for true outer boundary edges.
+			let mut edge_counts: HashMap<((i64, i64, i64), (i64, i64, i64)), (usize, (u32, u32))> =
+				HashMap::new();
 			for tri in &sm.indices {
 				for &(a, b) in &[(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
-					let key = if a < b { (a, b) } else { (b, a) };
+					let (ia, ib) = (a as usize, b as usize);
+					if ia >= n_verts || ib >= n_verts {
+						continue;
+					}
+					let ka = pos_key(sm.positions[ia]);
+					let kb = pos_key(sm.positions[ib]);
+					if ka == kb {
+						continue;
+					}
+					let key = if ka <= kb { (ka, kb) } else { (kb, ka) };
 					edge_counts
 						.entry(key)
 						.and_modify(|entry| entry.0 += 1)
@@ -4197,10 +4237,11 @@ impl Surface {
 			let mut weights = if has_weights { Vec::with_capacity(n_verts * 2 + boundary_edges.len() * 8) } else { Vec::new() };
 			let mut biome_weights = if has_biome { Vec::with_capacity(n_verts * 2 + boundary_edges.len() * 8) } else { Vec::new() };
 
-			// 1. Front shell vertices.
+			// 1. Front shell vertices (offset by welded extrusion normal; keep split shading normal).
 			for i in 0..n_verts {
 				let n = norm(base_normals[i]);
-				positions.push(add(sm.positions[i], scale(n, front_off)));
+				let en = extrude_normals[i];
+				positions.push(add(sm.positions[i], scale(en, front_off)));
 				normals.push(n);
 			}
 			if has_colors { colors.extend_from_slice(&sm.colors); }
@@ -4213,7 +4254,8 @@ impl Surface {
 			let back_base = n_verts as u32;
 			for i in 0..n_verts {
 				let n = norm(base_normals[i]);
-				positions.push(add(sm.positions[i], scale(n, back_off)));
+				let en = extrude_normals[i];
+				positions.push(add(sm.positions[i], scale(en, back_off)));
 				normals.push(scale(n, -1.0));
 			}
 			if has_colors { colors.extend_from_slice(&sm.colors); }
@@ -4255,9 +4297,9 @@ impl Surface {
 
 			let len_sq = |a: [f32; 3]| -> f32 { a[0] * a[0] + a[1] * a[1] + a[2] * a[2] };
 			// Compute smoothed outward direction and shortest adjacent edge per boundary vertex
-			// when beveling so corners stay watertight without overshooting sharp cusps.
-			let mut outward_acc: HashMap<u32, [f32; 3]> = HashMap::new();
-			let mut min_adj_edge: HashMap<u32, f32> = HashMap::new();
+			// position when beveling so corners stay watertight without overshooting sharp cusps.
+			let mut outward_acc: HashMap<(i64, i64, i64), [f32; 3]> = HashMap::new();
+			let mut min_adj_edge: HashMap<(i64, i64, i64), f32> = HashMap::new();
 			if bevel_dist > 1e-6 && !boundary_edges.is_empty() {
 				for &(a, b) in &boundary_edges {
 					let (ia, ib) = (a as usize, b as usize);
@@ -4267,16 +4309,18 @@ impl Surface {
 						continue;
 					}
 					let elen = elen_sq.sqrt();
-					min_adj_edge.entry(a).and_modify(|m| *m = m.min(elen)).or_insert(elen);
-					min_adj_edge.entry(b).and_modify(|m| *m = m.min(elen)).or_insert(elen);
-					let avg_n = norm(add(normals[ia], normals[ib]));
+					let ka = pos_key(sm.positions[ia]);
+					let kb = pos_key(sm.positions[ib]);
+					min_adj_edge.entry(ka).and_modify(|m| *m = m.min(elen)).or_insert(elen);
+					min_adj_edge.entry(kb).and_modify(|m| *m = m.min(elen)).or_insert(elen);
+					let avg_n = norm(add(extrude_normals[ia], extrude_normals[ib]));
 					let out_raw = cross(edge, avg_n);
 					if len_sq(out_raw) <= 1e-16 {
 						continue;
 					}
 					let out_dir = norm(out_raw);
-					outward_acc.entry(a).and_modify(|v| *v = add(*v, out_dir)).or_insert(out_dir);
-					outward_acc.entry(b).and_modify(|v| *v = add(*v, out_dir)).or_insert(out_dir);
+					outward_acc.entry(ka).and_modify(|v| *v = add(*v, out_dir)).or_insert(out_dir);
+					outward_acc.entry(kb).and_modify(|v| *v = add(*v, out_dir)).or_insert(out_dir);
 				}
 			}
 
@@ -4293,11 +4337,12 @@ impl Surface {
 				let bb = positions[back_base as usize + ib];
 
 				if bevel_dist > 1e-6 {
-					let avg_n = norm(add(normals[ia], normals[ib]));
+					let avg_n = norm(add(extrude_normals[ia], extrude_normals[ib]));
 					let edge_out = norm(cross(edge, avg_n));
 					let dot = |u: [f32; 3], v: [f32; 3]| -> f32 { u[0] * v[0] + u[1] * v[1] + u[2] * v[2] };
-					let pick_out = |v_idx: u32| -> ([f32; 3], f32) {
-						let dir = match outward_acc.get(&v_idx) {
+					let pick_out = |v_idx: usize| -> ([f32; 3], f32) {
+						let key = pos_key(sm.positions[v_idx]);
+						let dir = match outward_acc.get(&key) {
 							Some(&acc) if len_sq(acc) > 1e-12 => {
 								let candidate = norm(acc);
 								if dot(candidate, edge_out) > 0.0 { candidate } else { edge_out }
@@ -4305,15 +4350,15 @@ impl Surface {
 							_ => edge_out,
 						};
 						let max_push = min_adj_edge
-							.get(&v_idx)
+							.get(&key)
 							.map(|&elen| elen * 0.35)
 							.unwrap_or(bevel_dist * 0.5);
 						(dir, (bevel_dist * 0.5).min(max_push))
 					};
-					let (oa, push_a) = pick_out(a);
-					let (ob, push_b) = pick_out(b);
-					let na = normals[ia];
-					let nb = normals[ib];
+					let (oa, push_a) = pick_out(ia);
+					let (ob, push_b) = pick_out(ib);
+					let na = extrude_normals[ia];
+					let nb = extrude_normals[ib];
 					let ma = add(fa, add(scale(oa, push_a), scale(na, -bevel_dist)));
 					let mb = add(fb, add(scale(ob, push_b), scale(nb, -bevel_dist)));
 
