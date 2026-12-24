@@ -12,7 +12,7 @@
 #
 # [[tool.uv.index]]
 # name = "pytorch-cu"
-# url = "https://download.pytorch.org/whl/cu132"
+# url = "https://download.pytorch.org/whl/cu135"
 # explicit = true
 #
 # [tool.uv.sources]
