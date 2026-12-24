@@ -4649,10 +4649,7 @@ impl Surface {
 				instance_weights: sm.instance_weights.clone(),
 				zones: {
 					let n_front = sm.indices.len();
-					if sm.zones.len() == 1
-						&& sm.zones[0].ranges.len() == 1
-						&& sm.zones[0].ranges[0] == [0, n_front]
-					{
+					if sm.zones.len() == 1 {
 						vec![ZoneRange {
 							name: sm.zones[0].name.clone(),
 							ranges: vec![[0, n_total]],
@@ -5625,17 +5622,15 @@ impl Surface {
 		Self { submeshes: new_submeshes, joints: self.joints.clone(), skins: self.skins.clone(), placements: self.placements.clone() }
 	}
 
-	/// Binds `joints` to `self`, preserving any explicit per-vertex joint weights and
-	/// auto-skinning any unskinned submeshes via distance to each bone segment.
-	pub fn skin(&self, joints: &[JointDef], sharpness: f32) -> Self {
-		if joints.is_empty() {
-			return self.clone();
-		}
-		let max_j = joints.len().saturating_sub(1) as u16;
-		let sharp = sharpness.max(0.01);
-
-		let dist_sq_seg = |p: [f32; 3], a: [f32; 3], b: [f32; 3]| -> f32 {
-			let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+	fn auto_skin_vertex(p: [f32; 3], joints: &[JointDef], sharp: f32) -> ([u16; 4], [f32; 4]) {
+		let mut best = [(0u16, 0.0f32); 4];
+		for (ji, j) in joints.iter().enumerate() {
+			let a = if j.parent >= 0 && (j.parent as usize) < joints.len() {
+				joints[j.parent as usize].position
+			} else {
+				j.position
+			};
+			let ab = [j.position[0] - a[0], j.position[1] - a[1], j.position[2] - a[2]];
 			let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
 			let len_sq = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
 			let t = if len_sq > 1e-10 {
@@ -5646,8 +5641,37 @@ impl Surface {
 			let dx = ap[0] - ab[0] * t;
 			let dy = ap[1] - ab[1] * t;
 			let dz = ap[2] - ab[2] * t;
-			dx * dx + dy * dy + dz * dz
-		};
+			let d2 = dx * dx + dy * dy + dz * dz;
+			let r = j.radius.max(0.04);
+			let w = (-sharp * d2 / (r * r)).exp();
+			if w > best[3].1 {
+				best[3] = (ji as u16, w);
+				for k in (0..3).rev() {
+					if best[k + 1].1 > best[k].1 {
+						best.swap(k, k + 1);
+					}
+				}
+			}
+		}
+		let sum = best[0].1 + best[1].1 + best[2].1 + best[3].1;
+		if sum > 1e-8 {
+			(
+				[best[0].0, best[1].0, best[2].0, best[3].0],
+				[best[0].1 / sum, best[1].1 / sum, best[2].1 / sum, best[3].1 / sum],
+			)
+		} else {
+			([0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0])
+		}
+	}
+
+	/// Binds `joints` to `self`, preserving any explicit per-vertex joint weights and
+	/// auto-skinning any unskinned submeshes via distance to each bone segment.
+	pub fn skin(&self, joints: &[JointDef], sharpness: f32) -> Self {
+		if joints.is_empty() {
+			return self.clone();
+		}
+		let max_j = joints.len().saturating_sub(1) as u16;
+		let sharp = sharpness.max(0.01);
 
 		let new_submeshes = self
 			.submeshes
@@ -5671,40 +5695,16 @@ impl Surface {
 							*ws = [1.0, 0.0, 0.0, 0.0];
 						}
 					}
+					out.skin_index = Some(0);
 					return out;
 				}
 
 				let mut out_joints = Vec::with_capacity(sm.positions.len());
 				let mut out_weights = Vec::with_capacity(sm.positions.len());
 				for &p in &sm.positions {
-					let mut best = [(0u16, 0.0f32); 4];
-					for (ji, j) in joints.iter().enumerate() {
-						let a = if j.parent >= 0 && (j.parent as usize) < joints.len() {
-							joints[j.parent as usize].position
-						} else {
-							j.position
-						};
-						let d2 = dist_sq_seg(p, a, j.position);
-						let r = j.radius.max(0.04);
-						let w = (-sharp * d2 / (r * r)).exp();
-						if w > best[3].1 {
-							best[3] = (ji as u16, w);
-							// Insertion sort descending
-							for k in (0..3).rev() {
-								if best[k + 1].1 > best[k].1 {
-									best.swap(k, k + 1);
-								}
-							}
-						}
-					}
-					let sum = best[0].1 + best[1].1 + best[2].1 + best[3].1;
-					if sum > 1e-8 {
-						out_joints.push([best[0].0, best[1].0, best[2].0, best[3].0]);
-						out_weights.push([best[0].1 / sum, best[1].1 / sum, best[2].1 / sum, best[3].1 / sum]);
-					} else {
-						out_joints.push([0, 0, 0, 0]);
-						out_weights.push([1.0, 0.0, 0.0, 0.0]);
-					}
+					let (js, ws) = Self::auto_skin_vertex(p, joints, sharp);
+					out_joints.push(js);
+					out_weights.push(ws);
 				}
 				out.joints = out_joints;
 				out.weights = out_weights;
@@ -5724,6 +5724,93 @@ impl Surface {
 			}],
 			placements: self.placements.clone(),
 		}
+	}
+
+	/// Assigns explicit per-vertex skin weights via `resolve(position, part_name, zone_name)`.
+	/// Returning an empty `Vec` falls back to automatic distance-based skinning for that vertex.
+	pub fn skin_with_weights<F, E>(&self, joints: &[JointDef], sharpness: f32, mut resolve: F) -> std::result::Result<Self, E>
+	where
+		F: FnMut([f32; 3], &str, &str) -> std::result::Result<Vec<(u16, f32)>, E>,
+	{
+		if joints.is_empty() {
+			return Ok(self.clone());
+		}
+		let max_j = joints.len().saturating_sub(1) as u16;
+		let sharp = sharpness.max(0.01);
+
+		let mut new_submeshes = Vec::with_capacity(self.submeshes.len());
+		for sm in &self.submeshes {
+			let mut out = sm.clone();
+			let part_name = sm.material.name.as_deref().unwrap_or("");
+			let mut vert_zones: Vec<&str> = vec![""; sm.positions.len()];
+			if !sm.zones.is_empty() {
+				for zr in &sm.zones {
+					for &[start, end] in &zr.ranges {
+						let start = start.min(sm.indices.len());
+						let end = end.min(sm.indices.len());
+						for tri in &sm.indices[start..end] {
+							for &vi in tri {
+								let idx = vi as usize;
+								if idx < vert_zones.len() && vert_zones[idx].is_empty() {
+									vert_zones[idx] = zr.name.as_str();
+								}
+							}
+						}
+					}
+				}
+			}
+			let mut out_joints = Vec::with_capacity(sm.positions.len());
+			let mut out_weights = Vec::with_capacity(sm.positions.len());
+			for (vi, &p) in sm.positions.iter().enumerate() {
+				let entries = resolve(p, part_name, vert_zones[vi])?;
+				if entries.is_empty() {
+					let (js, ws) = Self::auto_skin_vertex(p, joints, sharp);
+					out_joints.push(js);
+					out_weights.push(ws);
+					continue;
+				}
+				let mut best = [(0u16, 0.0f32); 4];
+				for (j_idx, w) in entries {
+					if !w.is_finite() || w <= 0.0 {
+						continue;
+					}
+					let j_clamped = j_idx.min(max_j);
+					if w > best[3].1 {
+						best[3] = (j_clamped, w);
+						for k in (0..3).rev() {
+							if best[k + 1].1 > best[k].1 {
+								best.swap(k, k + 1);
+							}
+						}
+					}
+				}
+				let sum = best[0].1 + best[1].1 + best[2].1 + best[3].1;
+				if sum > 1e-8 {
+					out_joints.push([best[0].0, best[1].0, best[2].0, best[3].0]);
+					out_weights.push([best[0].1 / sum, best[1].1 / sum, best[2].1 / sum, best[3].1 / sum]);
+				} else {
+					let (js, ws) = Self::auto_skin_vertex(p, joints, sharp);
+					out_joints.push(js);
+					out_weights.push(ws);
+				}
+			}
+			out.joints = out_joints;
+			out.weights = out_weights;
+			out.skin_index = Some(0);
+			new_submeshes.push(out);
+		}
+
+		Ok(Self {
+			submeshes: new_submeshes,
+			joints: joints.to_vec(),
+			skins: vec![SkinDef {
+				name: None,
+				joints: joints.to_vec(),
+				poses: Vec::new(),
+				bind_transform: Mat4::identity(),
+			}],
+			placements: self.placements.clone(),
+		})
 	}
 
 	/// Appends joint pose overrides to every skin attached to this surface.

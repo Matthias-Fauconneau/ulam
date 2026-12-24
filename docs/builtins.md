@@ -189,6 +189,11 @@ fn sdf_tube(p: vec3, curve: CubicPath, radius: fn(float) -> float, segments: int
 fn simplify(surface: Surface, target_ratio: float = 0.5, target_tris: int = 0, max_error: float = 0.01, lock_border: bool = false) -> Surface
 fn sin(x: float) -> float
 fn skin(surface: Surface, joints: [(name: string, parent: int, position: vec3, radius: float)], sharpness: float = 4.0) -> Surface
+/// Assigns explicit per-vertex skin weights on `surface` for `joints` via
+/// `field(position, part, zone) -> [(joint: string, weight: float)]`.
+/// Keeps the top 4 positive weights normalized per vertex; returning an empty list
+/// falls back to automatic distance-based weighting using `sharpness`.
+fn skin_weights(surface: Surface, joints: [(name: string, parent: int, position: vec3, radius: float)], field: any, sharpness: float = 4.0) -> Surface
 fn snap_to(surface: Surface, point: vec3) -> frame
 /// Thickens open sheet surfaces along their vertex normals into closed solid shells
 /// with crisp-normal side walls and optional chamfered bevel rims along boundary edges.

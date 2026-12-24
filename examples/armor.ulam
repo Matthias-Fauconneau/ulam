@@ -1326,16 +1326,16 @@ fn build_hip_tassets(stations: [TorsoParams], plate_color: Color, trim_color: Co
 // Integrated pointed haute-piece collar guard rising seamlessly out of the inner rim of ShoulderTrim.
 // Protects the neck/shoulder junction from outward-deflected blows and matches the winged reference spikes.
 fn build_shoulder_crest(trim_color: Color) -> Surface {
-    crest_prof = ridged_plate(0.012, bevel_frac: 0.24);
+    crest_prof = ridged_plate(0.011, bevel_frac: 0.24);
     top_pts = [
-        (position: v3(0.204, 0.956, -0.118), normal: norm3(v3(0.62, 0.56, -0.55)), uv: (u: 0.0, v: 0.0)),
-        (position: v3(0.246, 1.046, -0.024), normal: norm3(v3(0.78, 0.63,  0.00)), uv: (u: 0.5, v: 0.5)),
-        (position: v3(0.208, 0.952,  0.068), normal: norm3(v3(0.62, 0.56,  0.55)), uv: (u: 1.0, v: 1.0)),
+        (position: v3(0.162, 0.892, -0.106), normal: norm3(v3(0.62, 0.56, -0.55)), uv: (u: 0.0, v: 0.0)),
+        (position: v3(0.198, 0.974, -0.028), normal: norm3(v3(0.78, 0.63,  0.00)), uv: (u: 0.5, v: 0.5)),
+        (position: v3(0.166, 0.888,  0.052), normal: norm3(v3(0.62, 0.56,  0.55)), uv: (u: 1.0, v: 1.0)),
     ];
     bot_pts = [
-        (position: v3(0.214, 0.884, -0.132), normal: norm3(v3(0.74, 0.42, -0.52)), uv: (u: 0.0, v: 0.0)),
-        (position: v3(0.256, 0.916, -0.024), normal: norm3(v3(0.84, 0.54,  0.00)), uv: (u: 0.5, v: 0.5)),
-        (position: v3(0.218, 0.882,  0.080), normal: norm3(v3(0.74, 0.42,  0.52)), uv: (u: 1.0, v: 1.0)),
+        (position: v3(0.168, 0.818, -0.120), normal: norm3(v3(0.74, 0.42, -0.52)), uv: (u: 0.0, v: 0.0)),
+        (position: v3(0.206, 0.846, -0.028), normal: norm3(v3(0.84, 0.54,  0.00)), uv: (u: 0.5, v: 0.5)),
+        (position: v3(0.172, 0.814,  0.064), normal: norm3(v3(0.74, 0.42,  0.52)), uv: (u: 1.0, v: 1.0)),
     ];
     right_crest = sweep_rail(
         (points: top_pts, closed: false),
@@ -1343,11 +1343,65 @@ fn build_shoulder_crest(trim_color: Color) -> Surface {
         rail_b: (points: bot_pts, closed: false),
         res_v: 18,
         thickness: fn(t: float) -> float { 0.35 + 0.65 * sin(t * pi) },
-        ridge: fn(t: float) -> float { 0.012 * sin(t * pi) },
+        ridge: fn(t: float) -> float { 0.011 * sin(t * pi) },
         solid: true,
         color: trim_color,
     );
     combine([right_crest, mirror(right_crest, axis: "x")])
+}
+
+// Fitted dark quilted shoulder garment cap bridging the torso armhole seam out over the deltoid
+// socket underneath the pauldrons so there is no hollow air gap or exposed mannequin shoulder.
+fn build_shoulder_garment(garment_color: Color) -> Surface {
+    cap_prof = pauldron_shell_profile(0.009, bevel_frac: 0.18);
+    // Inner arc seats cleanly inside the torso clavicle/armhole ring; outer arc wraps over the upper arm.
+    inner_rail = pauldron_arc_loop(0.072, 0.812, -0.028, 0.128, 0.076, 0.140, 0.018, 0.010, 1.38, 25);
+    outer_rail = pauldron_arc_loop(0.118, 0.728, -0.028, 0.168, 0.056, 0.132, 0.062, 0.020, 1.28, 25);
+    right_cap = sweep_rail(
+        inner_rail,
+        cap_prof,
+        rail_b: outer_rail,
+        res_v: 20,
+        offset: -0.008,
+        thickness: fn(u: float, v: float) -> float {
+            0.55 + 0.45 * sin(v * pi)
+        },
+        ridge: fn(u: float, v: float) -> float {
+            0.012 * sin(v * pi) * (0.45 + 0.55 * u)
+        },
+        tilt: -0.05,
+        solid: false,
+        color: garment_color,
+        zone: "shoulder_garment",
+    )
+        |> solidify(thickness: 0.0055, bevel: 0.25, center: 1.0);
+    // Lower sleeve cuff bridging behind the inner shoulder under the armpit to close the front/back gap.
+    sleeve_band = [
+        (
+            field: fn(u: float, t: float) -> (position: Vec3, normal: Vec3, color: Color) {
+                ang = u * 2.0 * pi;
+                ca = cos(ang);
+                sa = sin(ang);
+                inner_p = v3(0.202, 0.748 + 0.122 * ca, -0.032 + 0.114 * sa);
+                outer_p = v3(0.292 + 0.014 * (1.0 - ca), 0.722 + 0.088 * ca, -0.032 + 0.086 * sa);
+                p = lerp3(inner_p, outer_p, t);
+                n = norm3(v3(lerp(0.32, 0.44, t), ca * 0.88, sa * 0.88));
+                (position: p, normal: n, color: garment_color)
+            },
+            res_v: 6,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: true,
+            zone: "shoulder_garment",
+        ),
+    ];
+    right_sleeve = sleeve_band
+        |> bandmesh(res_u: 28)
+        |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+        |> solidify(thickness: 0.0040, bevel: 0.25, center: 1.0);
+    right_garment = combine([right_cap, right_sleeve]);
+    combine([right_garment, mirror(right_garment, axis: "x")])
 }
 
 // Sleek beveled gothic V-crest clasp framing the top of the front sternum cleft.
@@ -1381,23 +1435,38 @@ fn build_throat_clasp(stations: [TorsoParams], plate_color: Color, trim_color: C
         |> crease_normals(angle: 12.0)
 }
 
-// Curved steel shoulder mounting arch with rivets, running proudly around the pauldron's top-outside rim
-// so it physically pins the dome to the torso yoke and stays clearly visible from front, back, and side.
+// Curved steel shoulder mounting arch with rivets, running flush over the torso shoulder seam
+// so it physically pins the pauldron dome to the collar/clavicle yoke with zero gap.
 fn build_shoulder_trim_and_rivets(trim_color: Color, rivet_color: Color, pauldron_target: Surface) -> (trim: Surface, rivets: Surface) {
     band_prof = chamfered_bar(0.022, 0.014, bevel: 0.0040);
-    // Offset proudly outside pauldron tier 0's upper-outside arc so trim and rivets catch light clearly.
     band_loop = pauldron_arc_loop(
-        0.118, 0.902, -0.024,
-        0.180, 0.112, 0.196,
-        0.036, 0.034,
-        1.22 * 0.94,
+        0.100, 0.822, -0.028,
+        0.136, 0.086, 0.146,
+        0.028, 0.018,
+        1.14,
         25,
     );
-    right_band = sweep_rail(band_loop, band_prof, res_v: 28, offset: 0.008, solid: true, color: trim_color);
-    right_rivets = rivets_along_loop(band_loop, 7, 0.0218, 0.0056, 0.0042, rivet_color);
+    right_band = sweep_rail(band_loop, band_prof, res_v: 28, offset: 0.006, solid: true, color: trim_color);
+    right_rivets = rivets_along_loop(band_loop, 7, 0.0198, 0.0056, 0.0042, rivet_color);
+    // Inner structural shoulder yoke strap bridging flush between the collar base and ShoulderTrim.
+    inner_arch = pauldron_arc_loop(
+        0.090, 0.842, -0.030,
+        0.118, 0.072, 0.136,
+        0.020, 0.014,
+        1.22,
+        23,
+    );
+    yoke_prof = chamfered_bar(0.018, 0.011, bevel: 0.0034);
+    right_yoke_trim = sweep_rail(inner_arch, yoke_prof, res_v: 24, offset: -0.002, solid: true, color: trim_color);
     crest = build_shoulder_crest(trim_color);
     (
-        trim: combine([right_band, mirror(right_band, axis: "x"), crest]),
+        trim: combine([
+            right_band,
+            mirror(right_band, axis: "x"),
+            right_yoke_trim,
+            mirror(right_yoke_trim, axis: "x"),
+            crest,
+        ]),
         rivets: combine([right_rivets, mirror(right_rivets, axis: "x")]),
     )
 }
@@ -1421,10 +1490,10 @@ fn build_pauldrons(plate_color: Color, trim_color: Color) -> Surface {
     prof = pauldron_shell_profile(0.012, bevel_frac: 0.14);
     trim_prof = chamfered_bar(0.0030, 0.0042, bevel: 0.0014);
     tiers = [
-        // Broad domed wing top seated tightly under ShoulderTrim; rounder height and tighter Z span.
-        (inner_x_top: 0.124, inner_x_bot: 0.142, y_top: 0.900, y_bot: 0.748, rx_top: 0.174, rx_bot: 0.320, ry_top: 0.122, ry_bot: 0.052, rz_top: 0.174, rz_bot: 0.200, drop_top: 0.036, drop_bot: 0.160, flare_top: 0.032, flare_bot: 0.094, span: 1.18, off: 0.009, ridge: 0.044),
-        (inner_x_top: 0.140, inner_x_bot: 0.148, y_top: 0.822, y_bot: 0.672, rx_top: 0.194, rx_bot: 0.292, ry_top: 0.062, ry_bot: 0.032, rz_top: 0.162, rz_bot: 0.184, drop_top: 0.052, drop_bot: 0.172, flare_top: 0.022, flare_bot: 0.072, span: 1.08, off: 0.001, ridge: 0.032),
-        (inner_x_top: 0.146, inner_x_bot: 0.150, y_top: 0.738, y_bot: 0.586, rx_top: 0.188, rx_bot: 0.236, ry_top: 0.044, ry_bot: 0.024, rz_top: 0.148, rz_bot: 0.158, drop_top: 0.062, drop_bot: 0.164, flare_top: 0.015, flare_bot: 0.044, span: 1.00, off: -0.007, ridge: 0.024),
+        // Broad domed wing top seated tightly under ShoulderTrim and hugging the shoulder socket.
+        (inner_x_top: 0.105, inner_x_bot: 0.128, y_top: 0.818, y_bot: 0.692, rx_top: 0.142, rx_bot: 0.280, ry_top: 0.088, ry_bot: 0.044, rz_top: 0.148, rz_bot: 0.180, drop_top: 0.032, drop_bot: 0.138, flare_top: 0.018, flare_bot: 0.082, span: 1.16, off: 0.006, ridge: 0.040),
+        (inner_x_top: 0.122, inner_x_bot: 0.136, y_top: 0.752, y_bot: 0.622, rx_top: 0.168, rx_bot: 0.254, ry_top: 0.052, ry_bot: 0.028, rz_top: 0.144, rz_bot: 0.166, drop_top: 0.046, drop_bot: 0.146, flare_top: 0.018, flare_bot: 0.062, span: 1.08, off: -0.002, ridge: 0.030),
+        (inner_x_top: 0.132, inner_x_bot: 0.140, y_top: 0.680, y_bot: 0.548, rx_top: 0.166, rx_bot: 0.208, ry_top: 0.038, ry_bot: 0.022, rz_top: 0.134, rz_bot: 0.146, drop_top: 0.054, drop_bot: 0.138, flare_top: 0.014, flare_bot: 0.038, span: 1.00, off: -0.010, ridge: 0.022),
     ];
     tier_surfaces = tiers |>> fn(tier: (
         inner_x_top: float, inner_x_bot: float,
@@ -1436,8 +1505,8 @@ fn build_pauldrons(plate_color: Color, trim_color: Color) -> Surface {
         flare_top: float, flare_bot: float,
         span: float, off: float, ridge: float
     )) -> Surface {
-        top_rail = pauldron_arc_loop(tier.inner_x_top, tier.y_top, -0.024, tier.rx_top, tier.ry_top, tier.rz_top, tier.drop_top, tier.flare_top, tier.span * 0.92, 23);
-        bot_rail = pauldron_arc_loop(tier.inner_x_bot, tier.y_bot, -0.024, tier.rx_bot, tier.ry_bot, tier.rz_bot, tier.drop_bot, tier.flare_bot, tier.span, 23);
+        top_rail = pauldron_arc_loop(tier.inner_x_top, tier.y_top, -0.028, tier.rx_top, tier.ry_top, tier.rz_top, tier.drop_top, tier.flare_top, tier.span * 0.94, 23);
+        bot_rail = pauldron_arc_loop(tier.inner_x_bot, tier.y_bot, -0.028, tier.rx_bot, tier.ry_bot, tier.rz_bot, tier.drop_bot, tier.flare_bot, tier.span, 23);
         shell = sweep_rail(
             top_rail,
             prof,
@@ -1476,6 +1545,7 @@ fn build_pauldrons(plate_color: Color, trim_color: Color) -> Surface {
             offset: tier.off - 0.0005,
             solid: true,
             color: trim_color,
+            zone: "pauldron_trim",
         );
         combine([solid_plate, lip_trim])
     };
@@ -1763,11 +1833,20 @@ fn build_armor_loft() -> Surface {
         |> material(roughness: 0.24, metallic: 0.90, name: "SideBuckles")
         |> with_texture(bright_steel_tex, mode: "merge");
 
-    // 6. Three-tier flaring pauldrons built first so ShoulderTrim projects flush onto the smooth dome.
+    // 6. Fitted shoulder garment cap + three-tier flaring pauldrons + riveted ShoulderTrim.
+    shoulder_garment_surface = build_shoulder_garment(color_underbust)
+        |> allow_contact("ArmorBase", max_depth: 0.032, reason: "shoulder garment sleeve anchors inside torso armhole")
+        |> allow_contact("ArmholeTrim", max_depth: 0.024, reason: "shoulder garment passes through armhole trim")
+        |> allow_contact("ShoulderTrim", max_depth: 0.032, reason: "shoulder trim pins shoulder garment to torso yoke")
+        |> allow_contact("CrystalPlates", max_depth: 0.036, reason: "shoulder garment nests directly beneath pauldrons")
+        |> material(roughness: 0.78, metallic: 0.0, name: "ShoulderGarment")
+        |> with_texture(gambeson_tex, mode: "merge");
     pauldrons_base = build_pauldrons(plate_color, trim_color);
     shoulder_parts = build_shoulder_trim_and_rivets(trim_color, rivet_color, pauldrons_base);
     shoulder_trim_surface = shoulder_parts.trim
-        |> allow_contact("ArmorBase", max_depth: 0.028, reason: "shoulder trim seats over torso shoulder seam")
+        |> allow_contact("ArmorBase", max_depth: 0.032, reason: "shoulder trim seats over torso shoulder seam")
+        |> allow_contact("ShoulderGarment", max_depth: 0.032, reason: "shoulder trim pins shoulder garment to torso yoke")
+        |> allow_contact("ArmholeTrim", max_depth: 0.048, reason: "shoulder trim overlaps armhole junction")
         |> allow_contact("CrystalPlates", max_depth: 0.042, reason: "shoulder trim hinges under pauldron inner crest")
         |> allow_contact("Pauldrons", max_depth: 0.042, reason: "shoulder trim hinges under pauldron inner crest")
         |> allow_contact("Rivets", max_depth: 0.020, reason: "rivet domes seated into shoulder trim")
@@ -1777,7 +1856,7 @@ fn build_armor_loft() -> Surface {
     // Structured gem-cut crystal shader driven by the same `eval_crystal_facet(zone, p)`
     // geometry used by `facet_by_region` so painted luminous ridges lock 1:1 to mesh creases.
     crystal_shade_fn = fn(p: Vec3, n: Vec3, _uv: uv, vc: Color, zone: string, border_dist: float, texel_world_size: float) -> (color: Color, normal: Vec3, roughness: float, metallic: float, emissive: Color) {
-        is_plate = zone != "";
+        is_plate = zone != "" && zone != "pauldron_trim";
         if is_plate {
             facet = eval_crystal_facet(zone, p);
             bright = if zone == "breastplate" || zone == "pauldron" {
@@ -1896,6 +1975,7 @@ fn build_armor_loft() -> Surface {
 
     combine([
         base_torso,
+        shoulder_garment_surface,
         armhole_trim_surface,
         collar_rim,
         crystal_plates_surface,

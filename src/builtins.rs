@@ -906,6 +906,144 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
+	/// Assigns explicit per-vertex skin weights on `surface` for `joints` via
+	/// `field(position, part, zone) -> [(joint: string, weight: float)]`.
+	/// Keeps the top 4 positive weights normalized per vertex; returning an empty list
+	/// falls back to automatic distance-based weighting using `sharpness`.
+	register(
+		env,
+		"skin_weights",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("joints"),
+				ty: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(Type::anonymous(
+					TypeKind::Record(vec![
+						("name", nospan(Type::anonymous(TypeKind::String))),
+						("parent", nospan(Type::anonymous(TypeKind::Integer))),
+						("position", nospan(vec3::expected_type())),
+						("radius", nospan(Type::anonymous(TypeKind::Float))),
+					]),
+				)))))),
+				default: None,
+			},
+			Parameter {
+				name: nospan("field"),
+				ty: nospan(Type::anonymous(TypeKind::Any)),
+				default: None,
+			},
+			Parameter {
+				name: nospan("sharpness"),
+				ty: nospan(Type::anonymous(TypeKind::Float)),
+				default: Some(nospan(crate::Expr::Float(4.0))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|evaluator, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let raw_joints = args.get::<Vec<Value>>("joints")?;
+			let field_fn = args.get::<Value>("field")?;
+			let sharpness = args.get_or::<f32>("sharpness", 4.0)?;
+			let span = args.call_span;
+
+			let mut joints = Vec::with_capacity(raw_joints.len());
+			let mut joint_map = std::collections::HashMap::with_capacity(raw_joints.len());
+			for (ji, item) in raw_joints.iter().enumerate() {
+				let Value::Record(fields) = item else {
+					return Err(TypeError::Mismatch {
+						expected: nospan(Type::anonymous(TypeKind::String)),
+						actual: Spanned::new(item.type_of(), span),
+					});
+				};
+				let name = extract::<String>(fields, "name", span)?;
+				let parent = extract::<i64>(fields, "parent", span)? as i32;
+				let vec3(position) = extract::<vec3>(fields, "position", span)?;
+				let radius = extract::<f32>(fields, "radius", span)?;
+				joint_map.insert(name.clone(), ji as u16);
+				joints.push(crate::surface::JointDef {
+					name,
+					parent,
+					position,
+					radius,
+				});
+			}
+
+			let field_arity = match &field_fn {
+				Value::Function { parameters, .. } => parameters.len(),
+				Value::Builtin(b) => b.parameters.len(),
+				_ => 3,
+			};
+			let make_vec3 = |v: [f32; 3]| {
+				Value::Record(Rc::new(vec![
+					("x", Value::Float(v[0])),
+					("y", Value::Float(v[1])),
+					("z", Value::Float(v[2])),
+				]))
+			};
+
+			let out = surface.skin_with_weights(&joints, sharpness, |pos, part_name, zone_name| {
+				let mut call_args = vec![EvaluatedArg {
+					name: None,
+					value: Spanned::new(make_vec3(pos), span),
+					span,
+				}];
+				if field_arity >= 2 {
+					call_args.push(EvaluatedArg {
+						name: None,
+						value: Spanned::new(Value::String(part_name.to_string()), span),
+						span,
+					});
+				}
+				if field_arity >= 3 {
+					call_args.push(EvaluatedArg {
+						name: None,
+						value: Spanned::new(Value::String(zone_name.to_string()), span),
+						span,
+					});
+				}
+				let result = evaluator.invoke_callable(
+					Spanned::new(field_fn.clone(), span),
+					&call_args,
+					span,
+				)?;
+				let Value::List(items) = result else {
+					return Err(TypeError::Mismatch {
+						expected: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(
+							Type::anonymous(TypeKind::Record(vec![
+								("joint", nospan(Type::anonymous(TypeKind::String))),
+								("weight", nospan(Type::anonymous(TypeKind::Float))),
+							])),
+						))))),
+						actual: Spanned::new(result.type_of(), span),
+					});
+				};
+				let mut entries = Vec::with_capacity(items.len());
+				for item in items.iter() {
+					let Value::Record(fields) = item else {
+						return Err(TypeError::Mismatch {
+							expected: nospan(Type::anonymous(TypeKind::Record(vec![
+								("joint", nospan(Type::anonymous(TypeKind::String))),
+								("weight", nospan(Type::anonymous(TypeKind::Float))),
+							]))),
+							actual: Spanned::new(item.type_of(), span),
+						});
+					};
+					let joint_name = extract::<String>(fields, "joint", span)?;
+					let weight = extract::<f32>(fields, "weight", span)?;
+					if let Some(&idx) = joint_map.get(&joint_name) {
+						entries.push((idx, weight));
+					}
+				}
+				Ok(entries)
+			})?;
+			Ok(Value::Surface(Rc::new(out)))
+		},
+	);
+
 	/// Applies joint pose overrides (intrinsic YXZ yaw/pitch/roll in degrees, matching
 	/// `glbviewer --pose`) to every skin and scene-placement handle attached to `surface`.
 	register(
@@ -2632,7 +2770,26 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				let mut colors = sm.colors.clone();
 				let mut vert_joints = sm.joints.clone();
 				let mut vert_weights = sm.weights.clone();
-				let mut part_names: Vec<String> = Vec::new();
+				let mut part_names: Vec<String> = if !sm.zones.is_empty() {
+					let mut names = vec![String::new(); positions.len()];
+					for zr in &sm.zones {
+						for &[start, end] in &zr.ranges {
+							let s = start.min(sm.indices.len());
+							let e = end.min(sm.indices.len());
+							for tri in &sm.indices[s..e] {
+								for &vi in tri {
+									let idx = vi as usize;
+									if idx < names.len() && names[idx].is_empty() {
+										names[idx] = zr.name.clone();
+									}
+								}
+							}
+						}
+					}
+					names
+				} else {
+					Vec::new()
+				};
 				let mut indices = sm.indices.clone();
 				let seam_flags: Option<Vec<[bool; 3]>> = if mode == "uvunwrap" {
 					if let Some(ref seam_fn) = seam_value {
@@ -2707,6 +2864,34 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						actual: Spanned::new(Type::anonymous(TypeKind::Surface), span),
 					})?
 				};
+				let out_zones = if !sm.zones.is_empty() && part_names.len() == positions.len() && !indices.is_empty() {
+					let mut zone_map: std::collections::BTreeMap<String, Vec<[usize; 2]>> =
+						std::collections::BTreeMap::new();
+					for (ti, tri) in indices.iter().enumerate() {
+						let z = tri
+							.iter()
+							.map(|&vi| part_names[vi as usize].as_str())
+							.find(|s| !s.is_empty())
+							.unwrap_or("");
+						if z.is_empty() {
+							continue;
+						}
+						let ranges = zone_map.entry(z.to_string()).or_default();
+						if let Some(last) = ranges.last_mut() {
+							if last[1] == ti {
+								last[1] = ti + 1;
+								continue;
+							}
+						}
+						ranges.push([ti, ti + 1]);
+					}
+					zone_map
+						.into_iter()
+						.map(|(name, ranges)| crate::surface::ZoneRange { name, ranges })
+						.collect()
+				} else {
+					sm.zones.clone()
+				};
 				out_submeshes.push(crate::surface::SubMesh {
 					positions,
 					normals,
@@ -2726,7 +2911,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					instance_normals: sm.instance_normals.clone(),
 					instance_joints: sm.instance_joints.clone(),
 					instance_weights: sm.instance_weights.clone(),
-					zones: sm.zones.clone(),
+					zones: out_zones,
 				});
 			}
 			Ok(Value::Surface(Rc::new(Surface {
