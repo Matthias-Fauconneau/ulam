@@ -70,16 +70,16 @@ fn hem_edge_offset(signed_angle: float) -> float {
     a_back_tip         = pi;
 
     y_front_tip        = -0.136;
-    y_front_inner_arch = -0.048;
-    y_front_inner_cusp = -0.052;
+    y_front_inner_arch = -0.044;
+    y_front_inner_cusp = -0.044;
     y_front_outer_arch =  0.011;
-    y_front_flank      = -0.032;
+    y_front_flank      = -0.026;
     y_hip_arch         =  0.112;
-    y_back_flank       = -0.033;
+    y_back_flank       = -0.022;
     y_back_outer_arch  =  0.009;
-    y_back_inner_cusp  = -0.052;
-    y_back_inner_arch  = -0.050;
-    y_back_tip         = -0.132;
+    y_back_inner_cusp  = -0.038;
+    y_back_inner_arch  = -0.036;
+    y_back_tip         = -0.122;
 
     if a < a_front_inner_arch {
         cusp_arch_segment(a, a_front_tip, y_front_tip, a_front_inner_arch, y_front_inner_arch, 2.0)
@@ -108,16 +108,16 @@ fn hem_edge_offset(signed_angle: float) -> float {
 // at the sides and rising sharply to a pointed gothic crest at the back.
 fn collar_rim_offset(signed_angle: float) -> float {
     abs_angle = abs(signed_angle);
-    front_dip = -0.062 * bump(signed_angle, 0.0, 0.38);
-    front_side_crest = 0.016 * bump(abs_angle, 0.76, 0.34);
-    side_lift = 0.036 * bump(abs_angle, 1.92, 0.68);
-    back_lift = 0.088 * bump(pi - abs_angle, 0.0, 0.76);
+    front_dip = -0.048 * bump(signed_angle, 0.0, 0.38);
+    front_side_crest = 0.008 * bump(abs_angle, 0.76, 0.34);
+    side_lift = 0.020 * bump(abs_angle, 1.92, 0.68);
+    back_lift = 0.044 * bump(pi - abs_angle, 0.0, 0.76);
     front_dip + front_side_crest + side_lift + back_lift
 }
 
 // Signed distance for left and right armhole openings (`< 0` inside hole, `>= 0` solid).
 fn armhole_sdf(p: Vec3) -> float {
-    if abs(p.x) < 0.14 {
+    if abs(p.x) < 0.185 {
         1.0
     } else {
         dy = (p.y - 0.745) / 0.132;
@@ -1505,9 +1505,9 @@ fn build_torso_params() -> [TorsoParams] {
         (
             y: 0.33,
             radius_x: 0.208,
-            front_depth: 0.172,
-            back_depth: 0.182,
-            center_z: 0.016,
+            front_depth: 0.192,
+            back_depth: 0.192,
+            center_z: 0.012,
             front_flatten: 0.30,
             bust_projection: 0.0,
             sternum_indent: 0.0,
@@ -1520,13 +1520,13 @@ fn build_torso_params() -> [TorsoParams] {
         ),
         (
             y: 0.47,
-            radius_x: 0.214,
-            front_depth: 0.194,
-            back_depth: 0.192,
-            center_z: 0.006,
+            radius_x: 0.228,
+            front_depth: 0.186,
+            back_depth: 0.200,
+            center_z: 0.002,
             front_flatten: 0.28,
-            bust_projection: 0.006,
-            sternum_indent: 0.014,
+            bust_projection: 0.008,
+            sternum_indent: 0.012,
             scapula_projection: 0.008,
             hem_weight: 0.0,
             clavicle_weight: 0.0,
@@ -1537,12 +1537,12 @@ fn build_torso_params() -> [TorsoParams] {
         (
             y: 0.65,
             radius_x: 0.268,
-            front_depth: 0.204,
+            front_depth: 0.188,
             back_depth: 0.214,
-            center_z: -0.014,
+            center_z: -0.012,
             front_flatten: 0.24,
-            bust_projection: 0.090,
-            sternum_indent: 0.036,
+            bust_projection: 0.050,
+            sternum_indent: 0.024,
             scapula_projection: 0.026,
             hem_weight: 0.0,
             clavicle_weight: 0.0,
@@ -1553,13 +1553,13 @@ fn build_torso_params() -> [TorsoParams] {
         (
             y: 0.875,
             radius_x: 0.248,
-            front_depth: 0.074,
-            back_depth: 0.144,
-            center_z: -0.036,
+            front_depth: 0.126,
+            back_depth: 0.158,
+            center_z: -0.030,
             front_flatten: 0.36,
             bust_projection: 0.0,
-            sternum_indent: 0.014,
-            scapula_projection: 0.016,
+            sternum_indent: 0.010,
+            scapula_projection: 0.014,
             hem_weight: 0.0,
             clavicle_weight: 1.0,
             collar_base_weight: 0.0,
@@ -1567,11 +1567,11 @@ fn build_torso_params() -> [TorsoParams] {
             color: color_clavicle,
         ),
         (
-            y: 0.96,
+            y: 0.940,
             radius_x: 0.112,
-            front_depth: 0.060,
-            back_depth: 0.088,
-            center_z: -0.052,
+            front_depth: 0.088,
+            back_depth: 0.098,
+            center_z: -0.044,
             front_flatten: 0.0,
             bust_projection: 0.0,
             sternum_indent: 0.0,
@@ -1583,11 +1583,11 @@ fn build_torso_params() -> [TorsoParams] {
             color: color_collar_base,
         ),
         (
-            y: 1.032,
+            y: 0.985,
             radius_x: 0.126,
-            front_depth: 0.066,
+            front_depth: 0.092,
             back_depth: 0.104,
-            center_z: -0.068,
+            center_z: -0.050,
             front_flatten: 0.0,
             bust_projection: 0.0,
             sternum_indent: 0.0,
