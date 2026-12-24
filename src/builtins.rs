@@ -223,7 +223,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
-	/// Applies PBR material properties (`roughness`, `metallic`, `name`, alpha mode/cutoff, sheen, anisotropy, clearcoat, linear-RGB `emissive`/`emissive_strength`, and `normal_scale`) to all submeshes.
+	/// Applies PBR material properties (`roughness`, `metallic`, `name`, alpha mode/cutoff, sheen, anisotropy, clearcoat, linear-RGB `emissive`/`emissive_strength`, `normal_scale`, `transmission`, `ior`, `thickness`, `attenuation_color`, `attenuation_distance`, `iridescence`, and `iridescence_ior`) to all submeshes.
 	register(
 		env,
 		"material",
@@ -311,6 +311,45 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				ty: nospan(f32::expected_type()),
 				default: Some(nospan(crate::ast::Expr::Float(-1.0))),
 			},
+			Parameter {
+				name: nospan("transmission"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(-1.0))),
+			},
+			Parameter {
+				name: nospan("ior"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(-1.0))),
+			},
+			Parameter {
+				name: nospan("thickness"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(-1.0))),
+			},
+			Parameter {
+				name: nospan("attenuation_color"),
+				ty: nospan(rgb3::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Record(vec![
+					("r", nospan(crate::ast::Expr::Float(-1.0))),
+					("g", nospan(crate::ast::Expr::Float(-1.0))),
+					("b", nospan(crate::ast::Expr::Float(-1.0))),
+				]))),
+			},
+			Parameter {
+				name: nospan("attenuation_distance"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(-1.0))),
+			},
+			Parameter {
+				name: nospan("iridescence"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(-1.0))),
+			},
+			Parameter {
+				name: nospan("iridescence_ior"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(-1.0))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_, args: &mut Args| {
@@ -352,6 +391,13 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let emissive = args.named::<rgb3>("emissive")?.map(|rgb3(c)| c);
 			let emissive_strength = args.named::<f32>("emissive_strength")?;
 			let normal_scale = args.named::<f32>("normal_scale")?;
+			let transmission = args.named::<f32>("transmission")?;
+			let ior = args.named::<f32>("ior")?;
+			let thickness = args.named::<f32>("thickness")?;
+			let attenuation_color = args.named::<rgb3>("attenuation_color")?.map(|rgb3(c)| c);
+			let attenuation_distance = args.named::<f32>("attenuation_distance")?;
+			let iridescence = args.named::<f32>("iridescence")?;
+			let iridescence_ior = args.named::<f32>("iridescence_ior")?;
 			Ok(Value::Surface(Rc::new(surface.with_material_ext(
 				roughness,
 				metallic,
@@ -367,6 +413,13 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				emissive,
 				emissive_strength,
 				normal_scale,
+				transmission,
+				ior,
+				thickness,
+				attenuation_color,
+				attenuation_distance,
+				iridescence,
+				iridescence_ior,
 			))))
 		},
 	);
@@ -1581,6 +1634,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				roughness_slot: Option<usize>,
 				metallic_slot: Option<usize>,
 				normal_slots: Option<[usize; 3]>,
+				emissive_slots: Option<[usize; 3]>,
 			}
 
 			let mut bake_jit: Option<BakeShadeJit> = None;
@@ -1631,6 +1685,14 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 								(Some(x), Some(y), Some(z)) => Some([x, y, z]),
 								_ => None,
 							};
+							let emissive_slots = match (
+								closure.ret_record_float_slot("emissive", Some("r")),
+								closure.ret_record_float_slot("emissive", Some("g")),
+								closure.ret_record_float_slot("emissive", Some("b")),
+							) {
+								(Some(r), Some(g), Some(b)) => Some([r, g, b]),
+								_ => None,
+							};
 							bake_jit = Some(BakeShadeJit {
 								closure,
 								max_slots,
@@ -1644,6 +1706,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 								roughness_slot,
 								metallic_slot,
 								normal_slots,
+								emissive_slots,
 							});
 						}
 					}
@@ -1680,6 +1743,13 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 							f32::from_bits(slots[xi] as u32),
 							f32::from_bits(slots[yi] as u32),
 							f32::from_bits(slots[zi] as u32),
+						]);
+					}
+					if let Some([ri, gi, bi]) = jit.emissive_slots {
+						sample.emissive = Some([
+							f32::from_bits(slots[ri] as u32),
+							f32::from_bits(slots[gi] as u32),
+							f32::from_bits(slots[bi] as u32),
 						]);
 					}
 					return Ok(sample);
@@ -1754,6 +1824,15 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 								Err(err) => {
 									shade_error = Some(err);
 									return Err("invalid shade normal".to_string());
+								},
+							}
+						}
+						if let Some((_, em_val)) = fields.iter().find(|(k, _)| *k == "emissive") {
+							match rgb3::from_value(em_val, span) {
+								Ok(rgb3(e)) => sample.emissive = Some(e),
+								Err(err) => {
+									shade_error = Some(err);
+									return Err("invalid shade emissive".to_string());
 								},
 							}
 						}

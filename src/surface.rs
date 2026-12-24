@@ -35,6 +35,13 @@ pub struct PbrMaterial {
 	pub emissive: Option<[f32; 3]>,
 	pub emissive_strength: Option<f32>,
 	pub normal_scale: Option<f32>,
+	pub transmission: Option<f32>,
+	pub ior: Option<f32>,
+	pub thickness: Option<f32>,
+	pub attenuation_color: Option<[f32; 3]>,
+	pub attenuation_distance: Option<f32>,
+	pub iridescence: Option<f32>,
+	pub iridescence_ior: Option<f32>,
 	/// True when normals were transferred from a donor volume surface (disables backface normal flipping).
 	pub transferred_normals: bool,
 	/// Intentional contact/overlap allowances exported to glTF material `extras.allowed_contacts`.
@@ -58,6 +65,13 @@ impl Default for PbrMaterial {
 			emissive: None,
 			emissive_strength: None,
 			normal_scale: None,
+			transmission: None,
+			ior: None,
+			thickness: None,
+			attenuation_color: None,
+			attenuation_distance: None,
+			iridescence: None,
+			iridescence_ior: None,
 			transferred_normals: false,
 			allowed_contacts: Vec::new(),
 		}
@@ -211,6 +225,7 @@ pub struct ShadeSample {
 	pub roughness: Option<f32>,
 	pub metallic: Option<f32>,
 	pub normal: Option<[f32; 3]>,
+	pub emissive: Option<[f32; 3]>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1655,11 +1670,15 @@ impl Surface {
 					let mut baked_rgb: Option<Vec<u8>> = None;
 					let mut baked_mr: Option<Vec<u8>> = None;
 					let mut baked_normal: Option<Vec<u8>> = None;
+					let mut baked_emissive: Option<Vec<u8>> = None;
 
 					if let Some(ref mut shade_fn) = shade {
 						let mut rgb_buf = same_size_existing
 							.and_then(|t| t.rgb.clone())
 							.unwrap_or_else(|| vec![255u8; texel_count * 3]);
+						let mut emissive_buf = same_size_existing
+							.and_then(|t| t.emissive_rgb.clone())
+							.unwrap_or_else(|| vec![0u8; texel_count * 3]);
 						let default_r = (sm.material.roughness.clamp(0.0, 1.0) * 255.0).round() as u8;
 						let default_m = (sm.material.metallic.clamp(0.0, 1.0) * 255.0).round() as u8;
 						let mut mr_buf = same_size_existing
@@ -1684,6 +1703,7 @@ impl Surface {
 						let mut has_color = false;
 						let mut has_mr = false;
 						let mut has_normal = false;
+						let mut has_emissive = false;
 
 						for (idx, sample) in samples.iter().enumerate() {
 							let Some((pos, norm, tan)) = sample else {
@@ -1696,6 +1716,12 @@ impl Surface {
 								rgb_buf[idx * 3 + 1] = linear_to_srgb_u8(c[1]);
 								rgb_buf[idx * 3 + 2] = linear_to_srgb_u8(c[2]);
 								has_color = true;
+							}
+							if let Some(e) = s.emissive {
+								emissive_buf[idx * 3] = linear_to_srgb_u8(e[0]);
+								emissive_buf[idx * 3 + 1] = linear_to_srgb_u8(e[1]);
+								emissive_buf[idx * 3 + 2] = linear_to_srgb_u8(e[2]);
+								has_emissive = true;
 							}
 							if s.roughness.is_some() || s.metallic.is_some() {
 								if let Some(r) = s.roughness {
@@ -1791,6 +1817,10 @@ impl Surface {
 							dilate_rgb(&mut normal_buf);
 							baked_normal = Some(normal_buf);
 						}
+						if has_emissive {
+							dilate_rgb(&mut emissive_buf);
+							baked_emissive = Some(emissive_buf);
+						}
 					}
 
 					let baked_has_rgb = baked_rgb.is_some();
@@ -1809,6 +1839,9 @@ impl Surface {
 							if let Some(nrm) = baked_normal {
 								cloned.normal_rgb = Some(nrm);
 							}
+							if let Some(em) = baked_emissive {
+								cloned.emissive_rgb = Some(em);
+							}
 							Rc::new(cloned)
 						},
 						None => Rc::new(TextureData {
@@ -1820,7 +1853,7 @@ impl Surface {
 							metallic_roughness_rgb: baked_mr,
 							biome_mask: None,
 							occlusion: baked_occlusion,
-							emissive_rgb: None,
+							emissive_rgb: baked_emissive,
 						}),
 					};
 
@@ -1887,6 +1920,13 @@ impl Surface {
 			None,
 			None,
 			None,
+			None,
+			None,
+			None,
+			None,
+			None,
+			None,
+			None,
 		)
 	}
 
@@ -1907,6 +1947,13 @@ impl Surface {
 		emissive: Option<[f32; 3]>,
 		emissive_strength: Option<f32>,
 		normal_scale: Option<f32>,
+		transmission: Option<f32>,
+		ior: Option<f32>,
+		thickness: Option<f32>,
+		attenuation_color: Option<[f32; 3]>,
+		attenuation_distance: Option<f32>,
+		iridescence: Option<f32>,
+		iridescence_ior: Option<f32>,
 	) -> Self {
 		let r = roughness.clamp(0.0, 1.0);
 		let m = metallic.clamp(0.0, 1.0);
@@ -1919,6 +1966,13 @@ impl Surface {
 		let em = emissive.map(|c| [c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0)]);
 		let em_s = emissive_strength.map(|v| v.max(0.0));
 		let ns = normal_scale.map(|v| v.max(0.0));
+		let tr = transmission.map(|v| v.clamp(0.0, 1.0));
+		let ior_v = ior.map(|v| v.max(1.0));
+		let thick = thickness.map(|v| v.max(0.0));
+		let att_c = attenuation_color.map(|c| [c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0)]);
+		let att_d = attenuation_distance.map(|v| v.max(1e-4));
+		let irid = iridescence.map(|v| v.clamp(0.0, 1.0));
+		let irid_ior = iridescence_ior.map(|v| v.max(1.0));
 		Self {
 			submeshes: self
 				.submeshes
@@ -1949,6 +2003,13 @@ impl Surface {
 						emissive: em.or(sm.material.emissive),
 						emissive_strength: em_s.or(sm.material.emissive_strength),
 						normal_scale: ns.or(sm.material.normal_scale),
+						transmission: tr.or(sm.material.transmission),
+						ior: ior_v.or(sm.material.ior),
+						thickness: thick.or(sm.material.thickness),
+						attenuation_color: att_c.or(sm.material.attenuation_color),
+						attenuation_distance: att_d.or(sm.material.attenuation_distance),
+						iridescence: irid.or(sm.material.iridescence),
+						iridescence_ior: irid_ior.or(sm.material.iridescence_ior),
 						transferred_normals: sm.material.transferred_normals,
 						allowed_contacts: sm.material.allowed_contacts.clone(),
 					},
@@ -2235,6 +2296,13 @@ impl Surface {
 						Option<[u32; 3]>,
 						Option<u32>,
 						Option<u32>,
+						Option<u32>,
+						Option<u32>,
+						Option<u32>,
+						Option<[u32; 3]>,
+						Option<u32>,
+						Option<u32>,
+						Option<u32>,
 						bool,
 						Vec<(&str, Option<u32>, Option<&str>)>,
 					),
@@ -2255,6 +2323,13 @@ impl Surface {
 							opt_rgb_bits(mat.emissive),
 							opt_f32_bits(mat.emissive_strength),
 							opt_f32_bits(mat.normal_scale),
+							opt_f32_bits(mat.transmission),
+							opt_f32_bits(mat.ior),
+							opt_f32_bits(mat.thickness),
+							opt_rgb_bits(mat.attenuation_color),
+							opt_f32_bits(mat.attenuation_distance),
+							opt_f32_bits(mat.iridescence),
+							opt_f32_bits(mat.iridescence_ior),
 							mat.transferred_normals,
 							mat.allowed_contacts
 								.iter()

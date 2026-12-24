@@ -612,6 +612,10 @@ fn export_submeshes_glb_with_skins<P: AsRef<Path>>(
     let mut uses_anisotropy_ext = false;
     let mut uses_clearcoat_ext = false;
     let mut uses_emissive_strength_ext = false;
+    let mut uses_transmission_ext = false;
+    let mut uses_ior_ext = false;
+    let mut uses_volume_ext = false;
+    let mut uses_iridescence_ext = false;
     let mut accessors_json = Vec::new();
     let mut buffer_views_json = Vec::new();
     let mut images_json = Vec::new();
@@ -1144,6 +1148,59 @@ fn export_submeshes_glb_with_skins<P: AsRef<Path>>(
                 clearcoat_fields.join(",")
             ));
         }
+        if let Some(transmission) = sm.material.transmission {
+            uses_transmission_ext = true;
+            mat_extensions_json.push(format!(
+                r#""KHR_materials_transmission":{{"transmissionFactor":{}}}"#,
+                json_f32(transmission)
+            ));
+        }
+        if let Some(ior) = sm.material.ior {
+            uses_ior_ext = true;
+            mat_extensions_json.push(format!(
+                r#""KHR_materials_ior":{{"ior":{}}}"#,
+                json_f32(ior)
+            ));
+        }
+        if sm.material.thickness.is_some()
+            || sm.material.attenuation_color.is_some()
+            || sm.material.attenuation_distance.is_some()
+        {
+            uses_volume_ext = true;
+            let mut volume_fields = Vec::new();
+            if let Some(thickness) = sm.material.thickness {
+                volume_fields.push(format!(r#""thicknessFactor":{}"#, json_f32(thickness)));
+            }
+            if let Some(color) = sm.material.attenuation_color {
+                volume_fields.push(format!(
+                    r#""attenuationColor":[{},{},{}]"#,
+                    json_f32(color[0]),
+                    json_f32(color[1]),
+                    json_f32(color[2])
+                ));
+            }
+            if let Some(dist) = sm.material.attenuation_distance {
+                volume_fields.push(format!(r#""attenuationDistance":{}"#, json_f32(dist)));
+            }
+            mat_extensions_json.push(format!(
+                r#""KHR_materials_volume":{{{}}}"#,
+                volume_fields.join(",")
+            ));
+        }
+        if sm.material.iridescence.is_some() || sm.material.iridescence_ior.is_some() {
+            uses_iridescence_ext = true;
+            let mut iridescence_fields = Vec::new();
+            if let Some(factor) = sm.material.iridescence {
+                iridescence_fields.push(format!(r#""iridescenceFactor":{}"#, json_f32(factor)));
+            }
+            if let Some(ior) = sm.material.iridescence_ior {
+                iridescence_fields.push(format!(r#""iridescenceIor":{}"#, json_f32(ior)));
+            }
+            mat_extensions_json.push(format!(
+                r#""KHR_materials_iridescence":{{{}}}"#,
+                iridescence_fields.join(",")
+            ));
+        }
         if !mat_extensions_json.is_empty() {
             mat_extra_json.push_str(&format!(
                 r#","extensions":{{{}}}"#,
@@ -1563,6 +1620,18 @@ fn export_submeshes_glb_with_skins<P: AsRef<Path>>(
     if uses_emissive_strength_ext {
         extensions_used.push(r#""KHR_materials_emissive_strength""#);
     }
+    if uses_transmission_ext {
+        extensions_used.push(r#""KHR_materials_transmission""#);
+    }
+    if uses_ior_ext {
+        extensions_used.push(r#""KHR_materials_ior""#);
+    }
+    if uses_volume_ext {
+        extensions_used.push(r#""KHR_materials_volume""#);
+    }
+    if uses_iridescence_ext {
+        extensions_used.push(r#""KHR_materials_iridescence""#);
+    }
     if uses_gpu_instancing_ext {
         extensions_used.push(r#""EXT_mesh_gpu_instancing""#);
     }
@@ -1854,7 +1923,7 @@ mod tests {
             vec![[1.0, 1.0, 1.0]; 3],
             vec![[0, 1, 2]],
         )
-        .with_material_ext(0.5, 0.2, Some("Collar".to_string()), None, None, None, None, None, None, None, None, None, None, None)
+        .with_material_ext(0.5, 0.2, Some("Collar".to_string()), None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None)
         .with_allowed_contact("Back".to_string(), Some(0.015), Some("shingled overlap".to_string()))
         .with_allowed_contact("Trim".to_string(), None, None);
         export_surface_glb(&path, &s).expect("export should succeed");
@@ -1942,6 +2011,13 @@ mod tests {
             Some([0.5, 0.75, 0.9]),
             Some(2.5),
             Some(1.4),
+            Some(0.35),
+            Some(1.31),
+            Some(0.08),
+            Some([0.2, 0.65, 1.0]),
+            Some(0.15),
+            Some(0.55),
+            Some(1.5),
         );
         export_surface_glb(&path, &surface).expect("pbr extensions export should succeed");
 
@@ -1953,7 +2029,11 @@ mod tests {
         assert!(json_str.contains(r#""KHR_materials_sheen":{"sheenColorFactor":[0.9,0.8,0.7],"sheenRoughnessFactor":0.4}"#));
         assert!(json_str.contains(r#""KHR_materials_anisotropy":{"anisotropyStrength":0.6,"anisotropyRotation":0.25}"#));
         assert!(json_str.contains(r#""KHR_materials_clearcoat":{"clearcoatFactor":0.8,"clearcoatRoughnessFactor":0.1}"#));
-        assert!(json_str.contains(r#""extensionsUsed":["KHR_materials_sheen","KHR_materials_anisotropy","KHR_materials_clearcoat","KHR_materials_emissive_strength"]"#));
+        assert!(json_str.contains(r#""KHR_materials_transmission":{"transmissionFactor":0.35}"#));
+        assert!(json_str.contains(r#""KHR_materials_ior":{"ior":1.31}"#));
+        assert!(json_str.contains(r#""KHR_materials_volume":{"thicknessFactor":0.08,"attenuationColor":[0.2,0.65,1],"attenuationDistance":0.15}"#));
+        assert!(json_str.contains(r#""KHR_materials_iridescence":{"iridescenceFactor":0.55,"iridescenceIor":1.5}"#));
+        assert!(json_str.contains(r#""extensionsUsed":["KHR_materials_sheen","KHR_materials_anisotropy","KHR_materials_clearcoat","KHR_materials_emissive_strength","KHR_materials_transmission","KHR_materials_ior","KHR_materials_volume","KHR_materials_iridescence"]"#));
 
         let _ = fs::remove_file(&path);
     }
