@@ -126,11 +126,11 @@ fn armhole_sdf(p: Vec3) -> float {
     }
 }
 
-// Gentle V-dip at the throat and downward slope at the outer shoulders.
+// Gentle V-dip at the throat and subtle downward rounding at the outer shoulders.
 fn clavicle_offset(signed_angle: float) -> float {
     abs_angle = abs(signed_angle);
     front_dip = -0.042 * bump(signed_angle, 0.0, 0.40);
-    shoulder_round = -0.046 * bump(abs_angle, 1.57, 0.58);
+    shoulder_round = -0.014 * bump(abs_angle, 1.57, 0.58);
     front_dip + shoulder_round
 }
 
@@ -1493,7 +1493,7 @@ fn build_pauldrons(plate_color: Color, trim_color: Color) -> Surface {
         // Broad domed wing top seated tightly under ShoulderTrim and hugging the shoulder socket.
         (inner_x_top: 0.105, inner_x_bot: 0.128, y_top: 0.818, y_bot: 0.692, rx_top: 0.142, rx_bot: 0.280, ry_top: 0.088, ry_bot: 0.044, rz_top: 0.148, rz_bot: 0.180, drop_top: 0.032, drop_bot: 0.138, flare_top: 0.018, flare_bot: 0.082, span: 1.16, off: 0.006, ridge: 0.040),
         (inner_x_top: 0.122, inner_x_bot: 0.136, y_top: 0.752, y_bot: 0.622, rx_top: 0.168, rx_bot: 0.254, ry_top: 0.052, ry_bot: 0.028, rz_top: 0.144, rz_bot: 0.166, drop_top: 0.046, drop_bot: 0.146, flare_top: 0.018, flare_bot: 0.062, span: 1.08, off: -0.002, ridge: 0.030),
-        (inner_x_top: 0.132, inner_x_bot: 0.140, y_top: 0.680, y_bot: 0.548, rx_top: 0.166, rx_bot: 0.208, ry_top: 0.038, ry_bot: 0.022, rz_top: 0.134, rz_bot: 0.146, drop_top: 0.054, drop_bot: 0.138, flare_top: 0.014, flare_bot: 0.038, span: 1.00, off: -0.010, ridge: 0.022),
+        (inner_x_top: 0.132, inner_x_bot: 0.140, y_top: 0.716, y_bot: 0.592, rx_top: 0.178, rx_bot: 0.233, ry_top: 0.038, ry_bot: 0.022, rz_top: 0.134, rz_bot: 0.146, drop_top: 0.054, drop_bot: 0.138, flare_top: 0.014, flare_bot: 0.038, span: 1.00, off: -0.010, ridge: 0.022),
     ];
     tier_surfaces = tiers |>> fn(tier: (
         inner_x_top: float, inner_x_bot: float,
@@ -1621,7 +1621,7 @@ fn build_torso_params() -> [TorsoParams] {
             color: color_bust,
         ),
         (
-            y: 0.875,
+            y: 0.920,
             radius_x: 0.248,
             front_depth: 0.126,
             back_depth: 0.158,
