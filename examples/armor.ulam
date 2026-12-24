@@ -108,10 +108,10 @@ fn hem_edge_offset(signed_angle: float) -> float {
 // sweeping higher at the rear peak to match the reference profile.
 fn collar_rim_offset(signed_angle: float) -> float {
     abs_angle = abs(signed_angle);
-    front_dip = -0.026 * bump(signed_angle, 0.0, 0.30);
-    front_side_crest = 0.004 * bump(abs_angle, 0.62, 0.34);
-    side_lift = 0.005 * bump(abs_angle, 1.55, 0.56);
-    back_lift = 0.010 * bump(pi - abs_angle, 0.0, 0.60);
+    front_dip = -0.032 * bump(signed_angle, 0.0, 0.28);
+    front_side_crest = 0.008 * bump(abs_angle, 0.64, 0.34);
+    side_lift = 0.010 * bump(abs_angle, 1.55, 0.56);
+    back_lift = 0.024 * bump(pi - abs_angle, 0.0, 0.58);
     front_dip + front_side_crest + side_lift + back_lift
 }
 
@@ -317,29 +317,37 @@ fn conformal_point(
 fn make_ice_crystal_texture(seed: int) -> Texture {
     texture(width: 512, height: 512, eval: fn(u: float, v: float) -> (color: Color, normal: Vec3, roughness: float) {
         // Bold primary crystal shards + secondary fine fracture web.
-        c1 = worley(seed, u * 3.8, v * 3.8);
-        c2 = worley(seed + 37, u * 10.5, v * 10.5);
+        c1 = worley(seed, u * 4.2, v * 4.2);
+        c2 = worley(seed + 37, u * 11.5, v * 11.5);
+        c3 = worley(seed + 83, u * 2.4, v * 2.4);
 
         // Crisp icy fracture veins along Voronoi cell borders (`edge = d2 - d1`).
-        crack1 = 1.0 - smoothstep(0.0, 0.052, c1.edge);
-        crack2 = 1.0 - smoothstep(0.0, 0.036, c2.edge);
-        vein = clamp(crack1 * 0.90 + crack2 * 0.36, 0.0, 1.0);
+        crack1 = 1.0 - smoothstep(0.0, 0.042, c1.edge);
+        crack2 = 1.0 - smoothstep(0.0, 0.028, c2.edge);
+        edge_glow = 1.0 - smoothstep(0.0, 0.14, c1.edge);
+        vein = clamp(crack1 * 0.95 + crack2 * 0.42, 0.0, 1.0);
 
-        // Per-facet linear-RGB color: deep sapphire -> bright glacial cyan + icy white veins.
-        facet_t = clamp(c1.hash * 0.80 + c2.hash * 0.20, 0.0, 1.0);
-        deep_blue = rgb(0.03, 0.13, 0.34);
-        bright_ice = rgb(0.16, 0.44, 0.78);
-        vein_ice = rgb(0.62, 0.86, 1.00);
-        base_color = lerp_color(deep_blue, bright_ice, facet_t);
-        final_color = lerp_color(base_color, vein_ice, vein);
+        // High-contrast linear-RGB color: deep sapphire recesses -> electric glacial cyan facets -> icy white fractures.
+        facet_t = clamp(c1.hash * 0.65 + c2.hash * 0.18 + c3.hash * 0.17, 0.0, 1.0);
+        deep_blue = rgb(0.016, 0.072, 0.22);
+        mid_sapphire = rgb(0.045, 0.20, 0.50);
+        bright_ice = rgb(0.15, 0.52, 0.92);
+        vein_ice = rgb(0.72, 0.93, 1.00);
+        base_color = if facet_t < 0.55 {
+            lerp_color(deep_blue, mid_sapphire, facet_t / 0.55)
+        } else {
+            lerp_color(mid_sapphire, bright_ice, (facet_t - 0.55) / 0.45)
+        };
+        beveled_color = lerp_color(base_color, bright_ice, edge_glow * 0.28);
+        final_color = lerp_color(beveled_color, vein_ice, vein);
 
-        // Distinct tilted tangent-space normal per crystal shard so each facet catches light sharply.
-        nx = (c1.hash - 0.5) * 0.78 + (c2.hash - 0.5) * 0.20;
-        ny = (fract(c1.hash * 7.31) - 0.5) * 0.78 + (fract(c2.hash * 5.17) - 0.5) * 0.20;
-        n = norm3(v3(nx, ny, 1.0));
+        // Distinct tilted tangent-space normal per crystal shard + beveled fracture ridge gradient.
+        nx = (c1.hash - 0.5) * 0.96 + (c2.hash - 0.5) * 0.26 + (c3.hash - 0.5) * 0.24;
+        ny = (fract(c1.hash * 7.31) - 0.5) * 0.96 + (fract(c2.hash * 5.17) - 0.5) * 0.26 + (fract(c3.hash * 3.73) - 0.5) * 0.24;
+        n = norm3(v3(nx, ny, 0.85));
 
-        // Glassy smooth shard faces (0.14-0.22), slightly frosted fracture ridges (~0.40).
-        rough = lerp(0.14 + 0.08 * (1.0 - facet_t), 0.42, vein);
+        // Glassy smooth shard faces (0.10-0.22), crisply frosted fracture ridges (~0.48).
+        rough = lerp(0.10 + 0.12 * (1.0 - facet_t), 0.48, vein);
         (color: final_color, normal: n, roughness: rough)
     })
 }
@@ -415,22 +423,27 @@ fn make_leather_texture(seed: int) -> Texture {
     })
 }
 
-// Subtle pale iridescent cyan-lavender glow strip tucked inside the front sternum V-cleft.
+// Subtle pale iridescent cyan-lavender glow strip tapered inside the front sternum V-cleft.
 fn build_sternum_glow(stations: [TorsoParams]) -> Surface {
     glow_band = [
         (
             field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
                 signed_s = u * 2.0 - 1.0;
-                angle = signed_s * 0.028;
-                v_here = lerp(0.455, 0.665, t);
+                // Taper sharply at top and bottom so the glow nests naturally inside the V-cleft.
+                v_env = pow(sin(t * pi), 0.75);
+                angle = signed_s * 0.032 * v_env;
+                v_here = lerp(0.460, 0.672, t);
                 core = 1.0 - abs(signed_s);
-                pt = conformal_point(stations, angle, v_here, 0.0095 + 0.0025 * core);
-                // Soft vertical fade from bright pale cyan-white core into faint lavender edge.
-                v_fade = sin(t * pi);
-                c = lerp_color(rgb(0.42, 0.38, 0.72), rgb(0.84, 0.94, 1.00), clamp(core * 0.75 + 0.25 * v_fade, 0.0, 1.0));
+                pt = conformal_point(stations, angle, v_here, 0.0085 + 0.0030 * core * v_env);
+                // Soft blend from pale lavender-violet fringe into bright cyan-white core.
+                c = lerp_color(
+                    rgb(0.36, 0.30, 0.74),
+                    rgb(0.88, 0.96, 1.00),
+                    clamp(core * 0.78 + 0.22 * v_env, 0.0, 1.0)
+                );
                 (position: pt.position, normal: pt.normal, color: c)
             },
-            res_v: 14,
+            res_v: 16,
             v0: 0.0,
             v1: 1.0,
             crease: false,
@@ -732,16 +745,16 @@ fn build_bust_plates(stations: [TorsoParams], plate_color: Color, trim_color: Co
         22,
         12,
         0.010,
+        0.014,
         0.013,
-        0.011,
-        1.20,
+        1.15,
         plate_color,
         "breastplate",
         underlayers: underlayers,
         clearance: 0.0010,
         thickness: 0.0038,
         hinge_top: false,
-        armhole_pad: 0.22,
+        armhole_pad: 0.25,
     );
     combine([right_plate, mirror(right_plate, axis: "x")])
 }
@@ -750,32 +763,33 @@ fn build_bust_plates(stations: [TorsoParams], plate_color: Color, trim_color: Co
 fn build_back_scapula_plates(stations: [TorsoParams], plate_color: Color, trim_color: Color, underlayers: [Surface] = []) -> Surface {
     right_plate = build_conformal_plate(
         stations,
-        pi - 0.98,
-        pi - 0.001,
+        pi - 0.90,
+        pi - 0.018,
         fn(s: float) -> float {
             // u = 0 at spine centerline, u = 1 at outer shoulder edge.
             u = 1.0 - s;
             // Broad gothic shoulder peak meeting the collar yoke cleanly with zero bare neck gap.
-            shoulder_peak = pow(clamp(1.0 - abs(u - 0.62) / 0.62, 0.0, 1.0), 1.20);
-            0.582 + 0.090 * shoulder_peak - 0.012 * u
+            shoulder_peak = pow(clamp(1.0 - abs(u - 0.60) / 0.60, 0.0, 1.0), 1.15);
+            0.582 + 0.088 * shoulder_peak - 0.012 * u
         },
         fn(s: float) -> float {
             u = 1.0 - s;
-            tip = pow(clamp(1.0 - abs(u - 0.42) / 0.58, 0.0, 1.0), 1.20);
-            0.494 - 0.072 * tip + 0.022 * u
+            tip = pow(clamp(1.0 - abs(u - 0.42) / 0.58, 0.0, 1.0), 1.15);
+            0.496 - 0.072 * tip + 0.022 * u
         },
         20,
         10,
         0.017,
         0.020,
-        0.012,
-        1.15,
+        0.016,
+        1.08,
         plate_color,
         "back_scapula",
         underlayers: underlayers,
         clearance: 0.0010,
         thickness: 0.0044,
         hinge_top: false,
+        armhole_pad: 0.26,
     );
     combine([right_plate, mirror(right_plate, axis: "x")])
 }
@@ -910,7 +924,7 @@ fn build_side_straps_and_buckles(stations: [TorsoParams], strap_color: Color, bu
         // Middle waist strap (nearly horizontal)
         (v: 0.352, slope: -0.004, arch: 0.004, arc: 0.96, buckle_angle: pi * 0.44, hw: 0.020, hh: 0.022),
         // Lower hip belt (sweeps UP from front-side toward back hip, clear above upper hip tasset)
-        (v: 0.232, slope: -0.038, arch: 0.012, arc: 1.05, buckle_angle: pi * 0.40, hw: 0.022, hh: 0.024),
+        (v: 0.228, slope: -0.028, arch: 0.010, arc: 0.98, buckle_angle: pi * 0.41, hw: 0.021, hh: 0.023),
     ];
     right_straps = strap_specs |>> fn(spec: (v: float, slope: float, arch: float, arc: float, buckle_angle: float, hw: float, hh: float)) -> Surface {
         rail = torso_side_strap_loop(stations, spec.v, spec.slope, spec.arch, pi * 0.5, spec.arc, 20);
@@ -1004,26 +1018,26 @@ fn build_hip_tassets(stations: [TorsoParams], plate_color: Color, trim_color: Co
     )
 }
 
-// Upward-swept inner shoulder crest flange flanking the collar above each pauldron.
+// Upward-swept gothic inner shoulder crest fin flanking the collar above each pauldron.
 fn build_shoulder_crest(trim_color: Color) -> Surface {
-    crest_prof = ridged_plate(0.010, bevel_frac: 0.18);
+    crest_prof = ridged_plate(0.012, bevel_frac: 0.16);
     top_pts = [
-        (position: v3(0.162, 0.880, -0.082), normal: norm3(v3(0.4, 0.5, -0.7)), uv: (u: 0.0, v: 0.0)),
-        (position: v3(0.172, 0.922, -0.030), normal: norm3(v3(0.6, 0.7,  0.0)), uv: (u: 0.5, v: 0.5)),
-        (position: v3(0.164, 0.878,  0.028), normal: norm3(v3(0.4, 0.5,  0.7)), uv: (u: 1.0, v: 1.0)),
+        (position: v3(0.158, 0.892, -0.095), normal: norm3(v3(0.4, 0.5, -0.7)), uv: (u: 0.0, v: 0.0)),
+        (position: v3(0.166, 0.958, -0.032), normal: norm3(v3(0.6, 0.7,  0.0)), uv: (u: 0.5, v: 0.5)),
+        (position: v3(0.160, 0.890,  0.036), normal: norm3(v3(0.4, 0.5,  0.7)), uv: (u: 1.0, v: 1.0)),
     ];
     bot_pts = [
-        (position: v3(0.176, 0.848, -0.092), normal: norm3(v3(0.7, 0.3, -0.6)), uv: (u: 0.0, v: 0.0)),
-        (position: v3(0.190, 0.870, -0.030), normal: norm3(v3(0.9, 0.4,  0.0)), uv: (u: 0.5, v: 0.5)),
-        (position: v3(0.178, 0.848,  0.038), normal: norm3(v3(0.7, 0.3,  0.6)), uv: (u: 1.0, v: 1.0)),
+        (position: v3(0.178, 0.842, -0.104), normal: norm3(v3(0.7, 0.3, -0.6)), uv: (u: 0.0, v: 0.0)),
+        (position: v3(0.198, 0.866, -0.030), normal: norm3(v3(0.9, 0.4,  0.0)), uv: (u: 0.5, v: 0.5)),
+        (position: v3(0.180, 0.842,  0.044), normal: norm3(v3(0.7, 0.3,  0.6)), uv: (u: 1.0, v: 1.0)),
     ];
     right_crest = sweep_rail(
         (points: top_pts, closed: false),
         crest_prof,
         rail_b: (points: bot_pts, closed: false),
-        res_v: 14,
+        res_v: 16,
         thickness: fn(t: float) -> float { 0.35 + 0.65 * sin(t * pi) },
-        ridge: fn(t: float) -> float { 0.011 * sin(t * pi) },
+        ridge: fn(t: float) -> float { 0.014 * sin(t * pi) },
         solid: true,
         color: trim_color,
     );
@@ -1074,10 +1088,10 @@ fn build_pauldrons(plate_color: Color, trim_color: Color) -> Surface {
     prof = pauldron_profile(0.015, bevel_frac: 0.14);
     trim_prof = chamfered_bar(0.007, 0.009, bevel: 0.002);
     tiers = [
-        // Broad domed wing top seated cleanly under ShoulderTrim; lower tiers nested below with separation.
-        (inner_x_top: 0.136, inner_x_bot: 0.150, y_top: 0.858, y_bot: 0.746, rx_top: 0.120, rx_bot: 0.246, ry_top: 0.068, ry_bot: 0.036, rz_top: 0.144, rz_bot: 0.168, drop_top: 0.036, drop_bot: 0.118, flare_top: 0.014, flare_bot: 0.060, span: 1.06, off: 0.003, ridge: 0.026),
-        (inner_x_top: 0.148, inner_x_bot: 0.170, y_top: 0.808, y_bot: 0.684, rx_top: 0.172, rx_bot: 0.252, ry_top: 0.048, ry_bot: 0.026, rz_top: 0.142, rz_bot: 0.156, drop_top: 0.048, drop_bot: 0.122, flare_top: 0.018, flare_bot: 0.058, span: 0.98, off: 0.000, ridge: 0.020),
-        (inner_x_top: 0.162, inner_x_bot: 0.180, y_top: 0.736, y_bot: 0.606, rx_top: 0.182, rx_bot: 0.226, ry_top: 0.040, ry_bot: 0.020, rz_top: 0.134, rz_bot: 0.138, drop_top: 0.056, drop_bot: 0.122, flare_top: 0.014, flare_bot: 0.038, span: 0.90, off: -0.003, ridge: 0.015),
+        // Broad domed wing top seated tightly under ShoulderTrim; lower tiers nested below with crisp gothic point.
+        (inner_x_top: 0.122, inner_x_bot: 0.136, y_top: 0.864, y_bot: 0.742, rx_top: 0.134, rx_bot: 0.258, ry_top: 0.072, ry_bot: 0.036, rz_top: 0.148, rz_bot: 0.172, drop_top: 0.038, drop_bot: 0.128, flare_top: 0.016, flare_bot: 0.064, span: 1.08, off: 0.003, ridge: 0.028),
+        (inner_x_top: 0.136, inner_x_bot: 0.158, y_top: 0.810, y_bot: 0.678, rx_top: 0.180, rx_bot: 0.262, ry_top: 0.050, ry_bot: 0.026, rz_top: 0.144, rz_bot: 0.158, drop_top: 0.052, drop_bot: 0.132, flare_top: 0.018, flare_bot: 0.060, span: 0.99, off: 0.000, ridge: 0.022),
+        (inner_x_top: 0.150, inner_x_bot: 0.170, y_top: 0.738, y_bot: 0.600, rx_top: 0.190, rx_bot: 0.236, ry_top: 0.040, ry_bot: 0.020, rz_top: 0.136, rz_bot: 0.140, drop_top: 0.058, drop_bot: 0.132, flare_top: 0.014, flare_bot: 0.040, span: 0.92, off: -0.003, ridge: 0.017),
     ];
     tier_surfaces = tiers |>> fn(tier: (
         inner_x_top: float, inner_x_bot: float,
@@ -1221,11 +1235,11 @@ fn build_torso_params() -> [TorsoParams] {
             color: color_collar_base,
         ),
         (
-            y: 1.002,
-            radius_x: 0.106,
-            front_depth: 0.054,
-            back_depth: 0.086,
-            center_z: -0.060,
+            y: 1.032,
+            radius_x: 0.109,
+            front_depth: 0.056,
+            back_depth: 0.090,
+            center_z: -0.062,
             front_flatten: 0.0,
             bust_projection: 0.0,
             sternum_indent: 0.0,
@@ -1329,7 +1343,7 @@ fn build_armor_loft() -> Surface {
         |> with_texture(gambeson_tex, mode: "merge");
 
     // 1. Steel trim rails swept directly from bandmesh's clipped armhole loops.
-    armhole_profile = chamfered_bar(0.013, 0.016, bevel: 0.004);
+    armhole_profile = chamfered_bar(0.010, 0.012, bevel: 0.003);
     armhole_trims = loft_res.loops |>> fn(loop: Loop) -> Surface {
         sweep_rail(
             loop,
@@ -1370,7 +1384,7 @@ fn build_armor_loft() -> Surface {
         |> with_texture(flank_tex, mode: "merge");
     tasset_parts = build_hip_tassets(params_list, plate_color, trim_color, rivet_color, underlayers: [base_torso, flank_lames_surface]);
     tassets_surface = tasset_parts.tassets
-        |> material(roughness: 0.20, metallic: 0.40, clearcoat: 0.65, clearcoat_roughness: 0.10, name: "HipTassets")
+        |> material(roughness: 0.20, metallic: 0.40, clearcoat: 0.32, clearcoat_roughness: 0.14, name: "HipTassets")
         |> with_texture(ice_tex, mode: "merge");
     collar_plates_surface = build_collar_plates(params_list, plate_color, trim_color, underlayers: [base_torso, flank_lames_surface])
         |> allow_contact("CollarPlates", max_depth: 0.012, reason: "shingled collar plate and rim overlap")
@@ -1378,32 +1392,32 @@ fn build_armor_loft() -> Surface {
         |> allow_contact("ShoulderTrim", max_depth: 0.022, reason: "collar plate tucks under shoulder trim")
         |> allow_contact("Breastplates", max_depth: 0.013, reason: "lower collar yoke tucks behind breastplates")
         |> allow_contact("Pauldrons", max_depth: 0.013, reason: "inner pauldron dome seats beside collar yoke")
-        |> material(roughness: 0.20, metallic: 0.40, clearcoat: 0.65, clearcoat_roughness: 0.10, name: "CollarPlates")
+        |> material(roughness: 0.20, metallic: 0.40, clearcoat: 0.32, clearcoat_roughness: 0.14, name: "CollarPlates")
         |> with_texture(ice_tex, mode: "merge");
     front_chevrons_surface = build_chevron_plates(params_list, 0.0, 1.10, true, plate_color, trim_color, underlayers: [base_torso, flank_lames_surface, tassets_surface])
         |> allow_contact("SideStraps", max_depth: 0.010, reason: "side straps anchor behind front chevrons")
         |> allow_contact("HipTassets", max_depth: 0.013, reason: "hip tassets tuck behind front chevrons")
-        |> material(roughness: 0.20, metallic: 0.40, clearcoat: 0.65, clearcoat_roughness: 0.10, name: "FrontChevrons")
+        |> material(roughness: 0.20, metallic: 0.40, clearcoat: 0.32, clearcoat_roughness: 0.14, name: "FrontChevrons")
         |> with_texture(ice_tex, mode: "merge");
     back_chevrons_surface = build_chevron_plates(params_list, pi, 1.06, false, plate_color, trim_color, underlayers: [base_torso, flank_lames_surface, tassets_surface])
         |> allow_contact("SideStraps", max_depth: 0.016, reason: "side straps anchor behind back chevrons")
         |> allow_contact("HipTassets", max_depth: 0.012, reason: "hip tassets tuck behind back chevrons")
-        |> material(roughness: 0.20, metallic: 0.40, clearcoat: 0.65, clearcoat_roughness: 0.10, name: "BackChevrons")
+        |> material(roughness: 0.20, metallic: 0.40, clearcoat: 0.32, clearcoat_roughness: 0.14, name: "BackChevrons")
         |> with_texture(ice_tex, mode: "merge");
     breastplates_surface = build_bust_plates(params_list, plate_color, trim_color, underlayers: [base_torso, flank_lames_surface, collar_plates_surface, front_chevrons_surface])
         |> allow_contact("SideStraps", max_depth: 0.010, reason: "underarm strap anchors behind breastplate")
-        |> material(roughness: 0.18, metallic: 0.38, clearcoat: 0.65, clearcoat_roughness: 0.10, name: "Breastplates")
+        |> material(roughness: 0.18, metallic: 0.38, clearcoat: 0.32, clearcoat_roughness: 0.14, name: "Breastplates")
         |> with_texture(ice_tex, mode: "merge");
     back_scapula_surface = build_back_scapula_plates(params_list, plate_color, trim_color, underlayers: [base_torso, flank_lames_surface])
         |> allow_contact("SideStraps", max_depth: 0.012, reason: "underarm strap anchors behind scapula")
         |> allow_contact("BackChevrons", max_depth: 0.013, reason: "top back chevron tucks behind scapula")
         |> allow_contact("ArmholeTrim", max_depth: 0.013, reason: "outer scapula edge wraps behind armhole trim")
-        |> material(roughness: 0.18, metallic: 0.38, clearcoat: 0.65, clearcoat_roughness: 0.10, name: "BackScapula")
+        |> material(roughness: 0.18, metallic: 0.38, clearcoat: 0.32, clearcoat_roughness: 0.14, name: "BackScapula")
         |> with_texture(ice_tex, mode: "merge");
     sternum_glow_surface = build_sternum_glow(params_list)
         |> allow_contact("Breastplates", max_depth: 0.015, reason: "sternum glow strip nests inside breastplate cleft")
         |> allow_contact("FrontChevrons", max_depth: 0.015, reason: "sternum glow strip fades behind top chevron")
-        |> material(roughness: 0.12, metallic: 0.10, name: "SternumGlow");
+        |> material(roughness: 0.12, metallic: 0.10, emissive: (r: 0.55, g: 0.78, b: 1.00), name: "SternumGlow");
 
     // 4. Snug waist/ribcage side straps cleared outside FlankLames and tucked under chevrons.
     strap_parts = build_side_straps_and_buckles(params_list, strap_color, rivet_color, rivet_color);
@@ -1426,7 +1440,7 @@ fn build_armor_loft() -> Surface {
         |> with_texture(dark_steel_tex, mode: "merge");
     pauldrons_surface = build_pauldrons(plate_color, trim_color)
         |> allow_contact("Pauldrons", max_depth: 0.045, reason: "shingled three-tier pauldron overlap")
-        |> material(roughness: 0.18, metallic: 0.42, clearcoat: 0.65, clearcoat_roughness: 0.10, name: "Pauldrons")
+        |> material(roughness: 0.18, metallic: 0.42, clearcoat: 0.32, clearcoat_roughness: 0.14, name: "Pauldrons")
         |> with_texture(ice_tex, mode: "merge");
 
     // 7. Metallic rivet domes collected cleanly into their own GLB part.

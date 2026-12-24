@@ -89,7 +89,8 @@ fn len(list: [any]) -> int
 fn ln(x: float) -> float
 /// Loads a PNG image from disk into a `Texture` (sRGB `rgb` and optional linear `alpha`).
 fn load_image(path: string) -> Texture
-fn material(surface: Surface, roughness: float = 0.6, metallic: float = 0.0, name: string = "", alpha_cutoff: float = -1.0, alpha_mode: string = "", sheen_color: rgb3 = (r: -1.0, g: -1.0, b: -1.0), sheen_roughness: float = -1.0, anisotropy_strength: float = -1.0, anisotropy_rotation: float = 0.0, clearcoat: float = -1.0, clearcoat_roughness: float = -1.0) -> Surface
+/// Applies PBR material properties (`roughness`, `metallic`, `name`, alpha mode/cutoff, sheen, anisotropy, clearcoat, and linear-RGB `emissive`/`emissive_strength`) to all submeshes.
+fn material(surface: Surface, roughness: float = 0.6, metallic: float = 0.0, name: string = "", alpha_cutoff: float = -1.0, alpha_mode: string = "", sheen_color: rgb3 = (r: -1.0, g: -1.0, b: -1.0), sheen_roughness: float = -1.0, anisotropy_strength: float = -1.0, anisotropy_rotation: float = 0.0, clearcoat: float = -1.0, clearcoat_roughness: float = -1.0, emissive: rgb3 = (r: -1.0, g: -1.0, b: -1.0), emissive_strength: float = -1.0) -> Surface
 /// Mirrors `surface` across the plane orthogonal to `axis` (`"x"`, `"y"`, or `"z"`),
 /// negating positions, normals, and tangents along that axis, negating tangent handedness,
 /// and flipping triangle winding to preserve outward-facing normals.

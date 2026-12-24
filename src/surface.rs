@@ -32,6 +32,8 @@ pub struct PbrMaterial {
 	pub anisotropy_rotation: Option<f32>,
 	pub clearcoat: Option<f32>,
 	pub clearcoat_roughness: Option<f32>,
+	pub emissive: Option<[f32; 3]>,
+	pub emissive_strength: Option<f32>,
 	/// True when normals were transferred from a donor volume surface (disables backface normal flipping).
 	pub transferred_normals: bool,
 	/// Intentional contact/overlap allowances exported to glTF material `extras.allowed_contacts`.
@@ -52,6 +54,8 @@ impl Default for PbrMaterial {
 			anisotropy_rotation: None,
 			clearcoat: None,
 			clearcoat_roughness: None,
+			emissive: None,
+			emissive_strength: None,
 			transferred_normals: false,
 			allowed_contacts: Vec::new(),
 		}
@@ -1817,6 +1821,8 @@ impl Surface {
 			None,
 			None,
 			None,
+			None,
+			None,
 		)
 	}
 
@@ -1834,6 +1840,8 @@ impl Surface {
 		anisotropy_rotation: Option<f32>,
 		clearcoat: Option<f32>,
 		clearcoat_roughness: Option<f32>,
+		emissive: Option<[f32; 3]>,
+		emissive_strength: Option<f32>,
 	) -> Self {
 		let r = roughness.clamp(0.0, 1.0);
 		let m = metallic.clamp(0.0, 1.0);
@@ -1843,6 +1851,8 @@ impl Surface {
 		let aniso_s = anisotropy_strength.map(|v| v.clamp(0.0, 1.0));
 		let cc = clearcoat.map(|v| v.clamp(0.0, 1.0));
 		let cc_r = clearcoat_roughness.map(|v| v.clamp(0.0, 1.0));
+		let em = emissive.map(|c| [c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0)]);
+		let em_s = emissive_strength.map(|v| v.max(0.0));
 		Self {
 			submeshes: self
 				.submeshes
@@ -1870,6 +1880,8 @@ impl Surface {
 						anisotropy_rotation: anisotropy_rotation.or(sm.material.anisotropy_rotation),
 						clearcoat: cc.or(sm.material.clearcoat),
 						clearcoat_roughness: cc_r.or(sm.material.clearcoat_roughness),
+						emissive: em.or(sm.material.emissive),
+						emissive_strength: em_s.or(sm.material.emissive_strength),
 						transferred_normals: sm.material.transferred_normals,
 						allowed_contacts: sm.material.allowed_contacts.clone(),
 					},
@@ -2152,7 +2164,12 @@ impl Surface {
 					Option<u32>,
 					Option<u32>,
 					Option<u32>,
-					(bool, Vec<(&str, Option<u32>, Option<&str>)>),
+					(
+						Option<[u32; 3]>,
+						Option<u32>,
+						bool,
+						Vec<(&str, Option<u32>, Option<&str>)>,
+					),
 				) {
 					(
 						mat.name.as_deref(),
@@ -2167,6 +2184,8 @@ impl Surface {
 						opt_f32_bits(mat.clearcoat),
 						opt_f32_bits(mat.clearcoat_roughness),
 						(
+							opt_rgb_bits(mat.emissive),
+							opt_f32_bits(mat.emissive_strength),
 							mat.transferred_normals,
 							mat.allowed_contacts
 								.iter()

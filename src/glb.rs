@@ -107,6 +107,99 @@ fn compute_smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 
     normals
 }
 
+/// Computes per-vertex orthogonalized tangents (`[tx, ty, tz, handedness]`) from triangle
+/// positions, vertex normals, UVs, and indices for normal-mapped glTF primitives.
+fn compute_tangents(
+    positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
+    uvs: &[[f32; 2]],
+    indices: &[u32],
+) -> Vec<[f32; 4]> {
+    let count = positions.len();
+    let mut tan1 = vec![[0.0f32; 3]; count];
+    let mut tan2 = vec![[0.0f32; 3]; count];
+
+    for tri in indices.chunks_exact(3) {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if i0 >= count || i1 >= count || i2 >= count {
+            continue;
+        }
+        let (p0, p1, p2) = (positions[i0], positions[i1], positions[i2]);
+        let (uv0, uv1, uv2) = (uvs[i0], uvs[i1], uvs[i2]);
+
+        let dx1 = p1[0] - p0[0];
+        let dy1 = p1[1] - p0[1];
+        let dz1 = p1[2] - p0[2];
+        let dx2 = p2[0] - p0[0];
+        let dy2 = p2[1] - p0[1];
+        let dz2 = p2[2] - p0[2];
+
+        let du1 = uv1[0] - uv0[0];
+        let dv1 = uv1[1] - uv0[1];
+        let du2 = uv2[0] - uv0[0];
+        let dv2 = uv2[1] - uv0[1];
+
+        let det = du1 * dv2 - du2 * dv1;
+        if det.abs() <= 1e-10 {
+            continue;
+        }
+        let r = 1.0 / det;
+        let sdir = [
+            (dv2 * dx1 - dv1 * dx2) * r,
+            (dv2 * dy1 - dv1 * dy2) * r,
+            (dv2 * dz1 - dv1 * dz2) * r,
+        ];
+        let tdir = [
+            (du1 * dx2 - du2 * dx1) * r,
+            (du1 * dy2 - du2 * dy1) * r,
+            (du1 * dz2 - du2 * dz1) * r,
+        ];
+        for idx in [i0, i1, i2] {
+            tan1[idx][0] += sdir[0];
+            tan1[idx][1] += sdir[1];
+            tan1[idx][2] += sdir[2];
+            tan2[idx][0] += tdir[0];
+            tan2[idx][1] += tdir[1];
+            tan2[idx][2] += tdir[2];
+        }
+    }
+
+    let mut tangents = Vec::with_capacity(count);
+    for i in 0..count {
+        let n = normals[i];
+        let t = tan1[i];
+        let b = tan2[i];
+        let ndott = n[0] * t[0] + n[1] * t[1] + n[2] * t[2];
+        let mut ortho = [t[0] - n[0] * ndott, t[1] - n[1] * ndott, t[2] - n[2] * ndott];
+        let len = (ortho[0] * ortho[0] + ortho[1] * ortho[1] + ortho[2] * ortho[2]).sqrt();
+        let w = if len > 1e-8 {
+            ortho[0] /= len;
+            ortho[1] /= len;
+            ortho[2] /= len;
+            let cross = [
+                n[1] * ortho[2] - n[2] * ortho[1],
+                n[2] * ortho[0] - n[0] * ortho[2],
+                n[0] * ortho[1] - n[1] * ortho[0],
+            ];
+            let handed = cross[0] * b[0] + cross[1] * b[1] + cross[2] * b[2];
+            if handed < 0.0 { -1.0 } else { 1.0 }
+        } else {
+            // Degenerate UV fallback: pick a stable axis orthogonal to normal.
+            let ref_axis = if n[1].abs() < 0.9 { [0.0f32, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+            let c = [
+                ref_axis[1] * n[2] - ref_axis[2] * n[1],
+                ref_axis[2] * n[0] - ref_axis[0] * n[2],
+                ref_axis[0] * n[1] - ref_axis[1] * n[0],
+            ];
+            let clen = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt().max(1e-8);
+            ortho = [c[0] / clen, c[1] / clen, c[2] / clen];
+            1.0
+        };
+        tangents.push([ortho[0], ortho[1], ortho[2], w]);
+    }
+    tangents
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum GlbParamValue {
     Integer(i64),
@@ -518,6 +611,7 @@ fn export_submeshes_glb_with_skins<P: AsRef<Path>>(
     let mut uses_sheen_ext = false;
     let mut uses_anisotropy_ext = false;
     let mut uses_clearcoat_ext = false;
+    let mut uses_emissive_strength_ext = false;
     let mut accessors_json = Vec::new();
     let mut buffer_views_json = Vec::new();
     let mut images_json = Vec::new();
@@ -663,12 +757,22 @@ fn export_submeshes_glb_with_skins<P: AsRef<Path>>(
             format!(r#""NORMAL":{}"#, norm_acc),
         ];
 
-        // Optional Tangents (VEC4: xyz + w handedness)
-        if has_tangents {
+        // Optional Tangents (VEC4: xyz + w handedness); auto-computed when binding a normal map.
+        let has_normal_tex = sm.texture.as_ref().is_some_and(|t| t.normal_rgb.is_some());
+        let computed_tangents;
+        let export_tangents: &[[f32; 4]] = if has_tangents {
+            &sm.tangents
+        } else if has_normal_tex && has_uvs && !flat_indices.is_empty() {
+            computed_tangents = compute_tangents(&sm.positions, &normals, &sm.uvs, &flat_indices);
+            &computed_tangents
+        } else {
+            &[]
+        };
+        if !export_tangents.is_empty() {
             let tangent_bv = buffer_views_json.len();
             let tangent_acc = accessors_json.len();
             let tangents_offset = bin_data.len();
-            for tangent in &sm.tangents {
+            for tangent in export_tangents {
                 for &component in tangent {
                     bin_data.extend_from_slice(&component.to_le_bytes());
                 }
@@ -681,7 +785,7 @@ fn export_submeshes_glb_with_skins<P: AsRef<Path>>(
             accessors_json.push(format!(
                 r#"{{"bufferView":{},"byteOffset":0,"componentType":5126,"count":{},"type":"VEC4"}}"#,
                 tangent_bv,
-                sm.tangents.len()
+                export_tangents.len()
             ));
             attr_fields.push(format!(r#""TANGENT":{}"#, tangent_acc));
         }
@@ -944,7 +1048,23 @@ fn export_submeshes_glb_with_skins<P: AsRef<Path>>(
             },
         }
 
+        if let Some(em) = sm.material.emissive {
+            mat_extra_json.push_str(&format!(
+                r#","emissiveFactor":[{},{},{}]"#,
+                json_f32(em[0]),
+                json_f32(em[1]),
+                json_f32(em[2])
+            ));
+        }
+
         let mut mat_extensions_json = Vec::new();
+        if let Some(strength) = sm.material.emissive_strength {
+            uses_emissive_strength_ext = true;
+            mat_extensions_json.push(format!(
+                r#""KHR_materials_emissive_strength":{{"emissiveStrength":{}}}"#,
+                json_f32(strength)
+            ));
+        }
         if sm.material.sheen_color.is_some() || sm.material.sheen_roughness.is_some() {
             uses_sheen_ext = true;
             let mut sheen_fields = Vec::new();
@@ -1411,6 +1531,9 @@ fn export_submeshes_glb_with_skins<P: AsRef<Path>>(
     if uses_clearcoat_ext {
         extensions_used.push(r#""KHR_materials_clearcoat""#);
     }
+    if uses_emissive_strength_ext {
+        extensions_used.push(r#""KHR_materials_emissive_strength""#);
+    }
     if uses_gpu_instancing_ext {
         extensions_used.push(r#""EXT_mesh_gpu_instancing""#);
     }
@@ -1700,7 +1823,7 @@ mod tests {
             vec![[1.0, 1.0, 1.0]; 3],
             vec![[0, 1, 2]],
         )
-        .with_material_ext(0.5, 0.2, Some("Collar".to_string()), None, None, None, None, None, None, None, None)
+        .with_material_ext(0.5, 0.2, Some("Collar".to_string()), None, None, None, None, None, None, None, None, None, None)
         .with_allowed_contact("Back".to_string(), Some(0.015), Some("shingled overlap".to_string()))
         .with_allowed_contact("Trim".to_string(), None, None);
         export_surface_glb(&path, &s).expect("export should succeed");
@@ -1784,16 +1907,20 @@ mod tests {
             Some(0.25),
             Some(0.8),
             Some(0.1),
+            Some([0.5, 0.75, 0.9]),
+            Some(2.5),
         );
         export_surface_glb(&path, &surface).expect("pbr extensions export should succeed");
 
         let bytes = fs::read(&path).unwrap();
         let json_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
         let json_str = std::str::from_utf8(&bytes[20..20 + json_len]).unwrap().trim();
+        assert!(json_str.contains(r#""emissiveFactor":[0.5,0.75,0.9]"#));
+        assert!(json_str.contains(r#""KHR_materials_emissive_strength":{"emissiveStrength":2.5}"#));
         assert!(json_str.contains(r#""KHR_materials_sheen":{"sheenColorFactor":[0.9,0.8,0.7],"sheenRoughnessFactor":0.4}"#));
         assert!(json_str.contains(r#""KHR_materials_anisotropy":{"anisotropyStrength":0.6,"anisotropyRotation":0.25}"#));
         assert!(json_str.contains(r#""KHR_materials_clearcoat":{"clearcoatFactor":0.8,"clearcoatRoughnessFactor":0.1}"#));
-        assert!(json_str.contains(r#""extensionsUsed":["KHR_materials_sheen","KHR_materials_anisotropy","KHR_materials_clearcoat"]"#));
+        assert!(json_str.contains(r#""extensionsUsed":["KHR_materials_sheen","KHR_materials_anisotropy","KHR_materials_clearcoat","KHR_materials_emissive_strength"]"#));
 
         let _ = fs::remove_file(&path);
     }

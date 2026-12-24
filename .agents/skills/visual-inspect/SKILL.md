@@ -22,11 +22,11 @@ Never evaluate 3D geometry from a single lit front render. Smooth shading, textu
   - **Consistency rule**: prefer neutral standing poses and even daylight over dramatic wide-angle shots (which distort proportions) or heavy occlusion (tall grass, shadows). Check image dimensions and crop out unrelated scenery before running `vision-map.py` or `render-compare.py`.
 
 ## 2. Multi-Mode Contact Sheets (`lit` + `normals` + `clay`)
-Run `scripts/audit-glb.py` for instant static GLB checks (`alphaMode`, `alphaCutoff`, `TEXCOORD_0`, bound textures — exits non-zero on missing UVs) and `scripts/render-compare.py` after each meaningful geometry change:
+Run `scripts/audit-glb.py` for instant static GLB checks (`alphaMode`, `alphaCutoff`, `TEXCOORD_0`, bound textures — exits non-zero on missing UVs) and `scripts/render-compare.rs` after each meaningful geometry change:
 
 ```bash
 python3 scripts/audit-glb.py examples/<name>.glb
-python3 scripts/render-compare.py examples/<name>.glb \
+./scripts/render-compare.rs examples/<name>.glb \
   -o /tmp/<name>_sheet.png \
   --views "front;25,10;right"
 ```
@@ -44,7 +44,7 @@ python3 scripts/render-compare.py examples/<name>.glb \
 - **Symmetric landmark framing (`--crop-prompt`)**: Run `scripts/crop.rs --union` on **both** the reference photo and the aligned `lit` render so both crops track the same anatomical landmarks automatically (pass `--crop-keep` so a competing whole-body class like `"lion."` absorbs the full-body query without entering the union):
 
 ```bash
-python3 scripts/render-compare.py examples/<name>.glb \
+./scripts/render-compare.rs examples/<name>.glb \
   -o /tmp/<name>_face.png \
   --no-sheet --size 1024x768 \
   --pose-file examples/<name>.pose \
@@ -65,10 +65,10 @@ python3 scripts/render-compare.py examples/<name>.glb \
 align-glb examples/<name>.glb <ref_image> [--pose-joints <j1,j2>] -o /tmp/<name>_aligned.png
 ```
 
-  Replay the cached `.pose` directly in `scripts/render-compare.py` via `--pose-file` (which sets `--ref-view`, `--fov`, and `--pose`) without re-running `align-glb` unless the reference or major proportions change:
+  Replay the cached `.pose` directly in `scripts/render-compare.rs` via `--pose-file` (which sets `--ref-view`, `--fov`, and `--pose`) without re-running `align-glb` unless the reference or major proportions change:
 
 ```bash
-python3 scripts/render-compare.py examples/<name>.glb \
+./scripts/render-compare.rs examples/<name>.glb \
   -o /tmp/<name>_detail.png \
   --views "front;25,10;right" \
   --pose-file examples/<name>.pose \
@@ -76,7 +76,7 @@ python3 scripts/render-compare.py examples/<name>.glb \
   --ref-crop <x0,y0,x1,y1> --render-crop <x0,y0,x1,y1>
 ```
 
-- `scripts/render-compare.py` pre-smooths the reference (`--ref-edge-blur`, default `2.0`) before computing Sobel edges so `ref edges` highlights macro contours instead of surface texture noise.
+- `scripts/render-compare.rs` pre-smooths the reference (`--ref-edge-blur`, default `2.0`) before computing Sobel edges so `ref edges` highlights macro contours instead of surface texture noise.
 - Use `--no-sheet` when iterating on a single `--ref` comparison to skip rendering the full multi-view contact sheet.
 - Use `--prev <old.png>` to report before/after pixel diff (`mean_abs`, `changed%`, `<name>_diff.png`) and flag near-zero changes.
 - **Never rationalize an invisible change**: If a texture, alpha mask, material, or shader edit does not produce an obvious visual difference, run `scripts/audit-glb.py` and render a tight close-up before attributing it to resolution, distance, or antialiasing.
