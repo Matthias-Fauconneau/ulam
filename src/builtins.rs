@@ -2547,6 +2547,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 	);
 
 	/// Computes chart UVs for each submesh via `uvunwrap` or box projection.
+	/// For `mode: "uvunwrap"`, `packing` selects `"shape"` (concavity-nesting, default) or `"fast"` (row-folding, much faster for many charts).
 	#[cfg(feature = "full")]
 	register(
 		env,
@@ -2573,11 +2574,17 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				}),
 				default: Some(nospan(crate::ast::Expr::Bool(false))),
 			},
+			Parameter {
+				name: nospan("packing"),
+				ty: nospan(String::expected_type()),
+				default: Some(nospan(crate::ast::Expr::String("shape".to_string()))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|evaluator, args: &mut Args| {
 			let surface = args.get::<Rc<Surface>>("surface")?;
 			let mode = args.get_or::<String>("mode", "uvunwrap".to_string())?;
+			let packing_name = args.get_or::<String>("packing", "shape".to_string())?;
 			let seam_value = args
 				.named::<Value>("seam")?
 				.filter(|val| !matches!(val, Value::Bool(false)));
@@ -2594,6 +2601,22 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					actual: Spanned::new(Type::anonymous(TypeKind::String), span),
 				});
 			}
+			let packing = match packing_name.as_str() {
+				"shape" => uvunwrap::Packing::Shape,
+				"fast" => uvunwrap::Packing::Fast,
+				_ => {
+					return Err(TypeError::Mismatch {
+						expected: Spanned::new(
+							Type {
+								kind: TypeKind::String,
+								alias: Some("unwrap packing (\"shape\" | \"fast\")"),
+							},
+							span,
+						),
+						actual: Spanned::new(Type::anonymous(TypeKind::String), span),
+					});
+				}
+			};
 			let make_vec3 = |v: [f32; 3]| {
 				Value::Record(Rc::new(vec![
 					("x", Value::Float(v[0])),
@@ -2671,6 +2694,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						&mut indices,
 						seam_flags.as_deref(),
 						&[],
+						packing,
 					)
 					.map_err(|_| TypeError::Mismatch {
 						expected: Spanned::new(

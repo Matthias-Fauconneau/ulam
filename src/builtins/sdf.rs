@@ -196,6 +196,60 @@ fn triangle_refine_scale(
 /// When `refine_boxes` contains regions with differing scales, triangles are partitioned by their
 /// highest matching `refine_box.scale` and passed to `uvunwrap::generate` with per-mesh `scale` so
 /// refined regions receive proportionally higher linear texel density inside the same `[0, 1]^2` atlas.
+/// Runs `uvunwrap` with optional per-stage verbose timing output when `-v` / `ULAM_VERBOSE=1` is set.
+fn run_uvunwrap(
+	inputs: &[uvunwrap::MeshInput<'_>],
+	packing: uvunwrap::Packing,
+) -> std::result::Result<uvunwrap::Atlas, uvunwrap::Error> {
+	let options = uvunwrap::Options {
+		packing,
+		..uvunwrap::Options::default()
+	};
+	if !crate::eval::trace::verbose_enabled() {
+		return uvunwrap::generate(inputs, &options);
+	}
+	let start = std::time::Instant::now();
+	let state = std::sync::Mutex::new((None::<uvunwrap::Stage>, start));
+	let atlas = uvunwrap::generate_with_progress(inputs, &options, |progress| {
+		let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+		if let Some(prev_stage) = guard.0 {
+			if prev_stage != progress.stage {
+				eprintln!(
+					"[ulam]   unwrap::{prev_stage:?} done in {:.2}s",
+					guard.1.elapsed().as_secs_f64()
+				);
+				guard.0 = Some(progress.stage);
+				guard.1 = std::time::Instant::now();
+			}
+		} else {
+			guard.0 = Some(progress.stage);
+			guard.1 = std::time::Instant::now();
+		}
+		true
+	})?;
+	let guard = state.lock().unwrap_or_else(|e| e.into_inner());
+	if let Some(last_stage) = guard.0 {
+		eprintln!(
+			"[ulam]   unwrap::{last_stage:?} done in {:.2}s",
+			guard.1.elapsed().as_secs_f64()
+		);
+	}
+	let packing_name = match packing {
+		uvunwrap::Packing::Shape => "shape",
+		uvunwrap::Packing::Fast => "fast",
+		_ => "other",
+	};
+	eprintln!(
+		"[ulam]   unwrap summary: charts={} pages={} util={:.1}% packing={} total={:.2}s",
+		atlas.chart_count,
+		atlas.page_count,
+		atlas.utilization * 100.0,
+		packing_name,
+		start.elapsed().as_secs_f64()
+	);
+	Ok(atlas)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn uvunwrap_uv_unwrap(
 	positions: &mut Vec<[f32; 3]>,
@@ -208,6 +262,7 @@ pub(crate) fn uvunwrap_uv_unwrap(
 	indices: &mut Vec<[u32; 3]>,
 	seams: Option<&[[bool; 3]]>,
 	refine_boxes: &[crate::sdf::SdfRefineBox],
+	packing: uvunwrap::Packing,
 ) -> std::result::Result<Vec<[f32; 2]>, uvunwrap::Error> {
 	let has_normals = normals.len() == positions.len();
 	let has_tangents = tangents.len() == positions.len();
@@ -237,7 +292,7 @@ pub(crate) fn uvunwrap_uv_unwrap(
 			seams,
 			..uvunwrap::MeshInput::new(positions, &flat_indices)
 		};
-		let atlas = uvunwrap::generate(&[input], &uvunwrap::Options::default())?;
+		let atlas = run_uvunwrap(&[input], packing)?;
 		let out = &atlas.meshes[0];
 
 		let new_positions: Vec<[f32; 3]> = out.vertices.iter().map(|v| positions[v.xref as usize]).collect();
@@ -339,7 +394,7 @@ pub(crate) fn uvunwrap_uv_unwrap(
 		})
 		.collect();
 
-	let atlas = uvunwrap::generate(&inputs, &uvunwrap::Options::default())?;
+	let atlas = run_uvunwrap(&inputs, packing)?;
 
 	let total_vertices: usize = atlas.meshes.iter().map(|m| m.vertices.len()).sum();
 	let total_triangles: usize = atlas.meshes.iter().map(|m| m.indices.len() / 3).sum();
@@ -1095,6 +1150,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 						&mut indices,
 						None,
 						&refine_boxes,
+						uvunwrap::Packing::Shape,
 					)
 					.map_err(|_| TypeError::Mismatch {
 						expected: Spanned::new(

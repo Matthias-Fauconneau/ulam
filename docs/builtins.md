@@ -223,7 +223,8 @@ fn texture_size(texture: Texture) -> (width: int, height: int)
 /// Marks output materials with `transferred_normals = true` when `weight > 0`.
 fn transfer_attributes(surface: Surface, base: Surface, weight: float = 1.0, color_weight: float = 0.0) -> Surface
 /// Computes chart UVs for each submesh via `uvunwrap` or box projection.
-fn unwrap(surface: Surface, mode: string = "uvunwrap", seam: fn(vec3, vec3) -> bool = false) -> Surface
+/// For `mode: "uvunwrap"`, `packing` selects `"shape"` (concavity-nesting, default) or `"fast"` (row-folding, much faster for many charts).
+fn unwrap(surface: Surface, mode: string = "uvunwrap", seam: fn(vec3, vec3) -> bool = false, packing: string = "shape") -> Surface
 fn with_texture(surface: Surface, texture: Texture, mode: string = "merge", channels: [string] = []) -> Surface
 fn worley(seed: int, x: float, y: float, z: float = 0.0) -> WorleyCell
 /// Serializes any ulam value to a JSON file for intermediate inspection or second-pass loading.

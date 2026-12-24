@@ -4344,7 +4344,28 @@ impl Surface {
 				}
 			}
 
-			// 3. Emit crisp-normal rim side walls (and optional 45° bevel strip).
+			// 3. Emit welded rim side walls (and optional 45° bevel strip).
+			// Share corner vertices across adjacent boundary edges along smooth curves so
+			// `uvunwrap` sees continuous ribbon strips instead of thousands of 2-triangle quad charts.
+			let dot = |u: [f32; 3], v: [f32; 3]| -> f32 { u[0] * v[0] + u[1] * v[1] + u[2] * v[2] };
+			// Average bevel/wall normals at each boundary corner so adjacent edges share vertices cleanly.
+			let mut bevel_nrm_acc: HashMap<(i64, i64, i64), [f32; 3]> = HashMap::new();
+			let mut wall_nrm_acc: HashMap<(i64, i64, i64), [f32; 3]> = HashMap::new();
+			struct BoundaryEdgeGeom {
+				ia: usize,
+				ib: usize,
+				ka: (i64, i64, i64),
+				kb: (i64, i64, i64),
+				fa: [f32; 3],
+				fb: [f32; 3],
+				ba: [f32; 3],
+				bb: [f32; 3],
+				ma: [f32; 3],
+				mb: [f32; 3],
+				bnrm: [f32; 3],
+				wnrm: [f32; 3],
+			}
+			let mut edge_geoms: Vec<BoundaryEdgeGeom> = Vec::with_capacity(boundary_edges.len());
 			for &(a, b) in &boundary_edges {
 				let (ia, ib) = (a as usize, b as usize);
 				let fa = positions[ia];
@@ -4355,11 +4376,11 @@ impl Surface {
 				}
 				let ba = positions[back_base as usize + ia];
 				let bb = positions[back_base as usize + ib];
-
+				let ka = pos_key(sm.positions[ia]);
+				let kb = pos_key(sm.positions[ib]);
 				if bevel_dist > 1e-6 {
 					let avg_n = norm(add(extrude_normals[ia], extrude_normals[ib]));
 					let edge_out = norm(cross(edge, avg_n));
-					let dot = |u: [f32; 3], v: [f32; 3]| -> f32 { u[0] * v[0] + u[1] * v[1] + u[2] * v[2] };
 					let pick_out = |v_idx: usize| -> ([f32; 3], f32) {
 						let key = pos_key(sm.positions[v_idx]);
 						let dir = match outward_acc.get(&key) {
@@ -4381,30 +4402,111 @@ impl Surface {
 					let nb = extrude_normals[ib];
 					let ma = add(fa, add(scale(oa, push_a), scale(na, -bevel_dist)));
 					let mb = add(fb, add(scale(ob, push_b), scale(nb, -bevel_dist)));
-
-					// Upper bevel quad: fa -> ma -> mb -> fb
 					let bnrm = norm(cross(sub(ma, fa), sub(mb, fa)));
-					let v_fa = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, fa, bnrm, ia);
-					let v_ma = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, ma, bnrm, ia);
-					let v_mb = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, mb, bnrm, ib);
-					let v_fb = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, fb, bnrm, ib);
+					let wnrm = norm(cross(sub(ba, ma), sub(bb, ma)));
+					bevel_nrm_acc.entry(ka).and_modify(|v| *v = add(*v, bnrm)).or_insert(bnrm);
+					bevel_nrm_acc.entry(kb).and_modify(|v| *v = add(*v, bnrm)).or_insert(bnrm);
+					wall_nrm_acc.entry(ka).and_modify(|v| *v = add(*v, wnrm)).or_insert(wnrm);
+					wall_nrm_acc.entry(kb).and_modify(|v| *v = add(*v, wnrm)).or_insert(wnrm);
+					edge_geoms.push(BoundaryEdgeGeom { ia, ib, ka, kb, fa, fb, ba, bb, ma, mb, bnrm, wnrm });
+				} else {
+					let wnrm = norm(cross(sub(ba, fa), sub(bb, fa)));
+					wall_nrm_acc.entry(ka).and_modify(|v| *v = add(*v, wnrm)).or_insert(wnrm);
+					wall_nrm_acc.entry(kb).and_modify(|v| *v = add(*v, wnrm)).or_insert(wnrm);
+					edge_geoms.push(BoundaryEdgeGeom { ia, ib, ka, kb, fa, fb, ba, bb, ma: fa, mb: fb, bnrm: wnrm, wnrm });
+				}
+			}
+
+			// Share corner vertices across adjacent edges unless the local crease exceeds ~60°.
+			let crease_cos = 0.5_f32;
+			let mut bevel_corner_cache: HashMap<(i64, i64, i64), (u32, u32)> = HashMap::new();
+			let mut wall_corner_cache: HashMap<(i64, i64, i64), (u32, u32)> = HashMap::new();
+			for g in &edge_geoms {
+				if bevel_dist > 1e-6 {
+					let bavg_a = norm(bevel_nrm_acc[&g.ka]);
+					let bavg_b = norm(bevel_nrm_acc[&g.kb]);
+					let (v_fa, v_ma) = if dot(bavg_a, g.bnrm) >= crease_cos {
+						*bevel_corner_cache.entry(g.ka).or_insert_with(|| {
+							let vf = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.fa, bavg_a, g.ia);
+							let vm = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.ma, bavg_a, g.ia);
+							(vf, vm)
+						})
+					} else {
+						(
+							push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.fa, g.bnrm, g.ia),
+							push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.ma, g.bnrm, g.ia),
+						)
+					};
+					let (v_fb, v_mb) = if dot(bavg_b, g.bnrm) >= crease_cos {
+						*bevel_corner_cache.entry(g.kb).or_insert_with(|| {
+							let vf = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.fb, bavg_b, g.ib);
+							let vm = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.mb, bavg_b, g.ib);
+							(vf, vm)
+						})
+					} else {
+						(
+							push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.fb, g.bnrm, g.ib),
+							push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.mb, g.bnrm, g.ib),
+						)
+					};
 					indices.push([v_fa, v_ma, v_mb]);
 					indices.push([v_fa, v_mb, v_fb]);
 
-					// Lower wall quad: ma -> ba -> bb -> mb
-					let wnrm = norm(cross(sub(ba, ma), sub(bb, ma)));
-					let w_ma = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, ma, wnrm, ia);
-					let w_ba = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, ba, wnrm, ia);
-					let w_bb = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, bb, wnrm, ib);
-					let w_mb = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, mb, wnrm, ib);
+					let wavg_a = norm(wall_nrm_acc[&g.ka]);
+					let wavg_b = norm(wall_nrm_acc[&g.kb]);
+					let (w_ma, w_ba) = if dot(wavg_a, g.wnrm) >= crease_cos {
+						*wall_corner_cache.entry(g.ka).or_insert_with(|| {
+							let wm = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.ma, wavg_a, g.ia);
+							let wb = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.ba, wavg_a, g.ia);
+							(wm, wb)
+						})
+					} else {
+						(
+							push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.ma, g.wnrm, g.ia),
+							push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.ba, g.wnrm, g.ia),
+						)
+					};
+					let (w_mb, w_bb) = if dot(wavg_b, g.wnrm) >= crease_cos {
+						*wall_corner_cache.entry(g.kb).or_insert_with(|| {
+							let wm = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.mb, wavg_b, g.ib);
+							let wb = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.bb, wavg_b, g.ib);
+							(wm, wb)
+						})
+					} else {
+						(
+							push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.mb, g.wnrm, g.ib),
+							push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.bb, g.wnrm, g.ib),
+						)
+					};
 					indices.push([w_ma, w_ba, w_bb]);
 					indices.push([w_ma, w_bb, w_mb]);
 				} else {
-					let wnrm = norm(cross(sub(ba, fa), sub(bb, fa)));
-					let v_fa = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, fa, wnrm, ia);
-					let v_ba = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, ba, wnrm, ia);
-					let v_bb = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, bb, wnrm, ib);
-					let v_fb = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, fb, wnrm, ib);
+					let wavg_a = norm(wall_nrm_acc[&g.ka]);
+					let wavg_b = norm(wall_nrm_acc[&g.kb]);
+					let (v_fa, v_ba) = if dot(wavg_a, g.wnrm) >= crease_cos {
+						*wall_corner_cache.entry(g.ka).or_insert_with(|| {
+							let vf = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.fa, wavg_a, g.ia);
+							let vb = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.ba, wavg_a, g.ia);
+							(vf, vb)
+						})
+					} else {
+						(
+							push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.fa, g.wnrm, g.ia),
+							push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.ba, g.wnrm, g.ia),
+						)
+					};
+					let (v_fb, v_bb) = if dot(wavg_b, g.wnrm) >= crease_cos {
+						*wall_corner_cache.entry(g.kb).or_insert_with(|| {
+							let vf = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.fb, wavg_b, g.ib);
+							let vb = push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.bb, wavg_b, g.ib);
+							(vf, vb)
+						})
+					} else {
+						(
+							push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.fb, g.wnrm, g.ib),
+							push_rim_vert(&mut positions, &mut normals, &mut colors, &mut uvs, &mut joints, &mut weights, &mut biome_weights, g.bb, g.wnrm, g.ib),
+						)
+					};
 					indices.push([v_fa, v_ba, v_bb]);
 					indices.push([v_fa, v_bb, v_fb]);
 				}
