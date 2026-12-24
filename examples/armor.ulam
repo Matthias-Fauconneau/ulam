@@ -1127,16 +1127,16 @@ fn build_throat_clasp(stations: [TorsoParams], plate_color: Color, trim_color: C
 
 // Wide curved steel shoulder collar band with rivets, seated flush onto the inner pauldron dome.
 fn build_shoulder_trim_and_rivets(trim_color: Color, rivet_color: Color) -> (trim: Surface, rivets: Surface) {
-    band_prof = chamfered_bar(0.015, 0.012, bevel: 0.0038);
+    band_prof = chamfered_bar(0.015, 0.014, bevel: 0.0038);
     band_pts = range(0, 17) |>> fn(i: int) -> (position: Vec3, normal: Vec3, uv: uv) {
         s = i / 16.0;
         signed_s = s * 2.0 - 1.0;
         ang = signed_s * 1.18;
         ca = cos(ang);
         sa = sin(ang);
-        px = 0.212 + 0.090 * ca;
-        py = 0.864 + 0.048 * (1.0 - 0.84 * signed_s * signed_s);
-        pz = -0.024 + 0.148 * sa;
+        px = 0.216 + 0.096 * ca;
+        py = 0.880 + 0.050 * (1.0 - 0.82 * signed_s * signed_s);
+        pz = -0.024 + 0.156 * sa;
         n = norm3(v3(0.68 * ca + 0.25, 0.56, sa * 0.72));
         (position: v3(px, py, pz), normal: n, uv: (u: s, v: 0.5))
     };
