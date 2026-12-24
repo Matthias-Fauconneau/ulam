@@ -3088,7 +3088,7 @@ impl Surface {
 		max_dist: f32,
 		part_filter: Option<&str>,
 	) -> Self {
-		self.ensure_clearance_against(&[base], clearance, max_dist, part_filter).0
+		self.ensure_clearance_against(&[base], clearance, max_dist, part_filter, false, None, false).0
 	}
 
 	/// Pushes any vertex of `self` that lies inside or closer than `clearance` along the
@@ -3123,6 +3123,9 @@ impl Surface {
 		clearance: f32,
 		max_dist: f32,
 		part_filter: Option<&str>,
+		rigid: bool,
+		hinge: Option<([f32; 3], [f32; 3])>,
+		inside: bool,
 	) -> (Self, (usize, usize, f32)) {
 		let total_vertices: usize = self.submeshes.iter().map(|sm| sm.positions.len()).sum();
 		let max_d = max_dist.max(0.0);
@@ -3296,6 +3299,11 @@ impl Surface {
 		let mut stack: Vec<u32> = Vec::with_capacity(64);
 		let mut moved_vertices: usize = 0;
 		let mut max_push: f32 = 0.0;
+		let mut rigid_deltas: Vec<[f32; 3]> = Vec::new();
+		let mut rigid_sum = [0.0f32; 3];
+		let mut hinge_hits: Vec<([f32; 3], [f32; 3], f32)> = Vec::new();
+		let hinge_axis = hinge.map(|(o, a)| (o, norm(a)));
+		let use_hinge = hinge_axis.is_some();
 		for sm in &self.submeshes {
 			let mut positions = sm.positions.clone();
 			for p in &mut positions {
@@ -3347,22 +3355,100 @@ impl Surface {
 					}
 				}
 				if let Some((q, n)) = best_hit {
-					let signed_dist = dot(sub(*p, q), n);
+					let eff_n = if inside { scale(n, -1.0) } else { n };
+					let signed_dist = dot(sub(*p, q), eff_n);
 					if signed_dist < clearance {
-						let next_p = add(q, scale(n, clearance));
+						let next_p = add(q, scale(eff_n, clearance));
 						let delta = sub(next_p, *p);
-						let push = dot(delta, delta).sqrt();
-						if push > max_push {
-							max_push = push;
+						if use_hinge {
+							let needed = clearance - signed_dist;
+							hinge_hits.push((*p, eff_n, needed));
+						} else if rigid {
+							rigid_sum = add(rigid_sum, delta);
+							rigid_deltas.push(delta);
+						} else {
+							let push = dot(delta, delta).sqrt();
+							if push > max_push {
+								max_push = push;
+							}
+							moved_vertices += 1;
+							*p = next_p;
 						}
-						moved_vertices += 1;
-						*p = next_p;
 					}
 				}
 			}
 			let mut next = sm.clone();
 			next.positions = positions;
 			out_submeshes.push(next);
+		}
+
+		if let Some((origin, axis)) = hinge_axis {
+			if !hinge_hits.is_empty() {
+				let vote: f32 = hinge_hits
+					.iter()
+					.map(|(p, n, needed)| dot(cross(axis, sub(*p, origin)), *n) * *needed)
+					.sum();
+				let sign = if vote >= 0.0 { 1.0f32 } else { -1.0f32 };
+				let mut max_angle = 0.0f32;
+				for (p, n, needed) in &hinge_hits {
+					let r = sub(*p, origin);
+					let rate = sign * dot(cross(axis, r), *n);
+					if rate > 0.02 {
+						let angle = (*needed / rate).clamp(0.0, 0.15);
+						if angle > max_angle {
+							max_angle = angle;
+						}
+					}
+				}
+				if max_angle > 1e-6 {
+					let theta = sign * max_angle;
+					let cos_t = theta.cos();
+					let sin_t = theta.sin();
+					let rotate = |v: [f32; 3]| -> [f32; 3] {
+						let k_dot_v = dot(axis, v);
+						let k_cross_v = cross(axis, v);
+						add(
+							add(scale(v, cos_t), scale(k_cross_v, sin_t)),
+							scale(axis, k_dot_v * (1.0 - cos_t)),
+						)
+					};
+					for sm in &mut out_submeshes {
+						for p in &mut sm.positions {
+							let next_p = add(origin, rotate(sub(*p, origin)));
+							let d = sub(next_p, *p);
+							let push = dot(d, d).sqrt();
+							if push > max_push {
+								max_push = push;
+							}
+							*p = next_p;
+						}
+						for n in &mut sm.normals {
+							*n = norm(rotate(*n));
+						}
+						for t in &mut sm.tangents {
+							let r = rotate([t[0], t[1], t[2]]);
+							*t = [r[0], r[1], r[2], t[3]];
+						}
+					}
+					moved_vertices = total_vertices;
+				}
+			}
+		} else if rigid && !rigid_deltas.is_empty() {
+			let dir = norm(rigid_sum);
+			let shift_mag = rigid_deltas
+				.iter()
+				.map(|d| dot(*d, dir))
+				.fold(0.0f32, f32::max);
+			if shift_mag > 1e-8 {
+				let shift = scale(dir, shift_mag);
+				for sm in &mut out_submeshes {
+					for p in &mut sm.positions {
+						*p = add(*p, shift);
+					}
+				}
+				moved_vertices = total_vertices;
+				max_push = shift_mag;
+			}
 		}
 
 		(

@@ -3134,7 +3134,14 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 	/// Pushes any vertex of `surface` that lies inside or closer than `clearance` along the
 	/// closest triangle normal of `base` (`Surface` or `[Surface]`, within `max_dist`) outward
 	/// to `hit_pos + normal * clearance`. Optional `part` restricts base triangles to the named
-	/// material/part. When `verbose` is true, logs moved vertex count and max push distance to stderr.
+	/// material/part. When `rigid` is true, translates the entire surface rigidly along the
+	/// aggregate push direction instead of deforming individual vertices (preserving smooth domes).
+	/// When `hinge_axis` is non-zero, rotates the entire surface rigidly around the line
+	/// `(hinge_origin, hinge_axis)` by the minimum angle needed to clear colliding vertices
+	/// (keeping points along the hinge axis fixed).
+	/// When `inside` is true, flips the target side to enforce clearance along `-normal`
+	/// (keeping vertices inside or behind `base` rather than outside).
+	/// When `verbose` is true, logs moved vertex count and max push distance to stderr.
 	register(
 		env,
 		"ensure_clearance",
@@ -3169,6 +3176,34 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				ty: nospan(Type::anonymous(TypeKind::Bool)),
 				default: Some(nospan(crate::ast::Expr::Bool(false))),
 			},
+			Parameter {
+				name: nospan("rigid"),
+				ty: nospan(Type::anonymous(TypeKind::Bool)),
+				default: Some(nospan(crate::ast::Expr::Bool(false))),
+			},
+			Parameter {
+				name: nospan("hinge_origin"),
+				ty: nospan(vec3::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Record(vec![
+					("x", nospan(crate::ast::Expr::Float(0.0))),
+					("y", nospan(crate::ast::Expr::Float(0.0))),
+					("z", nospan(crate::ast::Expr::Float(0.0))),
+				]))),
+			},
+			Parameter {
+				name: nospan("hinge_axis"),
+				ty: nospan(vec3::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Record(vec![
+					("x", nospan(crate::ast::Expr::Float(0.0))),
+					("y", nospan(crate::ast::Expr::Float(0.0))),
+					("z", nospan(crate::ast::Expr::Float(0.0))),
+				]))),
+			},
+			Parameter {
+				name: nospan("inside"),
+				ty: nospan(Type::anonymous(TypeKind::Bool)),
+				default: Some(nospan(crate::ast::Expr::Bool(false))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_, args: &mut Args| {
@@ -3198,9 +3233,15 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let max_dist = args.get_or::<f32>("max_dist", 0.1)?;
 			let part = args.get_or::<String>("part", String::new())?;
 			let verbose = args.get_or::<bool>("verbose", false)?;
+			let rigid = args.get_or::<bool>("rigid", false)?;
+			let hinge_origin = args.get_or::<vec3>("hinge_origin", vec3([0.0, 0.0, 0.0]))?.0;
+			let hinge_axis = args.get_or::<vec3>("hinge_axis", vec3([0.0, 0.0, 0.0]))?.0;
+			let inside = args.get_or::<bool>("inside", false)?;
+			let axis_len_sq = hinge_axis[0] * hinge_axis[0] + hinge_axis[1] * hinge_axis[1] + hinge_axis[2] * hinge_axis[2];
+			let hinge = (axis_len_sq > 1e-12).then_some((hinge_origin, hinge_axis));
 			let filter = if part.is_empty() { None } else { Some(part.as_str()) };
 			let (result, (total, moved, max_push)) =
-				surface.ensure_clearance_against(&base_refs, clearance, max_dist, filter);
+				surface.ensure_clearance_against(&base_refs, clearance, max_dist, filter, rigid, hinge, inside);
 			if verbose {
 				let label = if part.is_empty() { "" } else { part.as_str() };
 				if label.is_empty() {

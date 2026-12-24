@@ -46,8 +46,15 @@ fn cos(x: float) -> float
 /// Pushes any vertex of `surface` that lies inside or closer than `clearance` along the
 /// closest triangle normal of `base` (`Surface` or `[Surface]`, within `max_dist`) outward
 /// to `hit_pos + normal * clearance`. Optional `part` restricts base triangles to the named
-/// material/part. When `verbose` is true, logs moved vertex count and max push distance to stderr.
-fn ensure_clearance(surface: Surface, base: any, clearance: float = 0.002, max_dist: float = 0.1, part: string = "", verbose: bool = false) -> Surface
+/// material/part. When `rigid` is true, translates the entire surface rigidly along the
+/// aggregate push direction instead of deforming individual vertices (preserving smooth domes).
+/// When `hinge_axis` is non-zero, rotates the entire surface rigidly around the line
+/// `(hinge_origin, hinge_axis)` by the minimum angle needed to clear colliding vertices
+/// (keeping points along the hinge axis fixed).
+/// When `inside` is true, flips the target side to enforce clearance along `-normal`
+/// (keeping vertices inside or behind `base` rather than outside).
+/// When `verbose` is true, logs moved vertex count and max push distance to stderr.
+fn ensure_clearance(surface: Surface, base: any, clearance: float = 0.002, max_dist: float = 0.1, part: string = "", verbose: bool = false, rigid: bool = false, hinge_origin: vec3 = (x: 0.0, y: 0.0, z: 0.0), hinge_axis: vec3 = (x: 0.0, y: 0.0, z: 0.0), inside: bool = false) -> Surface
 fn eval_frame(curve: CubicPath, t: float) -> frame
 fn eval_tangent_frame(curve: CubicPath, t: float) -> frame
 fn exp(x: float) -> float
