@@ -244,6 +244,7 @@ pub(crate) fn register_with_named_args<'t>(
 	);
 }
 
+#[allow(unused_doc_comments)]
 pub fn register_core_builtins<'t>(ref mut env: &mut Environment<'t>) {
 	// --- Functions ---
 	// --- Maths ---
@@ -320,6 +321,60 @@ pub fn register_core_builtins<'t>(ref mut env: &mut Environment<'t>) {
 		|_, [arg]: [&EvaluatedArg<'t>; _]| match &*arg.value {
 			Value::List(items) => Ok(Value::Integer(items.len() as i64)),
 			other => unreachable!("Expected List for len(), got {:?}", other),
+		},
+	);
+	/// Reduces `list` from left to right starting from `init`, calling `step(acc, item)` for each element.
+	register(
+		env,
+		"fold",
+		vec![
+			Parameter {
+				name: nospan("list"),
+				ty: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(Type::anonymous(TypeKind::Any)))))),
+				default: None,
+			},
+			Parameter {
+				name: nospan("init"),
+				ty: nospan(Type::anonymous(TypeKind::Any)),
+				default: None,
+			},
+			Parameter {
+				name: nospan("step"),
+				ty: nospan(Type::anonymous(TypeKind::Function {
+					parameter_types: vec![
+						nospan(Type::anonymous(TypeKind::Any)),
+						nospan(Type::anonymous(TypeKind::Any)),
+					],
+					return_type: Box::new(nospan(Type::anonymous(TypeKind::Any))),
+				})),
+				default: None,
+			},
+		],
+		Type::anonymous(TypeKind::Any),
+		|env, [list_arg, init_arg, step_arg]: [&EvaluatedArg<'t>; _]| {
+			let items = match &*list_arg.value {
+				Value::List(items) => items.clone(),
+				other => unreachable!("Expected List for fold(), got {:?}", other),
+			};
+			let step = step_arg.value.clone();
+			let call_span = step_arg.span;
+			let mut acc = (*init_arg.value).clone();
+			for item in items.iter() {
+				let args = [
+					EvaluatedArg {
+						name: None,
+						value: Spanned::new(acc, call_span),
+						span: call_span,
+					},
+					EvaluatedArg {
+						name: None,
+						value: Spanned::new(item.clone(), list_arg.span),
+						span: list_arg.span,
+					},
+				];
+				acc = env.invoke_callable(step.clone(), &args, call_span)?;
+			}
+			Ok(acc)
 		},
 	);
 }

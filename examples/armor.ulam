@@ -313,9 +313,8 @@ fn conformal_point(
 }
 
 // Builds a true interior-sampled conformal armor plate shell directly in `(angle, v)` space.
-// Because EVERY interior vertex evaluates `sample_torso_surface_point`, plates never cut
-// straight chords through the curved torso. `off_top` < `off_bot` creates authentic shingled
-// overlap where upper plates flare cleanly outside lower plates with zero intersections.
+// Clears the base sheet against `underlayers` BEFORE `solidify(..., center: 1.0)` so uniform
+// plate thickness is preserved and outer layers never clip lower layers or concave waist curves.
 fn build_conformal_plate(
     stations: [TorsoParams],
     angle_left: float,
@@ -329,7 +328,10 @@ fn build_conformal_plate(
     ridge_peak: float,
     ridge_power: float,
     plate_color: Color,
-    zone_name: string
+    zone_name: string,
+    underlayers: [Surface] = [],
+    clearance: float = 0.0008,
+    thickness: float = 0.004
 ) -> Surface {
     band = [
         (
@@ -356,13 +358,18 @@ fn build_conformal_plate(
             zone: zone_name,
         ),
     ];
-    sheet = band
+    raw_sheet = band
         |> bandmesh(res_u: res_u)
         |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface };
-    solid_plate = solidify(sheet, thickness: 0.006, bevel: 0.28, center: 0.0);
-    rim_profile = rolled_rim(0.0022, 0.0030);
+    sheet = if len(underlayers) > 0 {
+        ensure_clearance(raw_sheet, underlayers, clearance: clearance, max_dist: 0.06)
+    } else {
+        raw_sheet
+    };
+    solid_plate = solidify(sheet, thickness: thickness, bevel: 0.25, center: 1.0);
+    rim_profile = rolled_rim(0.0018, 0.0024);
     rims = boundary_loops(sheet) |>> fn(lp: Loop) -> Surface {
-        sweep_rail(lp, rim_profile, offset: 0.0, solid: true, color: plate_color)
+        sweep_rail(lp, rim_profile, offset: 0.0005, solid: true, color: plate_color)
     };
     combine([solid_plate, combine(rims)])
 }
@@ -421,7 +428,14 @@ type ShingleTier = (
     ridge: float,
 );
 
+// Radial layer stack constants (single source of truth for nested plate clearances).
+let layer_flank_in: float  = 0.0010;
+let layer_flank_out: float = 0.0028;
+let layer_plate_in: float  = 0.0032;
+let layer_plate_out: float = 0.0070;
+
 // Builds a vertically shingled stack of conformal gothic plates centered at `center_angle`.
+// Folds bottom-to-top so each upper tier clears the lower tier(s) beneath it automatically.
 fn build_shingle_stack(
     stations: [TorsoParams],
     center_angle: float,
@@ -431,10 +445,16 @@ fn build_shingle_stack(
     res_v: int,
     ridge_power: float,
     plate_color: Color,
-    zone_name: string
+    zone_name: string,
+    underlayers: [Surface] = [],
+    clearance: float = 0.0008,
+    thickness: float = 0.004
 ) -> Surface {
-    plates = tiers |>> fn(tier: ShingleTier) -> Surface {
-        build_conformal_plate(
+    n = len(tiers);
+    bottom_up = range(0, n) |>> fn(i: int) -> ShingleTier { tiers[n - 1 - i] };
+    init = (plates: [] : [Surface], blockers: underlayers);
+    acc = fold(bottom_up, init, fn(state: (plates: [Surface], blockers: [Surface]), tier: ShingleTier) -> (plates: [Surface], blockers: [Surface]) {
+        plate = build_conformal_plate(
             stations,
             center_angle - tier.arc,
             center_angle + tier.arc,
@@ -454,29 +474,40 @@ fn build_shingle_stack(
             ridge_power,
             plate_color,
             zone_name,
-        )
-    };
-    combine(plates)
+            underlayers: state.blockers,
+            clearance: clearance,
+            thickness: thickness,
+        );
+        // Append the new plate as a blocker for subsequent upper tiers.
+        next_plates = range(0, len(state.plates) + 1) |>> fn(j: int) -> Surface {
+            if j < len(state.plates) { state.plates[j] } else { plate }
+        };
+        next_blockers = range(0, len(state.blockers) + 1) |>> fn(j: int) -> Surface {
+            if j < len(state.blockers) { state.blockers[j] } else { plate }
+        };
+        (plates: next_plates, blockers: next_blockers)
+    });
+    combine(acc.plates)
 }
 
 // Builds conformal front abdomen or back spine concave-gothic chevron stack.
-// Strict shingled offsets guarantee zero intersections with ArmorBase and adjacent tiers.
+// Shares lateral overlap margin with the underlying continuous `FlankLames` layer.
 fn build_chevron_plates(stations: [TorsoParams], center_angle: float, half_arc_base: float, is_front: bool, plate_color: Color, trim_color: Color) -> Surface {
     tiers = if is_front {
         [
-            (v_top: 0.505, v_bot: 0.398, arc: half_arc_base * 0.76, dip: 0.072, power: 1.48, off_top: 0.003, off_bot: 0.007, ridge: 0.009),
-            (v_top: 0.398, v_bot: 0.312, arc: half_arc_base * 0.64, dip: 0.074, power: 1.48, off_top: 0.003, off_bot: 0.007, ridge: 0.008),
-            (v_top: 0.314, v_bot: 0.232, arc: half_arc_base * 0.56, dip: 0.070, power: 1.46, off_top: 0.003, off_bot: 0.007, ridge: 0.008),
-            (v_top: 0.234, v_bot: 0.156, arc: half_arc_base * 0.48, dip: 0.066, power: 1.44, off_top: 0.003, off_bot: 0.007, ridge: 0.007),
-            (v_top: 0.158, v_bot: 0.088, arc: half_arc_base * 0.42, dip: 0.060, power: 1.40, off_top: 0.003, off_bot: 0.006, ridge: 0.007),
+            (v_top: 0.520, v_bot: 0.398, arc: half_arc_base * 0.84, dip: 0.072, power: 1.48, off_top: layer_plate_in, off_bot: layer_plate_out, ridge: 0.0085),
+            (v_top: 0.402, v_bot: 0.308, arc: half_arc_base * 0.72, dip: 0.074, power: 1.48, off_top: layer_plate_in, off_bot: layer_plate_out, ridge: 0.0080),
+            (v_top: 0.312, v_bot: 0.222, arc: half_arc_base * 0.64, dip: 0.070, power: 1.46, off_top: layer_plate_in, off_bot: layer_plate_out, ridge: 0.0075),
+            (v_top: 0.226, v_bot: 0.136, arc: half_arc_base * 0.56, dip: 0.066, power: 1.44, off_top: layer_plate_in, off_bot: layer_plate_out, ridge: 0.0070),
+            (v_top: 0.142, v_bot: 0.044, arc: half_arc_base * 0.52, dip: 0.056, power: 1.40, off_top: layer_plate_in, off_bot: layer_plate_out - 0.001, ridge: 0.0065),
         ]
     } else {
         [
-            (v_top: 0.525, v_bot: 0.438, arc: half_arc_base * 0.80, dip: 0.072, power: 1.48, off_top: 0.003, off_bot: 0.007, ridge: 0.009),
-            (v_top: 0.440, v_bot: 0.352, arc: half_arc_base * 0.68, dip: 0.074, power: 1.48, off_top: 0.003, off_bot: 0.007, ridge: 0.008),
-            (v_top: 0.354, v_bot: 0.268, arc: half_arc_base * 0.58, dip: 0.070, power: 1.46, off_top: 0.003, off_bot: 0.007, ridge: 0.008),
-            (v_top: 0.270, v_bot: 0.184, arc: half_arc_base * 0.50, dip: 0.066, power: 1.44, off_top: 0.003, off_bot: 0.007, ridge: 0.007),
-            (v_top: 0.186, v_bot: 0.094, arc: half_arc_base * 0.42, dip: 0.060, power: 1.40, off_top: 0.003, off_bot: 0.006, ridge: 0.007),
+            (v_top: 0.540, v_bot: 0.438, arc: half_arc_base * 0.86, dip: 0.072, power: 1.48, off_top: layer_plate_in, off_bot: layer_plate_out, ridge: 0.0085),
+            (v_top: 0.442, v_bot: 0.350, arc: half_arc_base * 0.76, dip: 0.074, power: 1.48, off_top: layer_plate_in, off_bot: layer_plate_out, ridge: 0.0080),
+            (v_top: 0.354, v_bot: 0.262, arc: half_arc_base * 0.66, dip: 0.070, power: 1.46, off_top: layer_plate_in, off_bot: layer_plate_out, ridge: 0.0075),
+            (v_top: 0.266, v_bot: 0.172, arc: half_arc_base * 0.58, dip: 0.066, power: 1.44, off_top: layer_plate_in, off_bot: layer_plate_out, ridge: 0.0070),
+            (v_top: 0.178, v_bot: 0.048, arc: half_arc_base * 0.52, dip: 0.056, power: 1.40, off_top: layer_plate_in, off_bot: layer_plate_out - 0.001, ridge: 0.0065),
         ]
     };
     build_shingle_stack(
@@ -492,14 +523,17 @@ fn build_chevron_plates(stations: [TorsoParams], center_angle: float, half_arc_b
     )
 }
 
-// Articulated side ribcage/waist flank lames nested snugly behind the side straps.
+// Continuous articulated side ribcage/waist/hip flank lame stack (layer 1).
+// Eliminates bare fabric voids along the flanks by spanning from armhole bottom down to hem.
 fn build_flank_lames(stations: [TorsoParams], flank_color: Color) -> Surface {
     tiers = [
-        (v_top: 0.455, v_bot: 0.378, arc: 0.48, dip: 0.016, power: 1.35, off_top: 0.0005, off_bot: 0.0020, ridge: 0.000),
-        (v_top: 0.370, v_bot: 0.293, arc: 0.52, dip: 0.016, power: 1.35, off_top: 0.0005, off_bot: 0.0020, ridge: 0.000),
-        (v_top: 0.285, v_bot: 0.210, arc: 0.54, dip: 0.016, power: 1.35, off_top: 0.0005, off_bot: 0.0020, ridge: 0.000),
+        (v_top: 0.468, v_bot: 0.392, arc: 1.00, dip: 0.014, power: 1.35, off_top: layer_flank_in, off_bot: layer_flank_out, ridge: 0.000),
+        (v_top: 0.398, v_bot: 0.312, arc: 1.02, dip: 0.014, power: 1.35, off_top: layer_flank_in, off_bot: layer_flank_out, ridge: 0.000),
+        (v_top: 0.318, v_bot: 0.228, arc: 1.04, dip: 0.014, power: 1.35, off_top: layer_flank_in, off_bot: layer_flank_out, ridge: 0.000),
+        (v_top: 0.236, v_bot: 0.138, arc: 1.06, dip: 0.014, power: 1.35, off_top: layer_flank_in, off_bot: layer_flank_out, ridge: 0.000),
+        (v_top: 0.146, v_bot: 0.015, arc: 1.10, dip: 0.012, power: 1.35, off_top: layer_flank_in, off_bot: layer_flank_out, ridge: 0.000),
     ];
-    right_flank = build_shingle_stack(stations, pi * 0.5, tiers, 0.50, 14, 6, 1.10, flank_color, "flank_lame");
+    right_flank = build_shingle_stack(stations, pi * 0.5, tiers, 0.50, 20, 6, 1.10, flank_color, "flank_lame");
     combine([right_flank, mirror(right_flank, axis: "x")])
 }
 
@@ -507,21 +541,21 @@ fn build_flank_lames(stations: [TorsoParams], flank_color: Color) -> Surface {
 fn build_bust_plates(stations: [TorsoParams], plate_color: Color, trim_color: Color) -> Surface {
     right_plate = build_conformal_plate(
         stations,
-        0.04,
-        0.87,
+        0.02,
+        0.96,
         fn(s: float) -> float {
-            0.548 + 0.064 * pow(sin(s * pi), 0.82) - 0.022 * s
+            0.568 + 0.088 * pow(sin(s * pi), 0.78) - 0.018 * s
         },
         fn(s: float) -> float {
             d = abs(s - 0.42) / 0.58;
             cusp = pow(clamp(1.0 - d, 0.0, 1.0), 1.32);
-            0.502 - 0.095 * cusp + 0.018 * s
+            0.500 - 0.098 * cusp + 0.016 * s
         },
-        20,
+        22,
         12,
-        0.013,
-        0.020,
-        0.016,
+        0.011,
+        0.018,
+        0.015,
         1.20,
         plate_color,
         "breastplate",
@@ -533,26 +567,25 @@ fn build_bust_plates(stations: [TorsoParams], plate_color: Color, trim_color: Co
 fn build_back_scapula_plates(stations: [TorsoParams], plate_color: Color, trim_color: Color) -> Surface {
     right_plate = build_conformal_plate(
         stations,
-        pi - 0.80,
-        pi - 0.03,
+        pi - 0.92,
+        pi - 0.015,
         fn(s: float) -> float {
             // u = 0 at spine centerline, u = 1 at outer shoulder edge.
             u = 1.0 - s;
-            // Crisp gothic shoulder peak near u = 0.62 dipping sharply toward spine to nest below the collar yoke.
-            shoulder_peak = pow(clamp(1.0 - abs(u - 0.64) / 0.64, 0.0, 1.0), 1.25);
-            0.555 + 0.078 * shoulder_peak - 0.015 * u
+            // Broad gothic shoulder peak meeting the collar yoke cleanly with zero bare neck gap.
+            shoulder_peak = pow(clamp(1.0 - abs(u - 0.62) / 0.62, 0.0, 1.0), 1.20);
+            0.582 + 0.092 * shoulder_peak - 0.012 * u
         },
         fn(s: float) -> float {
             u = 1.0 - s;
-            // Broad angular V-tip pointing slightly inward-down toward the top spine chevron.
             tip = pow(clamp(1.0 - abs(u - 0.42) / 0.58, 0.0, 1.0), 1.20);
-            0.505 - 0.068 * tip + 0.025 * u
+            0.502 - 0.072 * tip + 0.022 * u
         },
-        18,
+        20,
         10,
-        0.011,
-        0.017,
-        0.018,
+        0.010,
+        0.016,
+        0.016,
         1.15,
         plate_color,
         "back_scapula",
@@ -561,17 +594,18 @@ fn build_back_scapula_plates(stations: [TorsoParams], plate_color: Color, trim_c
 }
 
 // High standing conformal gorget collar plates (front throat V-guard + back scalloped yoke).
+// Lower yoke tier tucks cleanly beneath Breastplates and BackScapula in the layer stack.
 fn build_collar_plates(stations: [TorsoParams], plate_color: Color, trim_color: Color) -> Surface {
     back_tiers = [
-        (v_top: 1.000, v_bot: 0.855, arc: 1.58, dip: 0.036, power: 1.48, off_top: 0.003, off_bot: 0.007, ridge: 0.006),
-        (v_top: 0.862, v_bot: 0.742, arc: 1.12, dip: 0.052, power: 1.46, off_top: 0.003, off_bot: 0.007, ridge: 0.007),
-        (v_top: 0.748, v_bot: 0.642, arc: 0.88, dip: 0.048, power: 1.44, off_top: 0.003, off_bot: 0.007, ridge: 0.007),
+        (v_top: 1.000, v_bot: 0.855, arc: 1.62, dip: 0.036, power: 1.48, off_top: layer_plate_in, off_bot: layer_plate_out, ridge: 0.006),
+        (v_top: 0.862, v_bot: 0.728, arc: 1.18, dip: 0.052, power: 1.46, off_top: layer_plate_in, off_bot: layer_plate_out, ridge: 0.007),
+        (v_top: 0.738, v_bot: 0.625, arc: 0.90, dip: 0.046, power: 1.44, off_top: layer_flank_out, off_bot: layer_plate_in + 0.001, ridge: 0.004),
     ];
     back_plates = build_shingle_stack(stations, pi, back_tiers, 0.30, 28, 8, 1.25, plate_color, "collar_back");
     front_tiers = [
-        (v_top: 1.000, v_bot: 0.845, arc: 1.56, dip: 0.048, power: 1.44, off_top: 0.003, off_bot: 0.007, ridge: 0.007),
-        (v_top: 0.852, v_bot: 0.728, arc: 1.02, dip: 0.058, power: 1.44, off_top: 0.003, off_bot: 0.007, ridge: 0.008),
-        (v_top: 0.734, v_bot: 0.628, arc: 0.76, dip: 0.046, power: 1.42, off_top: 0.003, off_bot: 0.007, ridge: 0.007),
+        (v_top: 1.000, v_bot: 0.845, arc: 1.60, dip: 0.048, power: 1.44, off_top: layer_plate_in, off_bot: layer_plate_out, ridge: 0.007),
+        (v_top: 0.852, v_bot: 0.715, arc: 1.08, dip: 0.058, power: 1.44, off_top: layer_plate_in, off_bot: layer_plate_out, ridge: 0.008),
+        (v_top: 0.724, v_bot: 0.615, arc: 0.82, dip: 0.044, power: 1.42, off_top: layer_flank_out, off_bot: layer_plate_in + 0.001, ridge: 0.004),
     ];
     front_plates = build_shingle_stack(stations, 0.0, front_tiers, 0.32, 26, 8, 1.25, plate_color, "collar_front");
     combine([back_plates, front_plates])
@@ -687,11 +721,12 @@ fn build_side_straps_and_buckles(stations: [TorsoParams], strap_color: Color, bu
     )
 }
 
-// Sweeping curved conformal hip tasset plates tucked strictly below the diagonal hip belt.
+// Sweeping curved conformal hip tasset plates tucked strictly below the diagonal hip belt
+// and nested underneath FrontChevrons/BackChevrons in the radial layer stack.
 fn build_hip_tassets(stations: [TorsoParams], plate_color: Color, trim_color: Color, rivet_color: Color) -> (tassets: Surface, rivets: Surface) {
     tiers = [
-        (v_top: 0.184, v_bot: 0.104, angle_start: 0.62, angle_end: 2.52, arch: 0.022, dip: 0.010, off_top: 0.003, off_bot: 0.007, ridge: 0.006),
-        (v_top: 0.120, v_bot: 0.026, angle_start: 0.54, angle_end: 2.60, arch: 0.030, dip: 0.028, off_top: 0.004, off_bot: 0.008, ridge: 0.007),
+        (v_top: 0.194, v_bot: 0.104, angle_start: 0.48, angle_end: 2.66, arch: 0.022, dip: 0.010, off_top: layer_flank_out - 0.0005, off_bot: layer_plate_in + 0.0008, ridge: 0.003),
+        (v_top: 0.120, v_bot: 0.012, angle_start: 0.42, angle_end: 2.72, arch: 0.026, dip: 0.024, off_top: layer_flank_out + 0.0002, off_bot: layer_plate_in + 0.0014, ridge: 0.003),
     ];
     results = tiers |>> fn(tier: (v_top: float, v_bot: float, angle_start: float, angle_end: float, arch: float, dip: float, off_top: float, off_bot: float, ridge: float)) -> (plate: Surface, rivets: Surface) {
         plate = build_conformal_plate(
@@ -847,7 +882,7 @@ fn build_pauldrons(plate_color: Color, trim_color: Color) -> Surface {
     combine([right_pauldron, mirror(right_pauldron, axis: "x")])
 }
 
-fn build_armor_loft() -> Surface {
+fn build_torso_params() -> [TorsoParams] {
     // 7 anatomical control stations matching examples/loft.jpeg + flared collar.
     knots = [
         (
@@ -988,6 +1023,13 @@ fn build_armor_loft() -> Surface {
             interpolate_torso_params(knots[i0], knots[i1], knots[i2], knots[i3], t_use)
         }
     };
+    params_list
+}
+
+fn build_armor_loft() -> Surface {
+    sub_steps = 10;
+    params_list = build_torso_params();
+    total_samples = len(params_list) - 1;
 
     stations = range(0, total_samples + 1) |>> fn(idx: int) -> Station {
         params = params_list[idx];
@@ -1142,6 +1184,69 @@ fn build_armor_loft() -> Surface {
         pauldrons_surface,
         rivets_surface,
     ])
+}
+
+fn sum_i(xs: [int]) -> int {
+    fold(xs, 0, fn(acc: int, x: int) -> int { acc + x })
+}
+
+// Evaluates surface coverage of all armor plates/trim/straps over the torso base
+// (excluding intentional armhole openings) by firing normal rays on a structured (u, v) grid.
+fn check_coverage() -> (
+    total: int,
+    covered: int,
+    gaps: int,
+    coverage_pct: float,
+    collar_pct: float,
+    upper_pct: float,
+    waist_pct: float,
+    hip_pct: float,
+) {
+    stations = build_torso_params();
+    armor = build_armor_loft();
+    num_u = 48;
+    num_v = 32;
+    counts = range(0, num_u * num_v) |>> fn(idx: int) -> (
+        valid: int,
+        hit: int,
+        zone: int,
+    ) {
+        iu = idx % num_u;
+        iv = int(idx / num_u);
+        u = iu / num_u;
+        v_here = 0.04 + (iv / (num_v - 1)) * 0.92;
+        pt = sample_torso_surface_point(stations, u, v_here);
+        zone = if v_here >= 0.78 { 0 } else if v_here >= 0.50 { 1 } else if v_here >= 0.22 { 2 } else { 3 };
+        if armhole_sdf(pt.position) < 0.015 {
+            (valid: 0, hit: 0, zone: zone)
+        } else {
+            n = norm3(pt.normal);
+            origin = add3(pt.position, scale3(n, 0.0005));
+            hit_info = raycast(armor, origin, n, max_dist: 0.08);
+            covered = if hit_info.hit && hit_info.part != "ArmorBase" { 1 } else { 0 };
+            (valid: 1, hit: covered, zone: zone)
+        }
+    };
+    total = sum_i(counts |>> fn(c: (valid: int, hit: int, zone: int)) -> int { c.valid });
+    covered = sum_i(counts |>> fn(c: (valid: int, hit: int, zone: int)) -> int { c.hit });
+    z_total = fn(z: int) -> int {
+        sum_i(counts |>> fn(c: (valid: int, hit: int, zone: int)) -> int { if c.zone == z { c.valid } else { 0 } })
+    };
+    z_hit = fn(z: int) -> int {
+        sum_i(counts |>> fn(c: (valid: int, hit: int, zone: int)) -> int { if c.zone == z { c.hit } else { 0 } })
+    };
+    pct = fn(h: int, t: int) -> float { if t <= 0 { 100.0 } else { (h / t) * 100.0 } };
+    report = (
+        total: total,
+        covered: covered,
+        gaps: total - covered,
+        coverage_pct: pct(covered, total),
+        collar_pct: pct(z_hit(0), z_total(0)),
+        upper_pct: pct(z_hit(1), z_total(1)),
+        waist_pct: pct(z_hit(2), z_total(2)),
+        hip_pct: pct(z_hit(3), z_total(3)),
+    );
+    inspect(report, label: "armor_coverage")
 }
 
 fn main() -> Surface {

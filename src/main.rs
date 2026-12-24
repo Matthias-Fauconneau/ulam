@@ -161,8 +161,8 @@ where
 	if bundle && !strip {
 		return Err("Error: '--bundle' can only be used with '--strip'.".to_string());
 	}
-	if !entries.is_empty() && !strip && !check {
-		return Err("Error: '--entry' can only be used with '--strip' or '--check'.".to_string());
+	if entries.len() > 1 && !strip && !check {
+		return Err("Error: Multiple '--entry' flags can only be used with '--strip' or '--check'.".to_string());
 	}
 	if in_place && explicit_output.is_some() {
 		return Err("Error: '--in-place' and '--output' cannot be used together.".to_string());
@@ -283,15 +283,16 @@ fn default_expr_to_param_metadata(expr: &ast::Expr<'_>) -> Option<glb::GlbParamV
 	}
 }
 
-fn build_main_args<'t>(
+fn build_entry_args<'t>(
 	env: &Environment<'t>,
+	entry_name: &str,
 	cli_params: &[CliParam],
 	span: Span,
 ) -> Result<(Vec<EvaluatedArg<'t>>, Vec<glb::GlbParamMetadata>), String> {
 	let Some(Spanned {
 		inner: Value::Function { parameters, .. },
 		..
-	}) = env.get("main")
+	}) = env.get(entry_name)
 	else {
 		return Ok((Vec::new(), Vec::new()));
 	};
@@ -584,6 +585,7 @@ fn main() -> ExitCode {
 		return ExitCode::SUCCESS;
 	}
 
+	let entry_name = entries.first().map(String::as_str).unwrap_or("main");
 	let (result, param_metadata, export_summary) = {
 		let ref mut env = Environment::new_root();
 		let export_dir = if export_assets {
@@ -616,15 +618,16 @@ fn main() -> ExitCode {
 			return ExitCode::FAILURE;
 		}
 		register_std_builtins(env);
-		let (main_args, param_metadata) = match build_main_args(env, &script_params, program.span) {
-			Ok(args) => args,
-			Err(err) => {
-				eprintln!("{}", err);
-				return ExitCode::FAILURE;
-			},
-		};
+		let (entry_args, param_metadata) =
+			match build_entry_args(env, entry_name, &script_params, program.span) {
+				Ok(args) => args,
+				Err(err) => {
+					eprintln!("{}", err);
+					return ExitCode::FAILURE;
+				},
+			};
 		let eval_start = std::time::Instant::now();
-		let val = match env.invoke_entry("main", program.span, &main_args) {
+		let val = match env.invoke_entry(entry_name, program.span, &entry_args) {
 			Ok(val) => val,
 			Err(err) => {
 				err.emit(&source_map);
@@ -659,7 +662,7 @@ fn main() -> ExitCode {
 			let glb_metadata = metadata.then(|| glb::GlbMetadata {
 				name: output_path.file_stem().map(|n| n.to_string_lossy().into_owned()),
 				inputs: module_paths.iter().map(|p| p.display().to_string()).collect(),
-				entry: "main".to_string(),
+				entry: entry_name.to_string(),
 				parameters: param_metadata,
 			});
 			let export_start = std::time::Instant::now();
@@ -813,7 +816,7 @@ mod tests {
 		register_std_builtins(&mut env);
 
 		let parsed = parse_args(to_args(cli))?;
-		let (main_args, _) = build_main_args(&env, &parsed.script_params, program.span)?;
+		let (main_args, _) = build_entry_args(&env, "main", &parsed.script_params, program.span)?;
 		let val = env
 			.invoke_entry("main", program.span, &main_args)
 			.map_err(|e| format!("{:?}", e))?;
@@ -1032,7 +1035,9 @@ fn main(seed: int) -> int = # inline hash comment
 
 		assert!(parse_args(to_args(&["ulam", "-i", "scene.ulam"])).is_err());
 		assert!(parse_args(to_args(&["ulam", "--bundle", "scene.ulam"])).is_err());
-		assert!(parse_args(to_args(&["ulam", "--entry", "main", "scene.ulam"])).is_err());
+		let alt_entry = parse_args(to_args(&["ulam", "--entry", "check_coverage", "scene.ulam"])).unwrap();
+		assert_eq!(alt_entry.entries, vec!["check_coverage".to_string()]);
+		assert!(parse_args(to_args(&["ulam", "--entry", "a", "--entry", "b", "scene.ulam"])).is_err());
 		assert!(parse_args(to_args(&["ulam", "--strip", "-i", "-o", "out.ulam", "scene.ulam"])).is_err());
 		assert!(parse_args(to_args(&["ulam", "--strip", "-i", "--bundle", "scene.ulam"])).is_err());
 	}
