@@ -1426,10 +1426,11 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
-	/// Inserts exact polygonal seam edges along the boundaries between arbitrary regions
-	/// returned by `region(position)` (`string` or `int`). Every straddling edge is
-	/// binary-searched for `iterations` steps to locate the transition point, and every
+	/// Inserts exact polygonal seam edges along boundaries between arbitrary region IDs
+	/// returned by `region(position[, normal[, uv]])` (`string` or `int`). Every straddling edge
+	/// is binary-searched for `iterations` steps to locate the transition point, and every
 	/// straddling triangle is split while linearly interpolating all vertex attributes.
+	/// Triangles straddling 3 distinct regions (triple junctions) split through their centroid.
 	/// Compose with `split_by_region`, `parts`, `surface_stats`, `map_vertices`, and `merge_submeshes`.
 	register(
 		env,
@@ -1442,13 +1443,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			},
 			Parameter {
 				name: nospan("region"),
-				ty: nospan(Type {
-					kind: TypeKind::Function {
-						parameter_types: vec![nospan(vec3::expected_type())],
-						return_type: Box::new(nospan(Type::anonymous(TypeKind::Any))),
-					},
-					alias: None,
-				}),
+				ty: nospan(Type::anonymous(TypeKind::Any)),
 				default: None,
 			},
 			Parameter {
@@ -1463,6 +1458,11 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let region_fn = args.get::<Value>("region")?;
 			let iterations = args.get_or::<i64>("iterations", 6)?.max(1) as usize;
 			let span = args.call_span;
+			let region_arity = match &region_fn {
+				Value::Function { parameters, .. } => parameters.len(),
+				Value::Builtin(b) => b.parameters.len(),
+				_ => 1,
+			};
 			let make_vec3 = |v: [f32; 3]| {
 				Value::Record(Rc::new(vec![
 					("x", Value::Float(v[0])),
@@ -1470,15 +1470,36 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					("z", Value::Float(v[2])),
 				]))
 			};
+			let make_uv = |uv: [f32; 2]| {
+				Value::Record(Rc::new(vec![
+					("u", Value::Float(uv[0])),
+					("v", Value::Float(uv[1])),
+				]))
+			};
 			let mut eval_error: Option<TypeError<'t>> = None;
-			let cut = surface.cut_by_region(iterations, |pos| {
+			let cut = surface.cut_by_region(iterations, |pos, norm, uv| {
+				let mut call_args = vec![EvaluatedArg {
+					name: None,
+					value: Spanned::new(make_vec3(pos), span),
+					span,
+				}];
+				if region_arity >= 2 {
+					call_args.push(EvaluatedArg {
+						name: None,
+						value: Spanned::new(make_vec3(norm), span),
+						span,
+					});
+				}
+				if region_arity >= 3 {
+					call_args.push(EvaluatedArg {
+						name: None,
+						value: Spanned::new(make_uv(uv), span),
+						span,
+					});
+				}
 				match evaluator.invoke_callable(
 					Spanned::new(region_fn.clone(), span),
-					&[EvaluatedArg {
-						name: None,
-						value: Spanned::new(make_vec3(pos), span),
-						span,
-					}],
+					&call_args,
 					span,
 				) {
 					Ok(Value::String(name)) => Ok(name),
@@ -1604,7 +1625,9 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			Ok(Value::Surface(Rc::new(surface.inset_surface(distance))))
 		},
 	);
-	/// preserving original smooth welded normals, tangents, colors, UVs, and skin weights across seams.
+	/// Splits each submesh into separate named submeshes by evaluating `region(position[, normal[, uv]])`
+	/// (`string` or `int`) at each triangle centroid, preserving original smooth welded normals,
+	/// tangents, colors, UVs, and skin weights across seams.
 	register(
 		env,
 		"split_by_region",
@@ -1616,13 +1639,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			},
 			Parameter {
 				name: nospan("region"),
-				ty: nospan(Type {
-					kind: TypeKind::Function {
-						parameter_types: vec![nospan(vec3::expected_type())],
-						return_type: Box::new(nospan(String::expected_type())),
-					},
-					alias: None,
-				}),
+				ty: nospan(Type::anonymous(TypeKind::Any)),
 				default: None,
 			},
 		],
@@ -1631,6 +1648,11 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let surface = args.get::<Rc<Surface>>("surface")?;
 			let region_fn = args.get::<Value>("region")?;
 			let span = args.call_span;
+			let region_arity = match &region_fn {
+				Value::Function { parameters, .. } => parameters.len(),
+				Value::Builtin(b) => b.parameters.len(),
+				_ => 1,
+			};
 			let make_vec3 = |v: [f32; 3]| {
 				Value::Record(Rc::new(vec![
 					("x", Value::Float(v[0])),
@@ -1638,22 +1660,44 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					("z", Value::Float(v[2])),
 				]))
 			};
+			let make_uv = |uv: [f32; 2]| {
+				Value::Record(Rc::new(vec![
+					("u", Value::Float(uv[0])),
+					("v", Value::Float(uv[1])),
+				]))
+			};
 			let mut eval_error: Option<TypeError<'t>> = None;
-			let split = surface.split_by_region(|centroid| {
+			let split = surface.split_by_region(|centroid, norm, uv| {
+				let mut call_args = vec![EvaluatedArg {
+					name: None,
+					value: Spanned::new(make_vec3(centroid), span),
+					span,
+				}];
+				if region_arity >= 2 {
+					call_args.push(EvaluatedArg {
+						name: None,
+						value: Spanned::new(make_vec3(norm), span),
+						span,
+					});
+				}
+				if region_arity >= 3 {
+					call_args.push(EvaluatedArg {
+						name: None,
+						value: Spanned::new(make_uv(uv), span),
+						span,
+					});
+				}
 				match evaluator.invoke_callable(
 					Spanned::new(region_fn.clone(), span),
-					&[EvaluatedArg {
-						name: None,
-						value: Spanned::new(make_vec3(centroid), span),
-						span,
-					}],
+					&call_args,
 					span,
 				) {
 					Ok(Value::String(name)) => Ok(name),
-					Ok(_) => Err("region callback must return string".to_string()),
+					Ok(Value::Integer(id)) => Ok(id.to_string()),
+					Ok(_) => Err("split_by_region callback must return string or int".to_string()),
 					Err(err) => {
 						eval_error = Some(err);
-						Err("region callback failed".to_string())
+						Err("split_by_region callback failed".to_string())
 					},
 				}
 			});
@@ -3905,9 +3949,11 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
-	/// Transforms every vertex of `surface` via `field(position, normal, uv, color)`.
-	/// Returning a record with optional `position`, `normal`, `color`, or `uv` fields
-	/// updates only those attributes; returning a `vec3` updates `position` directly.
+	/// Remaps vertices of every submesh via `field(position, normal, uv, color[, border_distance])`.
+	/// Returning a record with any subset of `(position, normal, color, uv)` updates only those
+	/// attributes; returning a `vec3` updates `position` directly. When `field` declares 5
+	/// parameters, `border_distance` is the Euclidean distance to the nearest open boundary or
+	/// zone-seam edge (`1000.0` when closed and unzoned).
 	/// Leaves supplied normals intact unless `recompute_normals` is true.
 	register(
 		env,
@@ -3920,21 +3966,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			},
 			Parameter {
 				name: nospan("field"),
-				ty: nospan(Type {
-					kind: TypeKind::Function {
-						parameter_types: vec![
-							nospan(vec3::expected_type()),
-							nospan(vec3::expected_type()),
-							nospan(Type::anonymous(TypeKind::Record(vec![
-								("u", nospan(f32::expected_type())),
-								("v", nospan(f32::expected_type())),
-							]))),
-							nospan(rgb3::expected_type()),
-						],
-						return_type: Box::new(nospan(Type::anonymous(TypeKind::Any))),
-					},
-					alias: None,
-				}),
+				ty: nospan(Type::anonymous(TypeKind::Any)),
 				default: None,
 			},
 			Parameter {
@@ -3949,6 +3981,11 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let field_fn = args.get::<Value>("field")?;
 			let recompute = args.get_or::<bool>("recompute_normals", false)?;
 			let span = args.call_span;
+			let field_arity = match &field_fn {
+				Value::Function { parameters, .. } => parameters.len(),
+				Value::Builtin(b) => b.parameters.len(),
+				_ => 4,
+			};
 
 			let mut out = (*surface).clone();
 			let make_vec3 = |v: [f32; 3]| {
@@ -3970,6 +4007,11 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				let has_normals = sm.normals.len() == n_verts;
 				let has_uvs = sm.uvs.len() == n_verts;
 				let has_colors = sm.colors.len() == n_verts;
+				let border_dists = if field_arity >= 5 {
+					Surface::submesh_border_distances(sm)
+				} else {
+					Vec::new()
+				};
 				let mut new_positions = Vec::with_capacity(n_verts);
 				let mut new_normals = if has_normals { sm.normals.clone() } else { vec![[0.0, 1.0, 0.0]; n_verts] };
 				let mut new_colors = if has_colors { sm.colors.clone() } else { vec![[1.0, 1.0, 1.0]; n_verts] };
@@ -3982,36 +4024,44 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					let norm = if has_normals { sm.normals[i] } else { [0.0, 1.0, 0.0] };
 					let uv = if has_uvs { sm.uvs[i] } else { [0.0, 0.0] };
 					let col = if has_colors { sm.colors[i] } else { [1.0, 1.0, 1.0] };
+					let mut call_args = vec![
+						crate::eval::EvaluatedArg {
+							name: None,
+							value: Spanned::new(make_vec3(pos), span),
+							span,
+						},
+						crate::eval::EvaluatedArg {
+							name: None,
+							value: Spanned::new(make_vec3(norm), span),
+							span,
+						},
+						crate::eval::EvaluatedArg {
+							name: None,
+							value: Spanned::new(
+								Value::Record(Rc::new(vec![
+									("u", Value::Float(uv[0])),
+									("v", Value::Float(uv[1])),
+								])),
+								span,
+							),
+							span,
+						},
+						crate::eval::EvaluatedArg {
+							name: None,
+							value: Spanned::new(make_rgb(col), span),
+							span,
+						},
+					];
+					if field_arity >= 5 {
+						call_args.push(crate::eval::EvaluatedArg {
+							name: None,
+							value: Spanned::new(Value::Float(border_dists[i]), span),
+							span,
+						});
+					}
 					let res = evaluator.invoke_callable(
 						Spanned::new(field_fn.clone(), span),
-						&[
-							crate::eval::EvaluatedArg {
-								name: None,
-								value: Spanned::new(make_vec3(pos), span),
-								span,
-							},
-							crate::eval::EvaluatedArg {
-								name: None,
-								value: Spanned::new(make_vec3(norm), span),
-								span,
-							},
-							crate::eval::EvaluatedArg {
-								name: None,
-								value: Spanned::new(
-									Value::Record(Rc::new(vec![
-										("u", Value::Float(uv[0])),
-										("v", Value::Float(uv[1])),
-									])),
-									span,
-								),
-								span,
-							},
-							crate::eval::EvaluatedArg {
-								name: None,
-								value: Spanned::new(make_rgb(col), span),
-								span,
-							},
-						],
+						&call_args,
 						span,
 					)?;
 					let mut next_pos = pos;

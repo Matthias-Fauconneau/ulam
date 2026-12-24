@@ -869,6 +869,60 @@ fn main() -> Surface {
 	}
 
 	#[test]
+	fn test_region_int_uv_triple_junction_and_map_vertices_border_distance() {
+		let src = r#"
+fn main() -> Surface {
+    sheet = bandmesh(
+        res_u: 1,
+        bands: [(
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+                (position: (x: u * 2.0 - 1.0, y: 0.0, z: t * 2.0 - 1.0), color: (r: 1.0, g: 1.0, b: 1.0))
+            },
+            res_v: 1,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+        )]
+    ).surface;
+    // 3 distinct integer regions meeting inside a single triangle via UV coordinates.
+    region_uv = fn(p: (x: float, y: float, z: float), n: (x: float, y: float, z: float), uv: (u: float, v: float)) -> int {
+        if uv.u < 0.35 && uv.v < 0.5 { 0 }
+        else if uv.u >= 0.35 && uv.v < 0.5 { 1 }
+        else { 2 }
+    };
+    cut = cut_by_region(sheet, region: region_uv, iterations: 6);
+    split = split_by_region(cut, region: region_uv);
+    // Verify border_distance 5th arg on an open 4x4 grid (center > 0, edges == 0).
+    grid = bandmesh(
+        res_u: 4,
+        bands: [(
+            field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+                (position: (x: u * 2.0 - 1.0, y: 0.0, z: t * 2.0 - 1.0), color: (r: 1.0, g: 1.0, b: 1.0))
+            },
+            res_v: 4,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+        )]
+    ).surface;
+    crowned = map_vertices(grid, field: fn(p: (x: float, y: float, z: float), n: (x: float, y: float, z: float), uv: (u: float, v: float), c: (r: float, g: float, b: float), border_distance: float) -> (x: float, y: float, z: float) {
+        (x: p.x, y: border_distance, z: p.z)
+    });
+    combine([split, crowned])
+}
+"#;
+		let surf = eval_surface(src);
+		assert!(surf.submeshes.len() >= 4, "expected 3 int-split submeshes + crowned grid, got {}", surf.submeshes.len());
+		let crowned = surf.submeshes.last().unwrap();
+		let max_y = crowned.positions.iter().map(|p| p[1]).fold(0.0f32, f32::max);
+		let min_y = crowned.positions.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+		assert!(min_y.abs() < 1e-4, "boundary vertex border_distance should be 0.0, got {min_y}");
+		assert!(max_y > 0.5, "interior vertex border_distance should exceed 0.5, got {max_y}");
+	}
+
+	#[test]
 	fn test_bake_border_distance_and_ensure_clearance_thickness_margin() {
 		let src = r#"
 fn main() -> Surface {

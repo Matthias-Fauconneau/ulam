@@ -412,17 +412,28 @@ fn sdf_capped_torus_local(position: Vec3, major_radius: float, minor_radius: flo
 fn sdf_capped_torus_rot(position: Vec3, center: Vec3, major_radius: float, minor_radius: float, half_angle: float, angles: Vec3) -> float =
     sdf_capped_torus_local(inv_rot3_euler(sub3(position, center), angles), major_radius, minor_radius, half_angle);
 
-/// Partitions `surface` into regions via `region(position)`, optionally insets each open region
-/// inward along the surface tangent plane by `inset`, projects each region's vertices toward its
-/// area-weighted best-fit plane by `flatten` in `[0, 1]`, assigns each region's flat normal,
-/// and merges the result back into a single submesh while preserving sharp seam normals and zones.
+/// Deterministic scalar hash in `[0, 1)` from an integer `seed` and 3D coordinates `(x, y, z)`.
+/// Useful for building custom jittered lattices (hex, diamond, brick, relaxed cells) in pure `.ulam`.
+fn hash3(seed: int, x: float, y: float, z: float = 0.0) -> float {
+    h = sin(x * 127.1 + y * 311.7 + z * 74.7 + seed * 19.19) * 43758.5453123;
+    fract(h)
+}
+
+/// Partitions `surface` into regions via `region(position[, normal[, uv]])` (returning `string`
+/// or `int`), optionally insets each open region inward along the surface tangent plane by `inset`,
+/// projects each region's vertices toward its area-weighted best-fit plane by `flatten` in `[0, 1]`,
+/// optionally crowns/bevels each region along its open boundary via `crown` and `bevel_width`,
+/// assigns each region's blended flat normal, and merges the result back into a single submesh
+/// while preserving sharp seam normals and `zone` tags.
 fn facet_by_region(
     surface: Surface,
-    region: fn(Vec3) -> string,
+    region: any,
     iterations: int = 6,
     inset: float = 0.0,
     flatten: float = 1.0,
-    merge_name: string = "",
+    crown: float = 0.0,
+    bevel_width: float = 0.0,
+    merge_name: string = ""
 ) -> Surface {
     cut = cut_by_region(surface, region: region, iterations: iterations);
     split = split_by_region(cut, region: region);
@@ -430,12 +441,18 @@ fn facet_by_region(
     faceted = parts(split) |>> fn(part: Surface) -> Surface {
         stats = surface_stats(part);
         base_part = if inset > 0.0 { inset_surface(part, distance: inset) } else { part };
-        map_vertices(base_part, field: fn(position: Vec3, normal: Vec3, uv: uv, color: Color) -> (position: Vec3, normal: Vec3) {
+        map_vertices(base_part, field: fn(position: Vec3, normal: Vec3, uv: uv, color: Color, border_distance: float) -> (position: Vec3, normal: Vec3) {
             delta = sub3(position, stats.center);
             signed_dist = dot3(delta, stats.normal);
             projected = sub3(position, scale3(stats.normal, signed_dist * amount));
+            lift = if crown != 0.0 {
+                width = if bevel_width > 0.0 { bevel_width } else { max_f(0.001, max_f(stats.size.x, max_f(stats.size.y, stats.size.z)) * 0.25) };
+                crown * smoothstep(0.0, width, border_distance)
+            } else {
+                0.0
+            };
             blended_normal = norm3(lerp3(normal, stats.normal, amount));
-            (position: projected, normal: blended_normal)
+            (position: add3(projected, scale3(stats.normal, lift)), normal: blended_normal)
         })
     };
     combined = combine(faceted);

@@ -55,12 +55,13 @@ fn crease_normals(surface: Surface, angle: float = 0.0) -> Surface
 /// vertex attributes across cut edges. Compose with `split_by_region` and `parts` for clean
 /// region/panel separations.
 fn cut_by_field(surface: Surface, field: fn(vec3) -> float, threshold: float = 0.0) -> Surface
-/// Inserts exact polygonal seam edges along the boundaries between arbitrary regions
-/// returned by `region(position)` (`string` or `int`). Every straddling edge is
-/// binary-searched for `iterations` steps to locate the transition point, and every
+/// Inserts exact polygonal seam edges along boundaries between arbitrary region IDs
+/// returned by `region(position[, normal[, uv]])` (`string` or `int`). Every straddling edge
+/// is binary-searched for `iterations` steps to locate the transition point, and every
 /// straddling triangle is split while linearly interpolating all vertex attributes.
+/// Triangles straddling 3 distinct regions (triple junctions) split through their centroid.
 /// Compose with `split_by_region`, `parts`, `surface_stats`, `map_vertices`, and `merge_submeshes`.
-fn cut_by_region(surface: Surface, region: fn(vec3) -> any, iterations: int = 6) -> Surface
+fn cut_by_region(surface: Surface, region: any, iterations: int = 6) -> Surface
 /// Displaces every vertex of `surface` using `field(position, normal, uv)`.
 /// Returning a `float` pushes along the vertex normal; returning a `vec3` applies a
 /// world-space offset directly. Recomputes smooth normals unless `recompute_normals` is false.
@@ -115,11 +116,13 @@ fn len(list: [any]) -> int
 fn ln(x: float) -> float
 /// Loads a PNG image from disk into a `Texture` (sRGB `rgb` and optional linear `alpha`).
 fn load_image(path: string) -> Texture
-/// Transforms every vertex of `surface` via `field(position, normal, uv, color)`.
-/// Returning a record with optional `position`, `normal`, `color`, or `uv` fields
-/// updates only those attributes; returning a `vec3` updates `position` directly.
+/// Remaps vertices of every submesh via `field(position, normal, uv, color[, border_distance])`.
+/// Returning a record with any subset of `(position, normal, color, uv)` updates only those
+/// attributes; returning a `vec3` updates `position` directly. When `field` declares 5
+/// parameters, `border_distance` is the Euclidean distance to the nearest open boundary or
+/// zone-seam edge (`1000.0` when closed and unzoned).
 /// Leaves supplied normals intact unless `recompute_normals` is true.
-fn map_vertices(surface: Surface, field: fn(vec3, vec3, (u: float, v: float), rgb3) -> any, recompute_normals: bool = false) -> Surface
+fn map_vertices(surface: Surface, field: any, recompute_normals: bool = false) -> Surface
 /// Applies PBR material properties (`roughness`, `metallic`, `name`, alpha mode/cutoff, sheen, anisotropy, clearcoat, linear-RGB `emissive`/`emissive_strength`, `normal_scale`, `transmission`, `ior`, `thickness`, `attenuation_color`, `attenuation_distance`, `iridescence`, and `iridescence_ior`) to all submeshes.
 fn material(surface: Surface, roughness: float = 0.6, metallic: float = 0.0, name: string = "", alpha_cutoff: float = -1.0, alpha_mode: string = "", sheen_color: rgb3 = (r: -1.0, g: -1.0, b: -1.0), sheen_roughness: float = -1.0, anisotropy_strength: float = -1.0, anisotropy_rotation: float = 0.0, clearcoat: float = -1.0, clearcoat_roughness: float = -1.0, emissive: rgb3 = (r: -1.0, g: -1.0, b: -1.0), emissive_strength: float = -1.0, normal_scale: float = -1.0, transmission: float = -1.0, ior: float = -1.0, thickness: float = -1.0, attenuation_color: rgb3 = (r: -1.0, g: -1.0, b: -1.0), attenuation_distance: float = -1.0, iridescence: float = -1.0, iridescence_ior: float = -1.0) -> Surface
 /// Collapses all submeshes of `surface` into a single submesh (one GLB draw call/material)
@@ -188,8 +191,10 @@ fn snap_to(surface: Surface, point: vec3) -> frame
 /// `center = 0.0` extrudes inward from the original surface, `0.5` centers symmetrically,
 /// and `1.0` extrudes outward from the original surface.
 fn solidify(surface: Surface, thickness: float = 0.01, bevel: float = 0.0, center: float = 0.0) -> Surface
-/// preserving original smooth welded normals, tangents, colors, UVs, and skin weights across seams.
-fn split_by_region(surface: Surface, region: fn(vec3) -> string) -> Surface
+/// Splits each submesh into separate named submeshes by evaluating `region(position[, normal[, uv]])`
+/// (`string` or `int`) at each triangle centroid, preserving original smooth welded normals,
+/// tangents, colors, UVs, and skin weights across seams.
+fn split_by_region(surface: Surface, region: any) -> Surface
 fn sqrt(x: float) -> float
 /// Computes aggregate geometric statistics across `surface`:
 /// area-weighted `center` and unit `normal`, bounding box (`min`, `max`, `size`),

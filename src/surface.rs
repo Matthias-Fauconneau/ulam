@@ -769,13 +769,15 @@ impl Surface {
 	}
 
 	/// Inserts exact polygonal seam edges along the boundaries between arbitrary regions
-	/// returned by `region(position)`. Every edge whose endpoints fall in different regions
-	/// is binary-searched for `iterations` steps to locate the transition point, and every
-	/// straddling triangle is split while linearly interpolating all vertex attributes.
+	/// returned by `region(position[, normal[, uv]])`. Every edge whose endpoints fall in
+	/// different regions is binary-searched for `iterations` steps to locate the transition
+	/// point, and every straddling triangle is split while linearly interpolating all vertex
+	/// attributes. Triangles straddling 3 distinct regions (triple junctions) split through
+	/// their centroid so polygon corners stay sharp.
 	pub fn cut_by_region(
 		&self,
 		iterations: usize,
-		mut region: impl FnMut([f32; 3]) -> std::result::Result<String, String>,
+		mut region: impl FnMut([f32; 3], [f32; 3], [f32; 2]) -> std::result::Result<String, String>,
 	) -> std::result::Result<Self, String> {
 		let depth = iterations.clamp(1, 16);
 		let mut out_submeshes = Vec::with_capacity(self.submeshes.len());
@@ -790,8 +792,11 @@ impl Surface {
 			let has_weights = sm.weights.len() == n_verts;
 
 			let mut labels = Vec::with_capacity(n_verts);
-			for &p in &sm.positions {
-				labels.push(region(p)?);
+			for i in 0..n_verts {
+				let p = sm.positions[i];
+				let n = if has_normals { sm.normals[i] } else { [0.0, 1.0, 0.0] };
+				let uv = if has_uvs { sm.uvs[i] } else { [0.0, 0.0] };
+				labels.push(region(p, n, uv)?);
 			}
 
 			let mut positions = sm.positions.clone();
@@ -813,6 +818,10 @@ impl Surface {
 				let (ia, ib) = (u as usize, v as usize);
 				let pa = positions[ia];
 				let pb = positions[ib];
+				let na = if has_normals { normals[ia] } else { [0.0, 1.0, 0.0] };
+				let nb = if has_normals { normals[ib] } else { [0.0, 1.0, 0.0] };
+				let uva = if has_uvs { uvs[ia] } else { [0.0, 0.0] };
+				let uvb = if has_uvs { uvs[ib] } else { [0.0, 0.0] };
 				let label_a = &labels[ia];
 				let mut lo = 0.0f32;
 				let mut hi = 1.0f32;
@@ -823,7 +832,22 @@ impl Surface {
 						pa[1] + (pb[1] - pa[1]) * mid,
 						pa[2] + (pb[2] - pa[2]) * mid,
 					];
-					let lm = region(pm)?;
+					let nm_raw = [
+						na[0] + (nb[0] - na[0]) * mid,
+						na[1] + (nb[1] - na[1]) * mid,
+						na[2] + (nb[2] - na[2]) * mid,
+					];
+					let nm_len = (nm_raw[0] * nm_raw[0] + nm_raw[1] * nm_raw[1] + nm_raw[2] * nm_raw[2]).sqrt();
+					let nm = if nm_len > 1e-8 {
+						[nm_raw[0] / nm_len, nm_raw[1] / nm_len, nm_raw[2] / nm_len]
+					} else {
+						na
+					};
+					let uvm = [
+						uva[0] + (uvb[0] - uva[0]) * mid,
+						uva[1] + (uvb[1] - uva[1]) * mid,
+					];
+					let lm = region(pm, nm, uvm)?;
 					if &lm == label_a {
 						lo = mid;
 					} else {
@@ -890,6 +914,7 @@ impl Surface {
 			};
 
 			let mut indices = Vec::with_capacity(sm.indices.len());
+			let mut triple_junction_tris: Vec<([u32; 3], [u32; 3])> = Vec::new();
 			for &tri in &sm.indices {
 				let l0 = &labels[tri[0] as usize];
 				let l1 = &labels[tri[1] as usize];
@@ -930,15 +955,76 @@ impl Surface {
 					indices.push([m01, i1, i2]);
 					indices.push([m01, i2, m02]);
 				} else {
-					// All 3 vertices in distinct regions (triple junction)
 					let m01 = interp_edge(tri[0], tri[1])?;
 					let m12 = interp_edge(tri[1], tri[2])?;
 					let m20 = interp_edge(tri[2], tri[0])?;
-					indices.push([tri[0], m01, m20]);
-					indices.push([m01, tri[1], m12]);
-					indices.push([m20, m12, tri[2]]);
-					indices.push([m01, m12, m20]);
+					triple_junction_tris.push((tri, [m01, m12, m20]));
 				}
+			}
+			drop(interp_edge);
+			for (tri, [m01, m12, m20]) in triple_junction_tris {
+				let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+				let avg3 = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {
+					[
+						(a[0] + b[0] + c[0]) / 3.0,
+						(a[1] + b[1] + c[1]) / 3.0,
+						(a[2] + b[2] + c[2]) / 3.0,
+					]
+				};
+				let center = positions.len() as u32;
+				positions.push(avg3(positions[i0], positions[i1], positions[i2]));
+				if has_normals {
+					let n = avg3(normals[i0], normals[i1], normals[i2]);
+					let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+					normals.push(if len > 1e-8 {
+						[n[0] / len, n[1] / len, n[2] / len]
+					} else {
+						normals[i0]
+					});
+				}
+				if has_tangents {
+					let tg = avg3(
+						[tangents[i0][0], tangents[i0][1], tangents[i0][2]],
+						[tangents[i1][0], tangents[i1][1], tangents[i1][2]],
+						[tangents[i2][0], tangents[i2][1], tangents[i2][2]],
+					);
+					let len = (tg[0] * tg[0] + tg[1] * tg[1] + tg[2] * tg[2]).sqrt();
+					let handed = tangents[i0][3];
+					tangents.push(if len > 1e-8 {
+						[tg[0] / len, tg[1] / len, tg[2] / len, handed]
+					} else {
+						tangents[i0]
+					});
+				}
+				if has_colors {
+					colors.push(avg3(colors[i0], colors[i1], colors[i2]));
+				}
+				if has_uvs {
+					uvs.push([
+						(uvs[i0][0] + uvs[i1][0] + uvs[i2][0]) / 3.0,
+						(uvs[i0][1] + uvs[i1][1] + uvs[i2][1]) / 3.0,
+					]);
+				}
+				if has_biomes {
+					biome_weights.push((biome_weights[i0] + biome_weights[i1] + biome_weights[i2]) / 3.0);
+				}
+				if has_joints {
+					joints.push(joints[i0]);
+				}
+				if has_weights {
+					weights.push([
+						(weights[i0][0] + weights[i1][0] + weights[i2][0]) / 3.0,
+						(weights[i0][1] + weights[i1][1] + weights[i2][1]) / 3.0,
+						(weights[i0][2] + weights[i1][2] + weights[i2][2]) / 3.0,
+						(weights[i0][3] + weights[i1][3] + weights[i2][3]) / 3.0,
+					]);
+				}
+				indices.push([tri[0], m01, center]);
+				indices.push([m01, tri[1], center]);
+				indices.push([tri[1], m12, center]);
+				indices.push([m12, tri[2], center]);
+				indices.push([tri[2], m20, center]);
+				indices.push([m20, tri[0], center]);
 			}
 
 			out_submeshes.push(SubMesh {
@@ -1287,12 +1373,83 @@ impl Surface {
 		out
 	}
 
+	/// Computes exact Euclidean distance from each vertex in `sm` to the nearest open
+	/// boundary or zone-seam edge (`1000.0` when the submesh is closed and unzoned).
+	pub fn submesh_border_distances(sm: &SubMesh) -> Vec<f32> {
+		let n_verts = sm.positions.len();
+		if n_verts == 0 || sm.indices.is_empty() {
+			return vec![1000.0; n_verts];
+		}
+		let mut tri_zones = vec![""; sm.indices.len()];
+		for zr in &sm.zones {
+			for &[start, end] in &zr.ranges {
+				let s = start.min(tri_zones.len());
+				let e = end.min(tri_zones.len());
+				for ti in s..e {
+					tri_zones[ti] = zr.name.as_str();
+				}
+			}
+		}
+		let mut edge_map: std::collections::HashMap<(u32, u32), (usize, &str)> =
+			std::collections::HashMap::new();
+		for (ti, tri) in sm.indices.iter().enumerate() {
+			let zname = tri_zones[ti];
+			for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+				let key = if a < b { (a, b) } else { (b, a) };
+				edge_map
+					.entry(key)
+					.and_modify(|e| {
+						if e.1 != zname {
+							e.0 = usize::MAX;
+						} else if e.0 != usize::MAX {
+							e.0 += 1;
+						}
+					})
+					.or_insert((1, zname));
+			}
+		}
+		let border_edges: Vec<([f32; 3], [f32; 3])> = edge_map
+			.into_iter()
+			.filter(|(_, (count, _))| *count == 1 || *count == usize::MAX)
+			.map(|((a, b), _)| (sm.positions[a as usize], sm.positions[b as usize]))
+			.collect();
+		if border_edges.is_empty() {
+			return vec![1000.0; n_verts];
+		}
+		sm.positions
+			.iter()
+			.map(|p| {
+				let mut best_sq = f32::INFINITY;
+				for &(a, b) in &border_edges {
+					let abx = b[0] - a[0];
+					let aby = b[1] - a[1];
+					let abz = b[2] - a[2];
+					let denom = abx * abx + aby * aby + abz * abz;
+					let t = if denom > 1e-12 {
+						(((p[0] - a[0]) * abx + (p[1] - a[1]) * aby + (p[2] - a[2]) * abz) / denom)
+							.clamp(0.0, 1.0)
+					} else {
+						0.0
+					};
+					let dx = p[0] - (a[0] + abx * t);
+					let dy = p[1] - (a[1] + aby * t);
+					let dz = p[2] - (a[2] + abz * t);
+					let d2 = dx * dx + dy * dy + dz * dz;
+					if d2 < best_sq {
+						best_sq = d2;
+					}
+				}
+				best_sq.sqrt()
+			})
+			.collect()
+	}
+
 	/// Splits each submesh into separate named submeshes by evaluating `region_fn` at each
-	/// triangle's centroid, preserving original smooth welded normals, tangents, colors, UVs,
-	/// and skin weights across the region boundaries.
+	/// triangle's centroid `(position[, normal[, uv]])`, preserving original smooth welded
+	/// normals, tangents, colors, UVs, and skin weights across the region boundaries.
 	pub fn split_by_region(
 		&self,
-		mut region_fn: impl FnMut([f32; 3]) -> std::result::Result<String, String>,
+		mut region_fn: impl FnMut([f32; 3], [f32; 3], [f32; 2]) -> std::result::Result<String, String>,
 	) -> std::result::Result<Self, String> {
 		let mut out_submeshes = Vec::new();
 		for sm in &self.submeshes {
@@ -1300,6 +1457,8 @@ impl Surface {
 				out_submeshes.push(sm.clone());
 				continue;
 			}
+			let has_normals = sm.normals.len() == sm.positions.len();
+			let has_uvs = sm.uvs.len() == sm.positions.len();
 			let mut groups: std::collections::BTreeMap<String, Vec<[u32; 3]>> =
 				std::collections::BTreeMap::new();
 			for tri in &sm.indices {
@@ -1315,7 +1474,33 @@ impl Surface {
 					(p0[1] + p1[1] + p2[1]) / 3.0,
 					(p0[2] + p1[2] + p2[2]) / 3.0,
 				];
-				let region_name = region_fn(centroid)?;
+				let norm = if has_normals {
+					let n0 = sm.normals[i0];
+					let n1 = sm.normals[i1];
+					let n2 = sm.normals[i2];
+					let avg = [
+						(n0[0] + n1[0] + n2[0]) / 3.0,
+						(n0[1] + n1[1] + n2[1]) / 3.0,
+						(n0[2] + n1[2] + n2[2]) / 3.0,
+					];
+					let len = (avg[0] * avg[0] + avg[1] * avg[1] + avg[2] * avg[2]).sqrt();
+					if len > 1e-8 {
+						[avg[0] / len, avg[1] / len, avg[2] / len]
+					} else {
+						[0.0, 1.0, 0.0]
+					}
+				} else {
+					[0.0, 1.0, 0.0]
+				};
+				let uv = if has_uvs {
+					let u0 = sm.uvs[i0];
+					let u1 = sm.uvs[i1];
+					let u2 = sm.uvs[i2];
+					[(u0[0] + u1[0] + u2[0]) / 3.0, (u0[1] + u1[1] + u2[1]) / 3.0]
+				} else {
+					[0.0, 0.0]
+				};
+				let region_name = region_fn(centroid, norm, uv)?;
 				groups.entry(region_name).or_default().push(*tri);
 			}
 			for (region_name, tris) in groups {
