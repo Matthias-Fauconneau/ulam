@@ -1643,9 +1643,10 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
-	/// Bakes ambient occlusion, curvature, and optional procedural `shade(pos, norm[, uv[, color]])`
+	/// Bakes ambient occlusion, curvature, and optional procedural `shade(pos, norm[, uv[, color[, zone]]])`
 	/// into vertex attributes (`target: "vertex"`) or PBR textures (`target: "texture"`).
 	/// Returns `color`, `roughness`, `metallic`, `normal`, and `emissive` channels when present.
+	/// Set `samples` (e.g. `4` for 2x2 stratified supersampling) to anti-alias procedural texture shading.
 	register(
 		env,
 		"bake",
@@ -1707,6 +1708,11 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				ty: nospan(f32::expected_type()),
 				default: Some(nospan(crate::ast::Expr::Float(0.0))),
 			},
+			Parameter {
+				name: nospan("samples"),
+				ty: nospan(usize::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(1))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|evaluator, args: &mut Args| {
@@ -1723,6 +1729,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				.filter(|val| !matches!(val, Value::Bool(false)));
 			let resolution = args.get_or::<usize>("resolution", 0)?;
 			let curvature = args.get_or::<f32>("curvature", 0.0)?;
+			let shade_samples = args.get_or::<usize>("samples", 1)?;
 			let span = args.call_span;
 
 			let target = match target_str.as_str() {
@@ -1848,7 +1855,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			}
 
 			let mut shade_error: Option<TypeError<'t>> = None;
-			let mut invoke_shade = |pos: [f32; 3], norm: [f32; 3], uv: [f32; 2], vcol: [f32; 3]| -> std::result::Result<crate::surface::ShadeSample, String> {
+			let mut invoke_shade = |pos: [f32; 3], norm: [f32; 3], uv: [f32; 2], vcol: [f32; 3], zone: &str| -> std::result::Result<crate::surface::ShadeSample, String> {
 				if let Some(jit) = bake_jit.as_ref() {
 					let mut slots = [0u64; 64];
 					slots[jit.px_slot] = pos[0].to_bits() as u64;
@@ -1925,6 +1932,13 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 							])),
 							span,
 						),
+						span,
+					});
+				}
+				if shade_arity >= 5 {
+					call_args.push(EvaluatedArg {
+						name: None,
+						value: Spanned::new(Value::String(zone.to_string()), span),
 						span,
 					});
 				}
@@ -2015,7 +2029,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			};
 
 			let against_refs: Vec<&Surface> = against_surfaces.iter().map(|s| s.as_ref()).collect();
-			let shade_arg: Option<&mut dyn FnMut([f32; 3], [f32; 3], [f32; 2], [f32; 3]) -> std::result::Result<crate::surface::ShadeSample, String>> =
+			let shade_arg: Option<&mut dyn FnMut([f32; 3], [f32; 3], [f32; 2], [f32; 3], &str) -> std::result::Result<crate::surface::ShadeSample, String>> =
 				if shade_value.is_some() {
 					Some(&mut invoke_shade)
 				} else {
@@ -2032,6 +2046,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					target,
 					resolution,
 					curvature,
+					shade_samples,
 					shade_arg,
 				)
 				.map_err(|_| {

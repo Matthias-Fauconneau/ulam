@@ -392,6 +392,11 @@ pub(super) fn register_sweep_rail<'t>(env: &mut Environment<'t>) {
 				ty: nospan(i64::expected_type()),
 				default: Some(nospan(Expr::Integer(-1))),
 			},
+			Parameter {
+				name: nospan("zone"),
+				ty: nospan(String::expected_type()),
+				default: Some(nospan(Expr::String(String::new()))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|env, args: &mut Args| {
@@ -408,6 +413,7 @@ pub(super) fn register_sweep_rail<'t>(env: &mut Environment<'t>) {
 			let solid = args.get_or("solid", true)?;
 			let color_val = args.get_or("color", Value::Bool(false))?;
 			let joint = args.get_or("joint", -1i64)?;
+			let zone = args.get_or::<String>("zone", String::new())?;
 
 			let (raw_a, closed_a) = parse_loop(&rail_a_val, span)?;
 			let profile = parse_profile(&profile_val, span)?;
@@ -779,6 +785,13 @@ pub(super) fn register_sweep_rail<'t>(env: &mut Environment<'t>) {
 			let mut surf = Surface::from_mesh_with_biome(positions, colors, Vec::new(), indices);
 			surf.submeshes[0].uvs = uvs;
 			surf.submeshes[0].normals = normals;
+			if !zone.is_empty() && !surf.submeshes[0].indices.is_empty() {
+				let tri_count = surf.submeshes[0].indices.len();
+				surf.submeshes[0].zones.push(crate::surface::ZoneRange {
+					name: zone,
+					ranges: vec![[0, tri_count]],
+				});
+			}
 			if joint >= 0 {
 				let vert_count = surf.submeshes[0].positions.len();
 				let j = joint as u16;

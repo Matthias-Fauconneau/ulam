@@ -1272,8 +1272,8 @@ impl Surface {
 	}
 
 	/// Unified baker combining ambient occlusion (from `against` occluders and optionally `self`
-	/// in a single BVH and ray-casting pass) and optional `shade(world_pos, world_norm)` evaluation,
-	/// targeting either vertex attributes or `TextureData` channels.
+	/// in a single BVH and ray-casting pass) and optional `shade(world_pos, world_norm[, uv[, color[, zone]]])`
+	/// evaluation, targeting either vertex attributes or `TextureData` channels.
 	#[allow(clippy::too_many_arguments)]
 	pub fn bake(
 		&self,
@@ -1286,7 +1286,8 @@ impl Surface {
 		target: AoTarget,
 		resolution: usize,
 		curvature: f32,
-		mut shade: Option<&mut dyn FnMut([f32; 3], [f32; 3], [f32; 2], [f32; 3]) -> std::result::Result<ShadeSample, String>>,
+		shade_samples: usize,
+		mut shade: Option<&mut dyn FnMut([f32; 3], [f32; 3], [f32; 2], [f32; 3], &str) -> std::result::Result<ShadeSample, String>>,
 	) -> std::result::Result<Self, String> {
 		use rayon::prelude::*;
 		let do_ao = rays > 0 && radius > 0.0 && strength > 0.0;
@@ -1555,6 +1556,16 @@ impl Surface {
 			} else {
 				Self::compute_smooth_normals(&sm.positions, &sm.indices)
 			};
+			let mut tri_zones: Vec<&str> = vec![""; sm.indices.len()];
+			for zr in &sm.zones {
+				for &[start, end] in &zr.ranges {
+					let s = start.min(tri_zones.len());
+					let e = end.min(tri_zones.len());
+					for tz in &mut tri_zones[s..e] {
+						*tz = zr.name.as_str();
+					}
+				}
+			}
 
 			match target {
 				AoTarget::Vertex => {
@@ -1566,6 +1577,19 @@ impl Surface {
 					let mut out_normals = sm.normals.clone();
 					let mut out_material = sm.material.clone();
 					if let Some(ref mut shade_fn) = shade {
+						let mut vert_zones: Vec<&str> = vec![""; sm.positions.len()];
+						for (ti, tri) in sm.indices.iter().enumerate() {
+							let tz = tri_zones[ti];
+							if tz.is_empty() {
+								continue;
+							}
+							for &vi in tri {
+								let idx = vi as usize;
+								if idx < vert_zones.len() && vert_zones[idx].is_empty() {
+									vert_zones[idx] = tz;
+								}
+							}
+						}
 						let mut rough_sum = 0.0f32;
 						let mut rough_count = 0usize;
 						let mut metal_sum = 0.0f32;
@@ -1574,7 +1598,7 @@ impl Surface {
 						for (vi, (&pos, &norm)) in sm.positions.iter().zip(normals.iter()).enumerate() {
 							let uv = sm.uvs.get(vi).copied().unwrap_or([0.0, 0.0]);
 							let vcol = sm.colors.get(vi).copied().unwrap_or([1.0, 1.0, 1.0]);
-							let s = shade_fn(pos, norm, uv, vcol)?;
+							let s = shade_fn(pos, norm, uv, vcol, vert_zones[vi])?;
 							if let Some(c) = s.color {
 								colors[vi] = c;
 							}
@@ -1698,10 +1722,10 @@ impl Surface {
 					};
 					let texel_count = width * height;
 					let has_tangents = sm.tangents.len() == sm.positions.len();
-					let mut samples: Vec<Option<([f32; 3], [f32; 3], [f32; 4], [f32; 2], [f32; 3])>> = vec![None; texel_count];
+					let mut samples: Vec<Option<(usize, [f32; 3], [f32; 3], [f32; 4], [f32; 2], [f32; 3])>> = vec![None; texel_count];
 					let has_colors = sm.colors.len() == sm.positions.len();
 
-					for tri in &sm.indices {
+					for (tri_idx, tri) in sm.indices.iter().enumerate() {
 						let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
 						if i0 >= sm.positions.len() || i1 >= sm.positions.len() || i2 >= sm.positions.len() {
 							continue;
@@ -1805,7 +1829,7 @@ impl Surface {
 									} else {
 										[1.0, 1.0, 1.0]
 									};
-									samples[py * width + px] = Some((pos, norm, tan, uv, vcol));
+									samples[py * width + px] = Some((tri_idx, pos, norm, tan, uv, vcol));
 								}
 							}
 						}
@@ -1820,7 +1844,7 @@ impl Surface {
 							.par_iter()
 							.enumerate()
 							.map(|(texel_index, sample)| match sample {
-								Some((pos, norm, _, _, _)) => {
+								Some((_, pos, norm, _, _, _)) => {
 									let ao = cast_ao_at(*pos, *norm, texel_index);
 									(ao * 255.0 + 0.5).clamp(0.0, 255.0) as u8
 								},
@@ -1913,49 +1937,177 @@ impl Surface {
 						let mut has_normal = false;
 						let mut has_emissive = false;
 
+						let grid_n = if shade_samples <= 1 {
+							1usize
+						} else {
+							(shade_samples as f32).sqrt().ceil().clamp(2.0, 4.0) as usize
+						};
+						let mut sub_offsets: Vec<[f32; 2]> = Vec::with_capacity(grid_n * grid_n);
+						for gy in 0..grid_n {
+							for gx in 0..grid_n {
+								sub_offsets.push([
+									(gx as f32 + 0.5) / grid_n as f32,
+									(gy as f32 + 0.5) / grid_n as f32,
+								]);
+							}
+						}
+
 						for (idx, sample) in samples.iter().enumerate() {
-							let Some((pos, norm, tan, uv, vcol)) = sample else {
+							let Some((tri_idx, pos, norm, tan, uv, vcol)) = sample else {
 								continue;
 							};
+							let zone = tri_zones[*tri_idx];
 							let unit_n = normalize3(*norm, [0.0, 1.0, 0.0]);
-							let s = shade_fn(*pos, unit_n, *uv, *vcol)?;
-							if let Some(c) = s.color {
-								rgb_buf[idx * 3] = linear_to_srgb_u8(c[0]);
-								rgb_buf[idx * 3 + 1] = linear_to_srgb_u8(c[1]);
-								rgb_buf[idx * 3 + 2] = linear_to_srgb_u8(c[2]);
-								has_color = true;
-							}
-							if let Some(e) = s.emissive {
-								emissive_buf[idx * 3] = linear_to_srgb_u8(e[0]);
-								emissive_buf[idx * 3 + 1] = linear_to_srgb_u8(e[1]);
-								emissive_buf[idx * 3 + 2] = linear_to_srgb_u8(e[2]);
-								has_emissive = true;
-							}
-							if s.roughness.is_some() || s.metallic.is_some() {
+
+							let raw_t = [
+								tan[0] - unit_n[0] * dot([tan[0], tan[1], tan[2]], unit_n),
+								tan[1] - unit_n[1] * dot([tan[0], tan[1], tan[2]], unit_n),
+								tan[2] - unit_n[2] * dot([tan[0], tan[1], tan[2]], unit_n),
+							];
+							let up = if unit_n[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+							let fallback_t = normalize3(cross(up, unit_n), [1.0, 0.0, 0.0]);
+							let t_vec = normalize3(raw_t, fallback_t);
+							let handed = if tan[3] < 0.0 { -1.0 } else { 1.0 };
+							let b_vec = [
+								(unit_n[1] * t_vec[2] - unit_n[2] * t_vec[1]) * handed,
+								(unit_n[2] * t_vec[0] - unit_n[0] * t_vec[2]) * handed,
+								(unit_n[0] * t_vec[1] - unit_n[1] * t_vec[0]) * handed,
+							];
+
+							let mut c_sum = [0.0f32; 3];
+							let mut c_cnt = 0u32;
+							let mut e_sum = [0.0f32; 3];
+							let mut e_cnt = 0u32;
+							let mut r_sum = 0.0f32;
+							let mut r_cnt = 0u32;
+							let mut m_sum = 0.0f32;
+							let mut m_cnt = 0u32;
+							let mut n_sum = [0.0f32; 3];
+							let mut n_cnt = 0u32;
+
+							let mut accumulate = |s: ShadeSample, sn_base: [f32; 3]| {
+								if let Some(c) = s.color {
+									c_sum[0] += c[0];
+									c_sum[1] += c[1];
+									c_sum[2] += c[2];
+									c_cnt += 1;
+								}
+								if let Some(e) = s.emissive {
+									e_sum[0] += e[0];
+									e_sum[1] += e[1];
+									e_sum[2] += e[2];
+									e_cnt += 1;
+								}
 								if let Some(r) = s.roughness {
-									mr_buf[idx * 3 + 1] = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
+									r_sum += r.clamp(0.0, 1.0);
+									r_cnt += 1;
 								}
 								if let Some(m) = s.metallic {
-									mr_buf[idx * 3 + 2] = (m.clamp(0.0, 1.0) * 255.0).round() as u8;
+									m_sum += m.clamp(0.0, 1.0);
+									m_cnt += 1;
+								}
+								if let Some(sn) = s.normal {
+									let world_sn = normalize3(sn, sn_base);
+									n_sum[0] += world_sn[0];
+									n_sum[1] += world_sn[1];
+									n_sum[2] += world_sn[2];
+									n_cnt += 1;
+								}
+							};
+
+							if grid_n == 1 {
+								let s = shade_fn(*pos, unit_n, *uv, *vcol, zone)?;
+								accumulate(s, unit_n);
+							} else {
+								let tri = sm.indices[*tri_idx];
+								let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+								let uv0 = [sm.uvs[i0][0] * width as f32, sm.uvs[i0][1] * height as f32];
+								let uv1 = [sm.uvs[i1][0] * width as f32, sm.uvs[i1][1] * height as f32];
+								let uv2 = [sm.uvs[i2][0] * width as f32, sm.uvs[i2][1] * height as f32];
+								let denom = (uv1[1] - uv2[1]) * (uv0[0] - uv2[0])
+									+ (uv2[0] - uv1[0]) * (uv0[1] - uv2[1]);
+								let px = idx % width;
+								let py = idx / width;
+								let mut hits = 0u32;
+								if denom.abs() >= 1e-8 {
+									let inv_denom = 1.0 / denom;
+									let (p0, p1, p2) = (sm.positions[i0], sm.positions[i1], sm.positions[i2]);
+									let (n0, n1, n2) = (normals[i0], normals[i1], normals[i2]);
+									for &[ox, oy] in &sub_offsets {
+										let cx = px as f32 + ox;
+										let cy = py as f32 + oy;
+										let w0 = ((uv1[1] - uv2[1]) * (cx - uv2[0])
+											+ (uv2[0] - uv1[0]) * (cy - uv2[1]))
+											* inv_denom;
+										let w1 = ((uv2[1] - uv0[1]) * (cx - uv2[0])
+											+ (uv0[0] - uv2[0]) * (cy - uv2[1]))
+											* inv_denom;
+										let w2 = 1.0 - w0 - w1;
+										if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
+											let spos = [
+												p0[0] * w0 + p1[0] * w1 + p2[0] * w2,
+												p0[1] * w0 + p1[1] * w1 + p2[1] * w2,
+												p0[2] * w0 + p1[2] * w1 + p2[2] * w2,
+											];
+											let snorm = normalize3(
+												[
+													n0[0] * w0 + n1[0] * w1 + n2[0] * w2,
+													n0[1] * w0 + n1[1] * w1 + n2[1] * w2,
+													n0[2] * w0 + n1[2] * w1 + n2[2] * w2,
+												],
+												unit_n,
+											);
+											let suv = [
+												sm.uvs[i0][0] * w0 + sm.uvs[i1][0] * w1 + sm.uvs[i2][0] * w2,
+												sm.uvs[i0][1] * w0 + sm.uvs[i1][1] * w1 + sm.uvs[i2][1] * w2,
+											];
+											let svcol = if has_colors {
+												let (c0, c1, c2) = (sm.colors[i0], sm.colors[i1], sm.colors[i2]);
+												[
+													c0[0] * w0 + c1[0] * w1 + c2[0] * w2,
+													c0[1] * w0 + c1[1] * w1 + c2[1] * w2,
+													c0[2] * w0 + c1[2] * w1 + c2[2] * w2,
+												]
+											} else {
+												*vcol
+											};
+											let s = shade_fn(spos, snorm, suv, svcol, zone)?;
+											accumulate(s, snorm);
+											hits += 1;
+										}
+									}
+								}
+								if hits == 0 {
+									let s = shade_fn(*pos, unit_n, *uv, *vcol, zone)?;
+									accumulate(s, unit_n);
+								}
+							}
+
+							if c_cnt > 0 {
+								let inv = 1.0 / c_cnt as f32;
+								rgb_buf[idx * 3] = linear_to_srgb_u8(c_sum[0] * inv);
+								rgb_buf[idx * 3 + 1] = linear_to_srgb_u8(c_sum[1] * inv);
+								rgb_buf[idx * 3 + 2] = linear_to_srgb_u8(c_sum[2] * inv);
+								has_color = true;
+							}
+							if e_cnt > 0 {
+								let inv = 1.0 / e_cnt as f32;
+								emissive_buf[idx * 3] = linear_to_srgb_u8(e_sum[0] * inv);
+								emissive_buf[idx * 3 + 1] = linear_to_srgb_u8(e_sum[1] * inv);
+								emissive_buf[idx * 3 + 2] = linear_to_srgb_u8(e_sum[2] * inv);
+								has_emissive = true;
+							}
+							if r_cnt > 0 || m_cnt > 0 {
+								if r_cnt > 0 {
+									mr_buf[idx * 3 + 1] = ((r_sum / r_cnt as f32).clamp(0.0, 1.0) * 255.0).round() as u8;
+								}
+								if m_cnt > 0 {
+									mr_buf[idx * 3 + 2] = ((m_sum / m_cnt as f32).clamp(0.0, 1.0) * 255.0).round() as u8;
 								}
 								has_mr = true;
 							}
-							if let Some(sn) = s.normal {
-								let world_sn = normalize3(sn, unit_n);
-								let raw_t = [
-									tan[0] - unit_n[0] * dot([tan[0], tan[1], tan[2]], unit_n),
-									tan[1] - unit_n[1] * dot([tan[0], tan[1], tan[2]], unit_n),
-									tan[2] - unit_n[2] * dot([tan[0], tan[1], tan[2]], unit_n),
-								];
-								let up = if unit_n[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
-								let fallback_t = normalize3(cross(up, unit_n), [1.0, 0.0, 0.0]);
-								let t_vec = normalize3(raw_t, fallback_t);
-								let handed = if tan[3] < 0.0 { -1.0 } else { 1.0 };
-								let b_vec = [
-									(unit_n[1] * t_vec[2] - unit_n[2] * t_vec[1]) * handed,
-									(unit_n[2] * t_vec[0] - unit_n[0] * t_vec[2]) * handed,
-									(unit_n[0] * t_vec[1] - unit_n[1] * t_vec[0]) * handed,
-								];
+							if n_cnt > 0 {
+								let world_sn = normalize3(n_sum, unit_n);
 								let tx = dot(world_sn, t_vec);
 								let ty = dot(world_sn, b_vec);
 								let tz = dot(world_sn, unit_n);
@@ -2558,6 +2710,7 @@ impl Surface {
 						&& same_tex(&g.texture, &sm.texture)
 				}) {
 					let base_offset = target.positions.len() as u32;
+					let tri_offset = target.indices.len();
 					if !target.biome_weights.is_empty() || !sm.biome_weights.is_empty() {
 						if target.biome_weights.is_empty() {
 							target.biome_weights.resize(target.positions.len(), 0.0);
@@ -2606,6 +2759,21 @@ impl Surface {
 					target.uvs.extend_from_slice(&sm.uvs);
 					for tri in &sm.indices {
 						target.indices.push([tri[0] + base_offset, tri[1] + base_offset, tri[2] + base_offset]);
+					}
+					for zr in &sm.zones {
+						let shifted: Vec<[usize; 2]> = zr
+							.ranges
+							.iter()
+							.map(|&[s, e]| [s + tri_offset, e + tri_offset])
+							.collect();
+						if let Some(existing) = target.zones.iter_mut().find(|z| z.name == zr.name) {
+							existing.ranges.extend(shifted);
+						} else {
+							target.zones.push(ZoneRange {
+								name: zr.name.clone(),
+								ranges: shifted,
+							});
+						}
 					}
 				} else {
 					let mut cloned = sm.clone();
@@ -3418,6 +3586,7 @@ impl Surface {
 				}
 			}
 
+			let n_total = indices.len();
 			out_submeshes.push(SubMesh {
 				positions,
 				normals,
@@ -3437,7 +3606,30 @@ impl Surface {
 				instance_normals: sm.instance_normals.clone(),
 				instance_joints: sm.instance_joints.clone(),
 				instance_weights: sm.instance_weights.clone(),
-				zones: sm.zones.clone(),
+				zones: {
+					let n_front = sm.indices.len();
+					if sm.zones.len() == 1
+						&& sm.zones[0].ranges.len() == 1
+						&& sm.zones[0].ranges[0] == [0, n_front]
+					{
+						vec![ZoneRange {
+							name: sm.zones[0].name.clone(),
+							ranges: vec![[0, n_total]],
+						}]
+					} else {
+						sm.zones
+							.iter()
+							.map(|zr| {
+								let mut ranges = zr.ranges.clone();
+								ranges.extend(zr.ranges.iter().map(|&[s, e]| [s + n_front, e + n_front]));
+								ZoneRange {
+									name: zr.name.clone(),
+									ranges,
+								}
+							})
+							.collect()
+					}
+				},
 			});
 		}
 

@@ -23,10 +23,11 @@ fn advect_curve(origin: vec3, direction: vec3, field: fn(vec3, float) -> vec3, s
 fn allow_contact(surface: Surface, partner: string, max_depth: float = -1.0, reason: string = "") -> Surface
 fn asin(x: float) -> float
 fn atan2(y: float, x: float) -> float
-/// Bakes ambient occlusion, curvature, and optional procedural `shade(pos, norm[, uv[, color]])`
+/// Bakes ambient occlusion, curvature, and optional procedural `shade(pos, norm[, uv[, color[, zone]]])`
 /// into vertex attributes (`target: "vertex"`) or PBR textures (`target: "texture"`).
 /// Returns `color`, `roughness`, `metallic`, `normal`, and `emissive` channels when present.
-fn bake(surface: Surface, against: [Surface] = [], self_occlude: bool = true, rays: int = 16, radius: float = 0.25, strength: float = 1.0, bias: float = 0.002, target: string = "vertex", shade: any = false, resolution: int = 0, curvature: float = 0.0) -> Surface
+/// Set `samples` (e.g. `4` for 2x2 stratified supersampling) to anti-alias procedural texture shading.
+fn bake(surface: Surface, against: [Surface] = [], self_occlude: bool = true, rays: int = 16, radius: float = 0.25, strength: float = 1.0, bias: float = 0.002, target: string = "vertex", shade: any = false, resolution: int = 0, curvature: float = 0.0, samples: int = 1) -> Surface
 fn bandmesh(bands: [Band], res_u: int = 4, tex_res: int = 0) -> (surface: Surface, loops: [Loop])
 /// Constructs a piecewise cubic Bezier path from chained control points
 /// `[p0, h0_out, h1_in, p1, h1_out, h2_in, p2, ...]`. When `closed` is true and the point
@@ -176,7 +177,7 @@ fn sqrt(x: float) -> float
 /// `curve` using twist-free parallel-transport (RMF) frames. `u` wraps `[0, 1]` around the
 /// closed loop and `v` runs `[0, 1]` from root to tip.
 fn sweep_profile(curve: CubicPath, profile: any, resolution_u: int = 12, resolution_v: int = 12, twist: any = false, root_normal: vec3 = (x: 0.0, y: 0.0, z: 0.0), color: any = false, cap_ends: bool = true) -> Surface
-fn sweep_rail(rail_a: Loop, profile: [(x: float, y: float, crease: bool)], rail_b: any = false, res_v: int = 0, offset: any = false, tilt: any = false, width: any = false, thickness: any = false, ridge: any = false, solid: bool = true, color: any = false, joint: int = -1) -> Surface
+fn sweep_rail(rail_a: Loop, profile: [(x: float, y: float, crease: bool)], rail_b: any = false, res_v: int = 0, offset: any = false, tilt: any = false, width: any = false, thickness: any = false, ridge: any = false, solid: bool = true, color: any = false, joint: int = -1, zone: string = "") -> Surface
 /// Sweeps a twist-free parallel-transport (RMF) ribbon mesh along `curve` with flat card UVs
 /// (`u` in `[0, 1]` across width, `v` in `[0, 1]` root-to-tip), optional transverse `camber`
 /// cupping, optional `width_fn(v)` taper, optional `twist(v)` roll in radians, and optional
