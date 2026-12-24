@@ -577,6 +577,197 @@ impl Surface {
 		}
 	}
 
+	/// Inserts exact polygonal seam edges along the zero-crossing `field(position) == threshold`
+	/// by splitting every triangle that straddles the contour (1 triangle on the lone side, 2 on the
+	/// opposite side) while linearly interpolating all vertex attributes across cut edges.
+	pub fn cut_by_field(
+		&self,
+		threshold: f32,
+		mut field: impl FnMut([f32; 3]) -> std::result::Result<f32, String>,
+	) -> std::result::Result<Self, String> {
+		let eps = 1e-6f32;
+		let mut out_submeshes = Vec::with_capacity(self.submeshes.len());
+		for sm in &self.submeshes {
+			let n_verts = sm.positions.len();
+			let has_normals = sm.normals.len() == n_verts;
+			let has_tangents = sm.tangents.len() == n_verts;
+			let has_colors = sm.colors.len() == n_verts;
+			let has_uvs = sm.uvs.len() == n_verts;
+			let has_biomes = sm.biome_weights.len() == n_verts;
+			let has_joints = sm.joints.len() == n_verts;
+			let has_weights = sm.weights.len() == n_verts;
+
+			let mut vals = Vec::with_capacity(n_verts);
+			for &p in &sm.positions {
+				vals.push(field(p)? - threshold);
+			}
+
+			let mut positions = sm.positions.clone();
+			let mut normals = sm.normals.clone();
+			let mut tangents = sm.tangents.clone();
+			let mut colors = sm.colors.clone();
+			let mut uvs = sm.uvs.clone();
+			let mut biome_weights = sm.biome_weights.clone();
+			let mut joints = sm.joints.clone();
+			let mut weights = sm.weights.clone();
+			let mut edge_cache: std::collections::HashMap<(u32, u32), u32> =
+				std::collections::HashMap::new();
+
+			let mut interp_edge = |a: u32, b: u32| -> u32 {
+				let key = if a < b { (a, b) } else { (b, a) };
+				if let Some(&idx) = edge_cache.get(&key) {
+					return idx;
+				}
+				let (ia, ib) = (a as usize, b as usize);
+				let va = vals[ia];
+				let vb = vals[ib];
+				let denom = vb - va;
+				let t = if denom.abs() > 1e-12 {
+					(-va / denom).clamp(0.0, 1.0)
+				} else {
+					0.5
+				};
+				let lerp3 = |u: [f32; 3], v: [f32; 3]| {
+					[
+						u[0] + (v[0] - u[0]) * t,
+						u[1] + (v[1] - u[1]) * t,
+						u[2] + (v[2] - u[2]) * t,
+					]
+				};
+				let idx = positions.len() as u32;
+				positions.push(lerp3(positions[ia], positions[ib]));
+				if has_normals {
+					let n = lerp3(normals[ia], normals[ib]);
+					let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+					normals.push(if len > 1e-8 {
+						[n[0] / len, n[1] / len, n[2] / len]
+					} else {
+						normals[ia]
+					});
+				}
+				if has_tangents {
+					let tg = lerp3(
+						[tangents[ia][0], tangents[ia][1], tangents[ia][2]],
+						[tangents[ib][0], tangents[ib][1], tangents[ib][2]],
+					);
+					let len = (tg[0] * tg[0] + tg[1] * tg[1] + tg[2] * tg[2]).sqrt();
+					let handed = tangents[ia][3];
+					tangents.push(if len > 1e-8 {
+						[tg[0] / len, tg[1] / len, tg[2] / len, handed]
+					} else {
+						tangents[ia]
+					});
+				}
+				if has_colors {
+					colors.push(lerp3(colors[ia], colors[ib]));
+				}
+				if has_uvs {
+					uvs.push([
+						uvs[ia][0] + (uvs[ib][0] - uvs[ia][0]) * t,
+						uvs[ia][1] + (uvs[ib][1] - uvs[ia][1]) * t,
+					]);
+				}
+				if has_biomes {
+					biome_weights.push(biome_weights[ia] + (biome_weights[ib] - biome_weights[ia]) * t);
+				}
+				if has_joints {
+					joints.push(if t < 0.5 { joints[ia] } else { joints[ib] });
+				}
+				if has_weights {
+					weights.push([
+						weights[ia][0] + (weights[ib][0] - weights[ia][0]) * t,
+						weights[ia][1] + (weights[ib][1] - weights[ia][1]) * t,
+						weights[ia][2] + (weights[ib][2] - weights[ia][2]) * t,
+						weights[ia][3] + (weights[ib][3] - weights[ia][3]) * t,
+					]);
+				}
+				edge_cache.insert(key, idx);
+				idx
+			};
+
+			let mut indices = Vec::with_capacity(sm.indices.len());
+			for &tri in &sm.indices {
+				let s = [
+					if vals[tri[0] as usize] >= eps {
+						1i8
+					} else if vals[tri[0] as usize] <= -eps {
+						-1i8
+					} else {
+						0i8
+					},
+					if vals[tri[1] as usize] >= eps {
+						1i8
+					} else if vals[tri[1] as usize] <= -eps {
+						-1i8
+					} else {
+						0i8
+					},
+					if vals[tri[2] as usize] >= eps {
+						1i8
+					} else if vals[tri[2] as usize] <= -eps {
+						-1i8
+					} else {
+						0i8
+					},
+				];
+				let pos_count = s.iter().filter(|&&v| v > 0).count();
+				let neg_count = s.iter().filter(|&&v| v < 0).count();
+				if pos_count == 0 || neg_count == 0 {
+					indices.push(tri);
+					continue;
+				}
+				if pos_count == 1 && neg_count == 1 {
+					let zero_k = (0..3).find(|&k| s[k] == 0).unwrap();
+					let i0 = tri[zero_k];
+					let i1 = tri[(zero_k + 1) % 3];
+					let i2 = tri[(zero_k + 2) % 3];
+					let m = interp_edge(i1, i2);
+					indices.push([i0, i1, m]);
+					indices.push([i0, m, i2]);
+					continue;
+				}
+				let lone_sign = if pos_count == 1 { 1i8 } else { -1i8 };
+				let lone_k = (0..3).find(|&k| s[k] == lone_sign).unwrap();
+				let i0 = tri[lone_k];
+				let i1 = tri[(lone_k + 1) % 3];
+				let i2 = tri[(lone_k + 2) % 3];
+				let m01 = interp_edge(i0, i1);
+				let m02 = interp_edge(i0, i2);
+				indices.push([i0, m01, m02]);
+				indices.push([m01, i1, i2]);
+				indices.push([m01, i2, m02]);
+			}
+
+			out_submeshes.push(SubMesh {
+				positions,
+				normals,
+				tangents,
+				colors,
+				uvs,
+				biome_weights,
+				joints,
+				weights,
+				skin_index: sm.skin_index,
+				indices,
+				material: sm.material.clone(),
+				texture: sm.texture.clone(),
+				sdf_info: sm.sdf_info,
+				instance_transforms: sm.instance_transforms.clone(),
+				instance_colors: sm.instance_colors.clone(),
+				instance_normals: sm.instance_normals.clone(),
+				instance_joints: sm.instance_joints.clone(),
+				instance_weights: sm.instance_weights.clone(),
+				zones: sm.zones.clone(),
+			});
+		}
+		Ok(Self {
+			submeshes: out_submeshes,
+			joints: self.joints.clone(),
+			skins: self.skins.clone(),
+			placements: self.placements.clone(),
+		})
+	}
+
 	/// Splits each submesh into separate named submeshes by evaluating `region_fn` at each
 	/// triangle's centroid, preserving original smooth welded normals, tangents, colors, UVs,
 	/// and skin weights across the region boundaries.
@@ -1095,7 +1286,7 @@ impl Surface {
 		target: AoTarget,
 		resolution: usize,
 		curvature: f32,
-		mut shade: Option<&mut dyn FnMut([f32; 3], [f32; 3]) -> std::result::Result<ShadeSample, String>>,
+		mut shade: Option<&mut dyn FnMut([f32; 3], [f32; 3], [f32; 2], [f32; 3]) -> std::result::Result<ShadeSample, String>>,
 	) -> std::result::Result<Self, String> {
 		use rayon::prelude::*;
 		let do_ao = rays > 0 && radius > 0.0 && strength > 0.0;
@@ -1381,7 +1572,9 @@ impl Surface {
 						let mut metal_count = 0usize;
 						let mut has_custom_normals = false;
 						for (vi, (&pos, &norm)) in sm.positions.iter().zip(normals.iter()).enumerate() {
-							let s = shade_fn(pos, norm)?;
+							let uv = sm.uvs.get(vi).copied().unwrap_or([0.0, 0.0]);
+							let vcol = sm.colors.get(vi).copied().unwrap_or([1.0, 1.0, 1.0]);
+							let s = shade_fn(pos, norm, uv, vcol)?;
 							if let Some(c) = s.color {
 								colors[vi] = c;
 							}
@@ -1505,7 +1698,8 @@ impl Surface {
 					};
 					let texel_count = width * height;
 					let has_tangents = sm.tangents.len() == sm.positions.len();
-					let mut samples: Vec<Option<([f32; 3], [f32; 3], [f32; 4])>> = vec![None; texel_count];
+					let mut samples: Vec<Option<([f32; 3], [f32; 3], [f32; 4], [f32; 2], [f32; 3])>> = vec![None; texel_count];
+					let has_colors = sm.colors.len() == sm.positions.len();
 
 					for tri in &sm.indices {
 						let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
@@ -1597,7 +1791,21 @@ impl Surface {
 									} else {
 										tri_tan
 									};
-									samples[py * width + px] = Some((pos, norm, tan));
+									let uv = [
+										sm.uvs[i0][0] * w0 + sm.uvs[i1][0] * w1 + sm.uvs[i2][0] * w2,
+										sm.uvs[i0][1] * w0 + sm.uvs[i1][1] * w1 + sm.uvs[i2][1] * w2,
+									];
+									let vcol = if has_colors {
+										let (c0, c1, c2) = (sm.colors[i0], sm.colors[i1], sm.colors[i2]);
+										[
+											c0[0] * w0 + c1[0] * w1 + c2[0] * w2,
+											c0[1] * w0 + c1[1] * w1 + c2[1] * w2,
+											c0[2] * w0 + c1[2] * w1 + c2[2] * w2,
+										]
+									} else {
+										[1.0, 1.0, 1.0]
+									};
+									samples[py * width + px] = Some((pos, norm, tan, uv, vcol));
 								}
 							}
 						}
@@ -1612,7 +1820,7 @@ impl Surface {
 							.par_iter()
 							.enumerate()
 							.map(|(texel_index, sample)| match sample {
-								Some((pos, norm, _)) => {
+								Some((pos, norm, _, _, _)) => {
 									let ao = cast_ao_at(*pos, *norm, texel_index);
 									(ao * 255.0 + 0.5).clamp(0.0, 255.0) as u8
 								},
@@ -1706,11 +1914,11 @@ impl Surface {
 						let mut has_emissive = false;
 
 						for (idx, sample) in samples.iter().enumerate() {
-							let Some((pos, norm, tan)) = sample else {
+							let Some((pos, norm, tan, uv, vcol)) = sample else {
 								continue;
 							};
 							let unit_n = normalize3(*norm, [0.0, 1.0, 0.0]);
-							let s = shade_fn(*pos, unit_n)?;
+							let s = shade_fn(*pos, unit_n, *uv, *vcol)?;
 							if let Some(c) = s.color {
 								rgb_buf[idx * 3] = linear_to_srgb_u8(c[0]);
 								rgb_buf[idx * 3 + 1] = linear_to_srgb_u8(c[1]);
@@ -5273,4 +5481,29 @@ fn load_placement_glb_triangles(path: &std::path::Path, transform: &Mat4) -> Vec
 		}
 	}
 	tris
+}
+
+#[cfg(test)]
+mod cut_by_field_tests {
+	use super::*;
+
+	#[test]
+	fn cuts_straddling_triangle_into_three_with_interpolated_attrs() {
+		let surf = Surface::from_mesh(
+			vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]],
+			vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+			vec![[0, 1, 2]],
+		);
+		let cut = surf.cut_by_field(1.0, |p| Ok(p[0])).expect("cut succeeds");
+		let sm = &cut.submeshes[0];
+		assert_eq!(sm.indices.len(), 3);
+		assert_eq!(sm.positions.len(), 5);
+		// Midpoint on edge (0, 1) at x = 1.0, y = 0.0 should have color (0.5, 0.5, 0.0).
+		let mid_01 = (3..5)
+			.find(|&i| (sm.positions[i][1] - 0.0).abs() < 1e-6)
+			.expect("edge (0, 1) midpoint present");
+		assert!((sm.positions[mid_01][0] - 1.0).abs() < 1e-6);
+		assert!((sm.colors[mid_01][0] - 0.5).abs() < 1e-6);
+		assert!((sm.colors[mid_01][1] - 0.5).abs() < 1e-6);
+	}
 }

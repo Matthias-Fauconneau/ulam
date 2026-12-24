@@ -1294,6 +1294,138 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
+	/// Splits a `Surface` into its individual submeshes as a list `[Surface]`, preserving each
+	/// submesh's material, texture, joints, and zone metadata.
+	register(
+		env,
+		"parts",
+		vec![Parameter {
+			name: nospan("surface"),
+			ty: nospan(Rc::<Surface>::expected_type()),
+			default: None,
+		}],
+		Type::anonymous(TypeKind::List(Box::new(nospan(
+			Rc::<Surface>::expected_type(),
+		)))),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let items: Vec<Value<'t>> = surface
+				.submeshes
+				.iter()
+				.map(|sm| {
+					Value::Surface(Rc::new(Surface {
+						submeshes: vec![sm.clone()],
+						joints: surface.joints.clone(),
+						skins: surface.skins.clone(),
+						placements: Vec::new(),
+					}))
+				})
+				.collect();
+			Ok(Value::List(Rc::new(items)))
+		},
+	);
+
+	/// Returns the material/part name of the first submesh of `surface` (or `""` if empty/unnamed).
+	register(
+		env,
+		"part_name",
+		vec![Parameter {
+			name: nospan("surface"),
+			ty: nospan(Rc::<Surface>::expected_type()),
+			default: None,
+		}],
+		String::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let name = surface
+				.submeshes
+				.first()
+				.and_then(|sm| sm.material.name.clone())
+				.unwrap_or_default();
+			Ok(Value::String(name))
+		},
+	);
+
+	/// Inserts exact polygonal seam edges along the contour `field(position) == threshold`
+	/// by splitting every triangle that straddles the level set while linearly interpolating all
+	/// vertex attributes across cut edges. Compose with `split_by_region` and `parts` for clean
+	/// region/panel separations.
+	register(
+		env,
+		"cut_by_field",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("field"),
+				ty: nospan(Type {
+					kind: TypeKind::Function {
+						parameter_types: vec![nospan(vec3::expected_type())],
+						return_type: Box::new(nospan(f32::expected_type())),
+					},
+					alias: None,
+				}),
+				default: None,
+			},
+			Parameter {
+				name: nospan("threshold"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.0))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|evaluator, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let field_fn = args.get::<Value>("field")?;
+			let threshold = args.get_or::<f32>("threshold", 0.0)?;
+			let span = args.call_span;
+			let make_vec3 = |v: [f32; 3]| {
+				Value::Record(Rc::new(vec![
+					("x", Value::Float(v[0])),
+					("y", Value::Float(v[1])),
+					("z", Value::Float(v[2])),
+				]))
+			};
+			let mut eval_error: Option<TypeError<'t>> = None;
+			let cut = surface.cut_by_field(threshold, |pos| {
+				match evaluator.invoke_callable(
+					Spanned::new(field_fn.clone(), span),
+					&[EvaluatedArg {
+						name: None,
+						value: Spanned::new(make_vec3(pos), span),
+						span,
+					}],
+					span,
+				) {
+					Ok(Value::Float(v)) => Ok(v),
+					Ok(Value::Integer(v)) => Ok(v as f32),
+					Ok(_) => Err("cut_by_field callback must return float".to_string()),
+					Err(err) => {
+						eval_error = Some(err);
+						Err("cut_by_field callback failed".to_string())
+					},
+				}
+			});
+			if let Some(err) = eval_error {
+				return Err(err);
+			}
+			let out = cut.map_err(|msg| TypeError::Mismatch {
+				expected: Spanned::new(
+					Type {
+						kind: TypeKind::String,
+						alias: Some(Box::leak(msg.into_boxed_str())),
+					},
+					span,
+				),
+				actual: Spanned::new(Type::anonymous(TypeKind::Surface), span),
+			})?;
+			Ok(Value::Surface(Rc::new(out)))
+		},
+	);
+
 	/// Splits each submesh into separate named submeshes by evaluating `region(centroid)` per triangle,
 	/// preserving original smooth welded normals, tangents, colors, UVs, and skin weights across seams.
 	register(
@@ -1511,6 +1643,9 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
+	/// Bakes ambient occlusion, curvature, and optional procedural `shade(pos, norm[, uv[, color]])`
+	/// into vertex attributes (`target: "vertex"`) or PBR textures (`target: "texture"`).
+	/// Returns `color`, `roughness`, `metallic`, `normal`, and `emissive` channels when present.
 	register(
 		env,
 		"bake",
@@ -1559,13 +1694,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			},
 			Parameter {
 				name: nospan("shade"),
-				ty: nospan(Type {
-					kind: TypeKind::Function {
-						parameter_types: vec![nospan(vec3::expected_type()), nospan(vec3::expected_type())],
-						return_type: Box::new(nospan(Type::anonymous(TypeKind::Any))),
-					},
-					alias: None,
-				}),
+				ty: nospan(Type::anonymous(TypeKind::Any)),
 				default: Some(nospan(crate::ast::Expr::Bool(false))),
 			},
 			Parameter {
@@ -1637,9 +1766,14 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				emissive_slots: Option<[usize; 3]>,
 			}
 
+			let shade_arity = match shade_value.as_ref() {
+				Some(Value::Function { parameters, .. }) => parameters.len(),
+				Some(Value::Builtin(b)) => b.parameters.len(),
+				_ => 0,
+			};
 			let mut bake_jit: Option<BakeShadeJit> = None;
 			if let Some(shade_fn) = shade_value.as_ref() {
-				if !crate::eval::jit::disabled() {
+				if shade_arity == 2 && !crate::eval::jit::disabled() {
 					let closure = crate::eval::jit::compile_closure_checked(shade_fn).map_err(|reason| {
 						TypeError::JitCompileError {
 							context: "bake(shade)",
@@ -1714,7 +1848,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			}
 
 			let mut shade_error: Option<TypeError<'t>> = None;
-			let mut invoke_shade = |pos: [f32; 3], norm: [f32; 3]| -> std::result::Result<crate::surface::ShadeSample, String> {
+			let mut invoke_shade = |pos: [f32; 3], norm: [f32; 3], uv: [f32; 2], vcol: [f32; 3]| -> std::result::Result<crate::surface::ShadeSample, String> {
 				if let Some(jit) = bake_jit.as_ref() {
 					let mut slots = [0u64; 64];
 					slots[jit.px_slot] = pos[0].to_bits() as u64;
@@ -1755,20 +1889,48 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					return Ok(sample);
 				}
 				let shade_fn = shade_value.as_ref().expect("shade checked");
+				let mut call_args = vec![
+					EvaluatedArg {
+						name: None,
+						value: Spanned::new(make_vec3(pos), span),
+						span,
+					},
+					EvaluatedArg {
+						name: None,
+						value: Spanned::new(make_vec3(norm), span),
+						span,
+					},
+				];
+				if shade_arity >= 3 {
+					call_args.push(EvaluatedArg {
+						name: None,
+						value: Spanned::new(
+							Value::Record(Rc::new(vec![
+								("u", Value::Float(uv[0])),
+								("v", Value::Float(uv[1])),
+							])),
+							span,
+						),
+						span,
+					});
+				}
+				if shade_arity >= 4 {
+					call_args.push(EvaluatedArg {
+						name: None,
+						value: Spanned::new(
+							Value::Record(Rc::new(vec![
+								("r", Value::Float(vcol[0])),
+								("g", Value::Float(vcol[1])),
+								("b", Value::Float(vcol[2])),
+							])),
+							span,
+						),
+						span,
+					});
+				}
 				let result = match evaluator.invoke_callable(
 					Spanned::new(shade_fn.clone(), span),
-					&[
-						EvaluatedArg {
-							name: None,
-							value: Spanned::new(make_vec3(pos), span),
-							span,
-						},
-						EvaluatedArg {
-							name: None,
-							value: Spanned::new(make_vec3(norm), span),
-							span,
-						},
-					],
+					&call_args,
 					span,
 				) {
 					Ok(val) => val,
@@ -1853,7 +2015,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			};
 
 			let against_refs: Vec<&Surface> = against_surfaces.iter().map(|s| s.as_ref()).collect();
-			let shade_arg: Option<&mut dyn FnMut([f32; 3], [f32; 3]) -> std::result::Result<crate::surface::ShadeSample, String>> =
+			let shade_arg: Option<&mut dyn FnMut([f32; 3], [f32; 3], [f32; 2], [f32; 3]) -> std::result::Result<crate::surface::ShadeSample, String>> =
 				if shade_value.is_some() {
 					Some(&mut invoke_shade)
 				} else {

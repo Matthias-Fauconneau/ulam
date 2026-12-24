@@ -23,7 +23,10 @@ fn advect_curve(origin: vec3, direction: vec3, field: fn(vec3, float) -> vec3, s
 fn allow_contact(surface: Surface, partner: string, max_depth: float = -1.0, reason: string = "") -> Surface
 fn asin(x: float) -> float
 fn atan2(y: float, x: float) -> float
-fn bake(surface: Surface, against: [Surface] = [], self_occlude: bool = true, rays: int = 16, radius: float = 0.25, strength: float = 1.0, bias: float = 0.002, target: string = "vertex", shade: fn(vec3, vec3) -> any = false, resolution: int = 0, curvature: float = 0.0) -> Surface
+/// Bakes ambient occlusion, curvature, and optional procedural `shade(pos, norm[, uv[, color]])`
+/// into vertex attributes (`target: "vertex"`) or PBR textures (`target: "texture"`).
+/// Returns `color`, `roughness`, `metallic`, `normal`, and `emissive` channels when present.
+fn bake(surface: Surface, against: [Surface] = [], self_occlude: bool = true, rays: int = 16, radius: float = 0.25, strength: float = 1.0, bias: float = 0.002, target: string = "vertex", shade: any = false, resolution: int = 0, curvature: float = 0.0) -> Surface
 fn bandmesh(bands: [Band], res_u: int = 4, tex_res: int = 0) -> (surface: Surface, loops: [Loop])
 /// Constructs a piecewise cubic Bezier path from chained control points
 /// `[p0, h0_out, h1_in, p1, h1_out, h2_in, p2, ...]`. When `closed` is true and the point
@@ -46,6 +49,11 @@ fn cos(x: float) -> float
 /// Recomputes vertex normals per submesh, splitting vertices across edges whose dihedral
 /// angle exceeds `angle` degrees (`0.0` produces fully flat-faceted shading).
 fn crease_normals(surface: Surface, angle: float = 0.0) -> Surface
+/// Inserts exact polygonal seam edges along the contour `field(position) == threshold`
+/// by splitting every triangle that straddles the level set while linearly interpolating all
+/// vertex attributes across cut edges. Compose with `split_by_region` and `parts` for clean
+/// region/panel separations.
+fn cut_by_field(surface: Surface, field: fn(vec3) -> float, threshold: float = 0.0) -> Surface
 /// Displaces every vertex of `surface` using `field(position, normal, uv)`.
 /// Returning a `float` pushes along the vertex normal; returning a `vec3` applies a
 /// world-space offset directly. Recomputes smooth normals unless `recompute_normals` is false.
@@ -103,6 +111,11 @@ fn material(surface: Surface, roughness: float = 0.6, metallic: float = 0.0, nam
 /// and flipping triangle winding to preserve outward-facing normals.
 fn mirror(surface: Surface, axis: string = "x") -> Surface
 fn noise(seed: int, x: float, y: float, z: float = 0.0) -> float
+/// Returns the material/part name of the first submesh of `surface` (or `""` if empty/unnamed).
+fn part_name(surface: Surface) -> string
+/// Splits a `Surface` into its individual submeshes as a list `[Surface]`, preserving each
+/// submesh's material, texture, joints, and zone metadata.
+fn parts(surface: Surface) -> [Surface]
 /// Places `model` using `on` frame axes: `right` -> `+X`, `up` -> `+Y`, `forward` -> `+Z`.
 fn place(model: Surface, on: frame) -> Surface
 /// Applies joint pose overrides (intrinsic YXZ yaw/pitch/roll in degrees, matching
