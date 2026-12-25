@@ -155,6 +155,7 @@ class ViewScore:
     scale: float
     normal_map_error: float = 0.0
     depth_map_error: float = 0.0
+    normal_seam_error: float = 0.0
 
 
 @dataclass
@@ -745,6 +746,20 @@ def build_roi_weight_map(
     return weights
 
 
+def compute_normal_seam_magnitude(normals: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Per-pixel max neighbor normal-angle jump (normalized to [0, 1] by pi/2)."""
+    mag = np.zeros(mask.shape, dtype=np.float32)
+    dx_mask = mask[:, :-1] & mask[:, 1:]
+    dot_x = np.clip(np.sum(normals[:, :-1] * normals[:, 1:], axis=2), -1.0, 1.0)
+    ang_x = np.arccos(dot_x) * dx_mask
+    dy_mask = mask[:-1, :] & mask[1:, :]
+    dot_y = np.clip(np.sum(normals[:-1, :] * normals[1:, :], axis=2), -1.0, 1.0)
+    ang_y = np.arccos(dot_y) * dy_mask
+    mag[:, :-1] = np.maximum(mag[:, :-1], ang_x)
+    mag[:-1, :] = np.maximum(mag[:-1, :], ang_y)
+    return np.clip(mag / (np.pi * 0.5), 0.0, 1.0)
+
+
 def compute_normal_map_error(
     ref_normals: np.ndarray,
     ren_normals_path: Path,
@@ -754,7 +769,8 @@ def compute_normal_map_error(
     tx: int,
     ty: int,
     weight_map: np.ndarray | None = None,
-) -> float:
+    compute_seam: bool = False,
+) -> tuple[float, float]:
     ref_h, ref_w = valid_mask.shape
     ren_img = Image.open(ren_normals_path).convert("RGB").resize(
         (scaled_w, scaled_h), Image.Resampling.BILINEAR
@@ -769,25 +785,35 @@ def compute_normal_map_error(
     copy_w = min(scaled_w - src_x0, ref_w - dst_x0)
     copy_h = min(scaled_h - src_y0, ref_h - dst_y0)
     if copy_w <= 0 or copy_h <= 0:
-        return 1.0
+        return 1.0, 1.0
     canvas[dst_y0 : dst_y0 + copy_h, dst_x0 : dst_x0 + copy_w] = ren_vec[
         src_y0 : src_y0 + copy_h, src_x0 : src_x0 + copy_w
     ]
     placed[dst_y0 : dst_y0 + copy_h, dst_x0 : dst_x0 + copy_w] = True
     mask = valid_mask & placed
     if int(mask.sum()) < 16:
-        return 1.0
-    ren_n = canvas[mask]
-    ren_n = ren_n / np.maximum(np.linalg.norm(ren_n, axis=1, keepdims=True), 1e-6)
-    ref_n = ref_normals[mask]
-    dots = np.clip(np.sum(ren_n * ref_n, axis=1), -1.0, 1.0)
+        return 1.0, 1.0
+    ren_unit = canvas / np.maximum(np.linalg.norm(canvas, axis=2, keepdims=True), 1e-6)
+    dots = np.clip(np.sum(ren_unit[mask] * ref_normals[mask], axis=1), -1.0, 1.0)
     err = (1.0 - dots) * 0.5
     if weight_map is not None:
         w = weight_map[mask]
         w_sum = float(w.sum())
-        if w_sum > 1e-6:
-            return float(np.sum(err * w) / w_sum)
-    return float(np.mean(err))
+        normal_err = float(np.sum(err * w) / w_sum) if w_sum > 1e-6 else float(np.mean(err))
+    else:
+        normal_err = float(np.mean(err))
+    seam_err = 0.0
+    if compute_seam:
+        ref_seam = compute_normal_seam_magnitude(ref_normals, mask)
+        ren_seam = compute_normal_seam_magnitude(ren_unit, mask)
+        s_diff = np.abs(ren_seam[mask] - ref_seam[mask])
+        if weight_map is not None:
+            w = weight_map[mask]
+            w_sum = float(w.sum())
+            seam_err = float(np.sum(s_diff * w) / w_sum) if w_sum > 1e-6 else float(np.mean(s_diff))
+        else:
+            seam_err = float(np.mean(s_diff))
+    return normal_err, seam_err
 
 
 def compute_depth_map_error(
@@ -919,6 +945,7 @@ class SilhouetteFitter:
         work_dir: Path,
         normal_map_weight: float = 0.0,
         depth_map_weight: float = 0.0,
+        normal_seam_weight: float = 0.0,
     ) -> None:
         self.entry_file = entry_file
         self.modules = modules
@@ -937,6 +964,7 @@ class SilhouetteFitter:
         self.normal_weight = normal_weight
         self.normal_map_weight = normal_map_weight
         self.depth_map_weight = depth_map_weight
+        self.normal_seam_weight = normal_seam_weight
         self.worst_view_weight = worst_view_weight
         self.regularization = regularization
         self.smoothness_weight = smoothness_weight
@@ -1205,13 +1233,14 @@ class SilhouetteFitter:
             chamfer_p95_norm = chamfer_p95_px / norm_scale
             valid_mask = (small_ref > 0.5) & (canvas > 0.5)
             normal_map_error = 0.0
+            normal_seam_error = 0.0
             if (
-                self.normal_map_weight > 0.0
+                (self.normal_map_weight > 0.0 or self.normal_seam_weight > 0.0)
                 and normals_render_paths is not None
                 and view_ref.view in normals_render_paths
                 and view_ref.reference_normal_map is not None
             ):
-                normal_map_error = compute_normal_map_error(
+                normal_map_error, normal_seam_error = compute_normal_map_error(
                     view_ref.reference_normal_map,
                     normals_render_paths[view_ref.view],
                     valid_mask,
@@ -1220,6 +1249,7 @@ class SilhouetteFitter:
                     tx,
                     ty,
                     weight_map=view_ref.roi_weight_map,
+                    compute_seam=self.normal_seam_weight > 0.0,
                 )
             depth_map_error = 0.0
             if (
@@ -1244,6 +1274,7 @@ class SilhouetteFitter:
                 + self.chamfer_p95_weight * chamfer_p95_norm
                 + self.normal_weight * normal_error
                 + self.normal_map_weight * normal_map_error
+                + self.normal_seam_weight * normal_seam_error
                 + self.depth_map_weight * depth_map_error
             )
 
@@ -1263,6 +1294,7 @@ class SilhouetteFitter:
                     scale=float(view_scale),
                     normal_map_error=float(normal_map_error),
                     depth_map_error=float(depth_map_error),
+                    normal_seam_error=float(normal_seam_error),
                 )
             )
             normalized_weight = view_ref.weight / weight_sum
@@ -1304,7 +1336,7 @@ class SilhouetteFitter:
             render_paths = [eval_dir / f"{view_ref.view_name}.png" for view_ref in self.view_references]
             self._render_views(glb_path, render_paths)
             normals_render_paths: dict[str, Path] | None = None
-            if self.normal_map_weight > 0.0:
+            if self.normal_map_weight > 0.0 or self.normal_seam_weight > 0.0:
                 n_views = [vr for vr in self.view_references if vr.reference_normal_map is not None]
                 if n_views:
                     n_paths = [eval_dir / f"{vr.view_name}_view_normals.png" for vr in n_views]
@@ -1349,6 +1381,7 @@ class SilhouetteFitter:
             (score.weight / weight_sum)
             * (
                 self.normal_map_weight * score.normal_map_error
+                + self.normal_seam_weight * score.normal_seam_error
                 + self.depth_map_weight * score.depth_map_error
             )
             for score in view_scores
@@ -1421,6 +1454,7 @@ class SilhouetteFitter:
                             "chamfer_p95_pixels": round(score.chamfer_p95_pixels, 3),
                             "normal_error": round(score.normal_error, 6),
                             "normal_map_error": round(score.normal_map_error, 6),
+                            "normal_seam_error": round(score.normal_seam_error, 6),
                             "depth_map_error": round(score.depth_map_error, 6),
                             "scale": round(score.scale, 6),
                             "translate_x": score.translate_x,
@@ -1799,6 +1833,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Weight on interior view-space normal angular error `(1 - dot)/2` inside mask intersection (default: 0.0).",
     )
     parser.add_argument(
+        "--normal-seam-weight",
+        type=float,
+        default=0.0,
+        help="Weight on lighting-invariant normal-seam magnitude MAE inside mask intersection (default: 0.0).",
+    )
+    parser.add_argument(
         "--depth-map-weight",
         type=float,
         default=0.0,
@@ -2095,6 +2135,7 @@ def main() -> int:
             work_dir=Path(temp_dir),
             normal_map_weight=args.normal_map_weight,
             depth_map_weight=args.depth_map_weight,
+            normal_seam_weight=args.normal_seam_weight,
         )
 
         max_evals = 1 if args.dry_run else args.max_evals

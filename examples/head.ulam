@@ -361,41 +361,46 @@ fn build_ear(side: float) -> Surface {
     ep = head_ear_params;
     // Aligned vertically between nose base (1.642) and brow line (1.704) (`scripts/extract-profile.py` ear zone).
     // Sculpted auricle: concave concha plate seated flush at the anterior root, smoothly tapered C-helix
-    // merging into the rounded earlobe, inner antihelix Y-ridge, and small tragus framing the canal.
+    // merging into the rounded earlobe, bold antihelix splitting into superior/inferior crura (Y-fold),
+    // and tragus/antitragus framing the recessed ear canal.
     x_root = side * (h.x_cheek + cr.width_cheek_offset - 0.005 + ep.ear_x_offset);
     s = max_f(0.5, ep.ear_scale);
     plate_keys = [
-        section_key(h.y_nose - 0.003, x_root + side * 0.003 * s, 0.003 * s, -0.030, -0.017, 1.0),
-        section_key(h.y_nose + 0.011, x_root + side * 0.006 * s, 0.004 * s, -0.041, -0.012, 0.80),
-        section_key(h.y_cheek + 0.005, x_root + side * 0.007 * s, 0.004 * s, -0.048, -0.010, 0.75),
-        section_key(h.y_brow - 0.012, x_root + side * 0.006 * s, 0.004 * s, -0.044, -0.012, 0.78),
-        section_key(h.y_brow - 0.001, x_root + side * 0.003 * s, 0.002 * s, -0.032, -0.018, 1.0),
+        section_key(h.y_nose - 0.003, x_root + side * 0.003 * s, 0.0034 * s, -0.030, -0.017, 1.0),
+        section_key(h.y_nose + 0.011, x_root + side * 0.006 * s, 0.0044 * s, -0.041, -0.012, 0.80),
+        section_key(h.y_cheek + 0.005, x_root + side * 0.007 * s, 0.0046 * s, -0.048, -0.010, 0.75),
+        section_key(h.y_brow - 0.012, x_root + side * 0.006 * s, 0.0042 * s, -0.044, -0.012, 0.78),
+        section_key(h.y_brow - 0.001, x_root + side * 0.003 * s, 0.0026 * s, -0.032, -0.018, 1.0),
     ];
-    plate_raw = loft_vertical_rail(plate_keys, res_u: 24, steps: 4);
-    // Carve a soft concha depression into the outer face of the ear plate so it isn't a convex bean.
+    plate_raw = loft_vertical_rail(plate_keys, res_u: 28, steps: 5);
+    // Carve a deeper concha bowl, ear canal hollow, and upper scapha trough into the outer face.
     plate = displace(plate_raw, recompute_normals: true, field: fn(pos: Vec3, normal: Vec3, _uv: uv) -> Vec3 {
-        out_w = smoothstep(0.15, 0.75, normal.x * side);
-        concha = kernel_ellipse_2d(pos.z, pos.y, -0.028, h.y_cheek - 0.004, 0.012 * s, 0.016 * s);
-        v3(-side * 0.0042 * s * concha * out_w, 0.0, 0.0)
+        out_w = smoothstep(0.10, 0.65, normal.x * side);
+        concha = kernel_ellipse_2d(pos.z, pos.y, -0.027, h.y_cheek - 0.005, 0.011 * s, 0.014 * s);
+        canal = kernel_ellipse_2d(pos.z, pos.y, -0.024, h.y_cheek - 0.006, 0.0055 * s, 0.0065 * s);
+        scapha = kernel_ellipse_2d(pos.z, pos.y, -0.039, h.y_cheek + 0.010, 0.008 * s, 0.016 * s);
+        fossa = kernel_ellipse_2d(pos.z, pos.y, -0.028, h.y_brow - 0.013, 0.0075 * s, 0.006 * s);
+        carve = -(0.0054 * concha + 0.0032 * canal + 0.0028 * scapha + 0.0026 * fossa) * s * out_w;
+        v3(side * carve, 0.0, 0.0)
     });
 
     // Outer C-shaped helix rim anchored into the anterior root, arching over the top and tapering cleanly into the earlobe.
     helix_path = catmull_rom([
-        v3(x_root + side * 0.003 * s, h.y_cheek + 0.006, -0.014),
-        v3(x_root + side * 0.008 * s, h.y_brow - 0.010, -0.015),
-        v3(x_root + side * 0.012 * s, h.y_brow - 0.001, -0.027),
-        v3(x_root + side * 0.015 * s, h.y_brow - 0.013, -0.045),
-        v3(x_root + side * 0.014 * s, h.y_cheek + 0.005, -0.049),
-        v3(x_root + side * 0.011 * s, h.y_nose + 0.012, -0.041),
-        v3(x_root + side * 0.007 * s, h.y_nose + 0.000, -0.026),
-        v3(x_root + side * 0.003 * s, h.y_nose + 0.002, -0.018),
+        v3(x_root + side * 0.004 * s, h.y_cheek + 0.004, -0.015),
+        v3(x_root + side * 0.009 * s, h.y_brow - 0.010, -0.016),
+        v3(x_root + side * 0.013 * s, h.y_brow - 0.001, -0.027),
+        v3(x_root + side * 0.016 * s, h.y_brow - 0.013, -0.045),
+        v3(x_root + side * 0.015 * s, h.y_cheek + 0.005, -0.049),
+        v3(x_root + side * 0.012 * s, h.y_nose + 0.012, -0.041),
+        v3(x_root + side * 0.008 * s, h.y_nose + 0.000, -0.026),
+        v3(x_root + side * 0.004 * s, h.y_nose + 0.002, -0.018),
     ]);
     helix = sweep_profile(
         curve: helix_path,
         profile: fn(u: float, t: float) -> (x: float, y: float) {
             end_taper = smoothstep(0.0, 0.14, t) * (1.0 - smoothstep(0.84, 1.0, t));
             lobe_full = if t > 0.70 { 1.0 + 0.45 * sin((t - 0.70) / 0.30 * pi) } else { 1.0 };
-            r = lerp(0.0014, 0.0040, max_f(0.15, end_taper)) * lobe_full * s;
+            r = lerp(0.0016, 0.0042, max_f(0.18, end_taper)) * lobe_full * s;
             theta = u * 2.0 * pi;
             (x: cos(theta) * r * 0.85, y: sin(theta) * r)
         },
@@ -405,36 +410,55 @@ fn build_ear(side: float) -> Surface {
         cap_ends: true,
     );
 
-    // Inner antihelix ridge curving along the concha border
+    // Main antihelix stem + superior crus curving around the posterior concha wall
     antihelix_path = catmull_rom([
-        v3(x_root + side * 0.008 * s, h.y_brow - 0.010, -0.022),
-        v3(x_root + side * 0.011 * s, h.y_cheek + 0.010, -0.036),
-        v3(x_root + side * 0.011 * s, h.y_cheek - 0.002, -0.037),
-        v3(x_root + side * 0.009 * s, h.y_nose + 0.014, -0.030),
+        v3(x_root + side * 0.008 * s, h.y_brow - 0.008, -0.028),
+        v3(x_root + side * 0.012 * s, h.y_cheek + 0.012, -0.036),
+        v3(x_root + side * 0.012 * s, h.y_cheek - 0.001, -0.037),
+        v3(x_root + side * 0.009 * s, h.y_nose + 0.014, -0.031),
     ]);
     antihelix = sweep_profile(
         curve: antihelix_path,
         profile: fn(u: float, t: float) -> (x: float, y: float) {
-            r = lerp(0.0012, 0.0028, sin(t * pi)) * s;
+            r = lerp(0.0014, 0.0036, sin(t * pi)) * s;
             theta = u * 2.0 * pi;
-            (x: cos(theta) * r, y: sin(theta) * r)
+            (x: cos(theta) * r * 0.85, y: sin(theta) * r)
         },
         resolution_u: 10,
-        resolution_v: 16,
+        resolution_v: 18,
         color: fn(_u: float, _t: float) -> Color { h.clay_color },
         cap_ends: true,
     );
 
-    // Small tragus tab tucked at the anterior border of the concha opening (not on the cheek)
+    // Inferior crus branching smoothly forward from the upper antihelix stem to meet the plate root
+    inferior_crus_path = catmull_rom([
+        v3(x_root + side * 0.011 * s, h.y_cheek + 0.010, -0.035),
+        v3(x_root + side * 0.009 * s, h.y_cheek + 0.011, -0.027),
+        v3(x_root + side * 0.005 * s, h.y_cheek + 0.007, -0.019),
+    ]);
+    inferior_crus = sweep_profile(
+        curve: inferior_crus_path,
+        profile: fn(u: float, t: float) -> (x: float, y: float) {
+            r = lerp(0.0012, 0.0028, sin(t * pi)) * s;
+            theta = u * 2.0 * pi;
+            (x: cos(theta) * r * 0.78, y: sin(theta) * r)
+        },
+        resolution_u: 10,
+        resolution_v: 12,
+        color: fn(_u: float, _t: float) -> Color { h.clay_color },
+        cap_ends: true,
+    );
+
+    // Small tragus tab tucked at the anterior border of the concha opening
     tragus_path = catmull_rom([
-        v3(x_root + side * 0.006 * s, h.y_cheek - 0.001, -0.020),
-        v3(x_root + side * 0.009 * s, h.y_cheek - 0.008, -0.022),
-        v3(x_root + side * 0.006 * s, h.y_cheek - 0.015, -0.021),
+        v3(x_root + side * 0.005 * s, h.y_cheek - 0.001, -0.019),
+        v3(x_root + side * 0.009 * s, h.y_cheek - 0.007, -0.021),
+        v3(x_root + side * 0.005 * s, h.y_cheek - 0.014, -0.020),
     ]);
     tragus = sweep_profile(
         curve: tragus_path,
         profile: fn(u: float, t: float) -> (x: float, y: float) {
-            r = lerp(0.0012, 0.0028, sin(t * pi)) * s;
+            r = lerp(0.0014, 0.0030, sin(t * pi)) * s;
             theta = u * 2.0 * pi;
             (x: cos(theta) * r, y: sin(theta) * r)
         },
@@ -444,7 +468,26 @@ fn build_ear(side: float) -> Surface {
         cap_ends: true,
     );
 
-    combine([plate, helix, antihelix, tragus])
+    // Subtle antitragus bridge blending the lower antihelix into the lower concha notch
+    antitragus_path = catmull_rom([
+        v3(x_root + side * 0.006 * s, h.y_nose + 0.011, -0.024),
+        v3(x_root + side * 0.009 * s, h.y_nose + 0.012, -0.028),
+        v3(x_root + side * 0.009 * s, h.y_nose + 0.014, -0.032),
+    ]);
+    antitragus = sweep_profile(
+        curve: antitragus_path,
+        profile: fn(u: float, t: float) -> (x: float, y: float) {
+            r = lerp(0.0011, 0.0024, sin(t * pi)) * s;
+            theta = u * 2.0 * pi;
+            (x: cos(theta) * r * 0.80, y: sin(theta) * r)
+        },
+        resolution_u: 8,
+        resolution_v: 10,
+        color: fn(_u: float, _t: float) -> Color { h.clay_color },
+        cap_ends: true,
+    );
+
+    combine([plate, helix, antihelix, inferior_crus, tragus, antitragus])
         |> translate_surface(v3(0.0, -0.008 + ep.ear_y_offset, -0.004 + ep.ear_z_offset))
         |> orient_outward()
 }
@@ -456,8 +499,9 @@ fn eye_socket_center(side: float, target: Surface) -> Vec3 {
     // Cast a deterministic -Z ray straight into the carved orbit floor (no nose-ridge snapping).
     hit = raycast(target, v3(cx, cy, h.z_brow_front + 0.04), v3(0.0, 0.0, -1.0), max_dist: 0.10);
     surface_z = if hit.hit { hit.position.z } else { h.z_brow_front - 0.012 };
-    // sclera_r = 0.0105; seating center 0.0072 behind the socket floor leaves the iris/cornea proud by ~3.3 mm.
-    v3(cx, cy, surface_z - 0.0072)
+    // sclera_r = 0.0105; seating center 0.0058 behind the carved socket floor exposes a natural
+    // curved sclera/iris dome (no wide-eyed pop) that the spherical-shell eyelids wrap directly around.
+    v3(cx, cy, surface_z - 0.0058)
 }
 
 fn build_eyelids(side: float, target: Surface) -> Surface {
@@ -466,49 +510,60 @@ fn build_eyelids(side: float, target: Surface) -> Surface {
     cx = center.x;
     cy = center.y;
     cz = center.z;
-    r = 0.0105;
+    sclera_r = 0.0105;
+    r_inner = sclera_r + 0.0003;
+    r_outer = sclera_r + 0.0025;
 
-    upper_path = catmull_rom([
-        v3(cx - side * 0.0124, cy - 0.0006, cz + 0.0052),
-        v3(cx - side * 0.0064, cy + 0.0050, cz + r * 0.88),
-        v3(cx,                 cy + 0.0062, cz + r * 0.98),
-        v3(cx + side * 0.0064, cy + 0.0048, cz + r * 0.86),
-        v3(cx + side * 0.0124, cy - 0.0004, cz + 0.0046),
-    ]);
-    upper = sweep_profile(
-        curve: upper_path,
-        profile: fn(u: float, t: float) -> (x: float, y: float) {
-            taper = max_f(0.40, sin(t * pi) * 0.85 + 0.25);
-            theta = u * 2.0 * pi;
-            (x: cos(theta) * 0.0028 * taper, y: sin(theta) * 0.0026 * taper)
-        },
-        resolution_u: 10,
-        resolution_v: 14,
-        color: fn(_u: float, _t: float) -> Color { h.clay_color },
-        cap_ends: true,
-    );
+    // Closed spherical-shell eyelid band wrapping flush over the eyeball sphere (`r_inner` -> `r_outer`)
+    // and tucking deeply back into the orbital socket wall (eliminates floating rim strips).
+    make_lid_shell = fn(is_upper: bool) -> Surface {
+        sign_y = if is_upper { 1.0 } else { -1.0 };
+        max_open = if is_upper { 0.36 } else { 0.30 };
+        max_fold = if is_upper { 0.96 } else { 0.78 };
+        lid_band = (
+            field: fn(u: float, t: float) -> Vertex {
+                // u in [0, 1] runs from inner canthus -> apex -> outer canthus
+                s_u = u * 2.0 - 1.0; // -1 (inner) -> +1 (outer)
+                arch = max_f(0.0, 1.0 - s_u * s_u);
+                // Slightly asymmetric almond curve: upper lid peaks slightly medially, lower slightly laterally
+                skew = if is_upper { 0.08 * (1.0 - s_u) } else { 0.06 * (1.0 + s_u) };
+                phi_margin = sign_y * (0.03 + max_open * pow(arch, 0.72) + skew * arch * 0.30);
+                phi_root = sign_y * (0.14 + max_fold * pow(arch, 0.48));
 
-    lower_path = catmull_rom([
-        v3(cx - side * 0.0118, cy - 0.0008, cz + 0.0048),
-        v3(cx - side * 0.0060, cy - 0.0045, cz + r * 0.82),
-        v3(cx,                 cy - 0.0054, cz + r * 0.92),
-        v3(cx + side * 0.0060, cy - 0.0043, cz + r * 0.80),
-        v3(cx + side * 0.0118, cy - 0.0006, cz + 0.0042),
-    ]);
-    lower = sweep_profile(
-        curve: lower_path,
-        profile: fn(u: float, t: float) -> (x: float, y: float) {
-            taper = max_f(0.35, sin(t * pi) * 0.78 + 0.22);
-            theta = u * 2.0 * pi;
-            (x: cos(theta) * 0.0023 * taper, y: sin(theta) * 0.0022 * taper)
-        },
-        resolution_u: 8,
-        resolution_v: 12,
-        color: fn(_u: float, _t: float) -> Color { h.clay_color },
-        cap_ends: true,
-    );
+                // t in [0, 1] wraps closed around cross-section: inner ocular face -> lid margin -> outer skin dome -> root
+                ang = t * 2.0 * pi;
+                v_blend = 0.5 - 0.5 * cos(ang);
+                thickness = sin(ang);
+                phi = lerp(phi_margin, phi_root, v_blend);
 
-    combine([upper, lower]) |> orient_outward()
+                // Gently pinch thickness at inner/outer canthi while keeping a firm lid margin lip
+                canthus_pinch = 0.38 + 0.62 * pow(arch, 0.50);
+                // Anchor the outer lid root seamlessly back into the orbital socket wall
+                socket_tuck = if is_upper { 0.0028 * v_blend } else { 0.0022 * v_blend };
+                rad = lerp(r_inner, r_outer, max_f(0.0, 0.5 + 0.5 * thickness)) * canthus_pinch
+                    + (1.0 - canthus_pinch) * (sclera_r + 0.0005)
+                    - socket_tuck;
+
+                // Slight inward curvature along azimuth for crisp spherical wrap around the cornea
+                az = side * s_u * 1.24 * (0.94 + 0.06 * v_blend);
+                cos_phi = cos(phi);
+                sin_phi = sin(phi);
+                px = cx + sin(az) * cos_phi * rad;
+                py = cy + sin_phi * rad;
+                pz = cz + cos(az) * cos_phi * rad - 0.0008 * (1.0 - arch);
+                (position: v3(px, py, pz), color: h.clay_color)
+            },
+            res_v: 14,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            zone: "",
+        );
+        ([lid_band] |> bandmesh(res_u: 24)).surface |> orient_outward()
+    };
+
+    combine([make_lid_shell(true), make_lid_shell(false)])
 }
 
 fn build_eye(side: float, target: Surface) -> Surface {
