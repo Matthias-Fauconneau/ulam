@@ -142,6 +142,7 @@ fn cage_to_surface(
     color: Color = rgb(0.35, 0.27, 0.20),
     name: string = "clay",
     creases: [(a: int, b: int, sharpness: float)] = [],
+    open_loops: [(center: Vec3, radii: Vec3, rings: int, scale: float, depth: float, crease: float)] = [],
 ) -> Surface {
     quad_mesh(
         vertices: cage.vertices,
@@ -151,6 +152,7 @@ fn cage_to_surface(
         color: color,
         name: name,
         creases: creases,
+        open_loops: open_loops,
     )
 }
 

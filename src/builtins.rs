@@ -4404,9 +4404,11 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 	/// with an optional declarative `loops` list of ellipsoidal feature regions
 	/// Builds a quad-dominant polygonal mesh from `vertices` and `quads` `(a, b, c, d)`,
 	/// with optional declarative concentric O-loop insets `loops`
-	/// `(center, radii, rings, scale)` that inset concentric closed quad O-rings (with exact
-	/// valence-3/5 extraordinary corners), optional Catmull-Clark subdivision (`subdivide`),
-	/// optional OpenSubdiv semi-sharp edge creases (`creases`: `(a, b, sharpness)` where each
+	/// `(center, radii, rings, scale)`, optional topological cutouts `open_loops`
+	/// `(center, radii, rings, scale, depth, crease)` that inset concentric rings, recess
+	/// them along `-patch_normal`, crease the outer rim, and remove the innermost patch to
+	/// form pure-quad openings, optional Catmull-Clark subdivision (`subdivide`), optional
+	/// OpenSubdiv semi-sharp edge creases (`creases`: `(a, b, sharpness)` where each
 	/// subdivision level decrements `sharpness` by `1.0`), and area-weighted smooth vertex normals.
 	register(
 		env,
@@ -4471,6 +4473,20 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				))))),
 				default: Some(nospan(crate::ast::Expr::List(Vec::new()))),
 			},
+			Parameter {
+				name: nospan("open_loops"),
+				ty: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(
+					Type::anonymous(TypeKind::Record(vec![
+						("center", nospan(vec3::expected_type())),
+						("radii", nospan(vec3::expected_type())),
+						("rings", nospan(i64::expected_type())),
+						("scale", nospan(f32::expected_type())),
+						("depth", nospan(f32::expected_type())),
+						("crease", nospan(f32::expected_type())),
+					])),
+				))))),
+				default: Some(nospan(crate::ast::Expr::List(Vec::new()))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_, args: &mut Args| {
@@ -4481,6 +4497,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let color_val = args.get_or::<rgb3>("color", rgb3([0.7, 0.7, 0.7]))?;
 			let name = args.get_or::<String>("name", String::new())?;
 			let creases_val = args.get_or::<Vec<Value>>("creases", Vec::new())?;
+			let open_loops_val = args.get_or::<Vec<Value>>("open_loops", Vec::new())?;
 			let call_span = args.call_span;
 
 			let mut positions: Vec<[f32; 3]> = vertices_raw.iter().map(|v| v.0).collect();
@@ -4659,6 +4676,160 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						edge_sharpness.insert(key, sharpness);
 					}
 				}
+			}
+
+			// Pure-quad topological openings (`open_loops`): inset concentric O-rings, push them
+			// inward along `-patch_normal`, crease the outer rim edges, and drop the innermost patch
+			// so openings subdivide cleanly with zero `cut_by_field` slivers.
+			let mut removed_faces: std::collections::HashSet<usize> = std::collections::HashSet::new();
+			for loop_item in &open_loops_val {
+				let Value::Record(fields) = loop_item else {
+					continue;
+				};
+				let center = extract::<vec3>(fields, "center", call_span)?.0;
+				let radii = extract::<vec3>(fields, "radii", call_span)?.0;
+				let rings = extract::<i64>(fields, "rings", call_span)?.clamp(1, 6) as usize;
+				let scale = extract::<f32>(fields, "scale", call_span)?.clamp(0.15, 0.95);
+				let depth = extract::<f32>(fields, "depth", call_span)?;
+				let crease = extract::<f32>(fields, "crease", call_span)?.max(0.0);
+				let rx = radii[0].max(1e-5);
+				let ry = radii[1].max(1e-5);
+				let rz = radii[2].max(1e-5);
+
+				let selected: Vec<usize> = quads
+					.iter()
+					.enumerate()
+					.filter_map(|(fi, q)| {
+						if removed_faces.contains(&fi) || q[0] == q[3] || q[2] == q[3] {
+							return None;
+						}
+						let mut cx = 0.0f32;
+						let mut cy = 0.0f32;
+						let mut cz = 0.0f32;
+						for &vi in q {
+							cx += positions[vi][0];
+							cy += positions[vi][1];
+							cz += positions[vi][2];
+						}
+						let dx = (cx * 0.25 - center[0]) / rx;
+						let dy = (cy * 0.25 - center[1]) / ry;
+						let dz = (cz * 0.25 - center[2]) / rz;
+						if dx * dx + dy * dy + dz * dz <= 1.0 {
+							Some(fi)
+						} else {
+							None
+						}
+					})
+					.collect();
+				if selected.is_empty() {
+					continue;
+				}
+
+				// Compute area-weighted patch normal so `depth` pushes cleanly inward.
+				let mut patch_n = [0.0f32; 3];
+				for &fi in &selected {
+					let [a, b, c, d] = quads[fi];
+					let pa = positions[a];
+					let pb = positions[b];
+					let pc = positions[c];
+					let pd = positions[d];
+					let e1 = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+					let e2 = [pd[0] - pb[0], pd[1] - pb[1], pd[2] - pb[2]];
+					patch_n[0] += e1[1] * e2[2] - e1[2] * e2[1];
+					patch_n[1] += e1[2] * e2[0] - e1[0] * e2[2];
+					patch_n[2] += e1[0] * e2[1] - e1[1] * e2[0];
+				}
+				let pn_len = (patch_n[0] * patch_n[0] + patch_n[1] * patch_n[1] + patch_n[2] * patch_n[2]).sqrt();
+				let normal = if pn_len > 1e-6 {
+					[patch_n[0] / pn_len, patch_n[1] / pn_len, patch_n[2] / pn_len]
+				} else {
+					[0.0, 0.0, 1.0]
+				};
+				let step_push = -depth / rings as f32;
+
+				for ring_idx in 0..rings {
+					let mut directed: std::collections::HashSet<(usize, usize)> =
+						std::collections::HashSet::with_capacity(selected.len() * 4);
+					for &fi in &selected {
+						let q = quads[fi];
+						for corner in 0..4 {
+							let u = q[corner];
+							let v = q[(corner + 1) % 4];
+							if u != v {
+								directed.insert((u, v));
+							}
+						}
+					}
+					let boundary_edges: Vec<(usize, usize)> = directed
+						.iter()
+						.copied()
+						.filter(|&(u, v)| !directed.contains(&(v, u)))
+						.collect();
+					if boundary_edges.is_empty() {
+						break;
+					}
+					if ring_idx == 0 && crease > 0.0 {
+						for &(u, v) in &boundary_edges {
+							let key = if u < v { (u, v) } else { (v, u) };
+							edge_sharpness.insert(key, crease);
+						}
+					}
+
+					let mut boundary_verts: std::collections::HashSet<usize> =
+						std::collections::HashSet::with_capacity(boundary_edges.len());
+					for &(u, v) in &boundary_edges {
+						boundary_verts.insert(u);
+						boundary_verts.insert(v);
+					}
+					let mut b_center = [0.0f32; 3];
+					for &vi in &boundary_verts {
+						b_center[0] += positions[vi][0];
+						b_center[1] += positions[vi][1];
+						b_center[2] += positions[vi][2];
+					}
+					let inv_b = 1.0 / boundary_verts.len() as f32;
+					b_center[0] *= inv_b;
+					b_center[1] *= inv_b;
+					b_center[2] *= inv_b;
+
+					let mut sorted_bv: Vec<usize> = boundary_verts.into_iter().collect();
+					sorted_bv.sort_unstable();
+					let mut remap: std::collections::HashMap<usize, usize> =
+						std::collections::HashMap::with_capacity(sorted_bv.len());
+					for vi in sorted_bv {
+						let p = positions[vi];
+						let new_p = [
+							b_center[0] + (p[0] - b_center[0]) * scale + normal[0] * step_push,
+							b_center[1] + (p[1] - b_center[1]) * scale + normal[1] * step_push,
+							b_center[2] + (p[2] - b_center[2]) * scale + normal[2] * step_push,
+						];
+						let new_idx = positions.len();
+						positions.push(new_p);
+						remap.insert(vi, new_idx);
+					}
+
+					for &fi in &selected {
+						for slot in &mut quads[fi] {
+							if let Some(&mapped) = remap.get(slot) {
+								*slot = mapped;
+							}
+						}
+					}
+					for (u, v) in boundary_edges {
+						quads.push([u, v, remap[&v], remap[&u]]);
+					}
+				}
+
+				for &fi in &selected {
+					removed_faces.insert(fi);
+				}
+			}
+			if !removed_faces.is_empty() {
+				quads = quads
+					.into_iter()
+					.enumerate()
+					.filter_map(|(fi, q)| if removed_faces.contains(&fi) { None } else { Some(q) })
+					.collect();
 			}
 
 			// Exact O(N) Catmull-Clark subdivision (handles interior, boundary, extraordinary vertices,

@@ -235,12 +235,15 @@ fn make_anatomical_head_cage() -> QuadCage {
 fn main() -> Surface {
     h = human_landmarks;
     cage = make_anatomical_head_cage();
-    // Clean concentric O-loops only around the actual anatomical orifices/features (no boxy outer mask loop).
+    // Clean concentric closed O-loops for mouth & nose; orbital openings live in `open_loops` below
+    // so the quad topology itself carries the eye socket form directly (zero `cut_by_field` slivers).
     feature_loops = [
-        (center: v3( 0.027, h.y_eye, 0.088), radii: v3(0.024, 0.017, 0.032), rings: 2, scale: 0.74), // right orbital O-loop
-        (center: v3(-0.027, h.y_eye, 0.088), radii: v3(0.024, 0.017, 0.032), rings: 2, scale: 0.74), // left orbital O-loop
         (center: v3( 0.000, 1.620,   0.092), radii: v3(0.030, 0.015, 0.032), rings: 2, scale: 0.72), // oral / stomion O-loop
         (center: v3( 0.000, 1.656,   0.104), radii: v3(0.022, 0.018, 0.034), rings: 1, scale: 0.74), // nasal / alae O-loop
+    ];
+    orbital_open_loops = [
+        (center: v3( 0.027, h.y_eye - 0.002, 0.088), radii: v3(0.020, 0.020, 0.032), rings: 2, scale: 0.78, depth: 0.0065, crease: 0.75), // right orbital opening
+        (center: v3(-0.027, h.y_eye - 0.002, 0.088), radii: v3(0.020, 0.020, 0.032), rings: 2, scale: 0.78, depth: 0.0065, crease: 0.75), // left orbital opening
     ];
     // Semi-sharp Catmull-Clark anatomical plane creases (ring_len = 16, rows = 14):
     // Holds crisp mandibular jawline, brow shelf, and nasal bridge planes directly on the low-res cage.
@@ -268,6 +271,7 @@ fn main() -> Surface {
         color: h.clay_color,
         name: "clay",
         creases: plane_creases,
+        open_loops: orbital_open_loops,
     );
     // Direct anatomical plane/feature sculpting right onto the subdivided concentric O-loop mesh
     // (replaces the flat-bottomed `sculpt_closed_curve_recess` mouth trench with real lip/nose/orbital relief).
@@ -279,9 +283,9 @@ fn main() -> Surface {
         p_sym = v3(ax, y, z);
         front_w = smoothstep(0.08, 0.55, normal.z);
 
-        // 1. Orbital socket bowl (deep, smooth recess under brow arch — zero sharp inner canthus crease)
-        upper_orbit = -0.0032 * kernel_ellipsoid_3d(p_sym, v3(0.029, h.y_eye + 0.005, 0.090), v3(0.020, 0.014, 0.034)) * front_w;
-        eye_socket = -0.0050 * kernel_ellipsoid_3d(p_sym, v3(0.028, h.y_eye, 0.090), v3(0.023, 0.019, 0.036)) * front_w;
+        // 1. Subtle supraorbital brow ridge (orbital socket depth is now carried directly by `open_loops` topology!)
+        upper_orbit = -0.0012 * kernel_ellipsoid_3d(p_sym, v3(0.029, h.y_eye + 0.006, 0.090), v3(0.020, 0.013, 0.034)) * front_w;
+        eye_socket = 0.0;
         brow_arch = cp.brow_proj * kernel_capsule_2d(ax, y, 0.010, h.y_brow + 0.001, 0.048, h.y_brow - 0.002, 0.018) * front_w;
 
         // 2. Nose: fuller rounded dorsal bridge + bulbous clay tip + flared nostril alae + firmer alar sulcus & columella
@@ -312,61 +316,36 @@ fn main() -> Surface {
         |> smooth_mesh(iterations: 1, strength: 0.25)
         |> material(name: "clay", roughness: 0.78, metallic: 0.0);
 
-    // Cut true almond-shaped palpebral fissure openings inside the orbital O-loops so the
-    // eyeball sits inside a real socket opening rather than poking through a closed face wall.
-    // Raycast against `sculpted` (pre-cut) so `eye_socket_center` still hits the orbit floor.
-    eye_opening_field = fn(pos: Vec3) -> float {
-        if pos.z < 0.065 {
-            1.0
-        } else {
-            dx = (abs(pos.x) - 0.027) / 0.0114;
-            dy = (pos.y - h.y_eye) / 0.0054;
-            dx * dx + dy * dy - 1.0
-        }
-    };
-    sculpted_cut = sculpted
-        |> cut_by_field(field: eye_opening_field, threshold: 0.0)
-        |> split_by_region(region: fn(pos: Vec3) -> string {
-            if eye_opening_field(pos) < 0.0 { "eye_hole" } else { "clay" }
-        });
-    clay_textured = (parts(sculpted_cut) |>> fn(p: Surface) -> Surface {
-        if part_name(p) == "eye_hole" {
-            p
-                |> translate_surface(v3(0.0, 0.0, -0.012))
-                |> material(name: "eye_socket", roughness: 0.92, metallic: 0.0)
-        } else {
-            // Extrude both almond orbital cutout loops inward into watertight eyelid collars + capped sockets
-            // (bounded to the anterior eye region so the open neck base ring is untouched).
-            p
-                |> extrude_loop(
-                    depth: 0.0095,
-                    inset: 0.14,
-                    steps: 3,
-                    direction: v3(0.0, 0.0, 1.0),
-                    cap: true,
-                    min: v3(-0.06, 1.65, 0.05),
-                    max: v3(0.06, 1.72, 0.14),
+    // Extrude both pure-quad orbital `open_loops` inward into watertight socket walls + capped backs
+    // (zero `cut_by_field`, zero `split_by_region`, zero sliver triangles; neck base ring untouched).
+    clay_textured = sculpted
+        |> extrude_loop(
+            depth: 0.0080,
+            inset: 0.16,
+            steps: 3,
+            direction: v3(0.0, 0.0, 1.0),
+            cap: true,
+            min: v3(-0.06, 1.65, 0.04),
+            max: v3(0.06, 1.72, 0.14),
+        )
+        |> unwrap_box_uvs(gutter: 0.02)
+        |> bake(
+            rays: 0,
+            target: "texture",
+            resolution: 1024,
+            shade: fn(pos: Vec3, _norm: Vec3) -> (color: Color, roughness: float, metallic: float) {
+                grain = noise(17, pos.x * 220.0, pos.y * 220.0, pos.z * 220.0);
+                broad = noise(41, pos.x * 42.0, pos.y * 42.0, pos.z * 42.0);
+                tint = 0.97 + 0.03 * broad + 0.018 * grain;
+                base = h.clay_color;
+                (
+                    color: rgb(base.r * tint, base.g * (tint - 0.004 * grain), base.b * (tint - 0.006 * grain)),
+                    roughness: clamp(0.76 + 0.06 * grain + 0.03 * broad, 0.64, 0.90),
+                    metallic: 0.0,
                 )
-                |> unwrap_box_uvs(gutter: 0.02)
-                |> bake(
-                    rays: 0,
-                    target: "texture",
-                    resolution: 1024,
-                    shade: fn(pos: Vec3, _norm: Vec3) -> (color: Color, roughness: float, metallic: float) {
-                        grain = noise(17, pos.x * 220.0, pos.y * 220.0, pos.z * 220.0);
-                        broad = noise(41, pos.x * 42.0, pos.y * 42.0, pos.z * 42.0);
-                        tint = 0.97 + 0.03 * broad + 0.018 * grain;
-                        base = h.clay_color;
-                        (
-                            color: rgb(base.r * tint, base.g * (tint - 0.004 * grain), base.b * (tint - 0.006 * grain)),
-                            roughness: clamp(0.76 + 0.06 * grain + 0.03 * broad, 0.64, 0.90),
-                            metallic: 0.0,
-                        )
-                    },
-                )
-                |> material(name: "clay", roughness: 0.78, metallic: 0.0)
-        }
-    }) |> combine();
+            },
+        )
+        |> material(name: "clay", roughness: 0.78, metallic: 0.0);
     sculpted_open = clay_textured;
 
     // Seat ears cleanly against the actual projected head temple using `head_cage_params`
