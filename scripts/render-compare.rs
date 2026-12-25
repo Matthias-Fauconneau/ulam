@@ -97,6 +97,18 @@ struct Cli {
     /// Reference image for side-by-side comparison
     #[arg(long = "ref")]
     reference: Option<PathBuf>,
+    /// Per-view reference image VIEW=PATH for contact sheet ref column (repeatable)
+    #[arg(long = "view-ref")]
+    view_ref: Vec<String>,
+    /// Per-view precomputed reference normal image VIEW=PATH for ref-normals column (repeatable)
+    #[arg(long = "view-ref-normals")]
+    view_ref_normals: Vec<String>,
+    /// Per-view crop box VIEW=x0,y0,x1,y1 (0..1 normalized or pixels) for ref/ref-normals (repeatable)
+    #[arg(long = "view-ref-crop")]
+    view_ref_crop: Vec<String>,
+    /// Comma-separated contact sheet columns in display order (e.g. ref,ref-normals,lit,view-normals)
+    #[arg(long)]
+    columns: Option<String>,
     /// Camera view matching --ref (default: from --pose-file or 25,10)
     #[arg(long)]
     ref_view: Option<String>,
@@ -136,10 +148,10 @@ struct Cli {
     /// Optional precomputed reference depth image (.png or .exr) to include in comparison
     #[arg(long)]
     ref_depth: Option<PathBuf>,
-    /// Run scripts/vision-map.py on the (cropped) --ref to generate ref depth + normals
+    /// Run scripts/marigold-depth.py and scripts/marigold-normals.py on the (cropped) --ref
     #[arg(long)]
     vision_map: bool,
-    /// Optional zero-shot detection prompt passed to vision-map.py --detect
+    /// Unused legacy flag (kept for CLI compatibility; detection is handled by --crop-prompt)
     #[arg(long)]
     vision_detect: Option<String>,
     /// Output only the side-by-side reference vs lit panel (skips clay, normals, depth, edges, palette)
@@ -1087,31 +1099,44 @@ fn run_vision_map(
     out_dir: &Path,
     detect: Option<&str>,
 ) -> Result<(PathBuf, PathBuf), String> {
-    let vision_script = repo_root().join("scripts").join("vision-map.py");
-    let mut command = Command::new(&vision_script);
-    command
-        .arg(ref_image)
-        .arg("--out-dir")
-        .arg(out_dir)
-        .arg("--prefix")
-        .arg("ref_vision");
-    if let Some(prompt) = detect {
-        command.arg("--detect").arg(prompt);
+    if detect.is_some() {
+        eprintln!(
+            "Warning: --vision-detect is no longer supported after switching to Marigold; use --crop-prompt instead."
+        );
     }
-    let output = command
+    let scripts_dir = repo_root().join("scripts");
+    let depth_script = scripts_dir.join("marigold-depth.py");
+    let normals_script = scripts_dir.join("marigold-normals.py");
+    let depth_out = out_dir.join("ref_vision_depth.png");
+    let normals_out = out_dir.join("ref_vision_normals.png");
+
+    let depth_output = Command::new(&depth_script)
+        .arg(ref_image)
+        .arg(&depth_out)
         .output()
-        .map_err(|error| format!("Failed to run vision-map.py: {error}"))?;
-    if !output.status.success() {
+        .map_err(|error| format!("Failed to run marigold-depth.py: {error}"))?;
+    if !depth_output.status.success() {
         return Err(format!(
-            "vision-map.py failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
+            "marigold-depth.py failed ({}): {}",
+            depth_output.status,
+            String::from_utf8_lossy(&depth_output.stderr)
         ));
     }
-    Ok((
-        out_dir.join("ref_vision_depth.exr"),
-        out_dir.join("ref_vision_normals.exr"),
-    ))
+
+    let normals_output = Command::new(&normals_script)
+        .arg(ref_image)
+        .arg(&normals_out)
+        .output()
+        .map_err(|error| format!("Failed to run marigold-normals.py: {error}"))?;
+    if !normals_output.status.success() {
+        return Err(format!(
+            "marigold-normals.py failed ({}): {}",
+            normals_output.status,
+            String::from_utf8_lossy(&normals_output.stderr)
+        ));
+    }
+
+    Ok((depth_out, normals_out))
 }
 
 fn print_landmark_metrics(
@@ -1615,6 +1640,347 @@ fn compare_previous_image(prev_path: &Path, curr_path: &Path) -> Result<(), Stri
     Ok(())
 }
 
+fn parse_view_refs(entries: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
+    let mut parsed = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Some((view, path)) = entry.split_once('=') else {
+            return Err(format!(
+                "Invalid --view-ref '{entry}': expected VIEW=PATH"
+            ));
+        };
+        let view = view.trim();
+        let path = path.trim();
+        if view.is_empty() || path.is_empty() {
+            return Err(format!(
+                "Invalid --view-ref '{entry}': both VIEW and PATH must be non-empty"
+            ));
+        }
+        parsed.push((view.to_string(), PathBuf::from(path)));
+    }
+    Ok(parsed)
+}
+
+fn ref_normals_cache_path(ref_path: &Path) -> PathBuf {
+    let resolved = fs::canonicalize(ref_path).unwrap_or_else(|_| ref_path.to_path_buf());
+    let mut hasher = Sha256::new();
+    hasher.update(resolved.to_string_lossy().as_bytes());
+    if let Ok(meta) = fs::metadata(&resolved) {
+        hasher.update(meta.len().to_le_bytes());
+        if let Ok(modified) = meta.modified()
+            && let Ok(duration) = modified.duration_since(std::time::UNIX_EPOCH)
+        {
+            hasher.update(duration.as_nanos().to_le_bytes());
+        }
+    }
+    let digest = hex::encode(hasher.finalize());
+    cache_base_dir().join(format!("ref-normals-{}.png", &digest[..24]))
+}
+
+fn ensure_ref_normals(ref_path: &Path) -> Result<PathBuf, String> {
+    let cache_path = ref_normals_cache_path(ref_path);
+    if cache_path.is_file() {
+        return Ok(cache_path);
+    }
+    if let Some(parent) = cache_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("Failed to create cache dir {}: {error}", parent.display()))?;
+    }
+    let normals_script = repo_root().join("scripts").join("marigold-normals.py");
+    let output = Command::new(&normals_script)
+        .arg(ref_path)
+        .arg(&cache_path)
+        .output()
+        .map_err(|error| format!("Failed to run marigold-normals.py: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "marigold-normals.py failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(cache_path)
+}
+
+fn parse_view_crops(entries: &[String]) -> Result<Vec<(String, String)>, String> {
+    let mut parsed = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Some((view, crop)) = entry.split_once('=') else {
+            return Err(format!(
+                "Invalid --view-ref-crop '{entry}': expected VIEW=x0,y0,x1,y1"
+            ));
+        };
+        let view = view.trim();
+        let crop = crop.trim();
+        if view.is_empty() || crop.is_empty() {
+            return Err(format!(
+                "Invalid --view-ref-crop '{entry}': both VIEW and crop box must be non-empty"
+            ));
+        }
+        parsed.push((view.to_string(), crop.to_string()));
+    }
+    Ok(parsed)
+}
+
+fn build_contact_sheet_with_refs(
+    cli: &Cli,
+    views: &[&str],
+    columns: &[String],
+    view_refs: &[(String, PathBuf)],
+    view_ref_normals: &[(String, PathBuf)],
+    view_ref_crops: &[(String, String)],
+    fov: Option<&str>,
+    poses: &[String],
+    font: &FontArc,
+) -> Result<(), String> {
+    let tmp_dir = tempfile::tempdir()
+        .map_err(|error| format!("Failed to create temporary directory: {error}"))?;
+    let tmp = tmp_dir.path();
+
+    let mut common = vec!["--size".to_string(), cli.size.clone(), "-f".to_string()];
+    if let Some(fov_val) = fov {
+        common.extend(["--fov".to_string(), fov_val.to_string()]);
+    }
+    if let Some(ref zoom) = cli.zoom {
+        common.extend(["--zoom".to_string(), zoom.clone()]);
+    }
+    if let Some(ref target) = cli.target {
+        common.extend(["--target".to_string(), target.clone()]);
+    }
+    if let Some(ref part) = cli.part {
+        common.extend(["--part".to_string(), part.clone()]);
+    }
+    if let Some(ref frame_part) = cli.frame_part {
+        common.extend(["--frame-part".to_string(), frame_part.clone()]);
+    }
+    if let Some(ref hide_part) = cli.hide_part {
+        common.extend(["--hide-part".to_string(), hide_part.clone()]);
+    }
+    for pose in poses {
+        common.extend(["--pose".to_string(), pose.clone()]);
+    }
+    if cli.ortho {
+        common.push("--ortho".to_string());
+    }
+    if let Some(ref light_preset) = cli.light_preset {
+        common.extend(["--light-preset".to_string(), light_preset.clone()]);
+    }
+    if let Some(ref key_intensity) = cli.key_intensity {
+        common.extend(["--key-intensity".to_string(), key_intensity.clone()]);
+    }
+    if let Some(ref ambient_intensity) = cli.ambient_intensity {
+        common.extend(["--ambient-intensity".to_string(), ambient_intensity.clone()]);
+    }
+    if let Some(ref exposure) = cli.exposure {
+        common.extend(["--exposure".to_string(), exposure.clone()]);
+    }
+    if cli.wireframe {
+        common.push("--wireframe".to_string());
+    }
+
+    // Collect unique glbviewer render modes requested in columns (preserving order).
+    let mut render_modes: Vec<&str> = Vec::new();
+    for column in columns {
+        if column != "ref" && column != "ref-normals" && !render_modes.contains(&column.as_str()) {
+            render_modes.push(column.as_str());
+        }
+    }
+
+    // Render all views for each mode in one batched glbviewer call per mode.
+    let mut rendered_paths: Vec<Vec<PathBuf>> =
+        vec![Vec::with_capacity(render_modes.len()); views.len()];
+    for (mode_index, mode) in render_modes.iter().enumerate() {
+        let mut args = common.clone();
+        args.extend(["--mode".to_string(), (*mode).to_string()]);
+        for (view_index, view) in views.iter().enumerate() {
+            let tile_path = tmp.join(format!("view_{view_index}_mode_{mode_index}.png"));
+            args.extend([
+                "--view".to_string(),
+                (*view).to_string(),
+                "--output".to_string(),
+                tile_path.to_string_lossy().into_owned(),
+            ]);
+            rendered_paths[view_index].push(tile_path);
+        }
+        args.push(cli.model.to_string_lossy().into_owned());
+        run_glbviewer(&args)?;
+    }
+
+    // Load tiles and compute consistent target row height and per-column widths.
+    let mut rows: Vec<Vec<(String, Option<RgbImage>)>> = Vec::with_capacity(views.len());
+    let mut target_h = 0_u32;
+
+    for (view_index, view) in views.iter().enumerate() {
+        let ref_match = view_refs.iter().find(|(name, _)| name == view);
+        let ref_normals_match = view_ref_normals.iter().find(|(name, _)| name == view);
+        let ref_crop_match = view_ref_crops.iter().find(|(name, _)| name == view);
+
+        // Compute optional crop bbox from --view-ref-crop or --fit-bbox so ref and ref-normals stay aligned.
+        let mut ref_bbox: Option<(u32, u32, u32, u32)> = None;
+        let mut ref_dims: Option<(u32, u32)> = None;
+        let ref_image_cached: Option<RgbImage> = match ref_match {
+            Some((_, path)) => {
+                let mut img =
+                    composite_on_neutral(&open_image_with_exif(path)?, [255, 255, 255]);
+                let dims = img.dimensions();
+                ref_dims = Some(dims);
+                if let Some((_, crop_spec)) = ref_crop_match {
+                    let bbox = parse_box(crop_spec, dims.0, dims.1)?;
+                    ref_bbox = Some(bbox);
+                    img = crop_rgb(&img, bbox);
+                    // Optionally tighten further within the cropped box when --fit-bbox is also set.
+                    if cli.fit_bbox
+                        && let Some(inner) = foreground_bbox(&img, 0.02)
+                    {
+                        let combined = (
+                            bbox.0 + inner.0,
+                            bbox.1 + inner.1,
+                            bbox.0 + inner.2,
+                            bbox.1 + inner.3,
+                        );
+                        ref_bbox = Some(combined);
+                        img = crop_rgb(&img, inner);
+                    }
+                } else if cli.fit_bbox
+                    && let Some(bbox) = foreground_bbox(&img, 0.02)
+                {
+                    ref_bbox = Some(bbox);
+                    img = crop_rgb(&img, bbox);
+                }
+                Some(img)
+            }
+            None => None,
+        };
+
+        let needs_ref_normals = columns.iter().any(|c| c == "ref-normals");
+        let ref_normals_cached: Option<RgbImage> = if needs_ref_normals {
+            let rn_path = if let Some((_, path)) = ref_normals_match {
+                Some(path.clone())
+            } else if let Some((_, ref_path)) = ref_match {
+                Some(ensure_ref_normals(ref_path)?)
+            } else {
+                None
+            };
+            match rn_path {
+                Some(path) => {
+                    let mut img = load_image_any(&path)?;
+                    if let (Some(bbox), Some(orig_dims)) = (ref_bbox, ref_dims) {
+                        if img.dimensions() == orig_dims {
+                            img = crop_rgb(&img, bbox);
+                        } else {
+                            // Scale bbox proportionally if precomputed normal map has a different resolution.
+                            let sx = img.width() as f64 / orig_dims.0.max(1) as f64;
+                            let sy = img.height() as f64 / orig_dims.1.max(1) as f64;
+                            let scaled = (
+                                (bbox.0 as f64 * sx).round() as u32,
+                                (bbox.1 as f64 * sy).round() as u32,
+                                ((bbox.2 as f64 * sx).round() as u32).clamp(1, img.width()),
+                                ((bbox.3 as f64 * sy).round() as u32).clamp(1, img.height()),
+                            );
+                            if scaled.2 > scaled.0 && scaled.3 > scaled.1 {
+                                img = crop_rgb(&img, scaled);
+                            }
+                        }
+                    }
+                    Some(img)
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+
+        let mut row = Vec::with_capacity(columns.len());
+        for column in columns {
+            if column == "ref" {
+                row.push((format!("ref ({view})"), ref_image_cached.clone()));
+            } else if column == "ref-normals" {
+                row.push((format!("ref normals ({view})"), ref_normals_cached.clone()));
+            } else if let Some(mode_index) = render_modes.iter().position(|&m| m == column.as_str())
+            {
+                let path = &rendered_paths[view_index][mode_index];
+                let raw = image::open(path)
+                    .map_err(|error| format!("Failed to open {}: {error}", path.display()))?;
+                let mut img = composite_on_neutral(&raw, [255, 255, 255]);
+                if cli.fit_bbox
+                    && let Some(bbox) = foreground_bbox(&img, 0.02)
+                {
+                    img = crop_rgb(&img, bbox);
+                }
+                target_h = target_h.max(img.height());
+                row.push((column.clone(), Some(img)));
+            }
+        }
+        rows.push(row);
+    }
+
+    if target_h == 0 {
+        for row in &rows {
+            for (_, maybe_img) in row {
+                if let Some(img) = maybe_img {
+                    target_h = target_h.max(img.height());
+                }
+            }
+        }
+    }
+    let target_h = target_h.max(1);
+    let col_count = columns.len();
+    let mut col_widths = vec![1_u32; col_count];
+    let mut scaled_rows: Vec<Vec<(String, Option<RgbImage>)>> = Vec::with_capacity(rows.len());
+
+    for row in rows {
+        let mut scaled_row = Vec::with_capacity(row.len());
+        for (col_index, (label, maybe_img)) in row.into_iter().enumerate() {
+            let scaled = maybe_img.map(|img| {
+                if img.height() == target_h {
+                    img
+                } else {
+                    let scaled_w =
+                        ((img.width() as f64 * (target_h as f64 / img.height() as f64)).round()
+                            as u32)
+                            .max(1);
+                    imageops::resize(&img, scaled_w, target_h, FilterType::Lanczos3)
+                }
+            });
+            if let Some(ref img) = scaled {
+                col_widths[col_index] = col_widths[col_index].max(img.width());
+            }
+            scaled_row.push((label, scaled));
+        }
+        scaled_rows.push(scaled_row);
+    }
+
+    let pad = 8_u32;
+    let total_w = col_widths.iter().sum::<u32>() + pad * (col_count as u32 + 1);
+    let total_h = scaled_rows.len() as u32 * target_h + pad * (scaled_rows.len() as u32 + 1);
+    let mut canvas = RgbImage::from_pixel(total_w, total_h, Rgb([210, 210, 210]));
+
+    let mut y = pad;
+    for row in scaled_rows {
+        let mut x = pad;
+        for (col_index, (label, maybe_img)) in row.into_iter().enumerate() {
+            let cell_w = col_widths[col_index];
+            let mut cell = RgbImage::from_pixel(cell_w, target_h, Rgb([255, 255, 255]));
+            if let Some(img) = maybe_img {
+                let offset_x = (cell_w.saturating_sub(img.width())) / 2;
+                paste_rgb(&mut cell, &img, offset_x, 0);
+            }
+            let labeled = add_label(&cell, &label, font);
+            paste_rgb(&mut canvas, &labeled, x, y);
+            x += cell_w + pad;
+        }
+        y += target_h + pad;
+    }
+
+    if let Some(parent) = cli.output.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("Failed to create output dir {}: {error}", parent.display()))?;
+    }
+    canvas
+        .save(&cli.output)
+        .map_err(|error| format!("Failed to save {}: {error}", cli.output.display()))?;
+    Ok(())
+}
+
 fn comparison_output_path(output: &Path, no_sheet: bool) -> PathBuf {
     if no_sheet {
         return output.to_path_buf();
@@ -1656,63 +2022,102 @@ fn run() -> Result<i32, String> {
             .filter(|m| !m.is_empty())
             .collect();
 
-        let mut args = vec![
-            "--sheet".to_string(),
-            "--size".to_string(),
-            cli.size.clone(),
-            "-f".to_string(),
-            "--output".to_string(),
-            cli.output.to_string_lossy().into_owned(),
-        ];
-        for mode in modes {
-            args.extend(["--mode".to_string(), mode.to_string()]);
-        }
-        for view in views {
-            args.extend(["--view".to_string(), view.to_string()]);
-        }
-        if let Some(fov_val) = fov {
-            args.extend(["--fov".to_string(), fov_val.to_string()]);
-        }
-        if let Some(ref zoom) = cli.zoom {
-            args.extend(["--zoom".to_string(), zoom.clone()]);
-        }
-        if let Some(ref target) = cli.target {
-            args.extend(["--target".to_string(), target.clone()]);
-        }
-        if let Some(ref part) = cli.part {
-            args.extend(["--part".to_string(), part.clone()]);
-        }
-        if let Some(ref frame_part) = cli.frame_part {
-            args.extend(["--frame-part".to_string(), frame_part.clone()]);
-        }
-        if let Some(ref hide_part) = cli.hide_part {
-            args.extend(["--hide-part".to_string(), hide_part.clone()]);
-        }
-        for pose in &poses {
-            args.extend(["--pose".to_string(), pose.clone()]);
-        }
-        if cli.ortho {
-            args.push("--ortho".to_string());
-        }
-        if let Some(ref light_preset) = cli.light_preset {
-            args.extend(["--light-preset".to_string(), light_preset.clone()]);
-        }
-        if let Some(ref key_intensity) = cli.key_intensity {
-            args.extend(["--key-intensity".to_string(), key_intensity.clone()]);
-        }
-        if let Some(ref ambient_intensity) = cli.ambient_intensity {
-            args.extend(["--ambient-intensity".to_string(), ambient_intensity.clone()]);
-        }
-        if let Some(ref exposure) = cli.exposure {
-            args.extend(["--exposure".to_string(), exposure.clone()]);
-        }
-        if cli.wireframe {
-            args.push("--wireframe".to_string());
-        }
-        args.push(cli.model.to_string_lossy().into_owned());
+        if cli.columns.is_some()
+            || !cli.view_ref.is_empty()
+            || !cli.view_ref_normals.is_empty()
+            || !cli.view_ref_crop.is_empty()
+        {
+            let view_refs = parse_view_refs(&cli.view_ref)?;
+            let view_ref_normals = parse_view_refs(&cli.view_ref_normals)?;
+            let view_ref_crops = parse_view_crops(&cli.view_ref_crop)?;
+            let columns: Vec<String> = match cli.columns {
+                Some(ref spec) => spec
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty())
+                    .map(String::from)
+                    .collect(),
+                None => {
+                    let mut cols = Vec::with_capacity(1 + modes.len());
+                    cols.push("ref".to_string());
+                    cols.extend(modes.iter().map(|m| (*m).to_string()));
+                    cols
+                }
+            };
+            if columns.is_empty() {
+                return Err("--columns must specify at least one column".to_string());
+            }
+            build_contact_sheet_with_refs(
+                &cli,
+                &views,
+                &columns,
+                &view_refs,
+                &view_ref_normals,
+                &view_ref_crops,
+                fov,
+                &poses,
+                &font,
+            )?;
+            println!("Wrote sheet: {}", cli.output.display());
+        } else {
+            let mut args = vec![
+                "--sheet".to_string(),
+                "--size".to_string(),
+                cli.size.clone(),
+                "-f".to_string(),
+                "--output".to_string(),
+                cli.output.to_string_lossy().into_owned(),
+            ];
+            for mode in modes {
+                args.extend(["--mode".to_string(), mode.to_string()]);
+            }
+            for view in views {
+                args.extend(["--view".to_string(), view.to_string()]);
+            }
+            if let Some(fov_val) = fov {
+                args.extend(["--fov".to_string(), fov_val.to_string()]);
+            }
+            if let Some(ref zoom) = cli.zoom {
+                args.extend(["--zoom".to_string(), zoom.clone()]);
+            }
+            if let Some(ref target) = cli.target {
+                args.extend(["--target".to_string(), target.clone()]);
+            }
+            if let Some(ref part) = cli.part {
+                args.extend(["--part".to_string(), part.clone()]);
+            }
+            if let Some(ref frame_part) = cli.frame_part {
+                args.extend(["--frame-part".to_string(), frame_part.clone()]);
+            }
+            if let Some(ref hide_part) = cli.hide_part {
+                args.extend(["--hide-part".to_string(), hide_part.clone()]);
+            }
+            for pose in &poses {
+                args.extend(["--pose".to_string(), pose.clone()]);
+            }
+            if cli.ortho {
+                args.push("--ortho".to_string());
+            }
+            if let Some(ref light_preset) = cli.light_preset {
+                args.extend(["--light-preset".to_string(), light_preset.clone()]);
+            }
+            if let Some(ref key_intensity) = cli.key_intensity {
+                args.extend(["--key-intensity".to_string(), key_intensity.clone()]);
+            }
+            if let Some(ref ambient_intensity) = cli.ambient_intensity {
+                args.extend(["--ambient-intensity".to_string(), ambient_intensity.clone()]);
+            }
+            if let Some(ref exposure) = cli.exposure {
+                args.extend(["--exposure".to_string(), exposure.clone()]);
+            }
+            if cli.wireframe {
+                args.push("--wireframe".to_string());
+            }
+            args.push(cli.model.to_string_lossy().into_owned());
 
-        run_glbviewer(&args)?;
-        println!("Wrote sheet: {}", cli.output.display());
+            run_glbviewer(&args)?;
+            println!("Wrote sheet: {}", cli.output.display());
+        }
     }
 
     if let Some(ref ref_path) = cli.reference {

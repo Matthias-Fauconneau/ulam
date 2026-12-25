@@ -17,13 +17,13 @@ Supports two parameter modes without changing the `ulam` compiler:
     to the original source file when `--apply` is specified.
 
 Example (CLI params):
-  scripts/fit-silhouette.py examples/model.ulam \\
+  scripts/fit-views.py examples/model.ulam \\
       --view-ref right=examples/model_right_ref.png \\
       --param width=0.05:0.15 --param depth=0.04:0.12 \\
       --method powell --max-evals 60 --save-diffs /tmp/fit_diffs
 
 Example (patching an existing .ulam file in-place via temp copies):
-  scripts/fit-silhouette.py examples/human.ulam \\
+  scripts/fit-views.py examples/human.ulam \\
       --view-ref right=examples/head_right_ref.jpeg \\
       --glbviewer-args "--ortho --mode clay --only-part head" \\
       --let-field nose_front=examples/human.ulam:z_nose_front:0.09:0.14 \\
@@ -156,6 +156,8 @@ class ViewScore:
     normal_map_error: float = 0.0
     depth_map_error: float = 0.0
     normal_seam_error: float = 0.0
+    ref_only_pct: float = 0.0
+    render_only_pct: float = 0.0
 
 
 @dataclass
@@ -1204,16 +1206,28 @@ class SilhouetteFitter:
                     src_y0 : src_y0 + copy_h, src_x0 : src_x0 + copy_w
                 ]
 
+            ref_binary = small_ref > 0.5
+            ren_binary = canvas > 0.5
             if view_ref.ignore_mask is not None:
                 small_ignore = align_renders.resize_mask(
                     view_ref.ignore_mask.astype(np.float32), ref_w, ref_h
                 ) > 0.5
                 canvas[small_ignore] = 0.0
-                ref_binary = small_ref > 0.5
                 ren_binary = canvas > 0.5
                 intersection = float(np.logical_and(ref_binary, ren_binary).sum())
                 union = float(np.logical_or(ref_binary, ren_binary).sum())
                 iou = intersection / union if union > 0.0 else 0.0
+            union_count = float(np.logical_or(ref_binary, ren_binary).sum())
+            ref_only_pct = (
+                100.0 * float(np.logical_and(ref_binary, ~ren_binary).sum()) / union_count
+                if union_count > 0.0
+                else 0.0
+            )
+            render_only_pct = (
+                100.0 * float(np.logical_and(~ref_binary, ren_binary).sum()) / union_count
+                if union_count > 0.0
+                else 0.0
+            )
 
             assert view_ref.reference_distance is not None
             assert view_ref.reference_indices is not None
@@ -1295,6 +1309,8 @@ class SilhouetteFitter:
                     normal_map_error=float(normal_map_error),
                     depth_map_error=float(depth_map_error),
                     normal_seam_error=float(normal_seam_error),
+                    ref_only_pct=float(ref_only_pct),
+                    render_only_pct=float(render_only_pct),
                 )
             )
             normalized_weight = view_ref.weight / weight_sum
@@ -2179,6 +2195,17 @@ def main() -> int:
                 f"scale={view_score.scale:.4f} tx={view_score.translate_x} ty={view_score.translate_y}"
                 f"{delta_str}"
             )
+            if args.scale_mode == "shared" and (
+                (view_score.ref_only_pct < 1.0 and view_score.render_only_pct > 10.0)
+                or (view_score.render_only_pct < 1.0 and view_score.ref_only_pct > 10.0)
+            ):
+                print(
+                    f"WARNING: view '{view_score.view}' has severe one-sided scale mismatch "
+                    f"(ref_only={view_score.ref_only_pct:.1f}%, render_only={view_score.render_only_pct:.1f}%) "
+                    f"under --scale-mode shared. Reference photos may be framed at different zooms; "
+                    f"consider --scale-mode per-view.",
+                    file=sys.stderr,
+                )
         print("Parameters:")
         bound_hits: list[dict[str, Any]] = []
         for spec in parameters:

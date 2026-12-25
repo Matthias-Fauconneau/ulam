@@ -11,35 +11,36 @@
 // Does NOT depend on `head.ulam` or `loft.ulam`. All non-cage composition (neck-to-torso welding,
 // ear/eye/brow sub-assemblies, deterministic anchors, material/bake wiring) lives in `examples/head.ulam`.
 
-/// Low-DOF macro silhouette & coupled proportion parameters for `scripts/fit-silhouette.py`.
+/// Low-DOF macro silhouette & coupled proportion parameters for `scripts/fit-views.py`.
 /// Every lateral width is coupled to `temple_width` so widening one zone stays anatomically balanced.
 let head_cage_params = (
     // Master anatomical proportion controls
     head_height_scale: 1.00000,   // scales overall head height around `y_chin`
     cranial_split: 0.44000,       // fraction of head height above the brow line
-    temple_width: 0.07562,        // master lateral half-width anchor (meters)
-    crown_width_ratio: 0.87312,   // explicit top-ring half-width / cranium half-width
-    crown_depth_ratio: 0.81283,   // explicit top-ring sagittal depth ratio (occiput & brow)
-    crown_roundness: 0.627,     // 0 = low broad dome shoulder, 1 = higher tighter dome shoulder
-    cranium_ratio: 1.08506,       // upper forehead half-width / temple_width
+    temple_width: 0.07842,        // master lateral half-width anchor (meters)
+    crown_width_ratio: 0.6862,   // explicit top-ring half-width / cranium half-width
+    crown_depth_ratio: 0.76412,   // explicit top-ring sagittal depth ratio (occiput & brow)
+    crown_roundness: 1.0,     // 0 = low broad dome shoulder, 1 = higher tighter dome shoulder
+    cranium_ratio: 1.1331,       // upper forehead half-width / temple_width
     cheek_ratio: 0.98000,         // zygomatic cheek half-width / temple_width
-    jaw_ratio: 0.76669,           // mandible/gonion half-width / cheek_width
-    neck_ratio: 0.85952,          // neck half-width / jaw_width (keeps continuous neck->jaw budget)
+    jaw_ratio: 0.81552,           // mandible/gonion half-width / cheek_width
+    neck_ratio: 1.03287,          // neck half-width / jaw_width (keeps continuous neck->jaw budget)
 
     // Continuous sagittal envelope controls (single flow from neck -> submental -> chin -> brow -> occiput)
-    chin_fwd: 0.00005,            // anterior chin (menton) offset relative to landmark
-    throat_z_offset: -0.03,    // anterior neck base offset relative to landmark
-    nape_z_offset: 0.01547,       // posterior neck base offset relative to landmark
-    occiput_z_offset: -0.00206,   // posterior occiput peak offset relative to landmark
+    chin_fwd: -0.00443,            // anterior chin (menton) offset relative to landmark
+    throat_z_offset: -0.00441,    // anterior neck base offset relative to landmark
+    nape_z_offset: 0.018,       // posterior neck base offset relative to landmark
+    occiput_z_offset: 0.00088,   // posterior occiput peak offset relative to landmark
     brow_z_offset: 0.00000,       // broad brow-plane anterior offset relative to landmark
-    submental_lift: 0.00000,      // vertical shift of submental turn as fraction of brow-to-chin
+    submental_y_offset: 0.01135,  // vertical offset of the 2D (y, z) submental shelf height
+    submental_z_offset: 0.01312,  // anterior offset of the throat->shelf corner relative to throat
 
     // Optional Stage 2 local-loop / sculpting parameters (unused while fitting the macro cage)
-    nose_proj: 0.01191,
+    nose_proj: 0.024,
     lip_depth: 0.00349,
     lip_half_width: 0.02550,
-    brow_proj: 0.00320,
-    eye_plane_z: 0.08200,
+    brow_proj: 0.00460,
+    eye_plane_z: 0.07200,
     ear_z_offset: 0.00000,
 );
 
@@ -126,7 +127,7 @@ fn head_cage_proportions() -> (
     ear_scale = clamp(ear_span / 0.056, 0.70, 1.35);
 
     // Coupled silhouette width budget anchored on `temple_width`
-    // (no narrow silent clamps here so `scripts/fit-silhouette.py` bounds are the single source of truth).
+    // (no narrow silent clamps here so `scripts/fit-views.py` bounds are the single source of truth).
     hw_temple = max_f(0.02, cp.temple_width);
     hw_cranium = hw_temple * max_f(0.50, cp.cranium_ratio);
     hw_cheek = hw_temple * max_f(0.50, cp.cheek_ratio);
@@ -215,7 +216,12 @@ fn make_anatomical_head_cage() -> QuadCage {
     rows = 12;
     btc = p.brow_to_chin;
     ch = p.cranial_height;
-    sub_shift = cp.submental_lift * btc;
+
+    // 2D (y, z) submental shelf anchor — lets actual edge loops carry the horizontal shelf in Y
+    // instead of forcing a uniform-y z_front(v) spline to approximate dz/dy -> infinity.
+    y_submental = clamp(p.y_chin_eff - 0.006 + cp.submental_y_offset, p.y_neck_base + 0.008, p.y_chin_eff + 0.008);
+    z_submental = p.z_throat + cp.submental_z_offset;
+    y_menton = p.y_chin_eff + 0.010;
 
     y_top = p.y_brow_eff + lerp(0.52, 0.78, clamp(cp.crown_roundness, 0.0, 1.0)) * ch;
     hw_top = p.hw_shoulder;
@@ -238,7 +244,7 @@ fn make_anatomical_head_cage() -> QuadCage {
         lerp(p.z_nape, p.z_occiput, 0.14),
         lerp(p.z_nape, p.z_occiput, 0.62),
         p.z_occiput,
-        p.z_occiput * 0.90,
+        lerp(p.z_occiput, z_back_top, 0.25),
         z_back_top,
     ];
     z_front_knots = [
@@ -246,7 +252,7 @@ fn make_anatomical_head_cage() -> QuadCage {
         p.z_chin,
         p.z_face,
         lerp(p.z_face, p.z_brow, 0.75),
-        p.z_brow * 0.90,
+        lerp(p.z_brow, z_front_top, 0.25),
         z_front_top,
     ];
 
@@ -256,16 +262,53 @@ fn make_anatomical_head_cage() -> QuadCage {
             eval_head_cage_base_half_vertex(u)
         } else {
             v = r / (rows - 1);
-            // Single unified smooth angular blend used consistently for height and lower-jaw back taper
+            // Single unified smooth angular blend used consistently for height and lower-front shelf flow
             u_front = 1.0 - smoothstep(0.24, 0.72, u);
 
-            // Smooth uniform vertical progression with a gentle continuous mandible-angle lift laterally
+            // Back/side rows rise smoothly in Y; front rows cluster at the submental shelf height
+            // (r=1 throat-neck corner, r=2 horizontal under-chin shelf, r=3 menton -> gonion rail).
             mandible_arc = sin(clamp(v / 0.55, 0.0, 1.0) * pi);
-            y_val = lerp(p.y_neck_base, y_top, v) + 0.008 * btc * mandible_arc * (1.0 - u_front);
-            back_neck_taper = (p.hw_jaw - p.hw_neck) * 0.22 * mandible_arc * (1.0 - u_front);
-            hw = monotone_cubic_1d(hw_knots, v) - back_neck_taper;
+            y_side = lerp(p.y_neck_base, y_top, v) + 0.008 * btc * mandible_arc;
+            // Explicit oblique jaw rail on r=3: rises from menton (u=0) toward gonion below the earlobe (u=0.5)
+            y_gonion = lerp(y_menton, p.y_nose_eff - 0.008, smoothstep(0.18, 0.56, u) * (1.0 - smoothstep(0.56, 0.90, u)));
+            y_front = if r == 1 {
+                y_submental
+            } else if r == 2 {
+                y_submental + 0.003
+            } else if r == 3 {
+                y_gonion
+            } else {
+                v_upper = (r - 3) / (rows - 4);
+                lerp(y_gonion, y_top, v_upper)
+            };
+            y_val = lerp(y_side, y_front, u_front);
+
+            // Tuck the submandibular neck columns (r=1..2) inward beneath the r=3 mandibular border
+            // so the jaw overhangs the neck cylinder in 3/4 and clay lighting instead of melting into it.
+            submandibular_tuck = if r == 1 {
+                0.015 * smoothstep(0.08, 0.52, u) * (1.0 - smoothstep(0.62, 0.92, u))
+            } else if r == 2 {
+                0.011 * smoothstep(0.08, 0.52, u) * (1.0 - smoothstep(0.62, 0.92, u))
+            } else {
+                0.0
+            };
+            hw_base = monotone_cubic_1d(hw_knots, v);
+            // Slightly accentuate the gonion width on the r=3 border rail
+            jaw_flare = if r == 3 { 0.0035 * smoothstep(0.16, 0.50, u) * (1.0 - smoothstep(0.52, 0.84, u)) } else { 0.0 };
+            hw = max_f(0.015, hw_base - submandibular_tuck + jaw_flare);
             z_back = monotone_cubic_1d(z_back_knots, v);
-            z_front = monotone_cubic_1d(z_front_knots, v);
+
+            // 2D (y, z) lower-front polyline for r=1..3; smooth monotone spline from menton upward
+            z_front = if r == 1 {
+                z_submental
+            } else if r == 2 {
+                lerp(z_submental, p.z_chin, 0.74)
+            } else if r == 3 {
+                p.z_chin
+            } else {
+                v_z = lerp(0.20, 1.0, (r - 3) / (rows - 4));
+                monotone_cubic_1d(z_front_knots, v_z)
+            };
 
             theta = u * pi;
             sin_t = sin(theta);
@@ -391,12 +434,24 @@ fn build_head_cage_surface(
             (center: v3( 0.027, p.y_eye_eff - 0.002, p.z_brow - 0.006), radii: v3(0.020, 0.017, 0.032), rings: 2, scale: 0.78, depth: 0.0065, crease: 0.75),
             (center: v3(-0.027, p.y_eye_eff - 0.002, p.z_brow - 0.006), radii: v3(0.020, 0.017, 0.032), rings: 2, scale: 0.78, depth: 0.0065, crease: 0.75),
         ];
+        // Semi-sharp Catmull-Clark crease along the r=3 mandibular border (menton -> gonion)
+        // so subdivision preserves a crisp jawline over the neck instead of softening it into a pillow.
+        ring_len = 16;
+        vert_idx = fn(r: int, ri: int) -> int { r * ring_len + (ri % ring_len) };
+        jaw_edge = fn(i0: int, i1: int, s: float) -> (a: int, b: int, sharpness: float) {
+            (a: vert_idx(3, i0), b: vert_idx(3, i1), sharpness: s)
+        };
+        jaw_creases = [
+            jaw_edge(0, 1, 0.70), jaw_edge(1, 2, 0.78), jaw_edge(2, 3, 0.82), jaw_edge(3, 4, 0.72),
+            jaw_edge(0, 15, 0.70), jaw_edge(15, 14, 0.78), jaw_edge(14, 13, 0.82), jaw_edge(13, 12, 0.72),
+        ];
         cage_to_surface(
             cage: cage,
             loops: feature_loops,
             subdivide: subdivide,
             color: h.clay_color,
             name: "clay",
+            creases: jaw_creases,
             open_loops: orbital_open_loops,
         )
     }

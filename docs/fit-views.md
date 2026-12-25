@@ -1,6 +1,6 @@
-# Silhouette Fitting (`scripts/fit-silhouette.py`)
+# Silhouette Fitting (`scripts/fit-views.py`)
 
-`scripts/fit-silhouette.py` automates numeric parameter tuning for `.ulam` models against one or more orthographic reference silhouettes. For each candidate parameter vector it:
+`scripts/fit-views.py` automates numeric parameter tuning for `.ulam` models against one or more orthographic reference silhouettes. For each candidate parameter vector it:
 
 1. Compiles the `.ulam` model once via `ulam` (patching temporary copies for `--let-field` / `--patch` parameters, or passing `--NAME <val>` for `--param`).
 2. Renders **all** requested views in a single batched `glbviewer` call (repeatable `--view` / `--output`).
@@ -26,7 +26,7 @@ Original `.ulam` files are never modified unless you pass `--apply`.
 Verify parameter regex matches, reference masks, scale alignment, and baseline per-view metrics before spending evaluations:
 
 ```bash
-scripts/fit-silhouette.py examples/head.ulam \
+scripts/fit-views.py examples/head.ulam \
   --view-ref front=examples/head_front_ref.jpeg \
   --view-ref right=examples/head_right_ref.jpeg \
   --let-field scale_width=examples/head.ulam:scale_width:0.95:1.05 \
@@ -53,7 +53,7 @@ Evaluations: 1 | loss: 0.22063 -> 0.22063 | mean IoU: 0.8775 -> 0.8775 | mean Ch
 Standalone `examples/head.ulam` `main()` includes bilateral ears (`head_ear_params`) alongside the cranial/width/squareness envelope (`head_cranium_params`). With ears present, both views align cleanly under `--scale-mode shared --lock-scale`:
 
 ```bash
-scripts/fit-silhouette.py examples/head.ulam \
+scripts/fit-views.py examples/head.ulam \
   --view-ref front=examples/head_front_ref.jpeg \
   --view-ref right=examples/head_right_ref.jpeg \
   --let-field width_neck_offset=examples/head.ulam:width_neck_offset:-0.015:0.022 \
@@ -90,7 +90,7 @@ This achieved **mean IoU `0.9606`** (`front`: IoU `0.9574`, chamfer `1.24px`; `r
 When tuning nose, lip, and chin projection, keep `front` active with a smaller weight (or `--worst-view-weight`) to ensure width/silhouette sanity while letting `right` dominate:
 
 ```bash
-scripts/fit-silhouette.py examples/head.ulam \
+scripts/fit-views.py examples/head.ulam \
   --view-ref front=examples/head_front_ref.jpeg \
   --view-ref right=examples/head_right_ref.jpeg \
   --view-weight front=0.25 \
