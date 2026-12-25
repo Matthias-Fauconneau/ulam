@@ -12,19 +12,19 @@ let head_cranium_params = (
     depth_front_offset: 0.00147,
     crown_lift: 0.00323,
     nape_tuck: 0.00563,
-    throat_tuck: 0.00793,
+    throat_tuck: 0.00514,
 );
 
 /// Set 2: Decoupled sagittal midline feature primitives (localized C^2 lobes on top of the envelope).
 let head_profile_params = (
-    chin_projection: -0.01007,
-    lip_upper_projection: 0.00149,
-    lip_lower_projection: 0.00276,
-    nose_tip_projection: -0.00681,
+    chin_projection: -0.00866,
+    lip_upper_projection: 0.00435,
+    lip_lower_projection: 0.00559,
+    nose_tip_projection: -0.00559,
     nose_tip_radius_x: 0.0227,
     nose_tip_radius_y: 0.0291,
     nose_tip_y_offset: -0.00043,
-    nose_bridge_projection: -0.00125,
+    nose_bridge_projection: 0.00113,
     brow_projection: -0.0093,
 );
 
@@ -198,9 +198,12 @@ fn apply_head_feature_kernels(surface: Surface) -> Surface {
 
             // Chin (mentum) lobe & gentle brow ridge capsule
             chin = (0.013 + p.chin_projection * 0.6) * kernel_ellipse_2d(ax, y, 0.0, 1.592, 0.032, 0.028);
+            // Crisp compact-support C2 submental carve & menton->gonion jawline separation (eliminates soft double-chin).
+            submental_carve = -0.022 * kernel_ellipse_2d(ax, y, 0.0, 1.563, 0.052, 0.022);
+            jawline_ridge = 0.007 * kernel_capsule_2d(ax, y, 0.012, 1.584, 0.058, 1.608, 0.018);
             brow = (0.005 + p.brow_projection * 0.3) * kernel_capsule_2d(ax, y, 0.0, h.y_brow, 0.044, h.y_brow - 0.003, 0.024);
 
-            dz = (nose_bridge + nose_tip + subnasale + upper_lip + mouth_groove + lower_lip + chin + brow) * front_w;
+            dz = (nose_bridge + nose_tip + subnasale + upper_lip + mouth_groove + lower_lip + chin + submental_carve + jawline_ridge + brow) * front_w;
             v3(0.0, 0.0, dz)
         }
     })
@@ -223,7 +226,7 @@ fn build_head() -> Surface {
         head_key(h.y_cranium,          h.x_cranium,          -0.0911,  0.0904,  0.0904,  4.0, 0.96),
         head_key(h.y_crown_shoulder,   h.x_crown_shoulder,   -0.0641,  0.0639,  0.0639,  4.0, 0.96),
         head_key(h.y_crown - 0.006,    0.036,                -0.0410,  0.0365,  0.0365,  4.0, 0.98),
-        head_key(h.y_crown,            0.004,                -0.0040,  0.0040,  0.0040,  4.0, 1.00),
+        head_key(h.y_crown,            0.0001,               -0.0001,  0.0001,  0.0001,  4.0, 1.00),
     ];
     n = len(keys) - 1;
     y_min = keys[0].y;
@@ -257,7 +260,7 @@ fn build_head() -> Surface {
             h11 = (t3 - t2) * dy;
             crown_w = smoothstep(h.y_brow, h.y_crown, y_raw);
             y = y_raw + cr.crown_lift * crown_w;
-            hw = max_f(0.002, smooth_hermite_val(k0.half_width, k1.half_width, k2.half_width, k3.half_width, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) * cr.scale_width);
+            hw = max_f(0.0001, smooth_hermite_val(k0.half_width, k1.half_width, k2.half_width, k3.half_width, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) * cr.scale_width);
             back_shift = cr.depth_back_offset * smoothstep(h.y_jaw, h.y_cranium, y_raw);
             zb = hermite_val(k0.z_back, k1.z_back, k2.z_back, k3.z_back, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) + back_shift;
             front_shift = cr.depth_front_offset * smoothstep(h.y_neck_mid, h.y_jaw, y_raw);
@@ -271,7 +274,7 @@ fn build_head() -> Surface {
             sx = if ct < 0.0 { pow(-ct, sq) } else { -pow(ct, sq) };
             sz = if st < 0.0 { -pow(-st, sq) } else { pow(st, sq) };
             z_center = 0.5 * (zb + zf);
-            half_depth = max_f(0.002, 0.5 * (zf - zb));
+            half_depth = max_f(0.0001, 0.5 * (zf - zb));
             front_w = max_f(0.0, st);
             midline_bump = (zm - zf) * pow(front_w, mp);
             (position: v3(sx * hw, y, z_center + sz * half_depth + midline_bump), color: c)
