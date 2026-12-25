@@ -80,6 +80,29 @@ fn head_key(
     squareness: squareness,
 );
 
+/// Evaluates an unclamped C1 cubic Hermite segment weighted by physical spacing `dy`
+/// so smooth lateral/back channels (`half_width`, `z_back`, `z_front_cheek`) never freeze vertical tangents.
+fn smooth_hermite_val(
+    v0: float,
+    v1: float,
+    v2: float,
+    v3: float,
+    h00: float,
+    h10: float,
+    h01: float,
+    h11: float,
+    dy: float,
+    dy0: float,
+    dy1: float,
+    has_prev: bool,
+    has_next: bool,
+) -> float {
+    d_curr = (v2 - v1) / dy;
+    m1 = if has_prev { (v2 - v0) / dy0 } else { d_curr };
+    m2 = if has_next { (v3 - v1) / dy1 } else { d_curr };
+    h00 * v1 + h10 * m1 + h01 * v2 + h11 * m2
+}
+
 /// Evaluates a monotone C1 cubic Hermite segment weighted by physical spacing `dy`
 /// (Fritsch-Carlson slope limiting eliminates overshoot creases on tight feature transitions).
 fn hermite_val(
@@ -122,7 +145,9 @@ fn build_neck_cylinder() -> Surface {
     band = (
         field: fn(u: float, t: float) -> Vertex {
             y = lerp(y0, y1, t);
-            taper = 1.0 - 0.06 * t;
+            // Smoothly taper the top inside the skull so the open rim never creates a flat SDF seam across the cheek.
+            top_cap = 1.0 - smoothstep(0.80, 1.0, t);
+            taper = (1.0 - 0.06 * t) * max_f(0.05, sqrt(max_f(0.0, top_cap)));
             theta = u * 2.0 * pi;
             ct = cos(theta);
             st = sin(theta);
@@ -214,14 +239,16 @@ fn build_head() -> Surface {
             h11 = (t3 - t2) * dy;
             crown_w = smoothstep(h.y_brow, h.y_crown, y_raw);
             y = y_raw + cr.crown_lift * crown_w;
-            hw = max_f(0.002, hermite_val(k0.half_width, k1.half_width, k2.half_width, k3.half_width, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) * cr.scale_width);
+            hw = max_f(0.002, smooth_hermite_val(k0.half_width, k1.half_width, k2.half_width, k3.half_width, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) * cr.scale_width);
             back_shift = cr.depth_back_offset * smoothstep(h.y_jaw, h.y_cranium, y_raw);
+            // Keep monotone clamping on `z_back` and `z_front_midline` so steep base-cap transitions never overshoot.
             zb = hermite_val(k0.z_back, k1.z_back, k2.z_back, k3.z_back, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) + back_shift;
             front_shift = cr.depth_front_offset * smoothstep(h.y_chin, h.y_jaw, y_raw);
-            zf = hermite_val(k0.z_front_cheek, k1.z_front_cheek, k2.z_front_cheek, k3.z_front_cheek, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) + front_shift;
+            zf = smooth_hermite_val(k0.z_front_cheek, k1.z_front_cheek, k2.z_front_cheek, k3.z_front_cheek, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) + front_shift;
+            // Keep strict Fritsch-Carlson monotone clamping on the midline channel only.
             zm = hermite_val(k0.z_front_midline, k1.z_front_midline, k2.z_front_midline, k3.z_front_midline, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) + front_shift;
-            mp = max_f(1.5, hermite_val(k0.midline_power, k1.midline_power, k2.midline_power, k3.midline_power, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next));
-            sq = clamp(hermite_val(k0.squareness, k1.squareness, k2.squareness, k3.squareness, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next), 0.55, 1.15);
+            mp = max_f(1.5, smooth_hermite_val(k0.midline_power, k1.midline_power, k2.midline_power, k3.midline_power, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next));
+            sq = clamp(smooth_hermite_val(k0.squareness, k1.squareness, k2.squareness, k3.squareness, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next), 0.55, 1.15);
             theta = u * 2.0 * pi;
             ct = cos(theta);
             st = sin(theta);
