@@ -1957,9 +1957,10 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 	);
 
 	/// Projects a list of 3D `CubicPath` strokes onto `surface` via BVH closest-point snapping
-	/// and sculpts creases (`depth < 0`) or ridges (`depth > 0`) along each projected polyline.
-	/// Each stroke record accepts `(curve, width, depth[, samples, max_dist, mirror_x, end_taper])`.
-	/// Normal-facing gating prevents strokes on thin limbs or torsos from bleeding to opposing faces.
+	/// Projects 3D curve strokes onto `surface` via `parry3d` BVH queries, runs
+	/// adaptive local conforming subdivision near narrow strokes, and sculpts
+	/// creases (`depth < 0`) or ridges (`depth > 0`) along each projected polyline.
+	/// Each stroke record accepts `(curve, width, depth[, samples, max_dist, mirror_x, end_taper, max_subdiv, target_edge])`.
 	register(
 		env,
 		"sculpt_curves",
@@ -1993,27 +1994,7 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 			let recompute_normals = args.get_or("recompute_normals", true)?;
 			let span = args.call_span;
 
-			let Some(mesh_sdf) = crate::surface::MeshSdf::from_surface(&surface) else {
-				return Ok(Value::Surface(surface));
-			};
-
-			struct ProjectedSegment {
-				a: [f32; 3],
-				b: [f32; 3],
-				normal: [f32; 3],
-				t0: f32,
-				t1: f32,
-			}
-			struct ProjectedStroke {
-				segs: Vec<ProjectedSegment>,
-				bmin: [f32; 3],
-				bmax: [f32; 3],
-				width: f32,
-				depth: f32,
-				end_taper: f32,
-			}
-
-			let mut strokes = Vec::new();
+			let mut specs = Vec::with_capacity(curve_vals.len());
 			for cv in &curve_vals {
 				let Value::Record(fields) = cv else { continue; };
 				let get_field = |k: &str| fields.iter().find(|(fk, _)| *fk == k).map(|(_, v)| v);
@@ -2043,146 +2024,66 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 					Some(v) => f32::from_value(v, span)?.clamp(0.0, 0.5),
 					None => 0.15,
 				};
-
-				let sides: &[f32] = if mirror_x { &[1.0, -1.0] } else { &[1.0] };
-				for &sx in sides {
-					let mut hits = Vec::with_capacity(samples + 1);
-					for i in 0..=samples {
-						let t = i as f32 / samples as f32;
-						let raw = curve.eval(t).0;
-						let query = [raw[0] * sx, raw[1], raw[2]];
-						let (pt, n, dist) = mesh_sdf.closest_point(query);
-						if dist <= max_dist {
-							hits.push((pt, n, t));
-						}
-					}
-					if hits.len() < 2 {
-						continue;
-					}
-					let support = width * 2.5;
-					let mut bmin = [f32::INFINITY; 3];
-					let mut bmax = [f32::NEG_INFINITY; 3];
-					let mut segs = Vec::with_capacity(hits.len() - 1);
-					for win in hits.windows(2) {
-						let (pa, na, t0) = win[0];
-						let (pb, nb, t1) = win[1];
-						for axis in 0..3 {
-							bmin[axis] = bmin[axis].min(pa[axis].min(pb[axis]) - support);
-							bmax[axis] = bmax[axis].max(pa[axis].max(pb[axis]) + support);
-						}
-						let nx = na[0] + nb[0];
-						let ny = na[1] + nb[1];
-						let nz = na[2] + nb[2];
-						let len = (nx * nx + ny * ny + nz * nz).sqrt();
-						let normal = if len > 1e-8 { [nx / len, ny / len, nz / len] } else { na };
-						segs.push(ProjectedSegment { a: pa, b: pb, normal, t0, t1 });
-					}
-					strokes.push(ProjectedStroke { segs, bmin, bmax, width, depth, end_taper });
-				}
+				let max_subdiv = match get_field("max_subdiv") {
+					Some(v) => usize::from_value(v, span)?.min(4),
+					None => 2,
+				};
+				let target_edge = match get_field("target_edge") {
+					Some(v) => Some(f32::from_value(v, span)?.max(0.0005)),
+					None => None,
+				};
+				specs.push(crate::sculpt::CurveStrokeSpec {
+					curve,
+					width,
+					depth,
+					samples,
+					max_dist,
+					mirror_x,
+					end_taper,
+					max_subdiv,
+					target_edge,
+				});
 			}
 
-			let mut out = (*surface).clone();
-			let smoothstep = |e0: f32, e1: f32, x: f32| -> f32 {
-				let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-				t * t * (3.0 - 2.0 * t)
-			};
+			let out = crate::sculpt::sculpt_curves_on_surface(&surface, &specs, recompute_normals);
+			Ok(Value::Surface(Rc::new(out)))
+		},
+	);
 
-			for sm in &mut out.submeshes {
-				if sm.normals.len() != sm.positions.len() {
-					sm.normals = vec![[0.0, 1.0, 0.0]; sm.positions.len()];
-				}
-				let orig_pos = sm.positions.clone();
-				let orig_norm = sm.normals.clone();
-				for vi in 0..orig_pos.len() {
-					let p = orig_pos[vi];
-					let vn = orig_norm[vi];
-					let mut disp = 0.0f32;
-					for st in &strokes {
-						if p[0] < st.bmin[0]
-							|| p[0] > st.bmax[0]
-							|| p[1] < st.bmin[1]
-							|| p[1] > st.bmax[1]
-							|| p[2] < st.bmin[2]
-							|| p[2] > st.bmax[2]
-						{
-							continue;
-						}
-						let mut best_d_sq = f32::INFINITY;
-						let mut best_t = 0.5f32;
-						let mut best_n = [0.0f32, 1.0, 0.0];
-						for seg in &st.segs {
-							let abx = seg.b[0] - seg.a[0];
-							let aby = seg.b[1] - seg.a[1];
-							let abz = seg.b[2] - seg.a[2];
-							let apx = p[0] - seg.a[0];
-							let apy = p[1] - seg.a[1];
-							let apz = p[2] - seg.a[2];
-							let denom = (abx * abx + aby * aby + abz * abz).max(1e-8);
-							let u = ((apx * abx + apy * aby + apz * abz) / denom).clamp(0.0, 1.0);
-							let dx = apx - abx * u;
-							let dy = apy - aby * u;
-							let dz = apz - abz * u;
-							let d_sq = dx * dx + dy * dy + dz * dz;
-							if d_sq < best_d_sq {
-								best_d_sq = d_sq;
-								best_t = seg.t0 + (seg.t1 - seg.t0) * u;
-								best_n = seg.normal;
-							}
-						}
-						let support = st.width * 2.5;
-						if best_d_sq >= support * support {
-							continue;
-						}
-						let facing = smoothstep(0.0, 0.35, vn[0] * best_n[0] + vn[1] * best_n[1] + vn[2] * best_n[2]);
-						if facing <= 0.0 {
-							continue;
-						}
-						let taper = if st.end_taper > 0.0 {
-							smoothstep(0.0, st.end_taper, best_t) * smoothstep(0.0, st.end_taper, 1.0 - best_t)
-						} else {
-							1.0
-						};
-						let falloff = (-(best_d_sq / (st.width * st.width))).exp();
-						disp += st.depth * falloff * taper * facing;
-					}
-					if disp != 0.0 {
-						sm.positions[vi] = [
-							p[0] + vn[0] * disp,
-							p[1] + vn[1] * disp,
-							p[2] + vn[2] * disp,
-						];
-					}
-				}
-				if recompute_normals {
-					let mut acc = vec![[0.0f32; 3]; sm.positions.len()];
-					for tri in &sm.indices {
-						let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-						if i0 >= sm.positions.len() || i1 >= sm.positions.len() || i2 >= sm.positions.len() {
-							continue;
-						}
-						let a = sm.positions[i0];
-						let b = sm.positions[i1];
-						let c = sm.positions[i2];
-						let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-						let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-						let nx = e1[1] * e2[2] - e1[2] * e2[1];
-						let ny = e1[2] * e2[0] - e1[0] * e2[2];
-						let nz = e1[0] * e2[1] - e1[1] * e2[0];
-						for idx in [i0, i1, i2] {
-							acc[idx][0] += nx;
-							acc[idx][1] += ny;
-							acc[idx][2] += nz;
-						}
-					}
-					for (n, a) in sm.normals.iter_mut().zip(acc.into_iter()) {
-						let len = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
-						if len > 1e-8 {
-							*n = [a[0] / len, a[1] / len, a[2] / len];
-						}
-					}
-				}
-			}
-
+	/// Projects every vertex of `surface` within `max_dist` onto `target` along
+	/// `target`'s outward normal by `offset`, using `parry3d` BVH closest-point queries.
+	register(
+		env,
+		"project_onto",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("target"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("offset"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.0))),
+			},
+			Parameter {
+				name: nospan("max_dist"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.05))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_env, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let target = args.get::<Rc<Surface>>("target")?;
+			let offset = args.get_or("offset", 0.0f32)?;
+			let max_dist = args.get_or("max_dist", 0.05f32)?.max(0.0);
+			let out = crate::sculpt::project_surface_onto(&surface, &target, offset, max_dist);
 			Ok(Value::Surface(Rc::new(out)))
 		},
 	);

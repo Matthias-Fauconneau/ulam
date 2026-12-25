@@ -298,7 +298,10 @@ impl<'t> Value<'t> {
 			Value::List(items) => Type {
 				alias: None,
 				kind: TypeKind::List(Box::new(Spanned {
-					inner: items[0].type_of(),
+					inner: items.first().map(Value::type_of).unwrap_or(Type {
+						alias: None,
+						kind: TypeKind::Any,
+					}),
 					span: Span::default(),
 				})),
 			},

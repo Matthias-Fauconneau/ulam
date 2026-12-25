@@ -50,7 +50,7 @@ impl<'t> fmt::Display for TypeKind<'t> {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		use TypeKind::*;
 		match self {
-			Unresolved => { unreachable!(); /*write!(f, "<unresolved>")*/ },
+			Unresolved => write!(f, "<unresolved>"),
 			Integer => write!(f, "int"),
 			Float => write!(f, "float"),
 			Bool => write!(f, "bool"),

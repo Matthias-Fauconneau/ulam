@@ -148,6 +148,9 @@ fn place(model: Surface, on: frame) -> Surface
 /// Applies joint pose overrides (intrinsic YXZ yaw/pitch/roll in degrees, matching
 /// `glbviewer --pose`) to every skin and scene-placement handle attached to `surface`.
 fn pose(surface: Surface, poses: [(joint: string, yaw: float, pitch: float)]) -> Surface
+/// Projects every vertex of `surface` within `max_dist` onto `target` along
+/// `target`'s outward normal by `offset`, using `parry3d` BVH closest-point queries.
+fn project_onto(surface: Surface, target: Surface, offset: float = 0.0, max_dist: float = 0.05) -> Surface
 fn rand(seed: int, x: int, y: int, z: int) -> float
 fn range(start: int, stop: int) -> [int]
 /// Casts a directional ray from `origin` along `dir` against triangles of `surface`
@@ -171,9 +174,10 @@ fn sample_texture(texture: Texture, u: float, v: float) -> (r: float, g: float, 
 /// `"metallic"`, or `"occlusion"`) of a procedural `Texture` to a PNG file and returns `path`.
 fn save_texture(texture: Texture, path: string, channel: string = "rgba") -> string
 /// Projects a list of 3D `CubicPath` strokes onto `surface` via BVH closest-point snapping
-/// and sculpts creases (`depth < 0`) or ridges (`depth > 0`) along each projected polyline.
-/// Each stroke record accepts `(curve, width, depth[, samples, max_dist, mirror_x, end_taper])`.
-/// Normal-facing gating prevents strokes on thin limbs or torsos from bleeding to opposing faces.
+/// Projects 3D curve strokes onto `surface` via `parry3d` BVH queries, runs
+/// adaptive local conforming subdivision near narrow strokes, and sculpts
+/// creases (`depth < 0`) or ridges (`depth > 0`) along each projected polyline.
+/// Each stroke record accepts `(curve, width, depth[, samples, max_dist, mirror_x, end_taper, max_subdiv, target_edge])`.
 fn sculpt_curves(surface: Surface, curves: [(curve: CubicPath, width: float, depth: float)], recompute_normals: bool = true) -> Surface
 /// Evaluates `eval(p)` only when the sphere distance `length(p - center) - radius`
 /// is at most `margin`; otherwise returns that conservative lower-bound distance directly.
