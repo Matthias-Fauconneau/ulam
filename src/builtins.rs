@@ -4402,10 +4402,12 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 
 	/// Builds a welded indexed triangle `Surface` from `vertices` and quad faces `(a, b, c, d)`
 	/// with an optional declarative `loops` list of ellipsoidal feature regions
-	/// `(center, radii, rings, scale, depth)` that inset concentric closed quad O-rings (with exact
-	/// valence-3/5 extraordinary corners) and optionally extrude/bridge a recessed cavity of `depth`
-	/// along the inward patch normal (e.g., mouth slit, nostril, or armor vent), optional
-	/// Catmull-Clark subdivision (`subdivide`), and area-weighted smooth vertex normals.
+	/// `(center, radii, rings, scale, curve, steps)` that inset concentric closed quad O-rings
+	/// (with exact valence-3/5 extraordinary corners), optionally snap the opening rim to a smooth
+	/// closed polyline `curve`, and apply an ordered list of extrusion `steps` `(depth, scale)`
+	/// along the inward patch normal on the same selected patch (e.g., beveled rim rolls, mouth
+	/// slits, nostrils, or mechanical pockets), with optional Catmull-Clark subdivision
+	/// (`subdivide`) and area-weighted smooth vertex normals.
 	register(
 		env,
 		"quad_mesh",
@@ -4435,7 +4437,16 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						("radii", nospan(vec3::expected_type())),
 						("rings", nospan(i64::expected_type())),
 						("scale", nospan(f32::expected_type())),
-						("depth", nospan(f32::expected_type())),
+						("curve", nospan(Vec::<vec3>::expected_type())),
+						(
+							"steps",
+							nospan(Type::anonymous(TypeKind::List(Box::new(nospan(
+								Type::anonymous(TypeKind::Record(vec![
+									("depth", nospan(f32::expected_type())),
+									("scale", nospan(f32::expected_type())),
+								])),
+							))))),
+						),
 					])),
 				))))),
 				default: Some(nospan(crate::ast::Expr::List(Vec::new()))),
@@ -4518,7 +4529,16 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 								("radii", nospan(vec3::expected_type())),
 								("rings", nospan(i64::expected_type())),
 								("scale", nospan(f32::expected_type())),
-								("depth", nospan(f32::expected_type())),
+								("curve", nospan(Vec::<vec3>::expected_type())),
+								(
+									"steps",
+									nospan(Type::anonymous(TypeKind::List(Box::new(nospan(
+										Type::anonymous(TypeKind::Record(vec![
+											("depth", nospan(f32::expected_type())),
+											("scale", nospan(f32::expected_type())),
+										])),
+									))))),
+								),
 							]))),
 							actual: Spanned::new(other.type_of(), call_span),
 						});
@@ -4528,8 +4548,31 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				let radii = extract::<vec3>(fields, "radii", call_span)?.0;
 				let rings = extract::<i64>(fields, "rings", call_span)?.clamp(0, 6) as usize;
 				let scale = extract::<f32>(fields, "scale", call_span)?.clamp(0.15, 0.95);
-				let depth = extract::<f32>(fields, "depth", call_span)?.max(0.0);
-				if rings == 0 && depth <= 0.0 {
+				let curve_pts: Vec<[f32; 3]> = extract::<Vec<vec3>>(fields, "curve", call_span)?
+					.into_iter()
+					.map(|v| v.0)
+					.collect();
+				let mut recess_steps: Vec<(f32, f32)> = Vec::new();
+				for step_item in &extract::<Vec<Value>>(fields, "steps", call_span)? {
+					let step_fields = match step_item {
+						Value::Record(map) => map,
+						other => {
+							return Err(TypeError::Mismatch {
+								expected: nospan(Type::anonymous(TypeKind::Record(vec![
+									("depth", nospan(f32::expected_type())),
+									("scale", nospan(f32::expected_type())),
+								]))),
+								actual: Spanned::new(other.type_of(), call_span),
+							});
+						},
+					};
+					let step_depth = extract::<f32>(step_fields, "depth", call_span)?.max(0.0);
+					let step_scale = extract::<f32>(step_fields, "scale", call_span)?.clamp(0.15, 1.0);
+					if step_depth > 0.0 || (step_scale - 1.0).abs() > 1e-6 {
+						recess_steps.push((step_depth, step_scale));
+					}
+				}
+				if rings == 0 && recess_steps.is_empty() {
 					continue;
 				}
 				let rx = radii[0].max(1e-5);
@@ -4566,7 +4609,38 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					continue;
 				}
 
-				for _ in 0..rings {
+				let snap_to_closed_curve = |p: [f32; 3], curve: &[[f32; 3]]| -> [f32; 3] {
+					if curve.len() < 3 {
+						return p;
+					}
+					let mut best_p = p;
+					let mut best_d2 = f32::INFINITY;
+					let n = curve.len();
+					for i in 0..n {
+						let a = curve[i];
+						let b = curve[(i + 1) % n];
+						let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+						let ab_len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+						let t = if ab_len2 > 1e-12 {
+							let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+							((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / ab_len2).clamp(0.0, 1.0)
+						} else {
+							0.0
+						};
+						let cand = [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t];
+						let dx = p[0] - cand[0];
+						let dy = p[1] - cand[1];
+						let dz = p[2] - cand[2];
+						let d2 = dx * dx + dy * dy + dz * dz;
+						if d2 < best_d2 {
+							best_d2 = d2;
+							best_p = cand;
+						}
+					}
+					best_p
+				};
+
+				for ring_idx in 0..rings {
 					let mut directed: std::collections::HashSet<(usize, usize)> =
 						std::collections::HashSet::with_capacity(selected.len() * 4);
 					for &fi in &selected {
@@ -4606,17 +4680,23 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					b_center[1] *= inv_b;
 					b_center[2] *= inv_b;
 
+					let snap_final_ring = ring_idx + 1 == rings && curve_pts.len() >= 3;
 					let mut sorted_bv: Vec<usize> = boundary_verts.into_iter().collect();
 					sorted_bv.sort_unstable();
 					let mut remap: std::collections::HashMap<usize, usize> =
 						std::collections::HashMap::with_capacity(sorted_bv.len());
 					for vi in sorted_bv {
 						let p = positions[vi];
-						let new_p = [
+						let scaled_p = [
 							b_center[0] + (p[0] - b_center[0]) * scale,
 							b_center[1] + (p[1] - b_center[1]) * scale,
 							b_center[2] + (p[2] - b_center[2]) * scale,
 						];
+						let new_p = if snap_final_ring {
+							snap_to_closed_curve(scaled_p, &curve_pts)
+						} else {
+							scaled_p
+						};
 						let new_idx = positions.len();
 						positions.push(new_p);
 						remap.insert(vi, new_idx);
@@ -4638,9 +4718,9 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					}
 				}
 
-				// Optional single-step recessed cavity extrusion along negated patch normal.
-				// Keeps the builtin general (layer multiple `loops` entries in `.ulam` for beveled rim rolls).
-				if depth > 0.0 {
+				// Multi-step recessed cavity extrusion along the negated patch normal on the exact
+				// same selected patch (no re-selection, so layered rim rolls never tear).
+				if !recess_steps.is_empty() {
 					let mut patch_normal = [0.0f32; 3];
 					for &fi in &selected {
 						let [a, b, c, _d] = quads[fi];
@@ -4661,29 +4741,31 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						continue;
 					}
 					let inward = [-patch_normal[0] / n_len, -patch_normal[1] / n_len, -patch_normal[2] / n_len];
-					let step_scale = if rings == 0 { scale } else { 1.0 };
 
-					let mut directed: std::collections::HashSet<(usize, usize)> =
-						std::collections::HashSet::with_capacity(selected.len() * 4);
-					let mut interior_verts: std::collections::HashSet<usize> =
-						std::collections::HashSet::new();
-					for &fi in &selected {
-						let q = quads[fi];
-						for corner in 0..4 {
-							let u = q[corner];
-							let v = q[(corner + 1) % 4];
-							interior_verts.insert(u);
-							if u != v {
-								directed.insert((u, v));
+					for (step_idx, &(step_depth, step_scale)) in recess_steps.iter().enumerate() {
+						let mut directed: std::collections::HashSet<(usize, usize)> =
+							std::collections::HashSet::with_capacity(selected.len() * 4);
+						let mut interior_verts: std::collections::HashSet<usize> =
+							std::collections::HashSet::new();
+						for &fi in &selected {
+							let q = quads[fi];
+							for corner in 0..4 {
+								let u = q[corner];
+								let v = q[(corner + 1) % 4];
+								interior_verts.insert(u);
+								if u != v {
+									directed.insert((u, v));
+								}
 							}
 						}
-					}
-					let boundary_edges: Vec<(usize, usize)> = directed
-						.iter()
-						.copied()
-						.filter(|&(u, v)| !directed.contains(&(v, u)))
-						.collect();
-					if !boundary_edges.is_empty() {
+						let boundary_edges: Vec<(usize, usize)> = directed
+							.iter()
+							.copied()
+							.filter(|&(u, v)| !directed.contains(&(v, u)))
+							.collect();
+						if boundary_edges.is_empty() {
+							break;
+						}
 						let mut boundary_verts: std::collections::HashSet<usize> =
 							std::collections::HashSet::with_capacity(boundary_edges.len());
 						for &(u, v) in &boundary_edges {
@@ -4701,25 +4783,31 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						b_center[1] *= inv_b;
 						b_center[2] *= inv_b;
 
+						let snap_entry_rim = rings == 0 && step_idx == 0 && curve_pts.len() >= 3;
 						let mut sorted_bv: Vec<usize> = boundary_verts.into_iter().collect();
 						sorted_bv.sort_unstable();
 						let mut remap: std::collections::HashMap<usize, usize> =
 							std::collections::HashMap::with_capacity(sorted_bv.len());
 						for vi in sorted_bv {
 							let p = positions[vi];
+							let base_p = if snap_entry_rim {
+								snap_to_closed_curve(p, &curve_pts)
+							} else {
+								p
+							};
 							let new_idx = positions.len();
 							positions.push([
-								b_center[0] + (p[0] - b_center[0]) * step_scale + inward[0] * depth,
-								b_center[1] + (p[1] - b_center[1]) * step_scale + inward[1] * depth,
-								b_center[2] + (p[2] - b_center[2]) * step_scale + inward[2] * depth,
+								b_center[0] + (base_p[0] - b_center[0]) * step_scale + inward[0] * step_depth,
+								b_center[1] + (base_p[1] - b_center[1]) * step_scale + inward[1] * step_depth,
+								b_center[2] + (base_p[2] - b_center[2]) * step_scale + inward[2] * step_depth,
 							]);
 							remap.insert(vi, new_idx);
 						}
 						for vi in interior_verts {
 							if !remap.contains_key(&vi) {
-								positions[vi][0] += inward[0] * depth;
-								positions[vi][1] += inward[1] * depth;
-								positions[vi][2] += inward[2] * depth;
+								positions[vi][0] += inward[0] * step_depth;
+								positions[vi][1] += inward[1] * step_depth;
+								positions[vi][2] += inward[2] * step_depth;
 							}
 						}
 						for &fi in &selected {

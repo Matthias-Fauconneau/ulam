@@ -162,11 +162,13 @@ fn pose(surface: Surface, poses: [(joint: string, yaw: float, pitch: float)]) ->
 fn project_onto(surface: Surface, target: Surface, offset: float = 0.0, max_dist: float = 0.05, preserve_thickness: bool = false, recompute_normals: bool = false, relax: int = 0, relax_strength: float = 0.5) -> Surface
 /// Builds a welded indexed triangle `Surface` from `vertices` and quad faces `(a, b, c, d)`
 /// with an optional declarative `loops` list of ellipsoidal feature regions
-/// `(center, radii, rings, scale, depth)` that inset concentric closed quad O-rings (with exact
-/// valence-3/5 extraordinary corners) and optionally extrude/bridge a recessed cavity of `depth`
-/// along the inward patch normal (e.g., mouth slit, nostril, or armor vent), optional
-/// Catmull-Clark subdivision (`subdivide`), and area-weighted smooth vertex normals.
-fn quad_mesh(vertices: [vec3], quads: [(a: int, b: int, c: int, d: int)], loops: [(center: vec3, radii: vec3, rings: int, scale: float, depth: float)] = [], subdivide: int = 0, color: rgb3 = (r: 0.7, g: 0.7, b: 0.7), name: string = "") -> Surface
+/// `(center, radii, rings, scale, curve, steps)` that inset concentric closed quad O-rings
+/// (with exact valence-3/5 extraordinary corners), optionally snap the opening rim to a smooth
+/// closed polyline `curve`, and apply an ordered list of extrusion `steps` `(depth, scale)`
+/// along the inward patch normal on the same selected patch (e.g., beveled rim rolls, mouth
+/// slits, nostrils, or mechanical pockets), with optional Catmull-Clark subdivision
+/// (`subdivide`) and area-weighted smooth vertex normals.
+fn quad_mesh(vertices: [vec3], quads: [(a: int, b: int, c: int, d: int)], loops: [(center: vec3, radii: vec3, rings: int, scale: float, curve: [vec3], steps: [(depth: float, scale: float)])] = [], subdivide: int = 0, color: rgb3 = (r: 0.7, g: 0.7, b: 0.7), name: string = "") -> Surface
 fn rand(seed: int, x: int, y: int, z: int) -> float
 fn range(start: int, stop: int) -> [int]
 /// Casts a directional ray from `origin` along `dir` against triangles of `surface`
