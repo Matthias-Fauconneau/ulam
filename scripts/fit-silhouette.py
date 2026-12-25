@@ -597,12 +597,15 @@ def prepare_view_references(
             )
         else:
             mask = align_renders.extract_foreground_mask(rgba, alpha_threshold)
+        mask = ndimage.binary_fill_holes(mask)
         boxes = ignore_boxes.get(view, []) + ignore_boxes.get("*", [])
         ignore_mask = load_ignore_mask(rgba.shape[1], rgba.shape[0], boxes)
         if ignore_mask is not None:
             mask = mask & ~ignore_mask
 
         small_ref, factor = align_renders.downsample_mask(mask, work_size)
+        if ignore_mask is None:
+            small_ref = ndimage.binary_fill_holes(small_ref > 0.5).astype(np.float32)
         edges = compute_edge_map(small_ref)
         if np.any(edges):
             distance, indices = ndimage.distance_transform_edt(~edges, return_indices=True)
@@ -1630,32 +1633,41 @@ def save_alignment_diffs(
     if not best.render_paths:
         return
     output_dir.mkdir(parents=True, exist_ok=True)
-    if fitter.scale_mode == "per-view":
-        for view_ref, render_path, view_score in zip(
-            fitter.view_references, best.render_paths, best.views
-        ):
-            command = [
-                sys.executable,
-                str(SCRIPT_DIR / "align-renders.py"),
-                "-o",
-                str(output_dir),
-                "--mode",
-                "both",
-                "--pair",
-                str(render_path),
-                str(view_ref.reference_path),
-                "--scale",
-                str(view_score.scale),
-            ]
-            subprocess.run(command, check=True)
-        return
+    with tempfile.TemporaryDirectory(prefix="ulam-fit-diffs-") as temp_ref_dir:
+        ref_paths: list[Path] = []
+        for view_ref in fitter.view_references:
+            rgba = view_ref.reference_rgba.copy()
+            rgba[..., 3] = (view_ref.reference_mask.astype(np.uint8) * 255)
+            temp_ref_path = Path(temp_ref_dir) / f"{view_ref.view_name}_ref.png"
+            Image.fromarray(rgba, mode="RGBA").save(temp_ref_path)
+            ref_paths.append(temp_ref_path)
 
-    command = [sys.executable, str(SCRIPT_DIR / "align-renders.py"), "-o", str(output_dir), "--mode", "both"]
-    for view_ref, render_path in zip(fitter.view_references, best.render_paths):
-        command.extend(["--pair", str(render_path), str(view_ref.reference_path)])
-    if fitter.fixed_scale is not None:
-        command.extend(["--scale", str(fitter.fixed_scale)])
-    subprocess.run(command, check=True)
+        if fitter.scale_mode == "per-view":
+            for ref_path, render_path, view_score in zip(
+                ref_paths, best.render_paths, best.views
+            ):
+                command = [
+                    sys.executable,
+                    str(SCRIPT_DIR / "align-renders.py"),
+                    "-o",
+                    str(output_dir),
+                    "--mode",
+                    "both",
+                    "--pair",
+                    str(render_path),
+                    str(ref_path),
+                    "--scale",
+                    str(view_score.scale),
+                ]
+                subprocess.run(command, check=True)
+            return
+
+        command = [sys.executable, str(SCRIPT_DIR / "align-renders.py"), "-o", str(output_dir), "--mode", "both"]
+        for ref_path, render_path in zip(ref_paths, best.render_paths):
+            command.extend(["--pair", str(render_path), str(ref_path)])
+        if fitter.fixed_scale is not None:
+            command.extend(["--scale", str(fitter.fixed_scale)])
+        subprocess.run(command, check=True)
 
 
 def main() -> int:

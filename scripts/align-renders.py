@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from scipy.ndimage import binary_erosion
+from scipy.ndimage import binary_erosion, binary_fill_holes
 from scipy.signal import fftconvolve
 
 
@@ -680,7 +680,9 @@ def main() -> int:
         render_rgba = np.asarray(Image.open(render_path).convert("RGBA"), dtype=np.uint8)
         ref_rgba = np.asarray(Image.open(ref_path).convert("RGBA"), dtype=np.uint8)
         render_mask = extract_foreground_mask(render_rgba, args.alpha_threshold)
-        ref_mask_raw = extract_foreground_mask(ref_rgba, args.alpha_threshold)
+        ref_mask_raw = binary_fill_holes(
+            extract_foreground_mask(ref_rgba, args.alpha_threshold)
+        )
         try:
             ignore_mask = build_ignore_mask(
                 render_path.stem,
