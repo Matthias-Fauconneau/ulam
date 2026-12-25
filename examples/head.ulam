@@ -1,7 +1,5 @@
+#!/usr/bin/env -S ulam common.ulam loft.ulam human.ulam head.ulam
 // Reusable high-detail human head module (meters, +Y up, +Z front).
-// Expects `common.ulam`, `loft.ulam`, and `human_landmarks` / `loft_vertical_rail` /
-// `section_key` to be in scope when imported via shebang:
-//   #!/usr/bin/env -S ulam common.ulam loft.ulam head.ulam human.ulam
 
 // --- Three Orthogonal, Low-Dimensional Head Parameter Sets ---
 // Kept intentionally decoupled so each set can be fitted independently with
@@ -19,12 +17,12 @@ let head_cranium_params = (
 
 /// Set 2: Decoupled sagittal midline feature primitives (localized C^2 lobes on top of the envelope).
 let head_profile_params = (
-    chin_projection: -0.00792,
-    lip_upper_projection: -0.00324,
-    lip_lower_projection: -0.00501,
-    nose_tip_projection: -0.00387,
-    nose_bridge_projection: -0.00597,
-    brow_projection: -0.00208,
+    chin_projection: -0.00384,
+    lip_upper_projection: -0.00583,
+    lip_lower_projection: -0.00603,
+    nose_tip_projection: -0.00422,
+    nose_bridge_projection: -0.00391,
+    brow_projection: -0.00332,
 );
 
 /// Set 3: Decoupled lateral/anterior sculpting primitives (front & 3/4 views only).
