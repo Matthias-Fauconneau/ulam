@@ -28,7 +28,7 @@ let head_cage_params = (
     lip_depth: 0.00349,
     lip_half_width: 0.02693,
     brow_proj: 0.0028,
-    ear_out_offset: -0.0035,
+    ear_out_offset: 0.0020,
     ear_y_offset: 0.00242,
     ear_z_offset: 0.01184,
     ear_scale: 0.89046,

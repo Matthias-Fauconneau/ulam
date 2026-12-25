@@ -679,7 +679,7 @@ mod tests {
 	fn project_surface_onto_snaps_with_offset() {
 		let target = plane_surface(0.0);
 		let floating = plane_surface(0.2);
-		let snapped = project_surface_onto(&floating, &target, 0.05, 1.0, false, false);
+		let snapped = project_surface_onto(&floating, &target, 0.05, 1.0, false, false, 0, 0.0);
 		for p in &snapped.submeshes[0].positions {
 			assert!((p[2] - 0.05).abs() < 1e-4);
 		}
@@ -690,7 +690,7 @@ mod tests {
 		let target = plane_surface(0.0);
 		let mut slab = plane_surface(0.2);
 		slab.submeshes[0].positions.push([0.0, 0.0, 0.5]);
-		let shifted = project_surface_onto(&slab, &target, 0.05, 1.0, true, false);
+		let shifted = project_surface_onto(&slab, &target, 0.05, 1.0, true, false, 0, 0.0);
 		let zs: Vec<f32> = shifted.submeshes[0].positions.iter().map(|p| p[2]).collect();
 		assert!((zs[0] - 0.05).abs() < 1e-4);
 		assert!((zs[4] - 0.35).abs() < 1e-4);
