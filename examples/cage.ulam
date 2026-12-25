@@ -141,6 +141,7 @@ fn cage_to_surface(
     subdivide: int = 2,
     color: Color = rgb(0.35, 0.27, 0.20),
     name: string = "clay",
+    creases: [(a: int, b: int, sharpness: float)] = [],
 ) -> Surface {
     quad_mesh(
         vertices: cage.vertices,
@@ -149,6 +150,7 @@ fn cage_to_surface(
         subdivide: subdivide,
         color: color,
         name: name,
+        creases: creases,
     )
 }
 

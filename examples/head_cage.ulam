@@ -13,25 +13,25 @@
 
 /// Decoupled low-dimensional fit parameters for `scripts/fit-silhouette.py` against the 3 clay bust references.
 let head_cage_params = (
-    crown_scale: 1.02083,
-    cranium_width: 0.90867,
-    temple_width: 0.08511,
-    cheek_width: 0.07734,
-    jaw_width: 0.056,
-    neck_width: 0.04676,
-    chin_drop: 0.00000,
-    chin_fwd: 0.00966,
-    submental_y: 0.00850,
-    nape_z: 0.00000,
-    occiput_z: -0.00285,
-    nose_proj: 0.008,
+    crown_scale: 1.02000,
+    cranium_width: 0.90000,
+    temple_width: 0.08400,
+    cheek_width: 0.07600,
+    jaw_width: 0.05600,
+    neck_width: 0.04900,
+    chin_drop: -0.00200,
+    chin_fwd: 0.00750,
+    submental_y: 0.00950,
+    nape_z: 0.00400,
+    occiput_z: -0.00350,
+    nose_proj: 0.00850,
     lip_depth: 0.00349,
-    lip_half_width: 0.02693,
-    brow_proj: 0.0028,
-    ear_out_offset: 0.0015,
-    ear_y_offset: 0.00242,
-    ear_z_offset: 0.01184,
-    ear_scale: 0.89046,
+    lip_half_width: 0.02550,
+    brow_proj: 0.00320,
+    ear_out_offset: 0.00050,
+    ear_y_offset: 0.00442,
+    ear_z_offset: 0.00065,
+    ear_scale: 0.86097,
 );
 
 /// Builds a closed-ring anatomical quad control cage around `human_landmarks` with
@@ -242,12 +242,32 @@ fn main() -> Surface {
         (center: v3( 0.000, 1.620,   0.092), radii: v3(0.030, 0.015, 0.032), rings: 2, scale: 0.72), // oral / stomion O-loop
         (center: v3( 0.000, 1.656,   0.104), radii: v3(0.022, 0.018, 0.034), rings: 1, scale: 0.74), // nasal / alae O-loop
     ];
+    // Semi-sharp Catmull-Clark anatomical plane creases (ring_len = 16, rows = 14):
+    // Holds crisp mandibular jawline, brow shelf, and nasal bridge planes directly on the low-res cage.
+    ring_len = 16;
+    vert_idx = fn(r: int, ri: int) -> int { r * ring_len + (ri % ring_len) };
+    make_edge = fn(r0: int, i0: int, r1: int, i1: int, s: float) -> (a: int, b: int, sharpness: float) {
+        (a: vert_idx(r0, i0), b: vert_idx(r1, i1), sharpness: s)
+    };
+    plane_creases = [
+        // Mandibular jawline (r == 2, subtle semi-sharp turn both sides)
+        make_edge(2, 0, 2, 1, 0.85), make_edge(2, 1, 2, 2, 0.85), make_edge(2, 2, 2, 3, 0.80), make_edge(2, 3, 2, 4, 0.65),
+        make_edge(2, 0, 2, 15, 0.85), make_edge(2, 15, 2, 14, 0.85), make_edge(2, 14, 2, 13, 0.80), make_edge(2, 13, 2, 12, 0.65),
+        // Chin pad front shelf (r == 3, midline)
+        make_edge(3, 0, 3, 1, 0.65), make_edge(3, 0, 3, 15, 0.65),
+        // Supraorbital brow arch (r == 10, both sides)
+        make_edge(10, 0, 10, 1, 0.80), make_edge(10, 1, 10, 2, 0.85), make_edge(10, 2, 10, 3, 0.70),
+        make_edge(10, 0, 10, 15, 0.80), make_edge(10, 15, 10, 14, 0.85), make_edge(10, 14, 10, 13, 0.70),
+        // Nasal dorsum midline (c == 0, rows 7..9)
+        make_edge(7, 0, 8, 0, 0.75), make_edge(8, 0, 9, 0, 0.75),
+    ];
     base_surf = cage_to_surface(
         cage: cage,
         loops: feature_loops,
         subdivide: 3,
         color: h.clay_color,
         name: "clay",
+        creases: plane_creases,
     );
     // Direct anatomical plane/feature sculpting right onto the subdivided concentric O-loop mesh
     // (replaces the flat-bottomed `sculpt_closed_curve_recess` mouth trench with real lip/nose/orbital relief).
