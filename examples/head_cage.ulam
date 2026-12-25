@@ -199,36 +199,41 @@ fn main() -> Surface {
     h = human_landmarks;
     target = build_head() |> material(name: "clay", roughness: 0.78, metallic: 0.0);
     cage = make_anatomical_head_cage();
-    // Single declarative list of concentric closed quad O-loops (zero chaining, zero face indices):
+    // Single declarative list of concentric closed quad O-loops (pure topology, zero recess hacks):
     // Ordered outer -> inner so the face-mask loop cleanly frames the orbital, oral, and nasal loops.
-    mouth_curve = closed_slit_curve(
-        center: v3(0.000, 1.620, 0.098),
-        half_width: 0.019,
-        half_height: 0.008,
-        corner_sharpness: 1.35,
-        segments: 32,
-    );
     feature_loops = [
-        (center: v3( 0.000, 1.656,   0.072), radii: v3(0.068, 0.088, 0.080), rings: 1, scale: 0.90, curve: [], steps: []), // outer face-mask O-loop
-        (center: v3( 0.027, h.y_eye, 0.090), radii: v3(0.024, 0.018, 0.036), rings: 2, scale: 0.74, curve: [], steps: []), // right orbital O-loop
-        (center: v3(-0.027, h.y_eye, 0.090), radii: v3(0.024, 0.018, 0.036), rings: 2, scale: 0.74, curve: [], steps: []), // left orbital O-loop
-        (center: v3( 0.000, 1.620,   0.095), radii: v3(0.032, 0.016, 0.036), rings: 2, scale: 0.72, curve: mouth_curve, steps: [
-            (depth: 0.0018, scale: 0.96), // soft outer lip rim-roll
-            (depth: 0.0040, scale: 0.92), // rounded inner lip turn
-            (depth: 0.0090, scale: 0.96), // recessed oral slit pocket
-        ]), // oral O-loops + smooth closed slit curve + beveled recess steps
-        (center: v3( 0.000, 1.656,   0.106), radii: v3(0.022, 0.018, 0.036), rings: 1, scale: 0.74, curve: [], steps: []), // nasal O-loop
+        (center: v3( 0.000, 1.656,   0.072), radii: v3(0.068, 0.088, 0.080), rings: 1, scale: 0.90), // outer face-mask O-loop
+        (center: v3( 0.027, h.y_eye, 0.090), radii: v3(0.024, 0.018, 0.036), rings: 2, scale: 0.74), // right orbital O-loop
+        (center: v3(-0.027, h.y_eye, 0.090), radii: v3(0.024, 0.018, 0.036), rings: 2, scale: 0.74), // left orbital O-loop
+        (center: v3( 0.000, 1.620,   0.095), radii: v3(0.032, 0.016, 0.036), rings: 2, scale: 0.72), // oral O-loop
+        (center: v3( 0.000, 1.656,   0.106), radii: v3(0.022, 0.018, 0.036), rings: 1, scale: 0.74), // nasal O-loop
     ];
-    project_cage_onto(
+    projected = project_cage_onto(
         cage: cage,
         target: target,
         loops: feature_loops,
-        subdivide: 2,
+        subdivide: 3,
         max_dist: 0.06,
         offset: 0.0,
         relax: 6,
         relax_strength: 0.55,
         color: h.clay_color,
         name: "clay",
+    );
+    // Post-projection C² normal-based sculpt along a smooth closed oral slit boundary curve.
+    mouth_curve = closed_slit_curve(
+        center: v3(0.000, 1.620, 0.098),
+        half_width: 0.020,
+        half_height: 0.005,
+        corner_sharpness: 1.5,
+        segments: 32,
+    );
+    sculpt_closed_curve_recess(
+        surface: projected,
+        curve: mouth_curve,
+        facing: v3(0.0, 0.0, 1.0),
+        depth: 0.0075,
+        rim_height: 0.0020,
+        rim_width: 0.0080,
     ) |> material(name: "clay", roughness: 0.78, metallic: 0.0)
 }

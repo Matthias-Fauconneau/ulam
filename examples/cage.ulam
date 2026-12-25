@@ -4,14 +4,13 @@
 // arbitrary valence-3/4/5+ edge-loop cages subdivide in O(N) with true welded smooth normals.
 
 type Quad = (a: int, b: int, c: int, d: int);
-type RecessStep = (depth: float, scale: float);
+type BoundsXY = (min_x: float, max_x: float, min_y: float, max_y: float);
+type CurveScan = (min_d2: float, crossings: int);
 type FeatureLoop = (
     center: Vec3,
     radii: Vec3,
     rings: int,
     scale: float,
-    curve: [Vec3],
-    steps: [RecessStep],
 );
 type QuadCage = (vertices: [Vec3], quads: [Quad]);
 
@@ -54,6 +53,83 @@ fn closed_slit_curve(
             center.z,
         )
     }
+}
+
+/// Post-projection smooth `C²` recess + rim-roll modifier driven by any closed XY polyline `curve`.
+/// Displaces every vertex along its own smooth local normal using signed distance to `curve`:
+/// negative inside the opening (recessed by `depth`), smooth rim-roll bump (`rim_height`) around
+/// the lip/edge margin (`rim_width`), gated by `dot(normal, facing)` so rear faces are untouched.
+/// Works identically for mouths, nostrils, eye sockets, ear conchae, or mechanical vents.
+fn sculpt_closed_curve_recess(
+    surface: Surface,
+    curve: [Vec3],
+    facing: Vec3 = v3(0.0, 0.0, 1.0),
+    depth: float = 0.010,
+    rim_height: float = 0.0025,
+    rim_width: float = 0.008,
+    recompute_normals: bool = true,
+) -> Surface {
+    count = len(curve);
+    // Precompute XY bounding box of the curve for fast rejection on distant vertices.
+    bounds_xy = fold(curve, (
+        min_x: curve[0].x,
+        max_x: curve[0].x,
+        min_y: curve[0].y,
+        max_y: curve[0].y,
+    ), fn(acc: BoundsXY, pt: Vec3) -> BoundsXY {
+        (
+            min_x: if pt.x < acc.min_x { pt.x } else { acc.min_x },
+            max_x: if pt.x > acc.max_x { pt.x } else { acc.max_x },
+            min_y: if pt.y < acc.min_y { pt.y } else { acc.min_y },
+            max_y: if pt.y > acc.max_y { pt.y } else { acc.max_y },
+        )
+    });
+    margin = rim_width * 2.5;
+    x_lo = bounds_xy.min_x - margin;
+    x_hi = bounds_xy.max_x + margin;
+    y_lo = bounds_xy.min_y - margin;
+    y_hi = bounds_xy.max_y + margin;
+    avg_z = fold(curve, 0.0, fn(acc: float, pt: Vec3) -> float { acc + pt.z }) / count;
+
+    displace(surface, fn(position: Vec3, normal: Vec3, uv: (u: float, v: float)) -> Vec3 {
+        if position.z < avg_z - 0.05 {
+            v3(0.0, 0.0, 0.0)
+        } else if position.x < x_lo || position.x > x_hi || position.y < y_lo || position.y > y_hi {
+            v3(0.0, 0.0, 0.0)
+        } else {
+            stats = fold(range(0, count), (min_d2: 1000000.0, crossings: 0), fn(acc: CurveScan, i: int) -> CurveScan {
+                a = curve[i];
+                b = curve[(i + 1) % count];
+                abx = b.x - a.x;
+                aby = b.y - a.y;
+                ab_len2 = abx * abx + aby * aby;
+                t = if ab_len2 > 0.000000000001 {
+                    clamp(((position.x - a.x) * abx + (position.y - a.y) * aby) / ab_len2, 0.0, 1.0)
+                } else {
+                    0.0
+                };
+                dx = position.x - (a.x + abx * t);
+                dy = position.y - (a.y + aby * t);
+                d2 = dx * dx + dy * dy;
+                next_d2 = if d2 < acc.min_d2 { d2 } else { acc.min_d2 };
+                straddles = (a.y > position.y) != (b.y > position.y);
+                hit = if straddles {
+                    x_int = a.x + (position.y - a.y) * abx / aby;
+                    if position.x < x_int { 1 } else { 0 }
+                } else {
+                    0
+                };
+                (min_d2: next_d2, crossings: acc.crossings + hit)
+            });
+            dist = sqrt(stats.min_d2);
+            signed_d = if (stats.crossings % 2) == 1 { -dist } else { dist };
+            recess = -depth * smoothstep(rim_width * 0.75, -rim_width * 0.75, signed_d);
+            rim_offset = abs(signed_d - rim_width * 0.90) / (rim_width * 1.50);
+            lip_roll = rim_height * wendland_c2(rim_offset);
+            delta = recess + lip_roll;
+            v3(facing.x * delta, facing.y * delta, facing.z * delta)
+        }
+    }, recompute_normals: recompute_normals)
 }
 
 /// Converts a `QuadCage` to a welded smooth `Surface`, optionally insetting a single declarative
