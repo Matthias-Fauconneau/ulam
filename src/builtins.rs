@@ -4402,9 +4402,10 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 
 	/// Builds a welded indexed triangle `Surface` from `vertices` and quad faces `(a, b, c, d)`
 	/// with an optional declarative `loops` list of ellipsoidal feature regions
-	/// `(center, radii, rings, scale)` that inset concentric closed quad O-rings (with exact
-	/// valence-3/5 extraordinary corners), optional Catmull-Clark subdivision (`subdivide`), and
-	/// area-weighted smooth vertex normals across all shared vertices.
+	/// `(center, radii, rings, scale, depth)` that inset concentric closed quad O-rings (with exact
+	/// valence-3/5 extraordinary corners) and optionally extrude/bridge a recessed cavity of `depth`
+	/// along the inward patch normal (e.g., mouth slit, nostril, or armor vent), optional
+	/// Catmull-Clark subdivision (`subdivide`), and area-weighted smooth vertex normals.
 	register(
 		env,
 		"quad_mesh",
@@ -4434,6 +4435,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						("radii", nospan(vec3::expected_type())),
 						("rings", nospan(i64::expected_type())),
 						("scale", nospan(f32::expected_type())),
+						("depth", nospan(f32::expected_type())),
 					])),
 				))))),
 				default: Some(nospan(crate::ast::Expr::List(Vec::new()))),
@@ -4501,6 +4503,9 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				quads.push([a as usize, b as usize, c as usize, d as usize]);
 			}
 
+			// Track recessed interior quads so Catmull-Clark subdivides them cleanly into a `recess`
+			// zone, allowing `project_onto(...)` to skip outer-carrier projection on interior faces.
+			let mut quad_is_recess: Vec<bool> = vec![false; quads.len()];
 			// Declarative concentric quad O-loop insets: one pass per region in `loops`.
 			// Inserts closed quad rings with exact valence-3/5 extraordinary corners — zero chaining.
 			for loop_item in &loops_val {
@@ -4513,6 +4518,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 								("radii", nospan(vec3::expected_type())),
 								("rings", nospan(i64::expected_type())),
 								("scale", nospan(f32::expected_type())),
+								("depth", nospan(f32::expected_type())),
 							]))),
 							actual: Spanned::new(other.type_of(), call_span),
 						});
@@ -4522,7 +4528,8 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				let radii = extract::<vec3>(fields, "radii", call_span)?.0;
 				let rings = extract::<i64>(fields, "rings", call_span)?.clamp(0, 6) as usize;
 				let scale = extract::<f32>(fields, "scale", call_span)?.clamp(0.15, 0.95);
-				if rings == 0 {
+				let depth = extract::<f32>(fields, "depth", call_span)?.max(0.0);
+				if rings == 0 && depth <= 0.0 {
 					continue;
 				}
 				let rx = radii[0].max(1e-5);
@@ -4627,6 +4634,95 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					// Stitch closed outward-facing quad O-ring from outer boundary to inner boundary.
 					for (u, v) in boundary_edges {
 						quads.push([u, v, remap[&v], remap[&u]]);
+						quad_is_recess.push(false);
+					}
+				}
+
+				// Optional recessed cavity extrusion along negated patch normal (e.g., mouth slit pocket
+				// with bridged corners) — stays 100% watertight by shifting the inner cap inward.
+				if depth > 0.0 {
+					let mut patch_normal = [0.0f32; 3];
+					for &fi in &selected {
+						let [a, b, c, _d] = quads[fi];
+						let pa = positions[a];
+						let pb = positions[b];
+						let pc = positions[c];
+						let e1 = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+						let e2 = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+						patch_normal[0] += e1[1] * e2[2] - e1[2] * e2[1];
+						patch_normal[1] += e1[2] * e2[0] - e1[0] * e2[2];
+						patch_normal[2] += e1[0] * e2[1] - e1[1] * e2[0];
+					}
+					let n_len = (patch_normal[0] * patch_normal[0]
+						+ patch_normal[1] * patch_normal[1]
+						+ patch_normal[2] * patch_normal[2])
+						.sqrt();
+					if n_len <= 1e-8 {
+						continue;
+					}
+					let inward = [-patch_normal[0] / n_len, -patch_normal[1] / n_len, -patch_normal[2] / n_len];
+
+					let mut directed: std::collections::HashSet<(usize, usize)> =
+						std::collections::HashSet::with_capacity(selected.len() * 4);
+					let mut interior_verts: std::collections::HashSet<usize> =
+						std::collections::HashSet::new();
+					for &fi in &selected {
+						let q = quads[fi];
+						for corner in 0..4 {
+							let u = q[corner];
+							let v = q[(corner + 1) % 4];
+							interior_verts.insert(u);
+							if u != v {
+								directed.insert((u, v));
+							}
+						}
+					}
+					let boundary_edges: Vec<(usize, usize)> = directed
+						.iter()
+						.copied()
+						.filter(|&(u, v)| !directed.contains(&(v, u)))
+						.collect();
+					if !boundary_edges.is_empty() {
+						let mut boundary_verts: std::collections::HashSet<usize> =
+							std::collections::HashSet::with_capacity(boundary_edges.len());
+						for &(u, v) in &boundary_edges {
+							boundary_verts.insert(u);
+							boundary_verts.insert(v);
+						}
+						let mut sorted_bv: Vec<usize> = boundary_verts.into_iter().collect();
+						sorted_bv.sort_unstable();
+						let mut remap: std::collections::HashMap<usize, usize> =
+							std::collections::HashMap::with_capacity(sorted_bv.len());
+						for vi in sorted_bv {
+							let p = positions[vi];
+							let new_idx = positions.len();
+							positions.push([
+								p[0] + inward[0] * depth,
+								p[1] + inward[1] * depth,
+								p[2] + inward[2] * depth,
+							]);
+							remap.insert(vi, new_idx);
+						}
+						// Shift strictly interior cap vertices inward too so the pocket floor is recessed.
+						for vi in interior_verts {
+							if !remap.contains_key(&vi) {
+								positions[vi][0] += inward[0] * depth;
+								positions[vi][1] += inward[1] * depth;
+								positions[vi][2] += inward[2] * depth;
+							}
+						}
+						for &fi in &selected {
+							for slot in &mut quads[fi] {
+								if let Some(&mapped) = remap.get(slot) {
+									*slot = mapped;
+								}
+							}
+							quad_is_recess[fi] = true;
+						}
+						for (u, v) in boundary_edges {
+							quads.push([u, v, remap[&v], remap[&u]]);
+							quad_is_recess.push(true);
+						}
 					}
 				}
 			}
@@ -4737,12 +4833,14 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				}
 
 				let mut new_quads = Vec::with_capacity(nf * 4);
+				let mut new_recess = Vec::with_capacity(nf * 4);
 				let lookup = |u: usize, v: usize| -> usize {
 					let key = if u < v { (u, v) } else { (v, u) };
 					edge_base + edge_index[&key]
 				};
 				for (fi, q) in quads.iter().enumerate() {
 					let fp = face_base + fi;
+					let is_r = quad_is_recess[fi];
 					let [a, b, c, d] = *q;
 					if a == d {
 						// Preserve pole triangles cleanly without zero-area duplicates.
@@ -4752,6 +4850,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						new_quads.push([a, eab, fp, eca]);
 						new_quads.push([eab, b, ebc, fp]);
 						new_quads.push([fp, ebc, c, eca]);
+						new_recess.extend([is_r, is_r, is_r]);
 					} else if c == d {
 						let eab = lookup(a, b);
 						let ebc = lookup(b, c);
@@ -4759,6 +4858,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						new_quads.push([a, eab, fp, eca]);
 						new_quads.push([eab, b, ebc, fp]);
 						new_quads.push([fp, ebc, c, eca]);
+						new_recess.extend([is_r, is_r, is_r]);
 					} else {
 						let eab = lookup(a, b);
 						let ebc = lookup(b, c);
@@ -4768,22 +4868,44 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 						new_quads.push([eab, b, ebc, fp]);
 						new_quads.push([fp, ebc, c, ecd]);
 						new_quads.push([eda, fp, ecd, d]);
+						new_recess.extend([is_r, is_r, is_r, is_r]);
 					}
 				}
 				positions = new_positions;
 				quads = new_quads;
+				quad_is_recess = new_recess;
 			}
 
 			let vertex_count = positions.len();
 			let mut indices = Vec::with_capacity(quads.len() * 2);
-			for &[a, b, c, d] in &quads {
+			let mut recess_ranges: Vec<[usize; 2]> = Vec::new();
+			for (&[a, b, c, d], &is_r) in quads.iter().zip(quad_is_recess.iter()) {
+				let start = indices.len();
 				if a != b && b != c && c != a {
 					indices.push([a as u32, b as u32, c as u32]);
 				}
 				if a != c && c != d && d != a {
 					indices.push([a as u32, c as u32, d as u32]);
 				}
+				let end = indices.len();
+				if is_r && end > start {
+					if let Some(last) = recess_ranges.last_mut() {
+						if last[1] == start {
+							last[1] = end;
+							continue;
+						}
+					}
+					recess_ranges.push([start, end]);
+				}
 			}
+			let zones = if recess_ranges.is_empty() {
+				Vec::new()
+			} else {
+				vec![crate::surface::ZoneRange {
+					name: "recess".to_string(),
+					ranges: recess_ranges,
+				}]
+			};
 
 			let normals = vec![[0.0, 1.0, 0.0]; vertex_count];
 			let colors = vec![color_val.0; vertex_count];
@@ -4812,7 +4934,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					instance_normals: Vec::new(),
 					instance_joints: Vec::new(),
 					instance_weights: Vec::new(),
-					zones: Vec::new(),
+					zones,
 				}],
 				joints: Vec::new(),
 				skins: Vec::new(),

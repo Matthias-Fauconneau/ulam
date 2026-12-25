@@ -4,7 +4,7 @@
 // arbitrary valence-3/4/5+ edge-loop cages subdivide in O(N) with true welded smooth normals.
 
 type Quad = (a: int, b: int, c: int, d: int);
-type FeatureLoop = (center: Vec3, radii: Vec3, rings: int, scale: float);
+type FeatureLoop = (center: Vec3, radii: Vec3, rings: int, scale: float, depth: float);
 type QuadCage = (vertices: [Vec3], quads: [Quad]);
 
 /// Builds an indexed quad record `(a, b, c, d)`.

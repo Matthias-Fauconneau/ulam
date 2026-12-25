@@ -379,7 +379,42 @@ pub fn project_surface_onto(
 				}
 			}
 		} else {
-			for p in &mut sm.positions {
+			// Skip vertices belonging exclusively to `recess` zone triangles so inset-extruded
+			// cavities (mouth slits, eye sockets, nostrils, vents) are never flattened onto `target`.
+			let nv = sm.positions.len();
+			let mut touched_recess = vec![false; nv];
+			let mut touched_outer = vec![false; nv];
+			let mut tri_is_recess = vec![false; sm.indices.len()];
+			for zone in &sm.zones {
+				if zone.name == "recess" {
+					for &[start, end] in &zone.ranges {
+						let hi = end.min(tri_is_recess.len());
+						for flag in &mut tri_is_recess[start.min(hi)..hi] {
+							*flag = true;
+						}
+					}
+				}
+			}
+			for (ti, &[a, b, c]) in sm.indices.iter().enumerate() {
+				let is_r = tri_is_recess[ti];
+				for vi in [a as usize, b as usize, c as usize] {
+					if vi < nv {
+						if is_r {
+							touched_recess[vi] = true;
+						} else {
+							touched_outer[vi] = true;
+						}
+					}
+				}
+			}
+			let is_recess_only: Vec<bool> = (0..nv)
+				.map(|vi| touched_recess[vi] && !touched_outer[vi])
+				.collect();
+
+			for (vi, p) in sm.positions.iter_mut().enumerate() {
+				if is_recess_only[vi] {
+					continue;
+				}
 				let hit = query.closest_point(*p);
 				if hit.distance <= max_dist {
 					*p = [
@@ -393,7 +428,6 @@ pub fn project_surface_onto(
 			// Optional tangential Laplacian relaxation + re-projection: equalizes vertex spacing
 			// along the target tangent plane without shrinking volume or blurring silhouettes.
 			if relax > 0 && relax_strength > 0.0 {
-				let nv = sm.positions.len();
 				let mut neighbors: Vec<Vec<usize>> = vec![Vec::new(); nv];
 				for &[a, b, c] in &sm.indices {
 					for (u, v) in [(a as usize, b as usize), (b as usize, c as usize), (c as usize, a as usize)] {
@@ -429,7 +463,7 @@ pub fn project_surface_onto(
 					recompute_submesh_normals(sm);
 					let mut next_positions = sm.positions.clone();
 					for vi in 0..nv {
-						if is_boundary[vi] || neighbors[vi].is_empty() {
+						if is_boundary[vi] || is_recess_only[vi] || neighbors[vi].is_empty() {
 							continue;
 						}
 						let p = sm.positions[vi];
