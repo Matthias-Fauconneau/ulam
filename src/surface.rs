@@ -641,6 +641,12 @@ impl Surface {
 				} else {
 					0.5
 				};
+				if t <= 1e-3 {
+					return a;
+				}
+				if t >= 1.0 - 1e-3 {
+					return b;
+				}
 				let lerp3 = |u: [f32; 3], v: [f32; 3]| {
 					[
 						u[0] + (v[0] - u[0]) * t,
@@ -730,14 +736,19 @@ impl Surface {
 					indices.push(tri);
 					continue;
 				}
+				let mut push_tri = |t0: u32, t1: u32, t2: u32| {
+					if t0 != t1 && t1 != t2 && t2 != t0 {
+						indices.push([t0, t1, t2]);
+					}
+				};
 				if pos_count == 1 && neg_count == 1 {
 					let zero_k = (0..3).find(|&k| s[k] == 0).unwrap();
 					let i0 = tri[zero_k];
 					let i1 = tri[(zero_k + 1) % 3];
 					let i2 = tri[(zero_k + 2) % 3];
 					let m = interp_edge(i1, i2);
-					indices.push([i0, i1, m]);
-					indices.push([i0, m, i2]);
+					push_tri(i0, i1, m);
+					push_tri(i0, m, i2);
 					continue;
 				}
 				let lone_sign = if pos_count == 1 { 1i8 } else { -1i8 };
@@ -747,9 +758,9 @@ impl Surface {
 				let i2 = tri[(lone_k + 2) % 3];
 				let m01 = interp_edge(i0, i1);
 				let m02 = interp_edge(i0, i2);
-				indices.push([i0, m01, m02]);
-				indices.push([m01, i1, i2]);
-				indices.push([m01, i2, m02]);
+				push_tri(i0, m01, m02);
+				push_tri(m01, i1, i2);
+				push_tri(m01, i2, m02);
 			}
 
 			out_submeshes.push(SubMesh {
