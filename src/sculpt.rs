@@ -311,28 +311,140 @@ pub fn sculpt_curves_on_surface(
 	out
 }
 
-/// Projects every vertex of `surface` within `max_dist` onto `target` along
-/// `target`'s outward normal by `offset` (useful for conforming eyebrows,
-/// hairline strips, straps, and surface-hugging accessories).
+fn recompute_submesh_normals(sm: &mut crate::surface::SubMesh) {
+	sm.normals = vec![[0.0f32; 3]; sm.positions.len()];
+	for tri in &sm.indices {
+		let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+		if i0 >= sm.positions.len() || i1 >= sm.positions.len() || i2 >= sm.positions.len() {
+			continue;
+		}
+		let a = sm.positions[i0];
+		let b = sm.positions[i1];
+		let c = sm.positions[i2];
+		let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+		let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+		let nx = e1[1] * e2[2] - e1[2] * e2[1];
+		let ny = e1[2] * e2[0] - e1[0] * e2[2];
+		let nz = e1[0] * e2[1] - e1[1] * e2[0];
+		for idx in [i0, i1, i2] {
+			sm.normals[idx][0] += nx;
+			sm.normals[idx][1] += ny;
+			sm.normals[idx][2] += nz;
+		}
+	}
+	for n in &mut sm.normals {
+		let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+		if len > 1e-8 {
+			*n = [n[0] / len, n[1] / len, n[2] / len];
+		} else {
+			*n = [0.0, 1.0, 0.0];
+		}
+	}
+}
+
+/// Projects vertices of `surface` within `max_dist` onto `target` along `target`'s
+/// outward normal by `offset`, using `parry3d` BVH closest-point queries.
+///
+/// When `preserve_thickness` is true, each submesh is shifted along its local target
+/// normals relative to its closest signed distance so closed 3D volumes (such as
+/// eyebrows, straps, or armor plates) retain their thickness instead of flattening.
 pub fn project_surface_onto(
 	surface: &Surface,
 	target: &Surface,
 	offset: f32,
 	max_dist: f32,
+	preserve_thickness: bool,
+	recompute_normals: bool,
 ) -> Surface {
 	let Some(query) = SurfaceQuery::from_surface(target) else {
 		return surface.clone();
 	};
 	let mut out = surface.clone();
 	for sm in &mut out.submeshes {
-		for p in &mut sm.positions {
-			let hit = query.closest_point(*p);
-			if hit.distance <= max_dist {
-				*p = [
-					hit.point[0] + hit.normal[0] * offset,
-					hit.point[1] + hit.normal[1] * offset,
-					hit.point[2] + hit.normal[2] * offset,
-				];
+		if preserve_thickness {
+			let hits: Vec<Option<(SurfaceHit, f32)>> = sm
+				.positions
+				.iter()
+				.map(|&p| {
+					let hit = query.closest_point(p);
+					if hit.distance <= max_dist {
+						let sd = (p[0] - hit.point[0]) * hit.normal[0]
+							+ (p[1] - hit.point[1]) * hit.normal[1]
+							+ (p[2] - hit.point[2]) * hit.normal[2];
+						Some((hit, sd))
+					} else {
+						None
+					}
+				})
+				.collect();
+			let min_sd = hits
+				.iter()
+				.filter_map(|h| h.map(|(_, sd)| sd))
+				.fold(f32::INFINITY, f32::min);
+			if min_sd.is_finite() {
+				let shift = offset - min_sd;
+				for (p, h) in sm.positions.iter_mut().zip(hits.into_iter()) {
+					if let Some((hit, _)) = h {
+						*p = [
+							p[0] + hit.normal[0] * shift,
+							p[1] + hit.normal[1] * shift,
+							p[2] + hit.normal[2] * shift,
+						];
+					}
+				}
+			}
+		} else {
+			for p in &mut sm.positions {
+				let hit = query.closest_point(*p);
+				if hit.distance <= max_dist {
+					*p = [
+						hit.point[0] + hit.normal[0] * offset,
+						hit.point[1] + hit.normal[1] * offset,
+						hit.point[2] + hit.normal[2] * offset,
+					];
+				}
+			}
+		}
+		if recompute_normals {
+			recompute_submesh_normals(sm);
+		}
+	}
+	out
+}
+
+/// Ensures each closed submesh in `surface` has outward-facing triangle winding
+/// by checking signed volume; submeshes with negative signed volume have their
+/// triangle winding flipped and vertex normals/tangent handedness negated.
+pub fn orient_surface_outward(surface: &Surface) -> Surface {
+	let mut out = surface.clone();
+	for sm in &mut out.submeshes {
+		let pos_len = sm.positions.len();
+		let mut signed_volume = 0.0f64;
+		for tri in &sm.indices {
+			let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+			if i0 >= pos_len || i1 >= pos_len || i2 >= pos_len {
+				continue;
+			}
+			let a = sm.positions[i0];
+			let b = sm.positions[i1];
+			let c = sm.positions[i2];
+			let (ax, ay, az) = (a[0] as f64, a[1] as f64, a[2] as f64);
+			let (bx, by, bz) = (b[0] as f64, b[1] as f64, b[2] as f64);
+			let (cx, cy, cz) = (c[0] as f64, c[1] as f64, c[2] as f64);
+			signed_volume += (ax * (by * cz - bz * cy)
+				+ ay * (bz * cx - bx * cz)
+				+ az * (bx * cy - by * cx))
+				/ 6.0;
+		}
+		if signed_volume < 0.0 {
+			for tri in &mut sm.indices {
+				tri.swap(1, 2);
+			}
+			for n in &mut sm.normals {
+				*n = [-n[0], -n[1], -n[2]];
+			}
+			for t in &mut sm.tangents {
+				t[3] = -t[3];
 			}
 		}
 	}
@@ -395,9 +507,70 @@ mod tests {
 	fn project_surface_onto_snaps_with_offset() {
 		let target = plane_surface(0.0);
 		let floating = plane_surface(0.2);
-		let snapped = project_surface_onto(&floating, &target, 0.05, 1.0);
+		let snapped = project_surface_onto(&floating, &target, 0.05, 1.0, false, false);
 		for p in &snapped.submeshes[0].positions {
 			assert!((p[2] - 0.05).abs() < 1e-4);
 		}
+	}
+
+	#[test]
+	fn project_surface_onto_preserves_thickness() {
+		let target = plane_surface(0.0);
+		let mut slab = plane_surface(0.2);
+		slab.submeshes[0].positions.push([0.0, 0.0, 0.5]);
+		let shifted = project_surface_onto(&slab, &target, 0.05, 1.0, true, false);
+		let zs: Vec<f32> = shifted.submeshes[0].positions.iter().map(|p| p[2]).collect();
+		assert!((zs[0] - 0.05).abs() < 1e-4);
+		assert!((zs[4] - 0.35).abs() < 1e-4);
+	}
+
+	#[test]
+	fn orient_surface_outward_flips_negative_volume() {
+		let mut surf = Surface {
+			submeshes: vec![SubMesh {
+				positions: vec![
+					[0.0, 0.0, 0.0],
+					[1.0, 0.0, 0.0],
+					[0.0, 1.0, 0.0],
+					[0.0, 0.0, 1.0],
+				],
+				normals: vec![[0.0, 0.0, -1.0]; 4],
+				tangents: vec![[1.0, 0.0, 0.0, 1.0]; 4],
+				colors: vec![],
+				uvs: vec![],
+				biome_weights: vec![],
+				joints: vec![],
+				weights: vec![],
+				skin_index: None,
+				// Deliberately inverted tetrahedron winding
+				indices: vec![[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]],
+				material: PbrMaterial::default(),
+				texture: None,
+				sdf_info: None,
+				instance_transforms: vec![],
+				instance_colors: vec![],
+				instance_normals: vec![],
+				instance_joints: vec![],
+				instance_weights: vec![],
+				zones: vec![],
+			}],
+			joints: vec![],
+			skins: vec![],
+			placements: vec![],
+		};
+		surf = orient_surface_outward(&surf);
+		assert!(surf.submeshes[0].normals[0][2] > 0.0);
+		assert!((surf.submeshes[0].tangents[0][3] + 1.0).abs() < 1e-6);
+		let mut vol = 0.0f32;
+		for tri in &surf.submeshes[0].indices {
+			let a = surf.submeshes[0].positions[tri[0] as usize];
+			let b = surf.submeshes[0].positions[tri[1] as usize];
+			let c = surf.submeshes[0].positions[tri[2] as usize];
+			vol += (a[0] * (b[1] * c[2] - b[2] * c[1])
+				+ a[1] * (b[2] * c[0] - b[0] * c[2])
+				+ a[2] * (b[0] * c[1] - b[1] * c[0]))
+				/ 6.0;
+		}
+		assert!(vol > 0.0);
 	}
 }

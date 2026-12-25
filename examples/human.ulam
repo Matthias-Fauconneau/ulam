@@ -119,15 +119,15 @@ let human_landmarks = (
     z_jaw_back: -0.088,
     z_jaw_front: 0.116,
     z_nose_back: -0.098,
-    z_nose_front: 0.126,
+    z_nose_front: 0.118,
     z_cheek_back: -0.110,
-    z_cheek_front: 0.120,
+    z_cheek_front: 0.118,
     z_brow_back: -0.118,
-    z_brow_front: 0.116,
-    z_cranium_back: -0.108,
-    z_cranium_front: 0.096,
-    z_crown_shoulder_back: -0.074,
-    z_crown_shoulder_front: 0.072,
+    z_brow_front: 0.118,
+    z_cranium_back: -0.110,
+    z_cranium_front: 0.111,
+    z_crown_shoulder_back: -0.080,
+    z_crown_shoulder_front: 0.088,
 
     // Leg centerline offsets (x), lateral half-widths (rx), and front/back depths (z)
     x_leg_ankle: 0.132,
@@ -302,7 +302,8 @@ fn loft_vertical_rail(keys: [SectionKey], res_u: int, steps: int = 4, color: Col
                 theta = u * 2.0 * pi;
                 ct = cos(theta);
                 st = sin(theta);
-                sx = if ct < 0.0 { -pow(-ct, sq) } else { pow(ct, sq) };
+                // Negate X so ring winding around +Y produces outward-facing CCW normals while keeping +Z front.
+                sx = if ct < 0.0 { pow(-ct, sq) } else { -pow(ct, sq) };
                 sz = if st < 0.0 { -pow(-st, sq) } else { pow(st, sq) };
                 z_center = 0.5 * (zn + zp);
                 half_depth = max_f(0.002, 0.5 * (zp - zn));
@@ -396,14 +397,15 @@ fn build_torso_neck_head() -> Surface {
         section_key(h.y_neck_base, 0.0, h.x_neck_base, h.z_neck_base_back, h.z_neck_base_front, 0.96),
         section_key(h.y_neck_mid, 0.0, h.x_neck_mid, h.z_neck_mid_back, h.z_neck_mid_front, 0.96),
         // Head silhouette (chin, jaw, nose, cheek, brow, cranium, crown)
-        section_key(h.y_chin, 0.0, h.x_chin, h.z_chin_back, h.z_chin_front, 0.92, 0.004),
-        section_key(h.y_jaw, 0.0, h.x_jaw, h.z_jaw_back, h.z_jaw_front, 0.90, 0.003),
-        section_key(h.y_nose, 0.0, h.x_nose, h.z_nose_back, h.z_nose_front, 0.92, 0.011),
-        section_key(h.y_cheek, 0.0, h.x_cheek, h.z_cheek_back, h.z_cheek_front, 0.94, 0.003),
-        section_key(h.y_brow, 0.0, h.x_brow, h.z_brow_back, h.z_brow_front, 0.96, 0.003),
-        section_key(h.y_cranium, 0.0, h.x_cranium, h.z_cranium_back, h.z_cranium_front, 0.98),
-        section_key(h.y_crown_shoulder, 0.0, h.x_crown_shoulder, h.z_crown_shoulder_back, h.z_crown_shoulder_front, 0.98),
-        section_key(h.y_crown, 0.0, 0.003, -0.004, 0.004, 1.0),
+        section_key(h.y_chin, 0.0, h.x_chin, h.z_chin_back, h.z_chin_front, 0.90, 0.004),
+        section_key(h.y_jaw, 0.0, h.x_jaw, h.z_jaw_back, h.z_jaw_front, 0.90, 0.002),
+        section_key(h.y_nose, 0.0, h.x_nose, h.z_nose_back, h.z_nose_front, 0.92, 0.0),
+        section_key(h.y_cheek, 0.0, h.x_cheek, h.z_cheek_back, h.z_cheek_front, 0.94, 0.0),
+        section_key(h.y_brow, 0.0, h.x_brow, h.z_brow_back, h.z_brow_front, 0.95, 0.002),
+        section_key(h.y_cranium, 0.0, h.x_cranium, h.z_cranium_back, h.z_cranium_front, 0.96),
+        section_key(h.y_crown_shoulder, 0.0, h.x_crown_shoulder + 0.004, h.z_crown_shoulder_back, h.z_crown_shoulder_front, 0.96),
+        section_key(h.y_crown - 0.007, 0.0, 0.042, -0.046, 0.046, 0.98),
+        section_key(h.y_crown, 0.0, 0.004, -0.004, 0.004, 1.0),
     ];
     loft_vertical_rail(keys, res_u: 72, steps: 6)
 }
@@ -435,30 +437,107 @@ fn build_leg(side: float) -> Surface {
 fn build_ear(side: float) -> Surface {
     h = human_landmarks;
     // Aligned vertically between nose base and brow line (`examples/head_ref.md`).
-    keys = [
-        section_key(h.y_nose - 0.002, side * (h.x_cheek + 0.002), 0.004, -0.020, -0.012, 1.0),
-        section_key(h.y_nose + 0.010, side * (h.x_cheek + 0.007), 0.009, -0.027, -0.006, 0.80),
-        section_key(h.y_cheek + 0.006, side * (h.x_cheek + 0.011), 0.012, -0.036, -0.002, 0.72),
-        section_key(h.y_brow - 0.014, side * (h.x_cheek + 0.009), 0.011, -0.034, -0.004, 0.76),
-        section_key(h.y_brow - 0.002, side * (h.x_cheek + 0.003), 0.004, -0.024, -0.012, 1.0),
+    // Base auricle plate + C-shaped helix rim framing the concha hollow.
+    plate_keys = [
+        section_key(h.y_nose - 0.002, side * (h.x_cheek + 0.001), 0.004, -0.021, -0.012, 1.0),
+        section_key(h.y_nose + 0.010, side * (h.x_cheek + 0.006), 0.006, -0.029, -0.008, 0.80),
+        section_key(h.y_cheek + 0.008, side * (h.x_cheek + 0.009), 0.007, -0.038, -0.004, 0.72),
+        section_key(h.y_brow - 0.012, side * (h.x_cheek + 0.007), 0.006, -0.036, -0.006, 0.76),
+        section_key(h.y_brow - 0.001, side * (h.x_cheek + 0.002), 0.003, -0.025, -0.013, 1.0),
     ];
-    loft_vertical_rail(keys, res_u: 22, steps: 4)
+    plate = loft_vertical_rail(plate_keys, res_u: 22, steps: 4);
+
+    // Outer helix rim curving from upper root around back to lower lobe
+    helix_path = catmull_rom([
+        v3(side * (h.x_cheek + 0.004), h.y_brow - 0.014, -0.010),
+        v3(side * (h.x_cheek + 0.010), h.y_brow - 0.003, -0.020),
+        v3(side * (h.x_cheek + 0.014), h.y_brow - 0.016, -0.035),
+        v3(side * (h.x_cheek + 0.013), h.y_cheek + 0.004, -0.036),
+        v3(side * (h.x_cheek + 0.009), h.y_nose + 0.008, -0.025),
+        v3(side * (h.x_cheek + 0.006), h.y_nose + 0.002, -0.015),
+    ]);
+    helix = sweep_profile(
+        curve: helix_path,
+        profile: fn(u: float, t: float) -> (x: float, y: float) {
+            r = lerp(0.0032, 0.0046, sin(t * pi)) * (if t > 0.72 { 1.15 } else { 1.0 });
+            theta = u * 2.0 * pi;
+            (x: cos(theta) * r, y: sin(theta) * r)
+        },
+        resolution_u: 10,
+        resolution_v: 16,
+        color: fn(_u: float, _t: float) -> Color { h.clay_color },
+        cap_ends: true,
+    );
+
+    combine([plate, helix])
+}
+
+fn build_eyelids(side: float) -> Surface {
+    h = human_landmarks;
+    cx = side * 0.030;
+    cy = h.y_cheek + 0.014;
+    cz = h.z_cheek_front - 0.0185;
+    r = 0.0110;
+
+    // Upper eyelid arch wrapping snugly against the sclera upper hemisphere
+    upper_path = catmull_rom([
+        v3(cx - side * 0.0130, cy - 0.0005, cz + 0.0012),
+        v3(cx - side * 0.0065, cy + 0.0054, cz + r * 0.68),
+        v3(cx,                 cy + 0.0068, cz + r * 0.78),
+        v3(cx + side * 0.0065, cy + 0.0050, cz + r * 0.66),
+        v3(cx + side * 0.0130, cy - 0.0002, cz + 0.0008),
+    ]);
+    upper = sweep_profile(
+        curve: upper_path,
+        profile: fn(u: float, t: float) -> (x: float, y: float) {
+            taper = max_f(0.35, sin(t * pi) * 0.85 + 0.25);
+            theta = u * 2.0 * pi;
+            (x: cos(theta) * 0.0024 * taper, y: sin(theta) * 0.0022 * taper)
+        },
+        resolution_u: 10,
+        resolution_v: 14,
+        color: fn(_u: float, _t: float) -> Color { h.clay_color },
+        cap_ends: true,
+    );
+
+    // Lower eyelid arch slightly thinner and tucked beneath iris lower edge
+    lower_path = catmull_rom([
+        v3(cx - side * 0.0125, cy - 0.0008, cz + 0.0010),
+        v3(cx - side * 0.0060, cy - 0.0050, cz + r * 0.64),
+        v3(cx,                 cy - 0.0060, cz + r * 0.74),
+        v3(cx + side * 0.0060, cy - 0.0048, cz + r * 0.62),
+        v3(cx + side * 0.0125, cy - 0.0005, cz + 0.0006),
+    ]);
+    lower = sweep_profile(
+        curve: lower_path,
+        profile: fn(u: float, t: float) -> (x: float, y: float) {
+            taper = max_f(0.30, sin(t * pi) * 0.78 + 0.22);
+            theta = u * 2.0 * pi;
+            (x: cos(theta) * 0.0020 * taper, y: sin(theta) * 0.0019 * taper)
+        },
+        resolution_u: 8,
+        resolution_v: 12,
+        color: fn(_u: float, _t: float) -> Color { h.clay_color },
+        cap_ends: true,
+    );
+
+    combine([upper, lower]) |> orient_outward()
 }
 
 fn build_eye(side: float) -> Surface {
     h = human_landmarks;
     cx = side * 0.030;
-    cy = h.y_cheek + 0.008;
-    cz = h.z_cheek_front - 0.0115;
-    // Sclera sphere seated slightly behind the eyelid crease.
-    sclera_r = 0.0105;
+    cy = h.y_cheek + 0.014;
+    cz = h.z_cheek_front - 0.0185;
+    // Sclera sphere seated snugly inside the recessed orbit (outward CCW winding).
+    sclera_r = 0.0110;
     sclera_band = (
         field: fn(u: float, t: float) -> Vertex {
             theta = u * 2.0 * pi;
             phi = (t - 0.5) * pi;
             cp = cos(phi);
             sp = sin(phi);
-            pos = v3(cx + cos(theta) * cp * sclera_r, cy + sp * sclera_r, cz + sin(theta) * cp * sclera_r);
+            pos = v3(cx - cos(theta) * cp * sclera_r, cy + sp * sclera_r, cz + sin(theta) * cp * sclera_r);
             (position: pos, color: rgb(0.92, 0.91, 0.89))
         },
         res_v: 10,
@@ -468,12 +547,12 @@ fn build_eye(side: float) -> Surface {
         u_closed: true,
         zone: "",
     );
-    sclera = ([sclera_band] |> bandmesh(res_u: 14)).surface
+    sclera = ([sclera_band] |> bandmesh(res_u: 16)).surface
         |> material(name: "eye_sclera", roughness: 0.14, metallic: 0.0);
 
     // Iris + pupil dome slightly proud of the sclera front pole.
-    iris_r = 0.0056;
-    iris_z = cz + sclera_r - 0.0006;
+    iris_r = 0.0058;
+    iris_z = cz + sclera_r - 0.0005;
     iris_band = (
         field: fn(u: float, t: float) -> Vertex {
             theta = u * 2.0 * pi;
@@ -496,44 +575,60 @@ fn build_eye(side: float) -> Surface {
 
 fn build_hair() -> Surface {
     h = human_landmarks;
-    // Close-cropped hair hugging the cranium with squared-off nape (`examples/head_ref.jpeg`).
+    // Close-cropped hair hugging the cranium with curved temple recession and squared-off nape.
     keys = [
-        section_key(h.y_cheek + 0.004, 0.0, 0.044, h.z_cheek_back - 0.003, h.z_cheek_back + 0.012, 0.72),
-        section_key(h.y_brow - 0.004, 0.0, h.x_cheek - 0.001, h.z_brow_back - 0.003, h.z_cheek_front - 0.052, 0.90),
-        section_key(h.y_brow + 0.018, 0.0, h.x_brow + 0.001, h.z_brow_back - 0.004, h.z_brow_front - 0.022, 0.92),
-        section_key(h.y_cranium + 0.004, -0.002, h.x_cranium + 0.003, h.z_cranium_back - 0.004, h.z_cranium_front + 0.004, 0.90),
-        section_key(h.y_crown_shoulder + 0.004, -0.003, h.x_crown_shoulder + 0.005, h.z_crown_shoulder_back - 0.003, h.z_crown_shoulder_front + 0.006, 0.92),
-        section_key(h.y_crown + 0.005, -0.003, 0.002, -0.002, 0.002, 1.0),
+        section_key(h.y_cheek + 0.006, 0.0, 0.044, h.z_cheek_back - 0.004, h.z_cheek_back + 0.012, 0.72),
+        section_key(h.y_brow - 0.002, 0.0, h.x_cheek + 0.001, h.z_brow_back - 0.004, h.z_cheek_front - 0.056, 0.88),
+        section_key(h.y_brow + 0.028, 0.0, h.x_brow + 0.002, h.z_brow_back - 0.005, h.z_brow_front - 0.014, 0.90),
+        section_key(h.y_cranium + 0.004, -0.001, h.x_cranium + 0.003, h.z_cranium_back - 0.004, h.z_cranium_front + 0.004, 0.92),
+        section_key(h.y_crown_shoulder + 0.003, -0.001, h.x_crown_shoulder + 0.008, h.z_crown_shoulder_back - 0.003, h.z_crown_shoulder_front + 0.003, 0.94),
+        section_key(h.y_crown - 0.002, -0.001, 0.048, -0.050, 0.050, 0.98),
+        section_key(h.y_crown + 0.006, -0.001, 0.002, -0.002, 0.002, 1.0),
     ];
-    loft_vertical_rail(keys, res_u: 36, steps: 4, color: h.hair_color)
+    cap = loft_vertical_rail(keys, res_u: 40, steps: 4, color: h.hair_color)
+        |> displace(recompute_normals: true, field: fn(pos: Vec3, _normal: Vec3, _uv: uv) -> Vec3 {
+            // Subtle widow's-peak curve & swept temple recession along the lower front hairline
+            if pos.y < h.y_cranium + 0.01 && pos.z > 0.02 {
+                ax = abs(pos.x);
+                temple = smoothstep(0.025, 0.072, ax) * smoothstep(h.y_cranium + 0.01, h.y_brow + 0.01, pos.y);
+                v3(0.0, temple * 0.008, -temple * 0.010)
+            } else {
+                v3(0.0, 0.0, 0.0)
+            }
+        });
+    cap |> orient_outward()
 }
 
-fn build_eyebrow(side: float) -> Surface {
+fn build_eyebrow(side: float, target: Surface) -> Surface {
     h = human_landmarks;
     c = h.hair_color;
-    // Closed arched brow volume hugging the supraorbital ridge (`examples/head_ref.jpeg`).
-    band = (
-        field: fn(u: float, t: float) -> Vertex {
-            // t in [0,1] from medial glabella edge to lateral brow tail
-            x = side * (0.014 + 0.046 * t);
-            arch = 0.0058 * sin(t * pi * 0.85) - 0.0045 * t * t;
-            y_center = h.y_brow - 0.006 + arch;
-            z_center = h.z_brow_front + 0.0028 - 0.022 * t * t;
-            // Taper cross-section smoothly at both ends
-            taper = max_f(0.20, sin(t * pi) * 0.92 + 0.16);
-            ry = 0.0052 * taper;
-            rz = 0.0044 * taper;
+    // Closed arched brow volume conformed by spine-center projection (preserves 3D tube thickness).
+    spine = range(0, 9) |>> fn(i: int) -> Vec3 {
+        t = i / 8.0;
+        x = side * (0.013 + 0.044 * t);
+        arch = 0.0052 * sin(t * pi * 0.85) - 0.0038 * t * t;
+        y_center = h.y_brow - 0.004 + arch;
+        probe = v3(x, y_center, h.z_brow_front + 0.04);
+        hit = closest_point(target, probe, max_dist: 0.08);
+        if hit.hit {
+            add3(hit.position, scale3(hit.normal, 0.0002))
+        } else {
+            v3(x, y_center, h.z_brow_front + 0.002 - 0.020 * t * t)
+        }
+    };
+    path = catmull_rom(spine);
+    sweep_profile(
+        curve: path,
+        profile: fn(u: float, t: float) -> (x: float, y: float) {
+            taper = max_f(0.22, sin(t * pi) * 0.90 + 0.18);
             theta = u * 2.0 * pi;
-            (position: v3(x, y_center + sin(theta) * ry, z_center + cos(theta) * rz), color: c)
+            (x: cos(theta) * 0.0042 * taper, y: sin(theta) * 0.0032 * taper)
         },
-        res_v: 10,
-        v0: 0.0,
-        v1: 1.0,
-        crease: false,
-        u_closed: true,
-        zone: "",
-    );
-    ([band] |> bandmesh(res_u: 10)).surface
+        resolution_u: 10,
+        resolution_v: 14,
+        color: fn(_u: float, _t: float) -> Color { c },
+        cap_ends: true,
+    )
 }
 
 fn build_toe(side: float, offset_x: float, length: float, width: float, height: float) -> Surface {
@@ -691,12 +786,15 @@ fn apply_anatomical_curves(surface: Surface) -> Surface {
         (curve: catmull_rom([v3(0.020, h.y_pelvis_low - 0.014, h.z_pelvis_low_back - 0.03), v3(0.074, h.y_pelvis_low - 0.008, h.z_pelvis_low_back - 0.03), v3(0.126, h.y_pelvis_low + 0.014, h.z_pelvis_low_back - 0.02)]), width: 0.022, depth: -0.0068, samples: 18, max_dist: 0.12, mirror_x: true, end_taper: 0.22),
 
         // --- Head & neck landmarks ---
-        (curve: catmull_rom([v3(0.0, h.y_brow - 0.010, h.z_brow_front + 0.03), v3(0.056, h.y_brow - 0.014, h.z_brow_front + 0.01)]), width: 0.011, depth: 0.0040, samples: 12, max_dist: 0.08, mirror_x: true, end_taper: 0.18),
-        // Upper eyelid creases (narrow strokes exercising local adaptive subdivision)
-        (curve: catmull_rom([v3(0.016, h.y_cheek + 0.013, h.z_cheek_front + 0.03), v3(0.030, h.y_cheek + 0.017, h.z_cheek_front + 0.03), v3(0.045, h.y_cheek + 0.012, h.z_cheek_front + 0.02)]), width: 0.0040, depth: -0.0024, samples: 12, max_dist: 0.06, mirror_x: true, end_taper: 0.22),
-        // Single continuous oral fissure (avoids mirrored-at-x=0 double-dent pinch)
-        (curve: catmull_rom([v3(-0.023, h.y_jaw + 0.004, h.z_jaw_front + 0.02), v3(0.0, h.y_jaw + 0.006, h.z_jaw_front + 0.03), v3(0.023, h.y_jaw + 0.004, h.z_jaw_front + 0.02)]), width: 0.0045, depth: -0.0028, samples: 14, max_dist: 0.06, mirror_x: false, end_taper: 0.20),
-        (curve: catmull_rom([v3(0.016, h.y_chin + 0.006, h.z_chin_front + 0.02), v3(h.x_jaw - 0.004, h.y_jaw + 0.014, h.z_jaw_front - 0.03)]), width: 0.013, depth: 0.0028, samples: 14, max_dist: 0.08, mirror_x: true, end_taper: 0.22),
+        (curve: catmull_rom([v3(0.0, h.y_brow - 0.006, h.z_brow_front + 0.03), v3(0.056, h.y_brow - 0.010, h.z_brow_front + 0.01)]), width: 0.011, depth: 0.0040, samples: 12, max_dist: 0.08, mirror_x: true, end_taper: 0.18),
+        // Upper & lower eyelid creases around eye line (y = 1.672)
+        (curve: catmull_rom([v3(0.015, h.y_cheek + 0.019, h.z_cheek_front + 0.03), v3(0.030, h.y_cheek + 0.023, h.z_cheek_front + 0.03), v3(0.046, h.y_cheek + 0.018, h.z_cheek_front + 0.02)]), width: 0.0038, depth: -0.0026, samples: 14, max_dist: 0.06, mirror_x: true, end_taper: 0.20),
+        (curve: catmull_rom([v3(0.017, h.y_cheek + 0.008, h.z_cheek_front + 0.03), v3(0.030, h.y_cheek + 0.005, h.z_cheek_front + 0.03), v3(0.044, h.y_cheek + 0.009, h.z_cheek_front + 0.02)]), width: 0.0035, depth: -0.0018, samples: 12, max_dist: 0.06, mirror_x: true, end_taper: 0.24),
+        // Alar-facial crease flanking each nostril wing
+        (curve: catmull_rom([v3(0.010, h.y_nose + 0.020, h.z_nose_front + 0.03), v3(0.016, h.y_nose + 0.011, h.z_nose_front + 0.03), v3(0.018, h.y_nose + 0.006, h.z_nose_front + 0.02)]), width: 0.0040, depth: -0.0026, samples: 12, max_dist: 0.06, mirror_x: true, end_taper: 0.25),
+        // Single continuous oral fissure at lower-third upper mark (y = 1.616)
+        (curve: catmull_rom([v3(-0.023, h.y_jaw + 0.013, h.z_jaw_front + 0.03), v3(0.0, h.y_jaw + 0.015, h.z_jaw_front + 0.03), v3(0.023, h.y_jaw + 0.013, h.z_jaw_front + 0.03)]), width: 0.0042, depth: -0.0030, samples: 16, max_dist: 0.06, mirror_x: false, end_taper: 0.20),
+        (curve: catmull_rom([v3(0.016, h.y_chin + 0.006, h.z_chin_front + 0.02), v3(h.x_jaw - 0.004, h.y_jaw + 0.014, h.z_jaw_front - 0.03)]), width: 0.013, depth: 0.0030, samples: 14, max_dist: 0.08, mirror_x: true, end_taper: 0.22),
         (curve: catmull_rom([v3(0.012, h.y_neck_base + 0.010, h.z_neck_base_front + 0.03), v3(0.052, h.y_jaw - 0.010, h.z_jaw_front - 0.06)]), width: 0.012, depth: 0.0034, samples: 12, max_dist: 0.08, mirror_x: true, end_taper: 0.20),
 
         // --- Legs (bilateral via mirror_x) ---
@@ -762,27 +860,68 @@ fn sculpt_torso(surface: Surface) -> Surface {
             0.085, 0.055, 0.060, 0.42
         ) * front_mask;
 
-        // Broad secondary masses (pecs, nipples, suprasternal notch, navel, glutes, facial planes)
+        // Broad secondary masses (pecs, nipples, suprasternal notch, navel, glutes)
+        // Fine facial features are sculpted post-`smooth_union` in `sculpt_face` to avoid voxel blurring.
         pec_fullness = bump(y, h.y_chest_peak - 0.004, 0.055) * bump(ax, 0.086, 0.062) * 0.0090 * front_mask;
         nipple = bump(y, h.y_chest_low + 0.022, 0.010) * bump(ax, 0.106, 0.010) * 0.0032 * front_mask;
         suprasternal_notch = bump(y, h.y_shoulder + 0.018, 0.016) * bump(ax, 0.0, 0.018) * -0.0060 * front_mask;
         navel = bump(y, h.y_waist + 0.004, 0.014) * bump(ax, 0.0, 0.014) * -0.0065 * front_mask;
         glute_dome = bump(y, h.y_glute_peak - 0.010, 0.065) * bump(ax, 0.072, 0.056) * 0.0110 * back_mask;
-        eye_socket = bump(y, h.y_cheek + 0.010, 0.017) * bump(ax, 0.030, 0.020) * -0.0075 * front_mask;
-        eyeball_lid = bump(y, h.y_cheek + 0.009, 0.008) * bump(ax, 0.029, 0.012) * 0.0034 * front_mask;
-        cheekbone = bump(y, h.y_cheek - 0.008, 0.020) * bump(ax, 0.056, 0.022) * 0.0046 * smoothstep(0.0, 0.6, normal.z);
-        nose_bridge = bump(y, h.y_nose + 0.022, 0.024) * bump(ax, 0.0, 0.010) * 0.0085 * front_mask;
-        nose_tip = bump(y, h.y_nose + 0.003, 0.011) * bump(ax, 0.0, 0.010) * 0.0110 * front_mask;
-        nose_alae = bump(y, h.y_nose - 0.001, 0.008) * bump(ax, 0.012, 0.008) * 0.0042 * front_mask;
-        upper_lip = bump(y, h.y_jaw + 0.010, 0.0065) * bump(ax, 0.0, 0.020) * 0.0028 * front_mask;
-        lower_lip = bump(y, h.y_jaw + 0.001, 0.0065) * bump(ax, 0.0, 0.017) * 0.0022 * front_mask;
-        chin_bump = bump(y, h.y_chin + 0.006, 0.013) * bump(ax, 0.0, 0.018) * 0.0042 * front_mask;
 
         pec_plane + abs_plane + oblique_plane + scapula_plane + sacrum_plane
             + temple_plane + jaw_plane + forehead_plane
             + pec_fullness + nipple + suprasternal_notch + navel + glute_dome
-            + eye_socket + eyeball_lid + cheekbone + nose_bridge + nose_tip + nose_alae
-            + upper_lip + lower_lip + chin_bump
+    })
+}
+
+/// Fine facial anatomy sculpted directly onto the refined post-`smooth_union` mesh so
+/// millimeter-scale features (nasal bridge/tip/alae, subnasale, orbits, lips) are never
+/// low-pass filtered by the global voxel grid.
+fn sculpt_face(surface: Surface) -> Surface {
+    h = human_landmarks;
+    y_eye = h.y_cheek + 0.014;
+    y_nose_base = h.y_nose + 0.008;
+    y_mouth = h.y_jaw + 0.014;
+    displace(surface, recompute_normals: true, field: fn(pos: Vec3, normal: Vec3, _uv: uv) -> float {
+        ax = abs(pos.x);
+        y = pos.y;
+        if y < h.y_neck_mid || pos.z < 0.02 {
+            0.0
+        } else {
+            front_mask = smoothstep(0.08, 0.58, normal.z);
+            down_front_mask = smoothstep(-0.85, -0.15, normal.y) * smoothstep(-0.05, 0.45, normal.z);
+
+            // Recessed orbital sockets and subtle upper/lower eyelid fullness framing the eyeballs
+            eye_socket = bump(y, y_eye, 0.017) * bump(ax, 0.030, 0.019) * -0.0080 * front_mask;
+            upper_lid = bump(y, y_eye + 0.008, 0.0065) * bump(ax, 0.030, 0.013) * 0.0032 * front_mask;
+            lower_lid = bump(y, y_eye - 0.008, 0.0060) * bump(ax, 0.030, 0.012) * 0.0022 * front_mask;
+
+            // Zygomatic cheekbones
+            cheekbone = bump(y, h.y_cheek - 0.002, 0.019) * bump(ax, 0.052, 0.020) * 0.0052 * smoothstep(0.0, 0.55, normal.z);
+
+            // Sculpted nose: nasion dip -> straight crisp dorsum -> protruding tip -> flared alae -> subnasale undercut
+            nasion = bump(y, y_eye + 0.009, 0.009) * bump(ax, 0.0, 0.013) * -0.0038 * front_mask;
+            t_bridge = clamp((y_eye + 0.006 - y) / max_f(0.001, (y_eye + 0.006) - (y_nose_base + 0.006)), 0.0, 1.0);
+            bridge_width = lerp(0.0085, 0.0110, t_bridge);
+            bridge_height = lerp(0.0050, 0.0155, t_bridge);
+            bridge_env = smoothstep(y_eye + 0.012, y_eye + 0.001, y) * smoothstep(y_nose_base - 0.001, y_nose_base + 0.009, y);
+            nose_bridge = bump(ax, 0.0, bridge_width) * bridge_height * bridge_env * front_mask;
+            nose_tip = bump(y, y_nose_base + 0.007, 0.0105) * bump(ax, 0.0, 0.0100) * 0.0075 * front_mask;
+            nose_alae = bump(y, y_nose_base + 0.003, 0.0080) * bump(ax, 0.0125, 0.0075) * 0.0065 * front_mask;
+            subnasale_cut = bump(y, y_nose_base - 0.004, 0.0065) * bump(ax, 0.0, 0.018) * -0.0035 * front_mask;
+            nostril = bump(y, y_nose_base + 0.000, 0.0045) * bump(ax, 0.0080, 0.0045) * -0.0032 * down_front_mask;
+
+            // Philtrum, upper/lower lips, and crisp mentum (chin)
+            philtrum = bump(y, 0.5 * (y_nose_base + y_mouth), 0.0065) * bump(ax, 0.0, 0.0042) * -0.0018 * front_mask;
+            upper_lip = bump(y, y_mouth + 0.0048, 0.0052) * bump(ax, 0.0, 0.018) * 0.0042 * front_mask;
+            lower_lip = bump(y, y_mouth - 0.0048, 0.0052) * bump(ax, 0.0, 0.015) * 0.0038 * front_mask;
+            mentolabial = bump(y, y_mouth - 0.015, 0.0075) * bump(ax, 0.0, 0.019) * -0.0032 * front_mask;
+            chin_bump = bump(y, h.y_chin + 0.008, 0.012) * bump(ax, 0.0, 0.017) * 0.0058 * front_mask;
+
+            eye_socket + upper_lid + lower_lid + cheekbone
+                + nasion + nose_bridge + nose_tip + nose_alae + subnasale_cut + nostril
+                + philtrum + upper_lip + lower_lip + mentolabial + chin_bump
+        }
     })
 }
 
@@ -895,13 +1034,22 @@ fn main() -> Surface = {
     ];
 
     clay_body = blended
+        |> subdivide_regions(regions: [
+            (min: v3(-0.075, h.y_chin - 0.015, 0.045), max: v3(0.075, h.y_brow + 0.020, 0.160), target_edge: 0.0030, max_subdiv: 2),
+        ])
+        |> sculpt_face()
         |> apply_anatomical_curves()
         |> material(name: "clay", roughness: 0.78, metallic: 0.0);
 
+    eyelids = combine([
+        build_eyelids(1.0),
+        build_eyelids(-1.0),
+    ]) |> material(name: "clay", roughness: 0.78, metallic: 0.0);
+
     brows = combine([
-        build_eyebrow(1.0),
-        build_eyebrow(-1.0),
-    ]) |> project_onto(target: clay_body, offset: 0.0012, max_dist: 0.03);
+        build_eyebrow(1.0, clay_body),
+        build_eyebrow(-1.0, clay_body),
+    ]) |> project_onto(target: clay_body, offset: 0.0002, max_dist: 0.03, preserve_thickness: true, recompute_normals: true);
 
     hair_and_brows = combine([
         build_hair(),
@@ -911,8 +1059,8 @@ fn main() -> Surface = {
     eyes = combine([
         build_eye(1.0),
         build_eye(-1.0),
-    ]);
+    ]) |> orient_outward();
 
-    combine([clay_body, hair_and_brows, eyes])
+    combine([clay_body, eyelids, hair_and_brows, eyes])
         |> skin(joints, sharpness: 4.5)
 };

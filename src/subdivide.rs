@@ -123,23 +123,43 @@ fn interpolate_skin_weights(
 	(out_j, out_w)
 }
 
+/// Subdivision parameters for an axis-aligned region.
+#[derive(Debug, Clone, Copy)]
+pub struct SubdivRegion {
+	pub bmin: [f32; 3],
+	pub bmax: [f32; 3],
+	pub target_edge_sq: f32,
+	pub max_subdiv: usize,
+}
+
+impl SubdivRegion {
+	/// Builds a [`SubdivRegion`] handling swapped min/max corners cleanly.
+	pub fn new(min: [f32; 3], max: [f32; 3], target_edge: f32, max_subdiv: usize) -> Option<Self> {
+		if max_subdiv == 0 {
+			return None;
+		}
+		let safe_target = target_edge.max(1e-5);
+		Some(Self {
+			bmin: [min[0].min(max[0]), min[1].min(max[1]), min[2].min(max[2])],
+			bmax: [min[0].max(max[0]), min[1].max(max[1]), min[2].max(max[2])],
+			target_edge_sq: safe_target * safe_target,
+			max_subdiv,
+		})
+	}
+}
+
 /// Adaptively subdivides edges of `sm` that lie within any active stroke's support
 /// volume and exceed that stroke's target edge length.
 ///
 /// Out-of-bounds triangle indices are passed through unchanged without panicking.
 pub fn subdivide_submesh_near_strokes(sm: &mut SubMesh, strokes: &[SubdivStroke<'_>]) {
-	if strokes.is_empty() || sm.indices.is_empty() || sm.positions.is_empty() {
+	if strokes.is_empty() {
 		return;
 	}
-	if sm.normals.len() != sm.positions.len() {
-		sm.normals = vec![[0.0, 1.0, 0.0]; sm.positions.len()];
-	}
-
 	let max_passes = strokes.iter().map(|s| s.max_subdiv).max().unwrap_or(0);
 	if max_passes == 0 {
 		return;
 	}
-
 	let mut all_bmin = [f32::INFINITY; 3];
 	let mut all_bmax = [f32::NEG_INFINITY; 3];
 	let mut min_target_edge_sq = f32::INFINITY;
@@ -149,6 +169,93 @@ pub fn subdivide_submesh_near_strokes(sm: &mut SubMesh, strokes: &[SubdivStroke<
 			all_bmax[axis] = all_bmax[axis].max(st.bmax[axis]);
 		}
 		min_target_edge_sq = min_target_edge_sq.min(st.target_edge_sq);
+	}
+	subdivide_submesh_with_predicate(
+		sm,
+		all_bmin,
+		all_bmax,
+		min_target_edge_sq,
+		max_passes,
+		|pass, mid_p, mid_n, edge_len_sq| {
+			for st in strokes {
+				if pass >= st.max_subdiv || edge_len_sq <= st.target_edge_sq {
+					continue;
+				}
+				if !point_in_aabb(mid_p, st.bmin, st.bmax) {
+					continue;
+				}
+				let mut best_d_sq = f32::INFINITY;
+				let mut best_n = [0.0f32, 1.0, 0.0];
+				for seg in st.segments {
+					let (d_sq, _) = closest_segment_dist_sq(mid_p, seg);
+					if d_sq < best_d_sq {
+						best_d_sq = d_sq;
+						best_n = seg.normal;
+					}
+				}
+				if best_d_sq < st.support_sq {
+					let dot = mid_n[0] * best_n[0] + mid_n[1] * best_n[1] + mid_n[2] * best_n[2];
+					if dot > 0.0 {
+						return true;
+					}
+				}
+			}
+			false
+		},
+	);
+}
+
+/// Adaptively subdivides edges of `sm` that lie inside any region AABB and exceed
+/// that region's target edge length.
+pub fn subdivide_submesh_in_regions(sm: &mut SubMesh, regions: &[SubdivRegion]) {
+	if regions.is_empty() {
+		return;
+	}
+	let max_passes = regions.iter().map(|r| r.max_subdiv).max().unwrap_or(0);
+	if max_passes == 0 {
+		return;
+	}
+	let mut all_bmin = [f32::INFINITY; 3];
+	let mut all_bmax = [f32::NEG_INFINITY; 3];
+	let mut min_target_edge_sq = f32::INFINITY;
+	for r in regions {
+		for axis in 0..3 {
+			all_bmin[axis] = all_bmin[axis].min(r.bmin[axis]);
+			all_bmax[axis] = all_bmax[axis].max(r.bmax[axis]);
+		}
+		min_target_edge_sq = min_target_edge_sq.min(r.target_edge_sq);
+	}
+	subdivide_submesh_with_predicate(
+		sm,
+		all_bmin,
+		all_bmax,
+		min_target_edge_sq,
+		max_passes,
+		|pass, mid_p, _mid_n, edge_len_sq| {
+			regions.iter().any(|r| {
+				pass < r.max_subdiv
+					&& edge_len_sq > r.target_edge_sq
+					&& point_in_aabb(mid_p, r.bmin, r.bmax)
+			})
+		},
+	);
+}
+
+fn subdivide_submesh_with_predicate<F>(
+	sm: &mut SubMesh,
+	all_bmin: [f32; 3],
+	all_bmax: [f32; 3],
+	min_target_edge_sq: f32,
+	max_passes: usize,
+	should_split: F,
+) where
+	F: Fn(usize, [f32; 3], [f32; 3], f32) -> bool,
+{
+	if sm.indices.is_empty() || sm.positions.is_empty() {
+		return;
+	}
+	if sm.normals.len() != sm.positions.len() {
+		sm.normals = vec![[0.0, 1.0, 0.0]; sm.positions.len()];
 	}
 
 	for pass in 0..max_passes {
@@ -185,33 +292,7 @@ pub fn subdivide_submesh_near_strokes(sm: &mut SubMesh, strokes: &[SubdivStroke<
 				na
 			};
 
-			let mut needs_split = false;
-			for st in strokes {
-				if pass >= st.max_subdiv || edge_len_sq <= st.target_edge_sq {
-					continue;
-				}
-				if !point_in_aabb(mid_p, st.bmin, st.bmax) {
-					continue;
-				}
-				let mut best_d_sq = f32::INFINITY;
-				let mut best_n = [0.0f32, 1.0, 0.0];
-				for seg in st.segments {
-					let (d_sq, _) = closest_segment_dist_sq(mid_p, seg);
-					if d_sq < best_d_sq {
-						best_d_sq = d_sq;
-						best_n = seg.normal;
-					}
-				}
-				if best_d_sq < st.support_sq {
-					let dot = mid_n[0] * best_n[0] + mid_n[1] * best_n[1] + mid_n[2] * best_n[2];
-					if dot > 0.0 {
-						needs_split = true;
-						break;
-					}
-				}
-			}
-
-			if !needs_split {
+			if !should_split(pass, mid_p, mid_n, edge_len_sq) {
 				return None;
 			}
 

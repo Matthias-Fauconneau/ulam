@@ -138,6 +138,10 @@ fn merge_submeshes(surface: Surface, name: string = "") -> Surface
 /// and flipping triangle winding to preserve outward-facing normals.
 fn mirror(surface: Surface, axis: string = "x") -> Surface
 fn noise(seed: int, x: float, y: float, z: float = 0.0) -> float
+/// Ensures each closed submesh in `surface` has outward-facing triangle winding
+/// by flipping indices and negating vertex normals/tangent handedness when its
+/// signed volume is negative.
+fn orient_outward(surface: Surface) -> Surface
 /// Returns the material/part name of the first submesh of `surface` (or `""` if empty/unnamed).
 fn part_name(surface: Surface) -> string
 /// Splits a `Surface` into its individual submeshes as a list `[Surface]`, preserving each
@@ -148,9 +152,11 @@ fn place(model: Surface, on: frame) -> Surface
 /// Applies joint pose overrides (intrinsic YXZ yaw/pitch/roll in degrees, matching
 /// `glbviewer --pose`) to every skin and scene-placement handle attached to `surface`.
 fn pose(surface: Surface, poses: [(joint: string, yaw: float, pitch: float)]) -> Surface
-/// Projects every vertex of `surface` within `max_dist` onto `target` along
+/// Projects vertices of `surface` within `max_dist` onto `target` along
 /// `target`'s outward normal by `offset`, using `parry3d` BVH closest-point queries.
-fn project_onto(surface: Surface, target: Surface, offset: float = 0.0, max_dist: float = 0.05) -> Surface
+/// Set `preserve_thickness: true` to translate closed 3D volumes relative to their
+/// closest signed distance without collapsing them into a flat sheet.
+fn project_onto(surface: Surface, target: Surface, offset: float = 0.0, max_dist: float = 0.05, preserve_thickness: bool = false, recompute_normals: bool = false) -> Surface
 fn rand(seed: int, x: int, y: int, z: int) -> float
 fn range(start: int, stop: int) -> [int]
 /// Casts a directional ray from `origin` along `dir` against triangles of `surface`
@@ -220,6 +226,10 @@ fn solidify(surface: Surface, thickness: float = 0.01, bevel: float = 0.0, cente
 /// tangents, colors, UVs, and skin weights across seams.
 fn split_by_region(surface: Surface, region: any) -> Surface
 fn sqrt(x: float) -> float
+/// Adaptively subdivides edges of `surface` inside each axis-aligned region
+/// `(min, max, target_edge[, max_subdiv])` using conforming midpoint splits
+/// so local `displace()` sculpting stays crisp without increasing global density.
+fn subdivide_regions(surface: Surface, regions: [(min: vec3, max: vec3, target_edge: float)]) -> Surface
 /// Computes aggregate geometric statistics across `surface`:
 /// area-weighted `center` and unit `normal`, bounding box (`min`, `max`, `size`),
 /// total `area`, `vertices`, and `triangles`.

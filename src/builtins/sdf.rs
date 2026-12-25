@@ -2050,8 +2050,10 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
-	/// Projects every vertex of `surface` within `max_dist` onto `target` along
+	/// Projects vertices of `surface` within `max_dist` onto `target` along
 	/// `target`'s outward normal by `offset`, using `parry3d` BVH closest-point queries.
+	/// Set `preserve_thickness: true` to translate closed 3D volumes relative to their
+	/// closest signed distance without collapsing them into a flat sheet.
 	register(
 		env,
 		"project_onto",
@@ -2076,6 +2078,16 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 				ty: nospan(f32::expected_type()),
 				default: Some(nospan(crate::ast::Expr::Float(0.05))),
 			},
+			Parameter {
+				name: nospan("preserve_thickness"),
+				ty: nospan(bool::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Bool(false))),
+			},
+			Parameter {
+				name: nospan("recompute_normals"),
+				ty: nospan(bool::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Bool(false))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_env, args: &mut Args| {
@@ -2083,7 +2095,95 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 			let target = args.get::<Rc<Surface>>("target")?;
 			let offset = args.get_or("offset", 0.0f32)?;
 			let max_dist = args.get_or("max_dist", 0.05f32)?.max(0.0);
-			let out = crate::sculpt::project_surface_onto(&surface, &target, offset, max_dist);
+			let preserve_thickness = args.get_or("preserve_thickness", false)?;
+			let recompute_normals = args.get_or("recompute_normals", false)?;
+			let out = crate::sculpt::project_surface_onto(
+				&surface,
+				&target,
+				offset,
+				max_dist,
+				preserve_thickness,
+				recompute_normals,
+			);
+			Ok(Value::Surface(Rc::new(out)))
+		},
+	);
+
+	/// Adaptively subdivides edges of `surface` inside each axis-aligned region
+	/// `(min, max, target_edge[, max_subdiv])` using conforming midpoint splits
+	/// so local `displace()` sculpting stays crisp without increasing global density.
+	register(
+		env,
+		"subdivide_regions",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("regions"),
+				ty: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(
+					Type::anonymous(TypeKind::Record(vec![
+						("min", nospan(vec3::expected_type())),
+						("max", nospan(vec3::expected_type())),
+						("target_edge", nospan(f32::expected_type())),
+					])),
+				))))),
+				default: None,
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_env, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let region_vals = args.get::<Vec<Value>>("regions")?;
+			let span = args.call_span;
+
+			let mut regions = Vec::with_capacity(region_vals.len());
+			for rv in &region_vals {
+				let Value::Record(fields) = rv else { continue; };
+				let get_field = |k: &str| fields.iter().find(|(fk, _)| *fk == k).map(|(_, v)| v);
+				let (Some(min_v), Some(max_v)) = (get_field("min"), get_field("max")) else { continue; };
+				let min_p = vec3::from_value(min_v, span)?.0;
+				let max_p = vec3::from_value(max_v, span)?.0;
+				let target_edge = match get_field("target_edge") {
+					Some(v) => f32::from_value(v, span)?.max(0.0005),
+					None => 0.005,
+				};
+				let max_subdiv = match get_field("max_subdiv") {
+					Some(v) => usize::from_value(v, span)?.min(4),
+					None => 2,
+				};
+				if let Some(r) = crate::subdivide::SubdivRegion::new(min_p, max_p, target_edge, max_subdiv) {
+					regions.push(r);
+				}
+			}
+
+			let mut out = (*surface).clone();
+			if !regions.is_empty() {
+				for sm in &mut out.submeshes {
+					crate::subdivide::subdivide_submesh_in_regions(sm, &regions);
+				}
+			}
+			Ok(Value::Surface(Rc::new(out)))
+		},
+	);
+
+	/// Ensures each closed submesh in `surface` has outward-facing triangle winding
+	/// by flipping indices and negating vertex normals/tangent handedness when its
+	/// signed volume is negative.
+	register(
+		env,
+		"orient_outward",
+		vec![Parameter {
+			name: nospan("surface"),
+			ty: nospan(Rc::<Surface>::expected_type()),
+			default: None,
+		}],
+		Rc::<Surface>::expected_type(),
+		|_env, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let out = crate::sculpt::orient_surface_outward(&surface);
 			Ok(Value::Surface(Rc::new(out)))
 		},
 	);
