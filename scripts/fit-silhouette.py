@@ -44,7 +44,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -654,6 +656,7 @@ class SilhouetteFitter:
         self.history: list[dict[str, Any]] = []
         self.evaluation_count = 0
         self.best_result: EvaluationResult | None = None
+        self._lock = threading.Lock()
 
     def _prepare_module_paths(self, param_values: dict[str, float], eval_dir: Path) -> list[Path]:
         patches_by_file: dict[Path, list[tuple[ParameterSpec, float]]] = {}
@@ -837,15 +840,17 @@ class SilhouetteFitter:
     def evaluate(self, normalized_vector: np.ndarray) -> float:
         clipped = np.clip(normalized_vector, 0.0, 1.0)
         cache_key = tuple(round(float(value), 5) for value in clipped)
-        if cache_key in self.cache:
-            return self.cache[cache_key].loss
+        with self._lock:
+            if cache_key in self.cache:
+                return self.cache[cache_key].loss
+            self.evaluation_count += 1
+            eval_id = self.evaluation_count
 
-        self.evaluation_count += 1
         param_values = {
             spec.name: spec.from_normalized(float(value))
             for spec, value in zip(self.parameters, clipped)
         }
-        eval_dir = self.work_dir / f"eval_{self.evaluation_count:04d}"
+        eval_dir = self.work_dir / f"eval_{eval_id:04d}"
         eval_dir.mkdir(parents=True, exist_ok=True)
 
         start_time = time.monotonic()
@@ -859,7 +864,8 @@ class SilhouetteFitter:
             mean_iou, mean_chamfer, mean_chamfer_p95, view_scores = self._score_renders(render_paths)
         except (RuntimeError, subprocess.TimeoutExpired) as error:
             if self.verbose:
-                print(f"[eval {self.evaluation_count:03d}] FAILED: {error}", file=sys.stderr)
+                with self._lock:
+                    print(f"[eval {eval_id:03d}] FAILED: {error}", file=sys.stderr)
             shutil.rmtree(eval_dir, ignore_errors=True)
             return 10.0
 
@@ -890,44 +896,45 @@ class SilhouetteFitter:
             glb_path=glb_path,
             render_paths=render_paths,
         )
-        self.cache[cache_key] = result
         elapsed = time.monotonic() - start_time
 
-        is_new_best = self.best_result is None or result.loss < self.best_result.loss
-        if is_new_best:
-            previous_best_dir = (
-                self.best_result.glb_path.parent
-                if self.best_result is not None and self.best_result.glb_path is not None
-                else None
-            )
-            self.best_result = result
-            if previous_best_dir is not None and previous_best_dir != eval_dir:
-                shutil.rmtree(previous_best_dir, ignore_errors=True)
-        else:
-            shutil.rmtree(eval_dir, ignore_errors=True)
+        with self._lock:
+            self.cache[cache_key] = result
+            is_new_best = self.best_result is None or result.loss < self.best_result.loss
+            if is_new_best:
+                previous_best_dir = (
+                    self.best_result.glb_path.parent
+                    if self.best_result is not None and self.best_result.glb_path is not None
+                    else None
+                )
+                self.best_result = result
+                if previous_best_dir is not None and previous_best_dir != eval_dir:
+                    shutil.rmtree(previous_best_dir, ignore_errors=True)
+            else:
+                shutil.rmtree(eval_dir, ignore_errors=True)
 
-        self.history.append(
-            {
-                "eval": self.evaluation_count,
-                "loss": round(result.loss, 6),
-                "mean_iou": round(result.mean_iou, 6),
-                "mean_chamfer": round(result.mean_chamfer, 6),
-                "elapsed_seconds": round(elapsed, 3),
-                "parameters": {k: round(v, 6) for k, v in param_values.items()},
-                "best": is_new_best,
-            }
-        )
+            self.history.append(
+                {
+                    "eval": eval_id,
+                    "loss": round(result.loss, 6),
+                    "mean_iou": round(result.mean_iou, 6),
+                    "mean_chamfer": round(result.mean_chamfer, 6),
+                    "elapsed_seconds": round(elapsed, 3),
+                    "parameters": {k: round(v, 6) for k, v in param_values.items()},
+                    "best": is_new_best,
+                }
+            )
 
-        if self.verbose or is_new_best:
-            tag = " *BEST*" if is_new_best else ""
-            view_summary = ", ".join(
-                f"{score.view}: IoU={score.iou:.4f} chamfer={score.chamfer_pixels:.1f}px"
-                for score in view_scores
-            )
-            print(
-                f"[eval {self.evaluation_count:03d}] loss={result.loss:.5f} "
-                f"mean_iou={result.mean_iou:.4f} ({view_summary}) {elapsed:.2f}s{tag}"
-            )
+            if self.verbose or is_new_best:
+                tag = " *BEST*" if is_new_best else ""
+                view_summary = ", ".join(
+                    f"{score.view}: IoU={score.iou:.4f} chamfer={score.chamfer_pixels:.1f}px"
+                    for score in view_scores
+                )
+                print(
+                    f"[eval {eval_id:03d}] loss={result.loss:.5f} "
+                    f"mean_iou={result.mean_iou:.4f} ({view_summary}) {elapsed:.2f}s{tag}"
+                )
         return float(loss)
 
     def run_coordinate_descent(self, max_evals: int, tol: float) -> np.ndarray:
@@ -960,7 +967,9 @@ class SilhouetteFitter:
                 break
         return current
 
-    def run_cma_es(self, max_evals: int, tol: float, seed: int, sigma_init: float) -> np.ndarray:
+    def run_cma_es(
+        self, max_evals: int, tol: float, seed: int, sigma_init: float, jobs: int = 1
+    ) -> np.ndarray:
         """Pure-NumPy Hansen (2016) CMA-ES in normalized [0, 1]^n space."""
         dimension = len(self.parameters)
         if dimension == 1:
@@ -1009,7 +1018,8 @@ class SilhouetteFitter:
 
             candidates: list[np.ndarray] = []
             steps: list[np.ndarray] = []
-            penalized_losses: list[float] = []
+            clipped_list: list[np.ndarray] = []
+            boundary_penalties: list[float] = []
 
             for _ in range(batch_size):
                 z = rng.standard_normal(dimension)
@@ -1017,11 +1027,20 @@ class SilhouetteFitter:
                 candidate = mean + sigma * step
                 clipped = np.clip(candidate, 0.0, 1.0)
                 overshoot = candidate - clipped
-                boundary_penalty = 0.01 * float(np.dot(overshoot, overshoot))
-                raw_loss = self.evaluate(clipped)
                 candidates.append(candidate)
                 steps.append(step)
-                penalized_losses.append(raw_loss + boundary_penalty)
+                clipped_list.append(clipped)
+                boundary_penalties.append(0.01 * float(np.dot(overshoot, overshoot)))
+
+            if jobs > 1 and len(clipped_list) > 1:
+                with ThreadPoolExecutor(max_workers=min(jobs, len(clipped_list))) as executor:
+                    raw_losses = list(executor.map(self.evaluate, clipped_list))
+            else:
+                raw_losses = [self.evaluate(clipped) for clipped in clipped_list]
+
+            penalized_losses = [
+                raw_loss + penalty for raw_loss, penalty in zip(raw_losses, boundary_penalties)
+            ]
 
             order = np.argsort(penalized_losses)
             active_mu = min(mu, len(order))
@@ -1078,6 +1097,7 @@ class SilhouetteFitter:
         tol: float,
         seed: int,
         sigma: float = 0.2,
+        jobs: int = 1,
     ) -> EvaluationResult:
         # Always evaluate the baseline first.
         self.evaluate(self.initial_vector)
@@ -1088,7 +1108,7 @@ class SilhouetteFitter:
         if method == "coord":
             self.run_coordinate_descent(max_evals=max_evals, tol=tol)
         elif method == "cma-es":
-            self.run_cma_es(max_evals=max_evals, tol=tol, seed=seed, sigma_init=sigma)
+            self.run_cma_es(max_evals=max_evals, tol=tol, seed=seed, sigma_init=sigma, jobs=jobs)
         elif method == "powell":
             optimize.minimize(
                 self.evaluate,
@@ -1196,6 +1216,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.2,
         help="Initial normalized step size for CMA-ES in [0, 1] space (default: 0.2).",
+    )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=max(1, min(8, os.cpu_count() or 1)),
+        help="Parallel worker count for CMA-ES generation batches (default: min(8, cpu_count)).",
     )
     parser.add_argument(
         "--max-evals",
@@ -1423,6 +1449,7 @@ def main() -> int:
             tol=args.tol,
             seed=args.seed,
             sigma=args.sigma,
+            jobs=max(1, args.jobs),
         )
         baseline = fitter.history[0] if fitter.history else None
 

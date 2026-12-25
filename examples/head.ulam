@@ -11,15 +11,15 @@ let head_cranium_params = (
     depth_back_offset: -0.00169,
     depth_front_offset: 0.00147,
     crown_lift: 0.00323,
-    nape_tuck: 0.00237,
-    throat_tuck: 0.00244,
+    nape_tuck: 0.00381,
+    throat_tuck: 0.00338,
 );
 
 /// Set 2: Decoupled sagittal midline feature primitives (localized C^2 lobes on top of the envelope).
 let head_profile_params = (
-    chin_projection: -0.00193,
-    lip_upper_projection: -0.00513,
-    lip_lower_projection: -0.00649,
+    chin_projection: 0.00226,
+    lip_upper_projection: -0.00582,
+    lip_lower_projection: -0.0061,
     nose_tip_projection: -0.00201,
     nose_bridge_projection: -0.0007,
     brow_projection: -0.00383,
@@ -107,24 +107,56 @@ fn hermite_val(
     h00 * v1 + h10 * m1 + h01 * v2 + h11 * m2
 }
 
-/// Feature-curve pure-lofted head mesh (analytic C1 cubic Hermite single-band loft, zero banding or seams).
-/// Uses `dy`-weighted tangents so non-uniform key spacing (tight lips/nose, wide cranium) never overshoots.
+/// Straight vertical neck cylinder blended cleanly under the mandible via `smooth_union`.
+/// Keeping the neck cylinder decoupled from the chin loft eliminates the horizontal submental shading strip.
+fn build_neck_cylinder() -> Surface {
+    h = human_landmarks;
+    cr = head_cranium_params;
+    c = h.clay_color;
+    y0 = h.y_neck_mid;
+    y1 = h.y_jaw + 0.036;
+    z_center = -0.032 + 0.5 * (cr.nape_tuck + cr.throat_tuck);
+    rx = (h.x_neck_mid + 0.002) * cr.scale_width;
+    rz_back = 0.052 - cr.nape_tuck;
+    rz_front = 0.044 + cr.throat_tuck;
+    band = (
+        field: fn(u: float, t: float) -> Vertex {
+            y = lerp(y0, y1, t);
+            taper = 1.0 - 0.06 * t;
+            theta = u * 2.0 * pi;
+            ct = cos(theta);
+            st = sin(theta);
+            rz = if st < 0.0 { rz_back } else { rz_front };
+            (
+                position: v3(-ct * rx * taper, y, z_center + st * rz * taper),
+                color: c,
+            )
+        },
+        res_v: 18,
+        v0: 0.0,
+        v1: 1.0,
+        crease: false,
+        u_closed: true,
+        zone: "",
+    );
+    ([band] |> bandmesh(res_u: 64)).surface
+}
+
+/// Feature-curve pure-lofted head mesh (analytic monotone C1 Hermite loft parameterized by physical `y`).
+/// Smooth-unions a rounded chin/mandible shell onto a separate straight vertical neck cylinder so there is
+/// zero horizontal shading crease where the flat submental plane meets the throat.
 fn build_head() -> Surface {
     h = human_landmarks;
     cr = head_cranium_params;
     c = h.clay_color;
     keys = [
-        // Base ring bridged cleanly down onto `clay_body` via `bridge_loops()`
-        // Note: `z_front_cheek` sweeps smoothly from neck to brow (zero horizontal ledge);
-        // the chin shelf / lips / nose tip are formed smoothly by `z_front_midline` + feature lobes.
-        head_key(h.y_neck_mid,         h.x_neck_mid,         -0.0830 + cr.nape_tuck,  0.0290,  0.0078 + cr.throat_tuck,  4.0, 0.96),
-        head_key(1.5640,               h.x_neck_mid + 0.004, -0.0785,  0.0440,  0.0220 + cr.throat_tuck * 0.6,  4.0, 0.94),
-        // Chin bottom (menton) -> chin peak -> mentolabial -> lower lip -> mouth -> upper lip
-        head_key(h.y_chin,             h.x_chin,             -0.0733,  0.0590,  0.0740,  4.2, 0.89),
-        head_key(1.5880,               h.x_chin + 0.008,     -0.0700,  0.0720,  0.0875,  5.0, 0.89),
-        head_key(1.5990,               h.x_chin + 0.014,     -0.0674,  0.0815,  0.0940,  6.5, 0.90),
-        head_key(1.6085,               h.x_jaw - 0.004,      -0.0665,  0.0870,  0.0965, 10.0, 0.91),
-        head_key(1.6160,               h.x_jaw - 0.002,      -0.0661,  0.0900,  0.1025, 14.0, 0.92),
+        // Rounded mandible underside (closed smoothly into the separate neck cylinder via `smooth_union`).
+        head_key(h.y_chin - 0.008,     0.003,                -0.0200,  0.0200,  0.0220,  4.0, 0.98),
+        head_key(h.y_chin + 0.002,     h.x_chin,             -0.0720,  0.0620,  0.0740,  4.2, 0.90),
+        head_key(1.5880,               h.x_chin + 0.008,     -0.0700,  0.0740,  0.0875,  5.0, 0.89),
+        head_key(1.5990,               h.x_chin + 0.014,     -0.0674,  0.0825,  0.0940,  6.5, 0.90),
+        head_key(1.6085,               h.x_jaw - 0.004,      -0.0665,  0.0875,  0.0965, 10.0, 0.91),
+        head_key(1.6160,               h.x_jaw - 0.002,      -0.0661,  0.0905,  0.1025, 14.0, 0.92),
         head_key(h.y_jaw,              h.x_jaw,              -0.0659,  0.0915,  0.1010, 14.0, 0.92),
         head_key(1.6285,               h.x_jaw + 0.003,      -0.0671,  0.0930,  0.1045, 14.0, 0.92),
         // Nose base (subnasale) -> nose tip -> mid-bridge -> eye line -> brow -> cranium -> crown
@@ -147,8 +179,7 @@ fn build_head() -> Surface {
         field: fn(u: float, t: float) -> Vertex {
             y_raw = lerp(y_min, y_max, clamp(t, 0.0, 1.0));
             // Locate containing physical-y segment `keys[i].y <= y_raw <= keys[i + 1].y`
-            i = if y_raw >= keys[17].y { 17 }
-                else if y_raw >= keys[16].y { 16 }
+            i = if y_raw >= keys[16].y { 16 }
                 else if y_raw >= keys[15].y { 15 }
                 else if y_raw >= keys[14].y { 14 }
                 else if y_raw >= keys[13].y { 13 }
@@ -184,9 +215,9 @@ fn build_head() -> Surface {
             crown_w = smoothstep(h.y_brow, h.y_crown, y_raw);
             y = y_raw + cr.crown_lift * crown_w;
             hw = max_f(0.002, hermite_val(k0.half_width, k1.half_width, k2.half_width, k3.half_width, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) * cr.scale_width);
-            back_shift = cr.depth_back_offset * smoothstep(h.y_jaw, h.y_cranium, y_raw) + cr.nape_tuck * (1.0 - smoothstep(h.y_neck_mid, h.y_jaw, y_raw));
+            back_shift = cr.depth_back_offset * smoothstep(h.y_jaw, h.y_cranium, y_raw);
             zb = hermite_val(k0.z_back, k1.z_back, k2.z_back, k3.z_back, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) + back_shift;
-            front_shift = cr.depth_front_offset * smoothstep(h.y_neck_mid, h.y_jaw, y_raw);
+            front_shift = cr.depth_front_offset * smoothstep(h.y_chin, h.y_jaw, y_raw);
             zf = hermite_val(k0.z_front_cheek, k1.z_front_cheek, k2.z_front_cheek, k3.z_front_cheek, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) + front_shift;
             zm = hermite_val(k0.z_front_midline, k1.z_front_midline, k2.z_front_midline, k3.z_front_midline, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) + front_shift;
             mp = max_f(1.5, hermite_val(k0.midline_power, k1.midline_power, k2.midline_power, k3.midline_power, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next));
@@ -203,14 +234,23 @@ fn build_head() -> Surface {
             feature_bump = eval_head_midline_features(y_raw) * pow(front_w, 10.0);
             (position: v3(sx * hw, y, z_center + sz * half_depth + midline_bump + feature_bump), color: c)
         },
-        res_v: 108,
+        res_v: 96,
         v0: 0.0,
         v1: 1.0,
         crease: false,
         u_closed: true,
         zone: "",
     );
-    ([single_band] |> bandmesh(res_u: 120)).surface
+    head_shell = ([single_band] |> bandmesh(res_u: 120)).surface;
+    neck_cyl = build_neck_cylinder();
+    smooth_union(
+        surfaces: [head_shell, neck_cyl],
+        blend: 0.014,
+        res: 96,
+        padding: 0.016,
+        color: c,
+        name: "clay",
+    )
 }
 
 /// Samples a closed 360-degree radial ring on `target` at height `y` by raycasting inward toward `(0, y, center_z)`.
