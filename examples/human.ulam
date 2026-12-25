@@ -1,4 +1,4 @@
-#!/usr/bin/env -S ulam common.ulam loft.ulam head.ulam human.ulam
+#!/usr/bin/env -S ulam common.ulam cage.ulam loft.ulam head_cage.ulam head.ulam human.ulam
 
 // Pure lofted human mannequin study matching `examples/human_*_ref.png`.
 // Primary volumes are Catmull-Rom lofted cross-sections along 3D rails parameterized by

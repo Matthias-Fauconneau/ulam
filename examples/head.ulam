@@ -1,261 +1,21 @@
-#!/usr/bin/env -S ulam common.ulam loft.ulam human.ulam head.ulam
-// Reusable high-detail human head module (meters, +Y up, +Z front).
+#!/usr/bin/env -S ulam common.ulam cage.ulam loft.ulam human.ulam head_cage.ulam head.ulam
+// Head assembly & glue module (meters, +Y up, +Z front).
+//
+// `examples/head_cage.ulam` is the single geometry source for the head cage, silhouette parameters,
+// proportions, and base boundary ring (`head_cage_base_loop`).
+// This module holds only non-cage composition:
+//   - Neck-to-torso collar welding (`sample_neck_loop`, `head_base_loop`, `build_head_assembly`).
+//   - Deterministic landmark anchors (`head_cage_ear_anchor`, `eye_socket_center`).
+//   - Ear / eye / eyelid / brow / hair sub-assemblies.
+//   - Stage 2 local sculpting, socket extrusion, and procedural material/bake wiring.
 
-// --- Three Orthogonal, Low-Dimensional Head Parameter Sets ---
-// Kept intentionally decoupled so each set can be fitted independently with
-// `scripts/fit-silhouette.py --let-field` without parameters fighting each other.
-
-/// Set 1: Global cranial, jaw & front-silhouette envelope (never modifies midline facial features).
-let head_cranium_params = (
-    scale_width: 1.0000,
-    width_neck_offset: 0.01524,
-    width_chin_offset: 0.00756,
-    width_jaw_offset: -0.00481,
-    width_cheek_offset: -0.00533,
-    width_brow_offset: -0.00269,
-    width_cranium_offset: -0.00393,
-    width_crown_shoulder_offset: 0.0049,
-    jaw_squareness_offset: 0.02445,
-    cranium_squareness_offset: -0.0121,
-    depth_back_offset: -0.00169,
-    depth_front_offset: 0.00147,
-    crown_lift: 0.00315,
-    nape_tuck: 0.00563,
-    throat_tuck: 0.00514,
-);
-
-/// Set 4: Ear placement & scale (used by both standalone `main()` and `build_head_assembly()`).
+/// Ear placement & scale tweaks applied on top of deterministic `head_cage_proportions()`.
 let head_ear_params = (
-    ear_x_offset: -0.00694,
-    ear_y_offset: 0.01291,
-    ear_z_offset: 0.0,
-    ear_scale: 1.16597,
+    ear_x_offset: 0.00000,
+    ear_y_offset: -0.00312,
+    ear_z_offset: 0.00000,
+    ear_scale_mul: 1.00000,
 );
-
-/// Set 2: Decoupled sagittal midline feature primitives (localized C^2 lobes on top of the envelope).
-let head_profile_params = (
-    chin_projection: -0.00965,
-    lip_upper_projection: 0.01386,
-    lip_lower_projection: 0.00401,
-    nose_tip_projection: -0.00897,
-    nose_tip_radius_x: 0.0227,
-    nose_tip_radius_y: 0.0291,
-    nose_tip_y_offset: -0.00043,
-    nose_bridge_projection: 0.00113,
-    brow_projection: -0.01488,
-);
-
-/// Set 3: Decoupled lateral/anterior sculpting primitives (front & 3/4 views only).
-let head_lateral_params = (
-    eye_socket_depth: -0.0085,
-    cheekbone_height: 0.0045,
-    nose_alae_width: 0.0115,
-    nose_alae_projection: 0.0070,
-    philtrum_depth: -0.0016,
-);
-
-/// Evaluates a single cross-section ring of the feature-curve head loft.
-/// Uses the exact sagittal front/back bounds from `scripts/extract-profile.py` plus a
-/// focused midline protrusion (`nose_protrusion`) so the nose/lips/chin silhouette is built
-/// directly into the base loft topology rather than fighting Gaussian bumps on a flat wall.
-type HeadProfileKey = (
-    y: float,
-    half_width: float,
-    z_back: float,
-    z_front_cheek: float,
-    z_front_midline: float,
-    midline_power: float,
-    squareness: float,
-);
-
-fn head_key(
-    y: float,
-    half_width: float,
-    z_back: float,
-    z_front_cheek: float,
-    z_front_midline: float,
-    midline_power: float = 12.0,
-    squareness: float = 0.94,
-) -> HeadProfileKey = (
-    y: y,
-    half_width: half_width,
-    z_back: z_back,
-    z_front_cheek: z_front_cheek,
-    z_front_midline: z_front_midline,
-    midline_power: midline_power,
-    squareness: squareness,
-);
-
-/// Evaluates an unclamped C1 cubic Hermite segment weighted by physical spacing `dy`
-/// so smooth lateral/back channels (`half_width`, `z_back`, `z_front_cheek`) never freeze vertical tangents.
-fn smooth_hermite_val(
-    v0: float,
-    v1: float,
-    v2: float,
-    v3: float,
-    h00: float,
-    h10: float,
-    h01: float,
-    h11: float,
-    dy: float,
-    dy0: float,
-    dy1: float,
-    has_prev: bool,
-    has_next: bool,
-) -> float {
-    d_curr = (v2 - v1) / dy;
-    m1 = if has_prev { (v2 - v0) / dy0 } else { d_curr };
-    m2 = if has_next { (v3 - v1) / dy1 } else { d_curr };
-    h00 * v1 + h10 * m1 + h01 * v2 + h11 * m2
-}
-
-/// Evaluates a monotone C1 cubic Hermite segment weighted by physical spacing `dy`
-/// (Fritsch-Carlson slope limiting eliminates overshoot creases on tight feature transitions).
-fn hermite_val(
-    v0: float,
-    v1: float,
-    v2: float,
-    v3: float,
-    h00: float,
-    h10: float,
-    h01: float,
-    h11: float,
-    dy: float,
-    dy0: float,
-    dy1: float,
-    has_prev: bool,
-    has_next: bool,
-) -> float {
-    d_curr = (v2 - v1) / dy;
-    m1_raw = if has_prev { (v2 - v0) / dy0 } else { d_curr };
-    m2_raw = if has_next { (v3 - v1) / dy1 } else { d_curr };
-    d_prev = if has_prev { (v1 - v0) / max_f(0.00001, dy0 - dy) } else { d_curr };
-    d_next = if has_next { (v3 - v2) / max_f(0.00001, dy1 - dy) } else { d_curr };
-    m1 = if has_prev && (d_prev * d_curr <= 0.0) { 0.0 } else { clamp(m1_raw, -3.0 * abs(d_curr), 3.0 * abs(d_curr)) };
-    m2 = if has_next && (d_curr * d_next <= 0.0) { 0.0 } else { clamp(m2_raw, -3.0 * abs(d_curr), 3.0 * abs(d_curr)) };
-    h00 * v1 + h10 * m1 + h01 * v2 + h11 * m2
-}
-
-/// Layer 1: Compact-support C2 Wendland anatomical feature kernels applied in (x, y) space.
-/// Because every kernel hits exact 0.0 (value, slope, curvature) outside its elliptical/capsule footprint,
-/// mouth, lip, nose, and chin features CANNOT leak horizontally across the cheek or neck.
-fn apply_head_feature_kernels(surface: Surface) -> Surface {
-    h = human_landmarks;
-    p = head_profile_params;
-    displace(surface, recompute_normals: true, field: fn(pos: Vec3, normal: Vec3, _uv: uv) -> Vec3 {
-        if pos.y < h.y_neck_mid || pos.z < 0.01 {
-            v3(0.0, 0.0, 0.0)
-        } else {
-            ax = abs(pos.x);
-            y = pos.y;
-            front_w = smoothstep(0.10, 0.55, normal.z);
-
-            // Nose dorsal bridge slopes smoothly from nasion (eye line) down to a tunable, rounded nose tip
-            tip_y = 1.6540 + p.nose_tip_y_offset;
-            bridge_slope = smoothstep(h.y_eye + 0.004, tip_y, y);
-            nose_bridge = (0.014 + p.nose_bridge_projection * 0.5) * bridge_slope * kernel_capsule_2d(ax, y, 0.0, h.y_eye + 0.002, 0.0, tip_y, max_f(0.014, p.nose_tip_radius_x));
-            nose_tip = (0.017 + p.nose_tip_projection) * kernel_ellipse_2d(ax, y, 0.0, tip_y, max_f(0.012, p.nose_tip_radius_x), max_f(0.012, p.nose_tip_radius_y));
-            subnasale = -0.005 * kernel_ellipse_2d(ax, y, 0.0, 1.637, 0.022, 0.014);
-
-            // Soft full upper & lower lip capsules + gentle oral fissure groove
-            upper_lip = (0.009 + p.lip_upper_projection * 0.5) * kernel_capsule_2d(ax, y, 0.0, 1.6285, 0.019, 1.6260, 0.015);
-            mouth_groove = -0.0035 * kernel_capsule_2d(ax, y, 0.0, 1.6200, 0.020, 1.6195, 0.0075);
-            lower_lip = (0.009 + p.lip_lower_projection * 0.5) * kernel_capsule_2d(ax, y, 0.0, 1.6130, 0.017, 1.6140, 0.015);
-
-            // Chin (mentum) lobe & gentle brow ridge capsule
-            chin = (0.014 + p.chin_projection * 0.6) * kernel_ellipse_2d(ax, y, 0.0, 1.592, 0.030, 0.024);
-            // Crisp compact-support C2 submental carve & continuous menton->gonion jawline (no midline cleft).
-            // Positioned right under the chin so it never bites into the neck base at y_neck_mid (1.552).
-            submental_carve = -0.016 * kernel_ellipse_2d(ax, y, 0.0, 1.571, 0.052, 0.015);
-            jawline_ridge = 0.008 * kernel_capsule_2d(ax, y, 0.0, 1.586, 0.058, 1.608, 0.019);
-            brow = (0.006 + p.brow_projection * 0.3) * kernel_capsule_2d(ax, y, 0.0, h.y_brow, 0.044, h.y_brow - 0.003, 0.024);
-
-            dz = (nose_bridge + nose_tip + subnasale + upper_lip + mouth_groove + lower_lip + chin + submental_carve + jawline_ridge + brow) * front_w;
-            v3(0.0, 0.0, dz)
-        }
-    })
-}
-
-/// Feature-curve pure-lofted head base egg (7 smooth knots only — NO mouth/nose/chin knots in the ring stack!).
-/// Compact-support C2 Wendland feature kernels are layered on top by `apply_head_feature_kernels()`,
-/// making circumferential horizontal cheek creases mathematically impossible.
-fn build_head() -> Surface {
-    h = human_landmarks;
-    cr = head_cranium_params;
-    c = h.clay_color;
-    keys = [
-        // Pure smooth neck -> jaw -> cheek -> brow -> cranium -> crown envelope (zero feature kinks).
-        head_key(h.y_neck_mid,         h.x_neck_mid + cr.width_neck_offset,                     -0.0830 + cr.nape_tuck,  0.0290,  0.0200 + cr.throat_tuck,  4.0, 0.96),
-        head_key(h.y_chin,             h.x_chin + cr.width_chin_offset,                         -0.0733,  0.0680,  0.0740,  4.0, clamp(0.91 + cr.jaw_squareness_offset, 0.55, 1.15)),
-        head_key(h.y_jaw,              h.x_jaw + cr.width_jaw_offset,                           -0.0659,  0.0870,  0.0900,  4.0, clamp(0.93 + cr.jaw_squareness_offset, 0.55, 1.15)),
-        head_key(h.y_cheek,            h.x_cheek + cr.width_cheek_offset,                       -0.0860,  0.0920,  0.0930,  4.0, 0.94),
-        head_key(h.y_brow,             h.x_brow + cr.width_brow_offset,                         -0.0958,  0.0940,  0.0945,  4.0, clamp(0.95 + cr.cranium_squareness_offset, 0.55, 1.15)),
-        head_key(h.y_cranium,          h.x_cranium + cr.width_cranium_offset,                   -0.0911,  0.0904,  0.0904,  4.0, clamp(0.96 + cr.cranium_squareness_offset, 0.55, 1.15)),
-        head_key(h.y_crown_shoulder,   h.x_crown_shoulder + cr.width_crown_shoulder_offset,     -0.0641,  0.0620,  0.0620,  4.0, 0.96),
-        head_key(h.y_crown - 0.006,    0.032,                -0.0380,  0.0340,  0.0340,  4.0, 0.98),
-        head_key(h.y_crown + 0.002,    0.0001,               -0.0001,  0.0001,  0.0001,  4.0, 1.00),
-    ];
-    n = len(keys) - 1;
-    y_min = keys[0].y;
-    y_max = keys[n].y;
-    single_band = (
-        field: fn(u: float, t: float) -> Vertex {
-            y_raw = lerp(y_min, y_max, clamp(t, 0.0, 1.0));
-            i = if y_raw >= keys[7].y { 7 }
-                else if y_raw >= keys[6].y { 6 }
-                else if y_raw >= keys[5].y { 5 }
-                else if y_raw >= keys[4].y { 4 }
-                else if y_raw >= keys[3].y { 3 }
-                else if y_raw >= keys[2].y { 2 }
-                else if y_raw >= keys[1].y { 1 }
-                else { 0 };
-            k0 = keys[if i > 0 { i - 1 } else { 0 }];
-            k1 = keys[i];
-            k2 = keys[i + 1];
-            k3 = keys[if i + 2 <= n { i + 2 } else { n }];
-            has_prev = i > 0;
-            has_next = i + 2 <= n;
-            dy = max_f(0.00001, k2.y - k1.y);
-            dy0 = max_f(0.00001, k2.y - k0.y);
-            dy1 = max_f(0.00001, k3.y - k1.y);
-            lt = clamp((y_raw - k1.y) / dy, 0.0, 1.0);
-            t2 = lt * lt;
-            t3 = t2 * lt;
-            h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
-            h10 = (t3 - 2.0 * t2 + lt) * dy;
-            h01 = -2.0 * t3 + 3.0 * t2;
-            h11 = (t3 - t2) * dy;
-            crown_w = smoothstep(h.y_brow, h.y_crown, y_raw);
-            y = y_raw + cr.crown_lift * crown_w;
-            hw = max_f(0.0001, smooth_hermite_val(k0.half_width, k1.half_width, k2.half_width, k3.half_width, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) * cr.scale_width);
-            back_shift = cr.depth_back_offset * smoothstep(h.y_jaw, h.y_cranium, y_raw);
-            zb = hermite_val(k0.z_back, k1.z_back, k2.z_back, k3.z_back, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) + back_shift;
-            front_shift = cr.depth_front_offset * smoothstep(h.y_neck_mid, h.y_jaw, y_raw);
-            zf = smooth_hermite_val(k0.z_front_cheek, k1.z_front_cheek, k2.z_front_cheek, k3.z_front_cheek, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) + front_shift;
-            zm = smooth_hermite_val(k0.z_front_midline, k1.z_front_midline, k2.z_front_midline, k3.z_front_midline, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) + front_shift;
-            mp = max_f(1.5, smooth_hermite_val(k0.midline_power, k1.midline_power, k2.midline_power, k3.midline_power, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next));
-            sq = clamp(smooth_hermite_val(k0.squareness, k1.squareness, k2.squareness, k3.squareness, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next), 0.55, 1.15);
-            theta = u * 2.0 * pi;
-            ct = cos(theta);
-            st = sin(theta);
-            sx = if ct < 0.0 { pow(-ct, sq) } else { -pow(ct, sq) };
-            sz = if st < 0.0 { -pow(-st, sq) } else { pow(st, sq) };
-            z_center = 0.5 * (zb + zf);
-            half_depth = max_f(0.0001, 0.5 * (zf - zb));
-            front_w = max_f(0.0, st);
-            midline_bump = (zm - zf) * pow(front_w, mp);
-            (position: v3(sx * hw, y, z_center + sz * half_depth + midline_bump), color: c)
-        },
-        res_v: 120,
-        v0: 0.0,
-        v1: 1.0,
-        crease: false,
-        u_closed: true,
-        zone: "",
-    );
-    ([single_band] |> bandmesh(res_u: 128)).surface
-        |> apply_head_feature_kernels()
-}
 
 /// Samples a closed 360-degree radial ring on `target` at height `y` by raycasting inward toward `(0, y, center_z)`.
 fn sample_neck_loop(target: Surface, y: float, center_z: float, res_u: int = 72) -> Loop {
@@ -277,31 +37,20 @@ fn sample_neck_loop(target: Surface, y: float, center_z: float, res_u: int = 72)
     (points: pts, closed: true)
 }
 
-/// Builds the exact closed ring matching `build_head()`'s bottom `head_key` at `y_neck_mid`.
-fn head_base_loop(res_u: int = 72) -> Loop {
-    h = human_landmarks;
-    cr = head_cranium_params;
-    y = h.y_neck_mid;
-    hw = (h.x_neck_mid + cr.width_neck_offset) * cr.scale_width;
-    zb = -0.0830 + cr.nape_tuck;
-    zf = 0.0290;
-    zm = 0.0200 + cr.throat_tuck;
-    z_center = 0.5 * (zb + zf);
-    half_depth = 0.5 * (zf - zb);
-    pts = range(0, res_u) |>> fn(i: int) -> (position: Vec3, normal: Vec3, uv: uv) {
-        u = i / res_u;
-        theta = u * 2.0 * pi;
-        ct = cos(theta);
-        st = sin(theta);
-        sq = 0.96;
-        sx = if ct < 0.0 { pow(-ct, sq) } else { -pow(ct, sq) };
-        sz = if st < 0.0 { -pow(-st, sq) } else { pow(st, sq) };
-        front_w = max_f(0.0, st);
-        midline_bump = (zm - zf) * pow(front_w, 4.0);
-        pos = v3(sx * hw, y, z_center + sz * half_depth + midline_bump);
-        (position: pos, normal: norm3(v3(sx, 0.0, sz)), uv: (u: u, v: 1.0))
-    };
-    (points: pts, closed: true)
+/// Delegates directly to `head_cage_base_loop()` so collar welds always match row 0 of the head cage.
+fn head_base_loop(res_u: int = 72) -> Loop = head_cage_base_loop(res_u: res_u);
+
+/// Deterministic landmark-anchored ear root coordinate (no circular raycast onto displaced geometry).
+fn head_cage_ear_anchor(side: float) -> (x: float, y: float, z: float, scale: float) {
+    p = head_cage_proportions();
+    cp = head_cage_params;
+    ep = head_ear_params;
+    (
+        x: side * (p.hw_temple * 0.94 + ep.ear_x_offset),
+        y: p.ear_center_y + ep.ear_y_offset,
+        z: -0.025 + cp.ear_z_offset + ep.ear_z_offset,
+        scale: p.ear_scale * ep.ear_scale_mul,
+    )
 }
 
 fn build_ear(
@@ -313,31 +62,18 @@ fn build_ear(
     use_head_ear_params: bool = true,
 ) -> Surface {
     h = human_landmarks;
-    cr = head_cranium_params;
-    ep = head_ear_params;
-    // Aligned vertically between nose base (1.642) and brow line (1.704).
-    // Pure explicit parametric auricle (no SDFs): smooth tilted backing shell with a soft
-    // single-bowl concha depression, continuous rolled C-helix merging into the rounded earlobe,
-    // smoothly tapered antihelix Y-fold (stem + superior/inferior crura), and anterior tragus.
-    // Pass `use_head_ear_params: false` with explicit `x_root_override`, `y_offset`, `z_offset`,
-    // and `scale` when a caller (such as `head_cage.ulam`) owns ear placement exclusively.
-    eff_y = if use_head_ear_params { ep.ear_y_offset + y_offset } else { y_offset };
-    eff_z = if use_head_ear_params { ep.ear_z_offset + z_offset } else { z_offset };
+    anchor = head_cage_ear_anchor(side);
+    eff_y = y_offset;
+    eff_z = z_offset;
     eff_scale = if scale > 0.0 {
-        if use_head_ear_params { ep.ear_scale * scale } else { scale }
-    } else if use_head_ear_params {
-        ep.ear_scale
+        if use_head_ear_params { anchor.scale * scale } else { scale }
     } else {
-        1.0
+        anchor.scale
     };
-    x_root = if x_root_override > -999.0 {
-        x_root_override
-    } else {
-        side * (h.x_cheek + cr.width_cheek_offset - 0.005 + (if use_head_ear_params { ep.ear_x_offset } else { 0.0 }))
-    };
+    x_root = if x_root_override > -999.0 { x_root_override } else { anchor.x };
     s = max_f(0.5, eff_scale);
-    cy = h.y_cheek - 0.004 + eff_y;
-    cz = -0.025 + eff_z;
+    cy = anchor.y + eff_y;
+    cz = anchor.z + eff_z;
 
     // Gentle ~12 deg natural posterior tilt around X so top leans back and lobe tucks forward
     ear_pt = fn(lx: float, ly: float, lz: float) -> Vec3 {
@@ -348,8 +84,6 @@ fn build_ear(
         v3(x_root + side * lx * s, cy + ry * s, cz + rz * s)
     };
 
-    // 1. Broad, smooth tilted ear backing shell — medial edge tucked into the skull (`-0.0055`..`-0.0038`)
-    // and thicker than the concha carve so the back face stays clean.
     plate_keys = [
         section_key(-0.026, -0.0012, 0.0058, -0.010,  0.005, 1.0),
         section_key(-0.018, -0.0002, 0.0064, -0.014,  0.009, 0.90),
@@ -361,11 +95,9 @@ fn build_ear(
     ];
     plate_raw = loft_vertical_rail(plate_keys, res_u: 44, steps: 6)
         |> map_vertices(recompute_normals: true, field: fn(pos: Vec3, norm: Vec3, uv: uv, color: Color) -> Vertex {
-            // Note: loft_vertical_rail uses (x, y, z); here y is local ly, x is local lx, z is local lz.
             (position: ear_pt(pos.x, pos.y, pos.z), normal: norm, uv: uv, color: color)
         })
         |> orient_outward();
-    // Single soft concave concha & fossa depression on the outer face only, undoing the ~12 deg `ear_pt` tilt.
     plate = displace(plate_raw, recompute_normals: true, field: fn(pos: Vec3, normal: Vec3, _uv: uv) -> Vec3 {
         out_w = smoothstep(0.20, 0.78, normal.x * side);
         ry = (pos.y - cy) / s;
@@ -380,7 +112,6 @@ fn build_ear(
         v3(side * carve, 0.0, 0.0)
     }) |> orient_outward();
 
-    // 2. Smooth continuous rolled C-helix rim wrapping cleanly into the rounded earlobe
     helix_path = catmull_rom([
         ear_pt(0.0035,  0.0060,  0.0105),
         ear_pt(0.0062,  0.0185,  0.0095),
@@ -408,7 +139,6 @@ fn build_ear(
         cap_ends: true,
     );
 
-    // 3. Smooth antihelix main stem + superior crus (tapers flush into the shell at both ends)
     antihelix_path = catmull_rom([
         ear_pt(0.0042, -0.0130, -0.0030),
         ear_pt(0.0066, -0.0025, -0.0078),
@@ -429,7 +159,6 @@ fn build_ear(
         cap_ends: true,
     );
 
-    // 4. Inferior crus branching cleanly from the upper antihelix stem to merge flush into the shell
     inferior_crus_path = catmull_rom([
         ear_pt(0.0068, 0.0095, -0.0068),
         ear_pt(0.0074, 0.0112,  0.0005),
@@ -449,7 +178,6 @@ fn build_ear(
         cap_ends: true,
     );
 
-    // 5. Soft rounded tragus guarding the anterior concha opening
     tragus_path = catmull_rom([
         ear_pt(0.0024,  0.0015, 0.0092),
         ear_pt(0.0052, -0.0045, 0.0098),
@@ -469,7 +197,6 @@ fn build_ear(
         cap_ends: true,
     ) |> orient_outward();
 
-    // 6. Soft rounded antitragus across the intertragic notch from the tragus
     antitragus_path = catmull_rom([
         ear_pt(0.0046, -0.0145,  0.0032),
         ear_pt(0.0074, -0.0132, -0.0002),
@@ -500,18 +227,15 @@ fn build_ear(
 }
 
 fn eye_socket_center(side: float, target: Surface, z_override: float = -1000.0) -> Vec3 {
-    h = human_landmarks;
+    p = head_cage_proportions();
     cx = side * 0.027;
-    cy = h.y_eye;
-    // Prefer an explicit landmark/param Z anchor (`z_override`) to avoid circular raycast coupling
-    // against open-loop orbital recesses, brow overhangs, or extruded socket collars.
+    cy = p.y_eye_eff;
     surface_z = if z_override > -999.0 {
         z_override
     } else {
-        hit = raycast(target, v3(cx, cy, h.z_brow_front + 0.04), v3(0.0, 0.0, -1.0), max_dist: 0.10);
-        if hit.hit { hit.position.z } else { 0.082 }
+        hit = raycast(target, v3(cx, cy, p.z_brow + 0.04), v3(0.0, 0.0, -1.0), max_dist: 0.10);
+        if hit.hit { hit.position.z } else { head_cage_params.eye_plane_z }
     };
-    // sclera_r = 0.0105; seating center 0.0058 behind the socket plane exposes a natural curved dome.
     v3(cx, cy, surface_z - 0.0058)
 }
 
@@ -525,41 +249,29 @@ fn build_eyelids(side: float, target: Surface, z_override: float = -1000.0) -> S
     r_inner = sclera_r + 0.0003;
     r_outer = sclera_r + 0.0025;
 
-    // Closed spherical-shell eyelid band wrapping flush over the eyeball sphere (`r_inner` -> `r_outer`)
-    // and tucking deeply back into the orbital socket wall (eliminates floating rim strips).
     make_lid_shell = fn(is_upper: bool) -> Surface {
         sign_y = if is_upper { 1.0 } else { -1.0 };
         max_open = if is_upper { 0.34 } else { 0.28 };
         max_fold = if is_upper { 0.62 } else { 0.52 };
         lid_band = (
             field: fn(u: float, t: float) -> Vertex {
-                // u in [0, 1] always runs monotonically from left (-X) to right (+X) so winding never flips on side=-1.0.
                 s_x = u * 2.0 - 1.0;
-                // Medial-to-lateral coordinate s_u (-1 inner canthus -> +1 outer canthus)
                 s_u = side * s_x;
                 arch = max_f(0.0, 1.0 - s_u * s_u);
-                // Slightly asymmetric almond curve: upper lid peaks slightly medially, lower slightly laterally
                 skew = if is_upper { 0.08 * (1.0 - s_u) } else { 0.06 * (1.0 + s_u) };
                 phi_margin = sign_y * (0.03 + max_open * pow(arch, 0.72) + skew * arch * 0.30);
                 phi_root = sign_y * (0.14 + max_fold * pow(arch, 0.48));
-
-                // Flip cross-section angle sign for the lower lid so dP/du x dP/dt always points outward.
                 ang = (if is_upper { 1.0 } else { -1.0 }) * t * 2.0 * pi;
                 v_blend = 0.5 - 0.5 * cos(ang);
                 thickness = sin(ang);
                 phi = lerp(phi_margin, phi_root, v_blend);
-
-                // Gently pinch thickness at inner/outer canthi while keeping a firm lid margin lip
                 canthus_pinch = 0.38 + 0.62 * pow(arch, 0.50);
-                // Anchor the outer lid root seamlessly back into the orbital cutout rim with a gentle collar flare
                 collar_flare = 0.0014 * smoothstep(0.68, 1.0, v_blend) * pow(arch, 0.45);
                 socket_tuck = if is_upper { 0.0028 * v_blend } else { 0.0022 * v_blend };
                 rad = lerp(r_inner, r_outer, max_f(0.0, 0.5 + 0.5 * thickness)) * canthus_pinch
                     + (1.0 - canthus_pinch) * (sclera_r + 0.0005)
                     + collar_flare
                     - socket_tuck;
-
-                // Slight inward curvature along azimuth for crisp spherical wrap around the cornea
                 az = s_x * 1.24 * (0.94 + 0.06 * v_blend);
                 cos_phi = cos(phi);
                 sin_phi = sin(phi);
@@ -625,7 +337,6 @@ fn build_eye(side: float, target: Surface, z_override: float = -1000.0) -> Surfa
     iris = ([iris_band] |> bandmesh(res_u: 12)).surface
         |> material(name: "eye_iris", roughness: 0.05, metallic: 0.0, clearcoat: 1.0, clearcoat_roughness: 0.03, ior: 1.38);
 
-    // Glossy wet tear meniscus tucked along the lower lid margin to catch a crisp specular highlight
     tear_path = catmull_rom([
         v3(cx - side * 0.0096, cy - 0.0010, cz + 0.0056),
         v3(cx - side * 0.0048, cy - 0.0033, cz + sclera_r * 0.90),
@@ -675,18 +386,15 @@ fn build_hair() -> Surface {
 
 fn build_eyebrow(side: float, target: Surface) -> Surface {
     h = human_landmarks;
+    p = head_cage_proportions();
     c = h.hair_color;
-    // Closed arched brow volume conformed once onto the post-sculpt brow ridge via directional -Z raycast.
-    // Smoothly tapers to 0 at both the medial root (t=0) and lateral tail (t=1) so no flat end cap shows,
-    // and adds subtle directional strand ripples along the hair flow.
     spine = range(0, 11) |>> fn(i: int) -> Vec3 {
         t = i / 10.0;
         x = side * (0.011 + 0.037 * t);
         arch = 0.0044 * sin(t * pi * 0.85) + 0.0014 * t - 0.0048 * t * t;
-        y_center = h.y_brow - 0.0034 + arch;
-        hit = raycast(target, v3(x, y_center, h.z_brow_front + 0.04), v3(0.0, 0.0, -1.0), max_dist: 0.10);
-        z_surf = if hit.hit { hit.position.z } else { h.z_brow_front - 0.012 * t * t };
-        // Tuck both ends cleanly into the brow skin so no floating root seam appears
+        y_center = p.y_brow_eff - 0.0034 + arch;
+        hit = raycast(target, v3(x, y_center, p.z_brow + 0.04), v3(0.0, 0.0, -1.0), max_dist: 0.10);
+        z_surf = if hit.hit { hit.position.z } else { p.z_brow - 0.012 * t * t };
         end_tuck = smoothstep(0.0, 0.16, t) * (1.0 - smoothstep(0.84, 1.0, t));
         v3(x, y_center, z_surf + 0.0009 * end_tuck - 0.0008 * (1.0 - end_tuck))
     };
@@ -694,13 +402,11 @@ fn build_eyebrow(side: float, target: Surface) -> Surface {
     sweep_profile(
         curve: path,
         profile: fn(u: float, t: float) -> (x: float, y: float) {
-            // Taper smoothly to zero at both medial and lateral tips (eliminates flat blue/pink end caps)
             head_taper = smoothstep(0.0, 0.18, t);
             tail_taper = 1.0 - smoothstep(0.55, 1.0, t) * 0.88;
             tip_fade = 1.0 - smoothstep(0.90, 1.0, t);
             taper = head_taper * tail_taper * tip_fade;
             theta = u * 2.0 * pi;
-            // Subtle directional hair-strand fluting along u
             strand = 1.0 + 0.08 * sin(theta * 5.0 + t * 8.0);
             (x: cos(theta) * 0.0042 * taper * strand, y: sin(theta) * 0.0030 * taper * strand)
         },
@@ -711,108 +417,209 @@ fn build_eyebrow(side: float, target: Surface) -> Surface {
     ) |> orient_outward()
 }
 
-/// Subtle secondary facial sculpting layered onto the feature-curve head loft.
-/// Because the nose, lips, chin, and brow silhouette are already encoded in `build_head()`,
-/// this pass only adds recessed orbital sockets, cheekbones, flared alae, and philtrum.
-fn sculpt_face(surface: Surface) -> Surface {
-    h = human_landmarks;
-    lat = head_lateral_params;
-    y_eye = h.y_eye;
-    y_nose_base = h.y_nose;
-    y_mouth = h.y_jaw;
-    displace(surface, recompute_normals: true, field: fn(pos: Vec3, normal: Vec3, _uv: uv) -> Vec3 {
+/// Applies Stage 2 local facial sculpting kernels onto the subdivided head-cage surface.
+fn sculpt_head_cage_features(base_surf: Surface) -> Surface {
+    p = head_cage_proportions();
+    cp = head_cage_params;
+    y_mouth = p.y_chin_eff + 0.36 * p.brow_to_chin;
+    y_tip = lerp(p.y_nose_eff, p.y_eye_eff, 0.20);
+    displace(base_surf, recompute_normals: true, field: fn(pos: Vec3, normal: Vec3, _uv: uv) -> Vec3 {
         ax = abs(pos.x);
         y = pos.y;
-        if y < h.y_neck_mid || pos.z < 0.015 {
-            v3(0.0, 0.0, 0.0)
-        } else {
-            front_mask = smoothstep(0.08, 0.55, normal.z);
+        z = pos.z;
+        p_sym = v3(ax, y, z);
+        front_w = smoothstep(0.08, 0.55, normal.z);
 
-            // Recessed orbital sockets and subtle upper/lower eyelid fullness
-            eye_socket = bump(y, y_eye, 0.014) * bump(ax, 0.027, 0.016) * lat.eye_socket_depth * front_mask;
-            upper_lid = bump(y, y_eye + 0.006, 0.0055) * bump(ax, 0.027, 0.011) * 0.0028 * front_mask;
-            lower_lid = bump(y, y_eye - 0.006, 0.0050) * bump(ax, 0.027, 0.010) * 0.0020 * front_mask;
+        upper_orbit = -0.0012 * kernel_ellipsoid_3d(p_sym, v3(0.029, p.y_eye_eff + 0.006, p.z_brow - 0.004), v3(0.020, 0.013, 0.034)) * front_w;
+        brow_arch = cp.brow_proj * kernel_capsule_2d(ax, y, 0.010, p.y_brow_eff + 0.001, 0.048, p.y_brow_eff - 0.002, 0.018) * front_w;
 
-            // Zygomatic cheekbones
-            cheekbone = bump(y, h.y_cheek + 0.004, 0.017) * bump(ax, 0.046, 0.018) * lat.cheekbone_height * smoothstep(0.0, 0.55, normal.z);
+        bridge_slope = smoothstep(p.y_eye_eff + 0.004, y_tip, y);
+        nose_bridge = (cp.nose_proj * 0.82) * bridge_slope * kernel_capsule_2d(ax, y, 0.0, p.y_eye_eff + 0.002, 0.0, y_tip, 0.018) * front_w;
+        nose_tip = (cp.nose_proj * 0.92) * kernel_ellipsoid_3d(p_sym, v3(0.0, y_tip, p.z_face + 0.006), v3(0.018, 0.018, 0.032)) * front_w;
+        nose_alae = 0.0062 * kernel_ellipsoid_3d(p_sym, v3(0.0135, p.y_nose_eff + 0.0055, p.z_face + 0.003), v3(0.011, 0.0105, 0.022)) * front_w;
+        alar_sulcus = -0.0024 * kernel_capsule_2d(ax, y, 0.0155, p.y_nose_eff + 0.011, 0.0195, p.y_nose_eff + 0.001, 0.0052) * front_w;
+        nostril_hollow = -0.0028 * kernel_ellipsoid_3d(p_sym, v3(0.0085, p.y_nose_eff + 0.0025, p.z_face + 0.004), v3(0.0052, 0.0042, 0.014)) * front_w;
+        subnasale = -0.0024 * kernel_ellipsoid_3d(p_sym, v3(0.0, p.y_nose_eff - 0.0045, p.z_face + 0.003), v3(0.024, 0.012, 0.026)) * front_w;
 
-            // Flared nostril alae & subtle philtrum groove (midline nose/lips/chin live in the base loft!)
-            nose_alae = bump(y, y_nose_base + 0.006, 0.0075) * bump(ax, lat.nose_alae_width, 0.0070) * lat.nose_alae_projection * front_mask;
-            philtrum = bump(y, 0.5 * (y_nose_base + y_mouth), 0.0055) * bump(ax, 0.0, 0.0038) * lat.philtrum_depth * front_mask;
+        lw = cp.lip_half_width;
+        cupids_bow = 0.0014 * smoothstep(0.002, 0.009, ax) * (1.0 - smoothstep(0.009, 0.018, ax));
+        philtrum = -0.0018 * kernel_capsule_2d(ax, y, 0.0, p.y_nose_eff - 0.007, 0.0, y_mouth + 0.007, 0.0052) * front_w;
+        philtral_columns = 0.0009 * kernel_capsule_2d(ax, y, 0.0052, p.y_nose_eff - 0.007, 0.0068, y_mouth + 0.007, 0.0038) * front_w;
+        upper_lip = (0.0056 + cupids_bow) * kernel_capsule_2d(ax, y, 0.0, y_mouth + 0.0058, lw * 0.84, y_mouth + 0.0036, 0.0130) * front_w;
+        lower_lip = 0.0052 * kernel_capsule_2d(ax, y, 0.0, y_mouth - 0.0062, lw * 0.76, y_mouth - 0.0042, 0.0132) * front_w;
+        stomion = -(cp.lip_depth * 0.65) * kernel_capsule_2d(ax, y, 0.0, y_mouth, lw * 0.90, y_mouth - 0.0002, 0.0038) * front_w;
+        mouth_corners = -0.0014 * kernel_ellipsoid_3d(p_sym, v3(lw, y_mouth - 0.0002, p.z_face), v3(0.010, 0.009, 0.020)) * front_w;
+        labiomental = -0.0012 * kernel_capsule_2d(ax, y, 0.0, y_mouth - 0.014, 0.016, y_mouth - 0.0134, 0.0105) * front_w;
 
-            dz = eye_socket + upper_lid + lower_lid + cheekbone + nose_alae + philtrum;
-            v3(0.0, 0.0, dz)
-        }
+        dn = upper_orbit + brow_arch + mouth_corners + labiomental;
+        dz = nose_bridge + nose_tip + nose_alae + alar_sulcus + nostril_hollow + subnasale + philtrum + philtral_columns + upper_lip + lower_lip + stomion;
+        v3(normal.x * dn, normal.y * dn, normal.z * dn + dz)
     })
+        |> smooth_mesh(iterations: 1, strength: 0.25)
+        |> material(name: "clay", roughness: 0.78, metallic: 0.0)
 }
 
-/// Projects fine head & neck anatomical creases/ridges onto the head mesh.
-fn apply_head_curves(surface: Surface) -> Surface {
+/// Bakes subtle procedural clay grain onto a UV-unwrapped head surface.
+fn bake_clay_head(surface: Surface) -> Surface {
     h = human_landmarks;
-    sculpt_curves(surface, recompute_normals: true, curves: [
-        (curve: catmull_rom([v3(0.0, h.y_brow - 0.002, h.z_brow_front + 0.03), v3(0.046, h.y_brow - 0.006, h.z_brow_front + 0.01)]), width: 0.010, depth: 0.0032, samples: 12, max_dist: 0.08, mirror_x: true, end_taper: 0.18),
-        (curve: catmull_rom([v3(0.014, h.y_eye + 0.005, h.z_brow_front + 0.03), v3(0.027, h.y_eye + 0.009, h.z_brow_front + 0.03), v3(0.041, h.y_eye + 0.004, h.z_brow_front + 0.02)]), width: 0.0034, depth: -0.0020, samples: 14, max_dist: 0.06, mirror_x: true, end_taper: 0.20),
-        (curve: catmull_rom([v3(0.016, h.y_eye - 0.005, h.z_brow_front + 0.03), v3(0.027, h.y_eye - 0.008, h.z_brow_front + 0.03), v3(0.039, h.y_eye - 0.005, h.z_brow_front + 0.02)]), width: 0.0032, depth: -0.0014, samples: 12, max_dist: 0.06, mirror_x: true, end_taper: 0.24),
-        (curve: catmull_rom([v3(0.010, h.y_nose + 0.016, h.z_nose_front + 0.04), v3(0.015, h.y_nose + 0.007, h.z_nose_front + 0.04), v3(0.016, h.y_nose + 0.002, h.z_nose_front + 0.03)]), width: 0.0036, depth: -0.0020, samples: 12, max_dist: 0.06, mirror_x: true, end_taper: 0.25),
-        (curve: catmull_rom([v3(-0.020, h.y_jaw - 0.001, h.z_jaw_front + 0.03), v3(0.0, h.y_jaw + 0.001, h.z_jaw_front + 0.03), v3(0.020, h.y_jaw - 0.001, h.z_jaw_front + 0.03)]), width: 0.0038, depth: -0.0026, samples: 16, max_dist: 0.06, mirror_x: false, end_taper: 0.20),
-        (curve: catmull_rom([v3(0.014, h.y_chin + 0.004, h.z_chin_front + 0.02), v3(h.x_jaw - 0.004, h.y_jaw + 0.004, h.z_jaw_front - 0.055), v3(h.x_jaw - 0.008, h.y_nose + 0.006, -0.020)]), width: 0.012, depth: 0.0032, samples: 16, max_dist: 0.08, mirror_x: true, end_taper: 0.22),
-        (curve: catmull_rom([v3(0.010, h.y_neck_base + 0.010, h.z_neck_base_front + 0.03), v3(0.048, h.y_nose - 0.010, -0.025)]), width: 0.012, depth: 0.0034, samples: 12, max_dist: 0.08, mirror_x: true, end_taper: 0.20),
-    ])
+    surface
+        |> unwrap_box_uvs(gutter: 0.02)
+        |> bake(
+            rays: 0,
+            target: "texture",
+            resolution: 1024,
+            shade: fn(pos: Vec3, _norm: Vec3) -> (color: Color, roughness: float, metallic: float) {
+                grain = noise(17, pos.x * 220.0, pos.y * 220.0, pos.z * 220.0);
+                broad = noise(41, pos.x * 42.0, pos.y * 42.0, pos.z * 42.0);
+                tint = 0.97 + 0.03 * broad + 0.018 * grain;
+                base = h.clay_color;
+                (
+                    color: rgb(base.r * tint, base.g * (tint - 0.004 * grain), base.b * (tint - 0.006 * grain)),
+                    roughness: clamp(0.76 + 0.06 * grain + 0.03 * broad, 0.64, 0.90),
+                    metallic: 0.0,
+                )
+            },
+        )
+        |> material(name: "clay", roughness: 0.78, metallic: 0.0)
 }
 
-/// Assembles the complete high-detail head and bridges its base loop flush onto `torso_body`.
-fn build_head_assembly(torso_body: Surface) -> Surface {
+/// Assembles the head from `head_cage.ulam` and welds its exact bottom boundary onto `torso_body`.
+fn build_head_assembly(
+    torso_body: Surface,
+    include_features: bool = true,
+    subdivide: int = 3,
+) -> Surface {
     h = human_landmarks;
-    head_mesh = build_head()
-        |> subdivide_regions(regions: [
-            (min: v3(-0.070, h.y_chin - 0.015, 0.040), max: v3(0.070, h.y_brow + 0.025, 0.140), target_edge: 0.0026, max_subdiv: 2),
-        ])
-        |> sculpt_face()
-        |> apply_head_curves()
-        |> material(name: "clay", roughness: 0.78, metallic: 0.0);
+    p = head_cage_proportions();
+    cp = head_cage_params;
 
-    // Seamless `bridge_loops` neck weld connecting `torso_body` at y_neck_base+0.018 to `head_mesh`'s base ring
+    base_surf = build_head_cage_surface(subdivide: subdivide, include_local_loops: include_features);
     neck_ring = sample_neck_loop(torso_body, h.y_neck_base + 0.018, -0.030, res_u: 72);
-    head_ring = head_base_loop(res_u: 72);
+    head_ring = head_cage_base_loop(res_u: 72);
     neck_collar = bridge_loops(neck_ring, head_ring, res_u: 72, res_v: 6, color: h.clay_color, ease: smooth)
         |> material(name: "clay", roughness: 0.78, metallic: 0.0);
 
-    ears = combine([
-        build_ear(1.0),
-        build_ear(-1.0),
-    ]) |> material(name: "clay", roughness: 0.78, metallic: 0.0);
+    if !include_features {
+        combine([
+            base_surf |> material(name: "clay", roughness: 0.78, metallic: 0.0),
+            neck_collar,
+        ])
+    } else {
+        sculpted = sculpt_head_cage_features(base_surf);
+        clay_textured = sculpted
+            |> extrude_loop(
+                depth: 0.0080,
+                inset: 0.16,
+                steps: 3,
+                direction: v3(0.0, 0.0, 1.0),
+                cap: true,
+                min: v3(-0.06, p.y_nose_eff + 0.008, 0.04),
+                max: v3(0.06, p.y_brow_eff + 0.016, 0.14),
+            )
+            |> bake_clay_head();
+        ears = combine([
+            build_ear(1.0),
+            build_ear(-1.0),
+        ]) |> material(name: "clay", roughness: 0.78, metallic: 0.0);
+        eyelids = combine([
+            build_eyelids(1.0, sculpted, z_override: cp.eye_plane_z),
+            build_eyelids(-1.0, sculpted, z_override: cp.eye_plane_z),
+        ]) |> material(name: "clay", roughness: 0.78, metallic: 0.0);
+        brows = combine([
+            build_eyebrow(1.0, sculpted),
+            build_eyebrow(-1.0, sculpted),
+        ]);
+        hair_and_brows = combine([
+            build_hair(),
+            brows,
+        ]) |> material(name: "hair", roughness: 0.62, metallic: 0.0);
+        eyes = combine([
+            build_eye(1.0, sculpted, z_override: cp.eye_plane_z),
+            build_eye(-1.0, sculpted, z_override: cp.eye_plane_z),
+        ]) |> orient_outward();
 
-    eyelids = combine([
-        build_eyelids(1.0, head_mesh),
-        build_eyelids(-1.0, head_mesh),
-    ]) |> material(name: "clay", roughness: 0.78, metallic: 0.0);
-
-    brows = combine([
-        build_eyebrow(1.0, head_mesh),
-        build_eyebrow(-1.0, head_mesh),
-    ]);
-
-    hair_and_brows = combine([
-        build_hair(),
-        brows,
-    ]) |> material(name: "hair", roughness: 0.62, metallic: 0.0);
-
-    eyes = combine([
-        build_eye(1.0, head_mesh),
-        build_eye(-1.0, head_mesh),
-    ]) |> orient_outward();
-
-    combine([head_mesh, neck_collar, ears, eyelids, hair_and_brows, eyes])
+        combine([clay_textured, neck_collar, ears, eyelids, hair_and_brows, eyes])
+    }
 }
 
-/// Standalone head-only entry point (shadowed when `human.ulam` follows `head.ulam`).
-/// Includes bilateral ears so the front-view silhouette fits temple width without stretching into the ears.
-/// Run head-only via:
-///   ulam examples/common.ulam examples/loft.ulam examples/human.ulam examples/head.ulam
-fn main() -> Surface {
-    combine([
-        build_head(),
-        build_ear(1.0),
-        build_ear(-1.0),
-    ]) |> material(name: "clay", roughness: 0.78, metallic: 0.0)
+/// Applies only the compact C2 nasal lobe (`nose_bridge`, `nose_tip`, `nose_alae`)
+/// onto the macro cage so profile silhouette fitting matches the nose without turning on eyes/lips.
+/// (`subnasale` stays in Stage 2 `sculpt_head_cage_features` where `upper_lip` balances it.)
+fn sculpt_head_nose(base_surf: Surface) -> Surface {
+    p = head_cage_proportions();
+    cp = head_cage_params;
+    y_tip = lerp(p.y_nose_eff, p.y_eye_eff, 0.20);
+    displace(base_surf, recompute_normals: true, field: fn(pos: Vec3, normal: Vec3, _uv: uv) -> Vec3 {
+        ax = abs(pos.x);
+        y = pos.y;
+        z = pos.z;
+        p_sym = v3(ax, y, z);
+        front_w = smoothstep(0.08, 0.55, normal.z);
+
+        bridge_slope = smoothstep(p.y_eye_eff + 0.004, y_tip, y);
+        nose_bridge = (cp.nose_proj * 0.82) * bridge_slope * kernel_capsule_2d(ax, y, 0.0, p.y_eye_eff + 0.002, 0.0, y_tip, 0.018) * front_w;
+        nose_tip = (cp.nose_proj * 0.92) * kernel_ellipsoid_3d(p_sym, v3(0.0, y_tip, p.z_face + 0.006), v3(0.018, 0.018, 0.032)) * front_w;
+        nose_alae = 0.0062 * kernel_ellipsoid_3d(p_sym, v3(0.0135, p.y_nose_eff + 0.0055, p.z_face + 0.003), v3(0.011, 0.0105, 0.022)) * front_w;
+
+        v3(0.0, 0.0, nose_bridge + nose_tip + nose_alae)
+    })
+        |> material(name: "clay", roughness: 0.78, metallic: 0.0)
+}
+
+/// Standalone head assembly entry point (shadowed when `human.ulam` follows `head.ulam`).
+/// Defaults to Stage 1 macro cage + deterministic ears + compact nose (`include_ears: true, include_nose: true`)
+/// so both front and profile silhouette fits anchor on the real silhouette without stretching `temple_width` or `z_front`.
+/// Pass `--include_features true --subdivide 3` for the full sculpted head with eyes, eyelids, and brows.
+fn main(include_features: bool = false, include_ears: bool = true, include_nose: bool = true, subdivide: int = 2) -> Surface {
+    p = head_cage_proportions();
+    cp = head_cage_params;
+    base_surf = build_head_cage_surface(subdivide: subdivide, include_local_loops: include_features);
+
+    if !include_features {
+        macro_head = if include_nose {
+            sculpt_head_nose(base_surf)
+        } else {
+            base_surf |> material(name: "clay", roughness: 0.78, metallic: 0.0)
+        };
+        if include_ears {
+            ears = combine([
+                build_ear(1.0),
+                build_ear(-1.0),
+            ]) |> material(name: "clay", roughness: 0.78, metallic: 0.0);
+            combine([macro_head, ears])
+        } else {
+            macro_head
+        }
+    } else {
+        sculpted = sculpt_head_cage_features(base_surf);
+        clay_textured = sculpted
+            |> extrude_loop(
+                depth: 0.0080,
+                inset: 0.16,
+                steps: 3,
+                direction: v3(0.0, 0.0, 1.0),
+                cap: true,
+                min: v3(-0.06, p.y_nose_eff + 0.008, 0.04),
+                max: v3(0.06, p.y_brow_eff + 0.016, 0.14),
+            )
+            |> bake_clay_head();
+        ears = combine([
+            build_ear(1.0),
+            build_ear(-1.0),
+        ]) |> material(name: "clay", roughness: 0.78, metallic: 0.0);
+        eyelids = combine([
+            build_eyelids(1.0, sculpted, z_override: cp.eye_plane_z),
+            build_eyelids(-1.0, sculpted, z_override: cp.eye_plane_z),
+        ]) |> material(name: "clay", roughness: 0.78, metallic: 0.0);
+        brows = combine([
+            build_eyebrow(1.0, sculpted),
+            build_eyebrow(-1.0, sculpted),
+        ]) |> material(name: "hair", roughness: 0.62, metallic: 0.0);
+        eyes = combine([
+            build_eye(1.0, sculpted, z_override: cp.eye_plane_z),
+            build_eye(-1.0, sculpted, z_override: cp.eye_plane_z),
+        ]) |> orient_outward();
+
+        combine([clay_textured, ears, eyelids, brows, eyes])
+    }
 }
