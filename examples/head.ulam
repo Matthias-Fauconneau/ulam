@@ -12,8 +12,8 @@
 /// Ear placement & scale tweaks applied on top of deterministic `head_cage_proportions()`.
 let head_ear_params = (
     ear_x_offset: 0.00000,
-    ear_y_offset: -0.0005,
-    ear_z_offset: 0.00597,
+    ear_y_offset: 0.00556,
+    ear_z_offset: 0.01716,
     ear_scale_mul: 1.00000,
 );
 
@@ -75,10 +75,10 @@ fn build_ear(
     cy = anchor.y + eff_y;
     cz = anchor.z + eff_z;
 
-    // Gentle ~12 deg natural posterior tilt around X so top leans back and lobe tucks forward
+    // Gentle ~12 deg natural posterior tilt around X so top leans back (-Z) and lobe tucks forward (+Z)
     ear_pt = fn(lx: float, ly: float, lz: float) -> Vec3 {
         cos_t = 0.978;
-        sin_t = 0.208;
+        sin_t = -0.208;
         ry = ly * cos_t - lz * sin_t;
         rz = ly * sin_t + lz * cos_t;
         v3(x_root + side * lx * s, cy + ry * s, cz + rz * s)
@@ -103,7 +103,7 @@ fn build_ear(
         ry = (pos.y - cy) / s;
         rz = (pos.z - cz) / s;
         cos_t = 0.978;
-        sin_t = 0.208;
+        sin_t = -0.208;
         ly = ry * cos_t + rz * sin_t;
         lz = -ry * sin_t + rz * cos_t;
         concha = kernel_ellipse_2d(lz, ly, 0.001, -0.003, 0.0095, 0.0125);
@@ -232,7 +232,7 @@ fn eye_socket_center(side: float, _target: Surface, z_override: float = -1000.0)
     cy = p.y_eye_eff;
     // Deterministic anatomical anchor: hard-clamp globe center strictly behind brow ridge line
     // (`sclera_r = 0.0105`, outer lid = `0.0130`), never raycasted onto displaced facial geometry.
-    socket_clearance = 0.0145;
+    socket_clearance = 0.0160;
     max_center_z = p.z_brow - socket_clearance;
     cz = if z_override > -999.0 {
         min_f(z_override, max_center_z)
@@ -276,8 +276,8 @@ fn build_eyelids(side: float, target: Surface, z_override: float = -1000.0) -> S
                     + (1.0 - canthus_pinch) * (sclera_r + 0.0005)
                     + collar_flare
                     - socket_tuck;
-                rad = max_f(sclera_r + 0.00035, raw_rad);
-                az = s_x * 1.24 * (0.94 + 0.06 * v_blend);
+                rad = max_f(sclera_r + 0.00055, raw_rad);
+                az = s_x * 1.34 * (0.94 + 0.06 * v_blend);
                 cos_phi = cos(phi);
                 sin_phi = sin(phi);
                 px = cx + sin(az) * cos_phi * rad;
@@ -436,12 +436,12 @@ fn sculpt_head_cage_features(base_surf: Surface) -> Surface {
         front_w = smoothstep(0.08, 0.55, normal.z);
         front_side_w = smoothstep(-0.15, 0.45, normal.z);
 
-        // Brow ridge, glabella, nasion dip, and orbital recess (eased medially to relax inner-corner pinch)
-        orbital_hollow = -0.0052 * kernel_ellipsoid_3d(p_sym, v3(0.0295, p.y_eye_eff + 0.001, p.z_brow - 0.004), v3(0.0205, 0.0135, 0.034)) * front_w;
+        // Brow ridge, glabella, nasion dip, and orbital recess (softened medially to eliminate inner-brow crease)
+        orbital_hollow = -0.0042 * kernel_ellipsoid_3d(p_sym, v3(0.0315, p.y_eye_eff + 0.001, p.z_brow - 0.004), v3(0.0215, 0.0145, 0.036)) * front_w;
         lower_orbit = -0.0018 * kernel_capsule_2d(ax, y, 0.014, p.y_eye_eff - 0.009, 0.038, p.y_eye_eff - 0.010, 0.0075) * front_w;
-        brow_arch = (cp.brow_proj * 1.15) * kernel_capsule_2d(ax, y, 0.011, p.y_brow_eff + 0.0005, 0.058, p.y_brow_eff - 0.0025, 0.020) * front_side_w;
-        glabella = 0.0014 * kernel_ellipsoid_3d(p_sym, v3(0.0, p.y_brow_eff - 0.001, p.z_brow), v3(0.025, 0.016, 0.032)) * front_w;
-        nasion_dip = -0.0030 * kernel_ellipsoid_3d(p_sym, v3(0.0, p.y_eye_eff + 0.007, p.z_brow - 0.002), v3(0.014, 0.0075, 0.022)) * front_w;
+        brow_arch = (cp.brow_proj * 1.15) * kernel_capsule_2d(ax, y, 0.010, p.y_brow_eff + 0.0005, 0.068, p.y_brow_eff - 0.0025, 0.023) * front_side_w;
+        glabella = 0.0011 * kernel_ellipsoid_3d(p_sym, v3(0.0, p.y_brow_eff - 0.001, p.z_brow), v3(0.032, 0.020, 0.036)) * front_w;
+        nasion_dip = -0.0018 * kernel_ellipsoid_3d(p_sym, v3(0.0, p.y_eye_eff + 0.007, p.z_brow - 0.002), v3(0.020, 0.011, 0.028)) * front_w;
 
         // Cheekbone (zygoma), sub-malar buccal hollow, and mandible/jaw plane transition
         zygoma = 0.0036 * kernel_capsule_2d(ax, y, 0.028, p.y_eye_eff - 0.018, 0.060, p.y_eye_eff - 0.010, 0.022) * front_side_w;
@@ -476,17 +476,17 @@ fn sculpt_head_cage_features(base_surf: Surface) -> Surface {
 
         lw = cp.lip_half_width;
         // Soft cylindrical dental-barrel wrap behind lips so view-normals curve smoothly around the muzzle
-        muzzle_wrap = 0.0036 * kernel_ellipsoid_3d(p_sym, v3(0.0, y_mouth, p.z_face - 0.004), v3(0.034, 0.022, 0.038)) * front_side_w;
+        muzzle_wrap = 0.0036 * kernel_ellipsoid_3d(p_sym, v3(0.0, y_mouth, p.z_face - 0.004), v3(0.044, 0.024, 0.038)) * front_side_w;
         cupids_bow = 0.0014 * smoothstep(0.002, 0.009, ax) * (1.0 - smoothstep(0.009, 0.018, ax));
         philtrum = -0.0018 * kernel_capsule_2d(ax, y, 0.0, p.y_nose_eff - 0.007, 0.0, y_mouth + 0.007, 0.0052) * front_w;
         philtral_columns = 0.0012 * kernel_capsule_2d(ax, y, 0.0052, p.y_nose_eff - 0.007, 0.0068, y_mouth + 0.007, 0.0038) * front_w;
         upper_tubercle = 0.0018 * kernel_ellipsoid_3d(p_sym, v3(0.0, y_mouth + 0.0048, p.z_face + 0.002), v3(0.009, 0.006, 0.018)) * front_w;
         lower_pads = 0.0016 * kernel_ellipsoid_3d(p_sym, v3(0.0085, y_mouth - 0.0056, p.z_face + 0.002), v3(0.011, 0.0065, 0.018)) * front_w;
-        upper_lip = (0.0056 + cupids_bow) * kernel_capsule_2d(ax, y, 0.0, y_mouth + 0.0058, lw * 0.88, y_mouth + 0.0038, 0.0148) * front_w;
-        lower_lip = 0.0058 * kernel_capsule_2d(ax, y, 0.0, y_mouth - 0.0062, lw * 0.82, y_mouth - 0.0040, 0.0150) * front_w;
+        upper_lip = (0.0039 + cupids_bow) * kernel_capsule_2d(ax, y, 0.0, y_mouth + 0.0058, lw * 0.88, y_mouth + 0.0038, 0.0148) * front_w;
+        lower_lip = 0.0041 * kernel_capsule_2d(ax, y, 0.0, y_mouth - 0.0062, lw * 0.82, y_mouth - 0.0040, 0.0150) * front_w;
         stomion = -(cp.lip_depth * 0.50) * kernel_capsule_2d(ax, y, 0.0, y_mouth, lw * 0.90, y_mouth + 0.0002, 0.0048) * front_w;
         mouth_corners = -0.0005 * kernel_ellipsoid_3d(p_sym, v3(lw, y_mouth + 0.0008, p.z_face), v3(0.014, 0.011, 0.024)) * front_w;
-        labiomental = -0.0008 * kernel_capsule_2d(ax, y, 0.0, y_mouth - 0.014, 0.016, y_mouth - 0.0134, 0.0135) * front_w;
+        labiomental = -0.0014 * kernel_capsule_2d(ax, y, 0.0, y_mouth - 0.014, 0.016, y_mouth - 0.0134, 0.0135) * front_w;
 
         dn = orbital_hollow + lower_orbit + brow_arch + glabella + nasion_dip + zygoma + buccal_hollow + jaw_edge + submental_shelf + muzzle_wrap + mouth_corners + labiomental;
         dz = nose_bridge + nose_tip + nose_lobule + nose_alae + alar_sulcus + nostril_hollow + subnasale + philtrum + philtral_columns + upper_tubercle + lower_pads + upper_lip + lower_lip + stomion;
@@ -594,11 +594,69 @@ fn sculpt_head_nose(base_surf: Surface) -> Surface {
         |> material(name: "clay", roughness: 0.78, metallic: 0.0)
 }
 
+/// Builds a smoothly curved lower-neck and upper-trapezius bust skirt welded directly onto row 0
+/// of the head cage (`y = p.y_neck_base`). Uses a zero-slope ease-in flare (`ds/dv = 0` at the top
+/// seam) and blended top-ring normals matching the neck cylinder so there is no cone crease.
+fn build_bust_neck_skirt(res_u: int = 72) -> Surface {
+    h = human_landmarks;
+    p = head_cage_proportions();
+    z_mid = 0.5 * (p.z_nape + p.z_throat);
+    z_rad = max_f(0.0001, 0.5 * (p.z_throat - p.z_nape));
+    y_top = p.y_neck_base;
+    y_bot = h.y_neck_base - 0.012;
+    hw_top = p.hw_neck;
+    hw_bot = p.hw_neck * 1.48;
+    z_front_bot = p.z_throat + 0.020;
+    z_back_bot = p.z_nape - 0.016;
+    z_mid_bot = 0.5 * (z_back_bot + z_front_bot);
+    z_rad_bot = 0.5 * (z_front_bot - z_back_bot);
+    neck_band = (
+        field: fn(u: float, t: float) -> Vertex {
+            // t = 0 at bottom bust cut, t = 1 at row 0 of head cage
+            s = 1.0 - t;
+            // Zero-slope ease-in curve at t = 1 so the neck stays cylindrical across the seam
+            flare = s * s * (1.25 - 0.25 * s);
+            u_full = u;
+            is_right = u_full <= 0.5;
+            u_half = if is_right { u_full * 2.0 } else { (1.0 - u_full) * 2.0 };
+            theta = u_half * pi;
+            sin_t = sin(theta);
+            cos_t = cos(theta);
+            // Lateral trapezius curve + slight anterior sternal dip + posterior nape taper
+            hw_curr = lerp(hw_top, hw_bot, flare);
+            x_abs = if u_half <= 0.0001 || u_half >= 0.9999 { 0.0 } else { sin_t * hw_curr };
+            x_val = if is_right { x_abs } else { -x_abs };
+            z_mid_curr = lerp(z_mid, z_mid_bot, flare);
+            z_rad_curr = lerp(z_rad, z_rad_bot, flare);
+            z_val = z_mid_curr + cos_t * z_rad_curr;
+            front_dip = -0.008 * max_f(0.0, cos_t) * flare;
+            y_val = lerp(y_top, y_bot, s) + front_dip;
+            (position: v3(x_val, y_val, z_val), color: h.clay_color)
+        },
+        res_v: 12,
+        v0: 0.0,
+        v1: 1.0,
+        crease: false,
+        u_closed: true,
+        zone: "",
+    );
+    ([neck_band] |> bandmesh(res_u: res_u)).surface
+        |> orient_outward()
+        |> map_vertices(recompute_normals: false, field: fn(pos: Vec3, norm: Vec3, uv: uv, color: Color) -> Vertex {
+            // Blend top-band normals into the horizontal cylindrical neck normal at y_top
+            w = smoothstep(y_top - 0.020, y_top, pos.y);
+            cyl_n = norm3(v3(pos.x / max_f(0.0001, hw_top), 0.0, (pos.z - z_mid) / z_rad));
+            blended_n = norm3(lerp3(norm, cyl_n, w));
+            (position: pos, normal: blended_n, uv: uv, color: color)
+        })
+        |> material(name: "clay", roughness: 0.78, metallic: 0.0)
+}
+
 /// Standalone head assembly entry point (shadowed when `human.ulam` follows `head.ulam`).
-/// Defaults to Stage 1 macro cage + deterministic ears + compact nose (`include_ears: true, include_nose: true`)
-/// so both front and profile silhouette fits anchor on the real silhouette without stretching `temple_width` or `z_front`.
+/// Defaults to Stage 1 macro cage + deterministic ears + compact nose + bust neck skirt
+/// so front, profile, and low 3/4 silhouette fits anchor on the real silhouette without stretching `temple_width` or `jaw_ratio`.
 /// Pass `--include_features true --subdivide 3` for the full sculpted head with eyes, eyelids, and brows.
-fn main(include_features: bool = false, include_ears: bool = true, include_nose: bool = true, subdivide: int = 2) -> Surface {
+fn main(include_features: bool = false, include_ears: bool = true, include_nose: bool = true, include_bust: bool = true, subdivide: int = 2) -> Surface {
     p = head_cage_proportions();
     cp = head_cage_params;
     base_surf = build_head_cage_surface(subdivide: subdivide, include_local_loops: include_features);
@@ -609,14 +667,16 @@ fn main(include_features: bool = false, include_ears: bool = true, include_nose:
         } else {
             base_surf |> material(name: "clay", roughness: 0.78, metallic: 0.0)
         };
-        if include_ears {
-            ears = combine([
-                build_ear(1.0),
-                build_ear(-1.0),
-            ]) |> material(name: "clay", roughness: 0.78, metallic: 0.0);
+        with_ears = if include_ears {
+            ears = combine([build_ear(1.0), build_ear(-1.0)]) |> material(name: "clay", roughness: 0.78, metallic: 0.0);
             combine([macro_head, ears])
         } else {
             macro_head
+        };
+        if include_bust {
+            combine([with_ears, build_bust_neck_skirt(res_u: 72)])
+        } else {
+            with_ears
         }
     } else {
         sculpted = sculpt_head_cage_features(base_surf);
@@ -638,6 +698,11 @@ fn main(include_features: bool = false, include_ears: bool = true, include_nose:
             build_eye(-1.0, sculpted),
         ]) |> orient_outward();
 
-        combine([clay_textured, ears, eyelids, brows, eyes])
+        full = combine([clay_textured, ears, eyelids, brows, eyes]);
+        if include_bust {
+            combine([full, build_bust_neck_skirt(res_u: 72)])
+        } else {
+            full
+        }
     }
 }

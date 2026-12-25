@@ -38,6 +38,24 @@ CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=/tmp/ulam-render-compare-target ./script
 - **`--mode lit`**: Checks final albedo, roughness, and shadow readability.
 - **`--ortho`**: Removes perspective foreshortening when checking proportions and profiles.
 
+### Multi-View Reference Contact Sheet (`--ortho` + `--fit-bbox`)
+Prefer `scripts/render-compare.rs` over custom Python stitching for multi-view `ref` / `ref-normals` grids. Pass `--ortho` for orthographic alignment and `--fit-bbox` to auto-crop both `--view-ref` and `--view-ref-normals` tightly to the foreground cutout bounding box:
+
+```bash
+CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=/tmp/ulam-render-compare-target ./scripts/render-compare.rs examples/<name>.glb \
+  -o /tmp/<name>_ortho_sheet.png \
+  --ortho --fit-bbox \
+  --views "right;28,6;front;30,-10" \
+  --columns "ref,lit,ref-normals,view-normals" \
+  --view-ref "right=/tmp/<name>_right_ref_cut.png" \
+  --view-ref "28,6=/tmp/<name>_three_quarter_ref_cut.png" \
+  --view-ref "front=/tmp/<name>_front_ref_cut.png" \
+  --view-ref-normals "right=/tmp/<name>_right_ref_normals.png" \
+  --view-ref-normals "28,6=/tmp/<name>_three_quarter_ref_normals.png" \
+  --view-ref-normals "front=/tmp/<name>_front_ref_normals.png"
+```
+(Each `--view-ref` / `--view-ref-normals` entry is matched to its exact camera view; views without a reference leave the ref columns blank. Use `--view-ref-crop VIEW=x0,y0,x1,y1` to pre-crop before `--fit-bbox`, or omit `--view-ref-normals` if precomputed normal maps are not ready.)
+
 ## 3. Part Isolation & Reference Comparison
 - Inspect submesh names with `glbviewer --list-parts examples/<name>.glb` and skeleton joints with `glbviewer --list-joints examples/<name>.glb`.
 - Use `--hide-part <PART,...>` to strip occluding outer layers (shells, foliage, fur, clothing, canopies) and inspect the underlying structure directly.

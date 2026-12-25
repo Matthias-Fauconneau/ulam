@@ -17,14 +17,14 @@ let head_cage_params = (
     // Master anatomical proportion controls
     head_height_scale: 1.00000,   // scales overall head height around `y_chin`
     cranial_split: 0.44000,       // fraction of head height above the brow line
-    temple_width: 0.07842,        // master lateral half-width anchor (meters)
-    crown_width_ratio: 0.6862,   // explicit top-ring half-width / cranium half-width
+    temple_width: 0.07617,        // master lateral half-width anchor (meters)
+    crown_width_ratio: 0.72469,   // explicit top-ring half-width / cranium half-width
     crown_depth_ratio: 0.76412,   // explicit top-ring sagittal depth ratio (occiput & brow)
     crown_roundness: 1.0,     // 0 = low broad dome shoulder, 1 = higher tighter dome shoulder
-    cranium_ratio: 1.1331,       // upper forehead half-width / temple_width
-    cheek_ratio: 0.98000,         // zygomatic cheek half-width / temple_width
-    jaw_ratio: 0.81552,           // mandible/gonion half-width / cheek_width
-    neck_ratio: 1.03287,          // neck half-width / jaw_width (keeps continuous neck->jaw budget)
+    cranium_ratio: 1.08263,       // upper forehead half-width / temple_width
+    cheek_ratio: 0.94363,         // zygomatic cheek half-width / temple_width
+    jaw_ratio: 0.86235,           // mandible/gonion half-width / cheek_width
+    neck_ratio: 1.15400,          // neck half-width / jaw_width (keeps continuous neck->jaw budget)
 
     // Continuous sagittal envelope controls (single flow from neck -> submental -> chin -> brow -> occiput)
     chin_fwd: -0.00443,            // anterior chin (menton) offset relative to landmark
@@ -431,8 +431,8 @@ fn build_head_cage_surface(
             (center: v3(0.000, lerp(p.y_nose_eff, p.y_eye_eff, 0.30), p.z_face + 0.010), radii: v3(0.022, 0.018, 0.034), rings: 1, scale: 0.74),
         ];
         orbital_open_loops = [
-            (center: v3( 0.027, p.y_eye_eff - 0.002, p.z_brow - 0.006), radii: v3(0.020, 0.017, 0.032), rings: 2, scale: 0.78, depth: 0.0065, crease: 0.75),
-            (center: v3(-0.027, p.y_eye_eff - 0.002, p.z_brow - 0.006), radii: v3(0.020, 0.017, 0.032), rings: 2, scale: 0.78, depth: 0.0065, crease: 0.75),
+            (center: v3( 0.027, p.y_eye_eff - 0.002, p.z_brow - 0.006), radii: v3(0.021, 0.0175, 0.032), rings: 2, scale: 0.78, depth: 0.0075, crease: 0.60),
+            (center: v3(-0.027, p.y_eye_eff - 0.002, p.z_brow - 0.006), radii: v3(0.021, 0.0175, 0.032), rings: 2, scale: 0.78, depth: 0.0075, crease: 0.60),
         ];
         // Semi-sharp Catmull-Clark crease along the r=3 mandibular border (menton -> gonion)
         // so subdivision preserves a crisp jawline over the neck instead of softening it into a pillow.

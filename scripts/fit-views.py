@@ -2278,9 +2278,21 @@ def main() -> int:
                 print(f"No patch parameters to apply. Winning CLI flags: {cli_flags}")
 
         if args.report is not None:
+            def _json_value(value: Any) -> Any:
+                if isinstance(value, Path):
+                    return str(value)
+                if isinstance(value, list):
+                    return [_json_value(item) for item in value]
+                if isinstance(value, dict):
+                    return {str(k): _json_value(v) for k, v in value.items()}
+                return value
+
+            config = {key: _json_value(value) for key, value in sorted(vars(args).items())}
+            config["argv"] = sys.argv[1:]
             report = {
                 "model": str(entry_file),
                 "method": args.method,
+                "config": config,
                 "evaluations": fitter.evaluation_count,
                 "baseline": baseline,
                 "best": {
