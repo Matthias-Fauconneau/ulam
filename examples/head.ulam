@@ -17,11 +17,14 @@ let head_cranium_params = (
 
 /// Set 2: Decoupled sagittal midline feature primitives (localized C^2 lobes on top of the envelope).
 let head_profile_params = (
-    chin_projection: -0.00101,
-    lip_upper_projection: -0.00337,
-    lip_lower_projection: -0.00042,
-    nose_tip_projection: -0.00167,
-    nose_bridge_projection: -0.00878,
+    chin_projection: -0.01007,
+    lip_upper_projection: 0.00149,
+    lip_lower_projection: 0.00276,
+    nose_tip_projection: -0.00681,
+    nose_tip_radius_x: 0.0227,
+    nose_tip_radius_y: 0.0291,
+    nose_tip_y_offset: -0.00043,
+    nose_bridge_projection: -0.00125,
     brow_projection: -0.0093,
 );
 
@@ -181,11 +184,12 @@ fn apply_head_feature_kernels(surface: Surface) -> Surface {
             y = pos.y;
             front_w = smoothstep(0.10, 0.55, normal.z);
 
-            // Nose dorsal bridge slopes smoothly from nasion (eye line) down to nose tip
-            bridge_slope = smoothstep(h.y_eye + 0.004, 1.6555, y);
-            nose_bridge = (0.014 + p.nose_bridge_projection * 0.5) * bridge_slope * kernel_capsule_2d(ax, y, 0.0, h.y_eye + 0.002, 0.0, 1.6555, 0.022);
-            nose_tip = (0.017 + p.nose_tip_projection) * kernel_ellipse_2d(ax, y, 0.0, 1.6540, 0.018, 0.017);
-            subnasale = -0.005 * kernel_ellipse_2d(ax, y, 0.0, 1.637, 0.020, 0.012);
+            // Nose dorsal bridge slopes smoothly from nasion (eye line) down to a tunable, rounded nose tip
+            tip_y = 1.6540 + p.nose_tip_y_offset;
+            bridge_slope = smoothstep(h.y_eye + 0.004, tip_y, y);
+            nose_bridge = (0.014 + p.nose_bridge_projection * 0.5) * bridge_slope * kernel_capsule_2d(ax, y, 0.0, h.y_eye + 0.002, 0.0, tip_y, max_f(0.014, p.nose_tip_radius_x));
+            nose_tip = (0.017 + p.nose_tip_projection) * kernel_ellipse_2d(ax, y, 0.0, tip_y, max_f(0.012, p.nose_tip_radius_x), max_f(0.012, p.nose_tip_radius_y));
+            subnasale = -0.005 * kernel_ellipse_2d(ax, y, 0.0, 1.637, 0.022, 0.014);
 
             // Soft full upper & lower lip capsules + gentle oral fissure groove
             upper_lip = (0.009 + p.lip_upper_projection * 0.5) * kernel_capsule_2d(ax, y, 0.0, 1.6285, 0.019, 1.6260, 0.015);

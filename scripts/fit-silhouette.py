@@ -127,6 +127,9 @@ class ViewReference:
     view_name: str = ""
     reference_edges: np.ndarray | None = None
     reference_distance: np.ndarray | None = None
+    reference_indices: np.ndarray | None = None
+    reference_normals: np.ndarray | None = None
+    reference_height: float = 1.0
     work_scale_factor: float = 1.0
 
 
@@ -138,6 +141,7 @@ class ViewScore:
     chamfer_pixels: float
     chamfer_p95_normalized: float
     chamfer_p95_pixels: float
+    normal_error: float
     translate_x: int
     translate_y: int
     scale: float
@@ -149,6 +153,7 @@ class EvaluationResult:
     mean_iou: float
     mean_chamfer: float
     mean_chamfer_p95: float
+    mean_normal_error: float
     regularization_penalty: float
     smoothness_penalty: float
     parameters: dict[str, float]
@@ -504,22 +509,33 @@ def compute_edge_map(mask: np.ndarray) -> np.ndarray:
     return binary & ~eroded
 
 
+def compute_mask_normals(mask: np.ndarray, sigma: float = 1.5) -> tuple[np.ndarray, np.ndarray]:
+    """Compute smooth unit 2D contour normals `(nx, ny)` via Sobel on a Gaussian-smoothed mask."""
+    smoothed = ndimage.gaussian_filter(mask.astype(np.float64), sigma=sigma)
+    grad_y = ndimage.sobel(smoothed, axis=0)
+    grad_x = ndimage.sobel(smoothed, axis=1)
+    mag = np.hypot(grad_x, grad_y)
+    safe_mag = np.where(mag > 1e-8, mag, 1.0)
+    return grad_x / safe_mag, grad_y / safe_mag
+
+
 def compute_chamfer_metrics(
     reference_distance: np.ndarray,
+    reference_indices: np.ndarray,
+    reference_normals: tuple[np.ndarray, np.ndarray],
     reference_edges: np.ndarray,
     render_mask: np.ndarray,
     protrusion_weight: float = 1.0,
-) -> tuple[float, float]:
-    """Return weighted (mean, p95) Chamfer distance in pixels between mask boundaries.
+) -> tuple[float, float, float]:
+    """Return weighted (mean, p95) Chamfer distance in px and contour normal error in [0, 1].
 
-    Weights outside-mask protrusions (`ren_to_ref`) by `protrusion_weight` relative to
-    recessed deficits (`ref_to_ren`) so webbing/overhangs can be penalized more strongly
-    without adding redundant XOR area terms or noisy 2D mask curvature penalties.
+    Uses nearest-neighbor indices from `distance_transform_edt` to compare smoothed 2D contour
+    normals so sharp spikes/cones on rounded reference contours are penalized directly.
     """
     render_edges = compute_edge_map(render_mask)
     if not np.any(reference_edges) or not np.any(render_edges):
         fallback = float(max(render_mask.shape))
-        return fallback, fallback
+        return fallback, fallback, 1.0
     render_distance = ndimage.distance_transform_edt(~render_edges)
     ref_to_ren_samples = render_distance[reference_edges]
     ren_to_ref_samples = reference_distance[render_edges]
@@ -534,7 +550,14 @@ def compute_chamfer_metrics(
         )
         / denom
     )
-    return mean_dist, p95_dist
+    ren_nx, ren_ny = compute_mask_normals(render_mask, sigma=1.5)
+    ref_nx, ref_ny = reference_normals
+    edge_ys, edge_xs = np.where(render_edges)
+    nearest_ys = reference_indices[0, edge_ys, edge_xs]
+    nearest_xs = reference_indices[1, edge_ys, edge_xs]
+    dots = ren_nx[edge_ys, edge_xs] * ref_nx[nearest_ys, nearest_xs] + ren_ny[edge_ys, edge_xs] * ref_ny[nearest_ys, nearest_xs]
+    normal_error = float(np.mean(1.0 - np.clip(dots, -1.0, 1.0)) * 0.5)
+    return mean_dist, p95_dist, normal_error
 
 
 def prepare_view_references(
@@ -573,11 +596,13 @@ def prepare_view_references(
 
         small_ref, factor = align_renders.downsample_mask(mask, work_size)
         edges = compute_edge_map(small_ref)
-        distance = (
-            ndimage.distance_transform_edt(~edges)
-            if np.any(edges)
-            else np.zeros_like(small_ref, dtype=np.float64)
-        )
+        if np.any(edges):
+            distance, indices = ndimage.distance_transform_edt(~edges, return_indices=True)
+        else:
+            distance = np.zeros_like(small_ref, dtype=np.float64)
+            indices = np.zeros((2, small_ref.shape[0], small_ref.shape[1]), dtype=np.int32)
+        ref_normals = compute_mask_normals(small_ref, sigma=1.5)
+        ref_height = float(max(1, align_renders.bounding_box_height(small_ref)))
         references.append(
             ViewReference(
                 view=view,
@@ -588,6 +613,9 @@ def prepare_view_references(
                 view_name=re.sub(r"[^a-zA-Z0-9_-]+", "_", view),
                 reference_edges=edges,
                 reference_distance=distance,
+                reference_indices=indices,
+                reference_normals=ref_normals,
+                reference_height=ref_height,
                 work_scale_factor=factor,
             )
         )
@@ -647,6 +675,7 @@ class SilhouetteFitter:
         chamfer_weight: float,
         chamfer_p95_weight: float,
         protrusion_weight: float,
+        normal_weight: float,
         regularization: float,
         smoothness_weight: float,
         fixed_scale: float | None,
@@ -670,6 +699,7 @@ class SilhouetteFitter:
         self.chamfer_weight = chamfer_weight
         self.chamfer_p95_weight = chamfer_p95_weight
         self.protrusion_weight = protrusion_weight
+        self.normal_weight = normal_weight
         self.regularization = regularization
         self.smoothness_weight = smoothness_weight
         self.fixed_scale = fixed_scale
@@ -785,7 +815,7 @@ class SilhouetteFitter:
 
     def _score_renders(
         self, render_paths: list[Path]
-    ) -> tuple[float, float, float, list[ViewScore]]:
+    ) -> tuple[float, float, float, float, list[ViewScore]]:
         image_pairs = []
         render_masks: list[np.ndarray] = []
         for view_ref, render_path in zip(self.view_references, render_paths):
@@ -826,6 +856,7 @@ class SilhouetteFitter:
         total_iou = 0.0
         total_chamfer = 0.0
         total_chamfer_p95 = 0.0
+        total_normal_error = 0.0
         for view_ref, render_mask in zip(self.view_references, render_masks):
             small_ref, ref_factor = align_renders.downsample_mask(
                 view_ref.reference_mask, self.work_size
@@ -861,16 +892,21 @@ class SilhouetteFitter:
                 iou = intersection / union if union > 0.0 else 0.0
 
             assert view_ref.reference_distance is not None
+            assert view_ref.reference_indices is not None
+            assert view_ref.reference_normals is not None
             assert view_ref.reference_edges is not None
-            chamfer_px, chamfer_p95_px = compute_chamfer_metrics(
+            chamfer_px, chamfer_p95_px, normal_error = compute_chamfer_metrics(
                 view_ref.reference_distance,
+                view_ref.reference_indices,
+                view_ref.reference_normals,
                 view_ref.reference_edges,
                 canvas,
                 protrusion_weight=self.protrusion_weight,
             )
-            diagonal = math.hypot(ref_h, ref_w)
-            chamfer_norm = chamfer_px / diagonal if diagonal > 0 else 0.0
-            chamfer_p95_norm = chamfer_p95_px / diagonal if diagonal > 0 else 0.0
+            # Normalize by foreground bounding-box height (invariant to canvas padding).
+            norm_scale = max(1.0, view_ref.reference_height)
+            chamfer_norm = chamfer_px / norm_scale
+            chamfer_p95_norm = chamfer_p95_px / norm_scale
 
             view_scores.append(
                 ViewScore(
@@ -880,6 +916,7 @@ class SilhouetteFitter:
                     chamfer_pixels=float(chamfer_px),
                     chamfer_p95_normalized=float(chamfer_p95_norm),
                     chamfer_p95_pixels=float(chamfer_p95_px),
+                    normal_error=float(normal_error),
                     translate_x=int(round(tx / ref_factor)),
                     translate_y=int(round(ty / ref_factor)),
                     scale=float(shared_scale),
@@ -888,9 +925,16 @@ class SilhouetteFitter:
             total_iou += iou
             total_chamfer += chamfer_norm
             total_chamfer_p95 += chamfer_p95_norm
+            total_normal_error += normal_error
 
         count = max(1, len(view_scores))
-        return total_iou / count, total_chamfer / count, total_chamfer_p95 / count, view_scores
+        return (
+            total_iou / count,
+            total_chamfer / count,
+            total_chamfer_p95 / count,
+            total_normal_error / count,
+            view_scores,
+        )
 
     def evaluate(self, normalized_vector: np.ndarray) -> float:
         clipped = np.clip(normalized_vector, 0.0, 1.0)
@@ -916,7 +960,9 @@ class SilhouetteFitter:
                 render_path = eval_dir / f"{view_ref.view_name}.png"
                 self._render_view(glb_path, view_ref, render_path)
                 render_paths.append(render_path)
-            mean_iou, mean_chamfer, mean_chamfer_p95, view_scores = self._score_renders(render_paths)
+            mean_iou, mean_chamfer, mean_chamfer_p95, mean_normal_error, view_scores = (
+                self._score_renders(render_paths)
+            )
         except (RuntimeError, subprocess.TimeoutExpired) as error:
             if self.verbose:
                 with self._lock:
@@ -935,6 +981,7 @@ class SilhouetteFitter:
             (1.0 - mean_iou)
             + self.chamfer_weight * mean_chamfer
             + self.chamfer_p95_weight * mean_chamfer_p95
+            + self.normal_weight * mean_normal_error
             + reg_penalty
             + smooth_penalty
         )
@@ -944,6 +991,7 @@ class SilhouetteFitter:
             mean_iou=float(mean_iou),
             mean_chamfer=float(mean_chamfer),
             mean_chamfer_p95=float(mean_chamfer_p95),
+            mean_normal_error=float(mean_normal_error),
             regularization_penalty=float(reg_penalty),
             smoothness_penalty=float(smooth_penalty),
             parameters=param_values,
@@ -1321,6 +1369,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Asymmetry weight on outside-mask protrusions (`ren_to_ref`) relative to deficits (default: 1.0 = symmetric).",
     )
     parser.add_argument(
+        "--normal-weight",
+        type=float,
+        default=0.5,
+        help="Weight on 2D smoothed contour normal alignment error (`1 - dot(n_ren, n_ref)`) to penalize sharp spikes/cones on rounded curves (default: 0.5).",
+    )
+    parser.add_argument(
         "--regularization",
         type=float,
         default=0.0,
@@ -1502,6 +1556,7 @@ def main() -> int:
             chamfer_weight=args.chamfer_weight,
             chamfer_p95_weight=args.chamfer_p95_weight,
             protrusion_weight=args.protrusion_weight,
+            normal_weight=args.normal_weight,
             regularization=args.regularization,
             smoothness_weight=args.smoothness_weight,
             fixed_scale=args.scale,
