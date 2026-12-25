@@ -1,0 +1,580 @@
+#!/usr/bin/env -S ulam common.ulam disguised_face.ulam
+// 3D model of the Disguised Face emoji (🥸) in canonical object space (+Z front, +Y up, +X right).
+// Composed of a glossy yellow spherical head, dark horn-rimmed glasses with optical lenses,
+// expressive eyes behind the glass, bushy arched Groucho eyebrows, a bulbous pink-peach fake nose,
+// a lush sweeping mustache, and a subtle deadpan mouth line.
+
+// --- Head Surface Helpers ---
+
+let HEAD_RX: float = 1.00;
+let HEAD_RY: float = 0.98;
+let HEAD_RZ: float = 0.95;
+
+/// Returns the front (+Z) surface coordinate on the head ellipsoid for a given `(x, y)`.
+fn head_front_z(x: float, y: float) -> float {
+    nx = x / HEAD_RX;
+    ny = y / HEAD_RY;
+    rem = max_f(0.02, 1.0 - nx * nx - ny * ny);
+    HEAD_RZ * sqrt(rem)
+}
+
+/// Returns the outward unit normal on the head ellipsoid at point `p`.
+fn head_normal(p: Vec3) -> Vec3 {
+    norm3(v3(p.x / (HEAD_RX * HEAD_RX), p.y / (HEAD_RY * HEAD_RY), p.z / (HEAD_RZ * HEAD_RZ)))
+}
+
+/// Maps a point `(x, y)` onto the head surface shifted outward along its normal by `offset`.
+fn on_head(x: float, y: float, offset: float) -> Vec3 {
+    z = head_front_z(x, y);
+    base = v3(x, y, z);
+    add3(base, scale3(head_normal(base), offset))
+}
+
+/// Builds a smooth closed rounded-rectangle point in 2D centered at `(cx, cy)`.
+fn glasses_rim_point(angle: float, side: float) -> Vec3 {
+    cx = side * 0.385;
+    cy = 0.195;
+    rx = 0.285;
+    ry = 0.225;
+    ca = cos(angle);
+    sa = sin(angle);
+    // Superellipse shaping: flatter across the brow line, rounder along the bottom cheek.
+    power_x = 0.72;
+    power_y = if sa > 0.0 { 0.62 } else { 0.84 };
+    sx = if ca >= 0.0 { 1.0 } else { -1.0 };
+    sy = if sa >= 0.0 { 1.0 } else { -1.0 };
+    dx = sx * pow(abs(ca), power_x) * rx;
+    dy = sy * pow(abs(sa), power_y) * ry;
+    // Slight classic horn-rimmed outer upper corner lift.
+    outer_lift = max_f(0.0, side * ca) * max_f(0.0, sa) * 0.032;
+    x = cx + dx;
+    y = cy + dy + outer_lift;
+    // Keep the lens plane slightly bowed forward in front of the curved head & eyes.
+    bow = 0.095 + 0.025 * (1.0 - clamp(abs(dx) / rx, 0.0, 1.0));
+    on_head(x, y, bow)
+}
+
+/// Builds a rounded bevel rectangular profile closure `(u, v) -> (x, y)` for the horn-rimmed glasses frame.
+fn glasses_frame_profile(half_w: float, half_d: float, taper: float = 1.0) -> fn(float, float) -> (x: float, y: float) {
+    fn(u: float, v: float) -> (x: float, y: float) {
+        a = u * 2.0 * pi;
+        ca = cos(a);
+        sa = sin(a);
+        sx = if ca >= 0.0 { 1.0 } else { -1.0 };
+        sy = if sa >= 0.0 { 1.0 } else { -1.0 };
+        scale = lerp(1.0, taper, v);
+        (
+            x: sx * pow(abs(ca), 0.52) * half_w * scale,
+            y: sy * pow(abs(sa), 0.52) * half_d * scale,
+        )
+    }
+}
+
+/// Builds a smooth circular profile closure `(u, v) -> (x, y)` with optional end taper.
+fn circle_profile(r: float, end_scale: float = 1.0) -> fn(float, float) -> (x: float, y: float) {
+    fn(u: float, v: float) -> (x: float, y: float) {
+        a = u * 2.0 * pi;
+        s = lerp(end_scale, 1.0, sin(v * pi));
+        (x: cos(a) * r * s, y: sin(a) * r * s)
+    }
+}
+
+// --- Component Builders ---
+
+fn build_head() -> Surface {
+    base_yellow = rgb(1.00, 0.72, 0.042);
+    top_highlight = rgb(1.00, 0.84, 0.110);
+    warm_amber = rgb(0.88, 0.34, 0.015);
+    cheek_blush = rgb(0.96, 0.36, 0.060);
+
+    gridmesh(res_u: 72, res_v: 48, field: fn(u: float, t: float) -> Vertex {
+        lon = u * 2.0 * pi;
+        lat = (t - 0.5) * pi;
+        clat = cos(lat);
+        slat = sin(lat);
+        x = HEAD_RX * clat * sin(lon);
+        y = HEAD_RY * slat;
+        z = HEAD_RZ * clat * cos(lon);
+
+        // Warm golden gradient from bright crown to rich amber underside.
+        height_t = clamp((y + 0.98) / 1.96, 0.0, 1.0);
+        col = lerp_color(warm_amber, base_yellow, smoothstep(0.05, 0.62, height_t));
+        col = lerp_color(col, top_highlight, smoothstep(0.62, 0.98, height_t) * 0.55);
+
+        // Gentle warm cheek glow on the front face below the glasses.
+        front_mask = smoothstep(0.25, 0.95, z / HEAD_RZ);
+        cheek_l = kernel_ellipse_2d(x, y, -0.56, -0.08, 0.32, 0.22);
+        cheek_r = kernel_ellipse_2d(x, y, 0.56, -0.08, 0.32, 0.22);
+        cheek_w = max_f(cheek_l, cheek_r) * front_mask * 0.22;
+        col = lerp_color(col, cheek_blush, cheek_w);
+
+        (position: v3(x, y, z), color: col)
+    })
+    |> material(
+        name: "head",
+        roughness: 0.26,
+        metallic: 0.0,
+        clearcoat: 0.38,
+        clearcoat_roughness: 0.16,
+    )
+}
+
+fn build_eye(side: float) -> Surface {
+    cx = side * 0.365;
+    cy = 0.195;
+    center = on_head(cx, cy, -0.008);
+    n = head_normal(center);
+    right = norm3(cross3(v3(0.0, 1.0, 0.0), n));
+    up = norm3(cross3(n, right));
+
+    // Dark expressive oval eye.
+    pupil_col = rgb(0.020, 0.013, 0.010);
+    rx = 0.105;
+    ry = 0.135;
+    rz = 0.062;
+    pupil = gridmesh(res_u: 32, res_v: 20, field: fn(u: float, t: float) -> Vertex {
+        lon = u * 2.0 * pi;
+        lat = (t - 0.5) * pi;
+        clat = cos(lat);
+        slat = sin(lat);
+        lx = rx * clat * sin(lon);
+        ly = ry * slat;
+        lz = rz * clat * cos(lon);
+        pos = add3(center, add3(scale3(right, lx), add3(scale3(up, ly), scale3(n, lz))));
+        (position: pos, color: pupil_col)
+    })
+    |> material(
+        name: if side > 0.0 { "eye_right" } else { "eye_left" },
+        roughness: 0.10,
+        metallic: 0.0,
+        clearcoat: 0.90,
+        clearcoat_roughness: 0.05,
+    );
+
+    // Subtle crisp catchlight dot on upper-left of each eye.
+    glint_center = add3(center, add3(scale3(right, -0.032), add3(scale3(up, 0.048), scale3(n, 0.058))));
+    glint_col = rgb(0.98, 0.98, 1.0);
+    glint = gridmesh(res_u: 16, res_v: 12, field: fn(u: float, t: float) -> Vertex {
+        lon = u * 2.0 * pi;
+        lat = (t - 0.5) * pi;
+        clat = cos(lat);
+        slat = sin(lat);
+        r = 0.030;
+        lx = r * clat * sin(lon);
+        ly = r * slat;
+        lz = r * 0.55 * clat * cos(lon);
+        pos = add3(glint_center, add3(scale3(right, lx), add3(scale3(up, ly), scale3(n, lz))));
+        (position: pos, color: glint_col)
+    })
+    |> material(
+        name: if side > 0.0 { "eye_glint_right" } else { "eye_glint_left" },
+        roughness: 0.04,
+        emissive: rgb(0.98, 0.98, 1.0),
+        emissive_strength: 0.45,
+    );
+
+    combine([pupil, glint])
+}
+
+fn build_glasses_rim(side: float) -> Surface {
+    // Analytic twist-free closed torus ring wrapping smoothly around each lens.
+    // Uses the head surface normal as the fixed depth axis so there is zero seam or kink.
+    frame_col = rgb(0.012, 0.012, 0.015);
+    half_w = 0.046;
+    half_d = 0.058;
+    eps = 0.004;
+
+    gridmesh(res_u: 72, res_v: 20, field: fn(u: float, t: float) -> Vertex {
+        a_u = u * 2.0 * pi;
+        p = glasses_rim_point(a_u, side);
+        p_next = glasses_rim_point(a_u + eps, side);
+        p_prev = glasses_rim_point(a_u - eps, side);
+        tangent = norm3(sub3(p_next, p_prev));
+        depth_axis = head_normal(p);
+        radial_axis = norm3(cross3(tangent, depth_axis));
+        depth_ortho = norm3(cross3(radial_axis, tangent));
+
+        a_v = t * 2.0 * pi;
+        ca = cos(a_v);
+        sa = sin(a_v);
+        sx = if ca >= 0.0 { 1.0 } else { -1.0 };
+        sy = if sa >= 0.0 { 1.0 } else { -1.0 };
+        local_r = sx * pow(abs(ca), 0.50) * half_w;
+        local_d = sy * pow(abs(sa), 0.50) * half_d;
+        pos = add3(p, add3(scale3(radial_axis, local_r), scale3(depth_ortho, local_d)));
+        (position: pos, color: frame_col)
+    })
+    |> orient_outward()
+    |> material(
+        name: if side > 0.0 { "glasses_rim_right" } else { "glasses_rim_left" },
+        roughness: 0.14,
+        metallic: 0.0,
+        clearcoat: 0.78,
+        clearcoat_roughness: 0.08,
+    )
+}
+
+fn build_glasses_lens(side: float) -> Surface {
+    // Slightly tinted translucent dome lens with a subtle diagonal specular reflection streak.
+    center = on_head(side * 0.385, 0.195, 0.120);
+    lens_tex = texture(width: 128, height: 128, eval: fn(u: float, v: float) -> (color: Color, alpha: float) {
+        // Soft cool-blue glass tint with a crisp subtle diagonal glint so lenses read immediately.
+        diag = (u - 0.5) * 0.75 + (v - 0.5) * 0.65;
+        glint1 = bump(diag, -0.14, 0.055) * 0.42;
+        glint2 = bump(diag, 0.04, 0.025) * 0.24;
+        glint = clamp(glint1 + glint2, 0.0, 0.55);
+        (
+            color: rgb(
+                lerp(0.55, 0.96, glint),
+                lerp(0.68, 0.98, glint),
+                lerp(0.82, 1.00, glint),
+            ),
+            alpha: clamp(0.16 + glint * 0.52, 0.0, 0.62),
+        )
+    });
+
+    gridmesh(res_u: 48, res_v: 18, field: fn(u: float, t: float) -> Vertex {
+        angle = (1.0 - u) * 2.0 * pi;
+        edge = glasses_rim_point(angle, side);
+        pos = lerp3(center, edge, t * 0.96);
+        dome = (1.0 - t * t) * 0.024;
+        n = head_normal(pos);
+        (position: add3(pos, scale3(n, dome)), color: rgb(1.0, 1.0, 1.0))
+    })
+    |> map_vertices(recompute_normals: false, field: fn(pos: Vec3, _norm: Vec3, _uv: uv, color: Color) -> (normal: Vec3, uv: uv, color: Color) {
+        n = head_normal(pos);
+        // Project clean planar UV across the lens front for the diagonal reflection streak.
+        lu = clamp((pos.x - side * 0.385) / 0.56 + 0.5, 0.0, 1.0);
+        lv = clamp((pos.y - 0.195) / 0.44 + 0.5, 0.0, 1.0);
+        (normal: n, uv: (u: lu, v: lv), color: color)
+    })
+    |> material(
+        name: if side > 0.0 { "glasses_lens_right" } else { "glasses_lens_left" },
+        roughness: 0.05,
+        metallic: 0.0,
+        alpha_mode: "BLEND",
+        clearcoat: 0.95,
+        clearcoat_roughness: 0.03,
+        ior: 1.50,
+    )
+    |> with_texture(lens_tex, mode: "merge")
+}
+
+fn build_glasses_bridge() -> Surface {
+    // Chunky curved bridge tucked smoothly inside both inner rims right above the fake nose.
+    pts = [
+        on_head(-0.118, 0.252, 0.102),
+        on_head(-0.060, 0.278, 0.116),
+        on_head(0.000, 0.285, 0.120),
+        on_head(0.060, 0.278, 0.116),
+        on_head(0.118, 0.252, 0.102),
+    ];
+    curve = catmull_rom(pts, closed: false);
+    profile = glasses_frame_profile(0.040, 0.044);
+    frame_col = rgb(0.012, 0.012, 0.015);
+
+    sweep_profile(
+        curve: curve,
+        profile: profile,
+        resolution_u: 24,
+        resolution_v: 14,
+        color: fn(_u: float, _v: float) -> Color { frame_col },
+        cap_ends: true,
+    )
+    |> orient_outward()
+    |> material(
+        name: "glasses_bridge",
+        roughness: 0.14,
+        metallic: 0.0,
+        clearcoat: 0.78,
+        clearcoat_roughness: 0.08,
+    )
+}
+
+fn build_temple_arm(side: float) -> Surface {
+    // Starts tucked snugly into the outer rim corner and wraps smoothly back along the head.
+    pts = [
+        on_head(side * 0.640, 0.258, 0.095),
+        v3(side * 0.825, 0.256, 0.590),
+        v3(side * 0.992, 0.242, 0.290),
+        v3(side * 1.036, 0.212, -0.020),
+        v3(side * 0.985, 0.142, -0.330),
+    ];
+    curve = catmull_rom(pts, closed: false);
+    profile = glasses_frame_profile(0.028, 0.046, 0.70);
+    frame_col = rgb(0.012, 0.012, 0.015);
+
+    sweep_profile(
+        curve: curve,
+        profile: profile,
+        resolution_u: 28,
+        resolution_v: 14,
+        color: fn(_u: float, _v: float) -> Color { frame_col },
+        cap_ends: true,
+    )
+    |> orient_outward()
+    |> material(
+        name: if side > 0.0 { "glasses_arm_right" } else { "glasses_arm_left" },
+        roughness: 0.14,
+        metallic: 0.0,
+        clearcoat: 0.78,
+        clearcoat_roughness: 0.08,
+    )
+}
+
+fn build_eyebrows() -> Surface {
+    // Thick, arched, bushy Groucho Marx disguise eyebrows rendered via SDF with hair-tuft relief.
+    brow_dark = rgb(0.009, 0.007, 0.006);
+    brow_tip = rgb(0.024, 0.016, 0.012);
+
+    eval_sdf = fn(p: Vec3) -> float {
+        mp = sdf_mirror_x(p, softness: 0.008);
+        x = mp.x;
+        // Core arched spine sitting clearly above the glasses frame.
+        c0 = on_head(0.115, 0.500, 0.092);
+        c1 = on_head(0.255, 0.575, 0.088);
+        c2 = on_head(0.415, 0.585, 0.080);
+        c3 = on_head(0.555, 0.530, 0.072);
+        c4 = on_head(0.660, 0.435, 0.064);
+
+        d0 = sdf_tapered_capsule(mp, c0, c1, 0.082, 0.095);
+        d1 = sdf_tapered_capsule(mp, c1, c2, 0.095, 0.088);
+        d2 = sdf_tapered_capsule(mp, c2, c3, 0.088, 0.066);
+        d3 = sdf_tapered_capsule(mp, c3, c4, 0.066, 0.036);
+        base = smin(smin(d0, d1, 0.045), smin(d2, d3, 0.045), 0.045);
+
+        // Layered bushy tufts along the upper edge for unmistakable disguise-brow character.
+        t1 = sdf_ellipsoid_rot(mp, on_head(0.18, 0.59, 0.095), v3(0.065, 0.088, 0.058), v3(0.0, 0.0, 0.35));
+        t2 = sdf_ellipsoid_rot(mp, on_head(0.32, 0.64, 0.090), v3(0.072, 0.085, 0.056), v3(0.0, 0.0, 0.12));
+        t3 = sdf_ellipsoid_rot(mp, on_head(0.47, 0.61, 0.082), v3(0.068, 0.076, 0.052), v3(0.0, 0.0, -0.22));
+        t4 = sdf_ellipsoid_rot(mp, on_head(0.60, 0.51, 0.072), v3(0.056, 0.060, 0.044), v3(0.0, 0.0, -0.52));
+
+        bush = smin(smin(t1, t2, 0.032), smin(t3, t4, 0.032), 0.032);
+        d = smin(base, bush, 0.028);
+
+        // Subtle combed hair-strand groove modulation.
+        hair_wave = sin(x * 88.0 + mp.y * 20.0) * 0.0038 + (noise(13, x * 24.0, mp.y * 20.0, mp.z * 24.0) - 0.5) * 0.0055;
+        d + hair_wave
+    };
+
+    shade = fn(p: Vec3, n: Vec3) -> Color {
+        streak = 0.5 + 0.5 * sin(abs(p.x) * 80.0 + p.y * 16.0);
+        lerp_color(brow_dark, brow_tip, streak * 0.42 + max_f(0.0, n.y) * 0.22)
+    };
+
+    sdf_mesh(
+        min: v3(-0.78, 0.34, 0.55),
+        max: v3(0.78, 0.78, 1.12),
+        res_x: 84,
+        res_y: 44,
+        res_z: 40,
+        eval_sdf: eval_sdf,
+        shade: shade,
+        ao_steps: 4,
+        ao_radius: 0.08,
+        ao_strength: 0.35,
+    )
+    |> smooth_mesh(iterations: 1, strength: 0.35)
+    |> material(
+        name: "eyebrows",
+        roughness: 0.78,
+        metallic: 0.0,
+        sheen_color: rgb(0.20, 0.14, 0.10),
+        sheen_roughness: 0.55,
+    )
+}
+
+fn build_nose() -> Surface {
+    // Classic big bulbous fake rubber nose hanging playfully below the glasses bridge.
+    base_peach = rgb(0.90, 0.39, 0.24);
+    tip_rosy = rgb(0.86, 0.24, 0.16);
+    nostril_dark = rgb(0.26, 0.07, 0.05);
+
+    eval_sdf = fn(p: Vec3) -> float {
+        mp = sdf_mirror_x(p, softness: 0.012);
+        // Narrow upper bridge tucked cleanly under the glasses bridge.
+        bridge = sdf_tapered_capsule(
+            mp,
+            v3(0.0, 0.245, 1.00),
+            v3(0.0, 0.040, 1.17),
+            0.095,
+            0.145,
+        );
+        // Main bulbous nose shaft sloping down and outward.
+        shaft = sdf_tapered_capsule(
+            mp,
+            v3(0.0, 0.080, 1.12),
+            v3(0.0, -0.075, 1.24),
+            0.140,
+            0.205,
+        );
+        // Big lovable bulbous nose tip.
+        tip = sdf_ellipsoid(mp, v3(0.0, -0.095, 1.265), v3(0.215, 0.185, 0.215));
+        // Soft alar wings flaring out gently on each side.
+        ala = sdf_ellipsoid(mp, v3(0.145, -0.135, 1.145), v3(0.098, 0.088, 0.105));
+
+        body = smin(smin(bridge, shaft, 0.060), smin(tip, ala, 0.055), 0.060);
+
+        // Subtle nostril recesses underneath (visible from low / 3/4 angles).
+        nostril = sdf_ellipsoid(mp, v3(0.095, -0.228, 1.185), v3(0.050, 0.036, 0.055));
+        sdf_smooth_subtract(body, nostril, 0.022)
+    };
+
+    shade = fn(p: Vec3, n: Vec3) -> Color {
+        // Warm rosy flush on the bulbous tip.
+        tip_w = kernel_ellipsoid_3d(p, v3(0.0, -0.095, 1.38), v3(0.24, 0.22, 0.24));
+        col = lerp_color(base_peach, tip_rosy, tip_w * 0.65);
+
+        // Darken softly inside the nostril dimples.
+        mp_x = abs(p.x);
+        in_nostril = kernel_ellipsoid_3d(v3(mp_x, p.y, p.z), v3(0.095, -0.225, 1.185), v3(0.065, 0.055, 0.070));
+        col = lerp_color(col, nostril_dark, in_nostril * 0.78);
+        // Gentle warm darkening on the underside.
+        lerp_color(col, tip_rosy, smoothstep(-0.1, -0.85, n.y) * 0.18)
+    };
+
+    sdf_mesh(
+        min: v3(-0.30, -0.34, 0.86),
+        max: v3(0.30, 0.34, 1.54),
+        res_x: 56,
+        res_y: 62,
+        res_z: 62,
+        eval_sdf: eval_sdf,
+        shade: shade,
+        ao_steps: 4,
+        ao_radius: 0.07,
+        ao_strength: 0.32,
+    )
+    |> smooth_mesh(iterations: 1, strength: 0.35)
+    |> material(
+        name: "nose",
+        roughness: 0.38,
+        metallic: 0.0,
+        clearcoat: 0.22,
+        clearcoat_roughness: 0.32,
+    )
+}
+
+fn build_mustache() -> Surface {
+    // Classic lush Groucho/walrus disguise mustache draped cleanly beneath the nose.
+    dark_fur = rgb(0.009, 0.007, 0.006);
+    highlight_fur = rgb(0.026, 0.018, 0.013);
+
+    eval_sdf = fn(p: Vec3) -> float {
+        mp = sdf_mirror_x(p, softness: 0.010);
+        // Sweeping symmetric arch from philtrum out across the cheeks.
+        m0 = on_head(0.000, -0.235, 0.102);
+        m1 = on_head(0.165, -0.260, 0.108);
+        m2 = on_head(0.340, -0.335, 0.098);
+        m3 = on_head(0.495, -0.395, 0.082);
+        m4 = on_head(0.575, -0.355, 0.072);
+
+        d0 = sdf_tapered_capsule(mp, m0, m1, 0.108, 0.118);
+        d1 = sdf_tapered_capsule(mp, m1, m2, 0.118, 0.102);
+        d2 = sdf_tapered_capsule(mp, m2, m3, 0.102, 0.072);
+        d3 = sdf_tapered_capsule(mp, m3, m4, 0.072, 0.038);
+        core = smin(smin(d0, d1, 0.052), smin(d2, d3, 0.046), 0.048);
+
+        // Lush hanging bristle lobes along the lower edge for authentic bushy silhouette.
+        l1 = sdf_ellipsoid_rot(mp, on_head(0.095, -0.330, 0.102), v3(0.068, 0.098, 0.070), v3(0.0, 0.0, -0.18));
+        l2 = sdf_ellipsoid_rot(mp, on_head(0.245, -0.365, 0.100), v3(0.074, 0.096, 0.066), v3(0.0, 0.0, -0.35));
+        l3 = sdf_ellipsoid_rot(mp, on_head(0.395, -0.405, 0.090), v3(0.068, 0.086, 0.058), v3(0.0, 0.0, -0.52));
+        l4 = sdf_ellipsoid_rot(mp, on_head(0.520, -0.405, 0.076), v3(0.052, 0.062, 0.046), v3(0.0, 0.0, 0.35));
+
+        lobes = smin(smin(l1, l2, 0.034), smin(l3, l4, 0.034), 0.034);
+        d = smin(core, lobes, 0.030);
+
+        // Subtle combed hair ridge detail radiating outward from center.
+        radial = mp.x * 78.0 - mp.y * 22.0;
+        comb = sin(radial) * 0.0042 + (noise(29, mp.x * 22.0, mp.y * 18.0, mp.z * 22.0) - 0.5) * 0.0055;
+        d + comb
+    };
+
+    shade = fn(p: Vec3, n: Vec3) -> Color {
+        streak = 0.5 + 0.5 * sin(abs(p.x) * 78.0 - p.y * 22.0);
+        lerp_color(dark_fur, highlight_fur, streak * 0.44 + max_f(0.0, n.y) * 0.20)
+    };
+
+    sdf_mesh(
+        min: v3(-0.70, -0.58, 0.58),
+        max: v3(0.70, -0.06, 1.24),
+        res_x: 84,
+        res_y: 48,
+        res_z: 48,
+        eval_sdf: eval_sdf,
+        shade: shade,
+        ao_steps: 4,
+        ao_radius: 0.08,
+        ao_strength: 0.35,
+    )
+    |> smooth_mesh(iterations: 1, strength: 0.35)
+    |> material(
+        name: "mustache",
+        roughness: 0.80,
+        metallic: 0.0,
+        sheen_color: rgb(0.20, 0.14, 0.10),
+        sheen_roughness: 0.55,
+    )
+}
+
+fn build_mouth() -> Surface {
+    // Subtle deadpan tucked mouth line peeking just beneath the mustache.
+    pts = [
+        on_head(-0.145, -0.500, 0.018),
+        on_head(-0.070, -0.512, 0.020),
+        on_head(0.000, -0.515, 0.021),
+        on_head(0.070, -0.512, 0.020),
+        on_head(0.145, -0.500, 0.018),
+    ];
+    curve = catmull_rom(pts, closed: false);
+    profile = circle_profile(0.022, 0.55);
+
+    sweep_profile(
+        curve: curve,
+        profile: profile,
+        resolution_u: 20,
+        resolution_v: 12,
+        color: fn(_u: float, _v: float) -> Color { rgb(0.14, 0.055, 0.018) },
+        cap_ends: true,
+    )
+    |> orient_outward()
+    |> material(
+        name: "mouth",
+        roughness: 0.45,
+        metallic: 0.0,
+    )
+}
+
+fn main() -> Surface {
+    head = build_head();
+    eye_left = build_eye(-1.0);
+    eye_right = build_eye(1.0);
+    rim_left = build_glasses_rim(-1.0);
+    rim_right = build_glasses_rim(1.0);
+    lens_left = build_glasses_lens(-1.0);
+    lens_right = build_glasses_lens(1.0);
+    bridge = build_glasses_bridge();
+    arm_left = build_temple_arm(-1.0);
+    arm_right = build_temple_arm(1.0);
+    eyebrows = build_eyebrows();
+    nose = build_nose();
+    mustache = build_mustache();
+    mouth = build_mouth();
+
+    combine([
+        head,
+        eye_left,
+        eye_right,
+        rim_left,
+        rim_right,
+        bridge,
+        arm_left,
+        arm_right,
+        lens_left,
+        lens_right,
+        eyebrows,
+        nose,
+        mustache,
+        mouth,
+    ])
+}
