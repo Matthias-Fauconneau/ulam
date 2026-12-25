@@ -267,6 +267,11 @@ fn transfer_attributes(surface: Surface, base: Surface, weight: float = 1.0, col
 /// Computes chart UVs for each submesh via `uvunwrap` or box projection.
 /// For `mode: "uvunwrap"`, `packing` selects `"shape"` (concavity-nesting, default) or `"fast"` (row-folding, much faster for many charts).
 fn unwrap(surface: Surface, mode: string = "uvunwrap", seam: fn(vec3, vec3) -> bool = false, packing: string = "shape") -> Surface
+/// Assigns non-overlapping 3x2 dominant-normal box-projected UVs per submesh,
+/// splitting only UV seam vertices while preserving smooth welded normals and all
+/// other vertex attributes. Use right before `bake(..., target: "texture")` on meshes
+/// without UVs (such as `quad_mesh` or SDF surfaces).
+fn unwrap_box_uvs(surface: Surface, gutter: float = 0.02) -> Surface
 fn with_texture(surface: Surface, texture: Texture, mode: string = "merge", channels: [string] = []) -> Surface
 fn worley(seed: int, x: float, y: float, z: float = 0.0) -> WorleyCell
 /// Serializes any ulam value to a JSON file for intermediate inspection or second-pass loading.

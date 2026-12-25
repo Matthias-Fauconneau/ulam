@@ -2697,6 +2697,12 @@ impl Surface {
 						}
 					}
 
+					if samples.iter().all(|s| s.is_none()) {
+						return Err(
+							"bake with target \"texture\" found no rasterizable UV area (all UV triangles are degenerate or outside [0, 1]); call unwrap_box_uvs(...) first".to_string(),
+						);
+					}
+
 					let same_size_existing = sm.texture.as_deref().filter(|t| {
 						t.width as usize == width && t.height as usize == height
 					});
@@ -7250,6 +7256,168 @@ mod mesh_sdf_tests {
 	}
 }
 
+impl Surface {
+	/// Assigns non-overlapping 3x2 box-projected UVs per submesh based on each triangle's
+	/// dominant face normal, splitting only UV seam vertices while preserving smooth normals
+	/// and all other vertex attributes.
+	pub fn unwrap_box_uvs(&self, gutter: f32) -> Surface {
+		let pad = gutter.clamp(0.0, 0.25);
+		let out_submeshes = self
+			.submeshes
+			.iter()
+			.map(|sm| {
+				if sm.positions.is_empty() || sm.indices.is_empty() {
+					return sm.clone();
+				}
+				let mut min_p = [f32::INFINITY; 3];
+				let mut max_p = [f32::NEG_INFINITY; 3];
+				for p in &sm.positions {
+					for axis in 0..3 {
+						if p[axis] < min_p[axis] {
+							min_p[axis] = p[axis];
+						}
+						if p[axis] > max_p[axis] {
+							max_p[axis] = p[axis];
+						}
+					}
+				}
+				let ext = [
+					(max_p[0] - min_p[0]).max(1e-6),
+					(max_p[1] - min_p[1]).max(1e-6),
+					(max_p[2] - min_p[2]).max(1e-6),
+				];
+				let cell_w = 1.0 / 3.0;
+				let cell_h = 1.0 / 2.0;
+				let has_normals = sm.normals.len() == sm.positions.len();
+				let has_tangents = sm.tangents.len() == sm.positions.len();
+				let has_colors = sm.colors.len() == sm.positions.len();
+				let has_biome = sm.biome_weights.len() == sm.positions.len();
+				let has_joints = sm.joints.len() == sm.positions.len();
+				let has_weights = sm.weights.len() == sm.positions.len();
+
+				let mut remap: std::collections::HashMap<(usize, u8), u32> =
+					std::collections::HashMap::with_capacity(sm.positions.len());
+				let mut positions = Vec::with_capacity(sm.positions.len());
+				let mut normals = if has_normals { Vec::with_capacity(sm.positions.len()) } else { Vec::new() };
+				let mut tangents = if has_tangents { Vec::with_capacity(sm.positions.len()) } else { Vec::new() };
+				let mut colors = if has_colors { Vec::with_capacity(sm.positions.len()) } else { Vec::new() };
+				let mut uvs = Vec::with_capacity(sm.positions.len());
+				let mut biome_weights = if has_biome { Vec::with_capacity(sm.positions.len()) } else { Vec::new() };
+				let mut joints = if has_joints { Vec::with_capacity(sm.positions.len()) } else { Vec::new() };
+				let mut weights = if has_weights { Vec::with_capacity(sm.positions.len()) } else { Vec::new() };
+				let mut indices = Vec::with_capacity(sm.indices.len());
+
+				for tri in &sm.indices {
+					let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+					if i0 >= sm.positions.len() || i1 >= sm.positions.len() || i2 >= sm.positions.len() {
+						continue;
+					}
+					let a = sm.positions[i0];
+					let b = sm.positions[i1];
+					let c = sm.positions[i2];
+					let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+					let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+					let fn_raw = [
+						e1[1] * e2[2] - e1[2] * e2[1],
+						e1[2] * e2[0] - e1[0] * e2[2],
+						e1[0] * e2[1] - e1[1] * e2[0],
+					];
+					let ax = fn_raw[0].abs();
+					let ay = fn_raw[1].abs();
+					let az = fn_raw[2].abs();
+					let face_id: u8 = if ax >= ay && ax >= az {
+						if fn_raw[0] >= 0.0 { 0 } else { 1 }
+					} else if ay >= ax && ay >= az {
+						if fn_raw[1] >= 0.0 { 2 } else { 3 }
+					} else if fn_raw[2] >= 0.0 {
+						4
+					} else {
+						5
+					};
+					let (col, row) = ((face_id % 3) as f32, (face_id / 3) as f32);
+					let mut out_tri = [0u32; 3];
+					for (corner, &orig_vi) in [i0, i1, i2].iter().enumerate() {
+						let new_vi = if let Some(&existing) = remap.get(&(orig_vi, face_id)) {
+							existing
+						} else {
+							let p = sm.positions[orig_vi];
+							let nx = (p[0] - min_p[0]) / ext[0];
+							let ny = (p[1] - min_p[1]) / ext[1];
+							let nz = (p[2] - min_p[2]) / ext[2];
+							let (lu, lv) = match face_id {
+								0 => (nz, ny),
+								1 => (1.0 - nz, ny),
+								2 => (nx, nz),
+								3 => (nx, 1.0 - nz),
+								4 => (nx, ny),
+								_ => (1.0 - nx, ny),
+							};
+							let su = pad + lu.clamp(0.0, 1.0) * (1.0 - 2.0 * pad);
+							let sv = pad + lv.clamp(0.0, 1.0) * (1.0 - 2.0 * pad);
+							let u = (col + su) * cell_w;
+							let v = (row + sv) * cell_h;
+							let id = positions.len() as u32;
+							positions.push(p);
+							if has_normals {
+								normals.push(sm.normals[orig_vi]);
+							}
+							if has_tangents {
+								tangents.push(sm.tangents[orig_vi]);
+							}
+							if has_colors {
+								colors.push(sm.colors[orig_vi]);
+							}
+							uvs.push([u, v]);
+							if has_biome {
+								biome_weights.push(sm.biome_weights[orig_vi]);
+							}
+							if has_joints {
+								joints.push(sm.joints[orig_vi]);
+							}
+							if has_weights {
+								weights.push(sm.weights[orig_vi]);
+							}
+							remap.insert((orig_vi, face_id), id);
+							id
+						};
+						out_tri[corner] = new_vi;
+					}
+					indices.push(out_tri);
+				}
+
+				SubMesh {
+					positions,
+					normals,
+					tangents,
+					colors,
+					uvs,
+					biome_weights,
+					joints,
+					weights,
+					skin_index: sm.skin_index,
+					indices,
+					material: sm.material.clone(),
+					texture: sm.texture.clone(),
+					sdf_info: sm.sdf_info,
+					instance_transforms: sm.instance_transforms.clone(),
+					instance_colors: sm.instance_colors.clone(),
+					instance_normals: sm.instance_normals.clone(),
+					instance_joints: sm.instance_joints.clone(),
+					instance_weights: sm.instance_weights.clone(),
+					zones: sm.zones.clone(),
+				}
+			})
+			.collect();
+
+		Surface {
+			submeshes: out_submeshes,
+			joints: self.joints.clone(),
+			skins: self.skins.clone(),
+			placements: self.placements.clone(),
+		}
+	}
+}
+
 #[cfg(test)]
 mod cut_by_field_tests {
 	use super::*;
@@ -7272,5 +7440,35 @@ mod cut_by_field_tests {
 		assert!((sm.positions[mid_01][0] - 1.0).abs() < 1e-6);
 		assert!((sm.colors[mid_01][0] - 0.5).abs() < 1e-6);
 		assert!((sm.colors[mid_01][1] - 0.5).abs() < 1e-6);
+	}
+
+	#[test]
+	fn unwrap_box_uvs_produces_valid_atlas_and_enables_texture_bake() {
+		let v = [
+			[-1.0, -1.0, -1.0], [1.0, -1.0, -1.0], [1.0, 1.0, -1.0], [-1.0, 1.0, -1.0],
+			[-1.0, -1.0, 1.0], [1.0, -1.0, 1.0], [1.0, 1.0, 1.0], [-1.0, 1.0, 1.0],
+		];
+		let idx = [
+			[0, 2, 1], [0, 3, 2],
+			[4, 5, 6], [4, 6, 7],
+			[0, 4, 7], [0, 7, 3],
+			[1, 2, 6], [1, 6, 5],
+			[3, 7, 6], [3, 6, 2],
+			[0, 1, 5], [0, 5, 4],
+		];
+		let mut surf = Surface::from_mesh(v.to_vec(), vec![[0.5, 0.5, 0.5]; 8], idx.to_vec());
+		surf.recompute_smooth_normals();
+		// Zero-area UVs must fail texture bake cleanly instead of silently emitting no texture.
+		let err = surf.bake(&[], true, 4, 0.25, 1.0, 0.002, AoTarget::Texture, 32, 0.0, 1, None, false);
+		assert!(err.is_err());
+
+		let unwrapped = surf.unwrap_box_uvs(0.02);
+		let sm = &unwrapped.submeshes[0];
+		assert_eq!(sm.uvs.len(), sm.positions.len());
+		assert_eq!(sm.normals.len(), sm.positions.len());
+		assert!(sm.uvs.iter().all(|uv| uv[0] >= 0.0 && uv[0] <= 1.0 && uv[1] >= 0.0 && uv[1] <= 1.0));
+		let u_span = sm.uvs.iter().map(|uv| uv[0]).fold(f32::NEG_INFINITY, f32::max)
+			- sm.uvs.iter().map(|uv| uv[0]).fold(f32::INFINITY, f32::min);
+		assert!(u_span > 0.8);
 	}
 }

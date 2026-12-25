@@ -4824,6 +4824,33 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
+	/// Assigns non-overlapping 3x2 dominant-normal box-projected UVs per submesh,
+	/// splitting only UV seam vertices while preserving smooth welded normals and all
+	/// other vertex attributes. Use right before `bake(..., target: "texture")` on meshes
+	/// without UVs (such as `quad_mesh` or SDF surfaces).
+	register(
+		env,
+		"unwrap_box_uvs",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("gutter"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.02))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let gutter = args.get_or("gutter", 0.02f32)?;
+			Ok(Value::Surface(Rc::new(surface.unwrap_box_uvs(gutter))))
+		},
+	);
+
 	io::register_io(env);
 	sweep_rail::register_sweep_rail(env);
 	#[cfg(feature = "full")]

@@ -28,7 +28,7 @@ let head_cage_params = (
     lip_depth: 0.00349,
     lip_half_width: 0.02693,
     brow_proj: 0.0028,
-    ear_out_offset: -0.0020,
+    ear_out_offset: -0.0035,
     ear_y_offset: 0.00242,
     ear_z_offset: 0.01184,
     ear_scale: 0.89046,
@@ -292,6 +292,54 @@ fn main() -> Surface {
         |> smooth_mesh(iterations: 1, strength: 0.25)
         |> material(name: "clay", roughness: 0.78, metallic: 0.0);
 
+    // Cut true almond-shaped palpebral fissure openings inside the orbital O-loops so the
+    // eyeball sits inside a real socket opening rather than poking through a closed face wall.
+    // Raycast against `sculpted` (pre-cut) so `eye_socket_center` still hits the orbit floor.
+    eye_opening_field = fn(pos: Vec3) -> float {
+        if pos.z < 0.065 {
+            1.0
+        } else {
+            dx = (abs(pos.x) - 0.027) / 0.0114;
+            dy = (pos.y - h.y_eye) / 0.0054;
+            dx * dx + dy * dy - 1.0
+        }
+    };
+    sculpted_cut = sculpted
+        |> cut_by_field(field: eye_opening_field, threshold: 0.0)
+        |> split_by_region(region: fn(pos: Vec3) -> string {
+            if eye_opening_field(pos) < 0.0 { "eye_hole" } else { "clay" }
+        });
+    clay_textured = (parts(sculpted_cut) |>> fn(p: Surface) -> Surface {
+        if part_name(p) == "eye_hole" {
+            p
+                |> translate_surface(v3(0.0, 0.0, -0.012))
+                |> material(name: "eye_socket", roughness: 0.92, metallic: 0.0)
+        } else {
+            // Unwrap welded `quad_mesh` surface onto a 3x2 box atlas after `smooth_mesh` so
+            // `bake(target: "texture")` generates real PBR clay grain + roughness maps.
+            p
+                |> unwrap_box_uvs(gutter: 0.02)
+                |> bake(
+                    rays: 0,
+                    target: "texture",
+                    resolution: 1024,
+                    shade: fn(pos: Vec3, _norm: Vec3) -> (color: Color, roughness: float, metallic: float) {
+                        grain = noise(17, pos.x * 220.0, pos.y * 220.0, pos.z * 220.0);
+                        broad = noise(41, pos.x * 42.0, pos.y * 42.0, pos.z * 42.0);
+                        tint = 0.97 + 0.03 * broad + 0.018 * grain;
+                        base = h.clay_color;
+                        (
+                            color: rgb(base.r * tint, base.g * (tint - 0.004 * grain), base.b * (tint - 0.006 * grain)),
+                            roughness: clamp(0.76 + 0.06 * grain + 0.03 * broad, 0.64, 0.90),
+                            metallic: 0.0,
+                        )
+                    },
+                )
+                |> material(name: "clay", roughness: 0.78, metallic: 0.0)
+        }
+    }) |> combine();
+    sculpted_open = clay_textured;
+
     // Seat ears cleanly against the actual projected head temple using `head_cage_params`.
     build_cage_ear = fn(side: float) -> Surface {
         hit = raycast(sculpted, v3(side * 0.12, h.y_cheek + cp.ear_y_offset, -0.026 + cp.ear_z_offset), v3(-side, 0.0, 0.0), max_dist: 0.10);
@@ -326,10 +374,29 @@ fn main() -> Surface {
     brows = combine([
         build_eyebrow(1.0, sculpted),
         build_eyebrow(-1.0, sculpted),
-    ]) |> material(name: "hair", roughness: 0.62, metallic: 0.0);
+    ])
+        |> bake(
+            rays: 0,
+            target: "texture",
+            resolution: 512,
+            shade: fn(pos: Vec3, _norm: Vec3) -> (color: Color, roughness: float, metallic: float) {
+                // Fine directional hair striations angled slightly outward/upward across the brow ridge
+                flow = abs(pos.x) * 340.0 + pos.y * 190.0;
+                strand = noise(73, flow, pos.y * 780.0, pos.z * 260.0);
+                clump = noise(91, abs(pos.x) * 120.0, pos.y * 120.0, pos.z * 80.0);
+                shade_k = clamp(0.84 + 0.24 * strand + 0.08 * clump, 0.68, 1.16);
+                hc = h.hair_color;
+                (
+                    color: rgb(hc.r * shade_k, hc.g * shade_k, hc.b * shade_k),
+                    roughness: clamp(0.58 + 0.14 * (1.0 - strand), 0.42, 0.80),
+                    metallic: 0.0,
+                )
+            },
+        )
+        |> material(name: "hair", roughness: 0.62, metallic: 0.0);
     eyes = combine([
         build_eye(1.0, sculpted),
         build_eye(-1.0, sculpted),
     ]) |> orient_outward();
-    combine([sculpted, ears, eyelids, brows, eyes])
+    combine([sculpted_open, ears, eyelids, brows, eyes])
 }
