@@ -4639,7 +4639,9 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				}
 
 				// Optional recessed cavity extrusion along negated patch normal (e.g., mouth slit pocket
-				// with bridged corners) — stays 100% watertight by shifting the inner cap inward.
+				// with bridged corners): uses a soft 2-step rim-roll bevel (25% depth + gentle inward
+				// chamfer, then remaining 75% depth) so normals roll smoothly into the pocket without
+				// dark shading bands while staying 100% watertight.
 				if depth > 0.0 {
 					let mut patch_normal = [0.0f32; 3];
 					for &fi in &selected {
@@ -4662,33 +4664,48 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					}
 					let inward = [-patch_normal[0] / n_len, -patch_normal[1] / n_len, -patch_normal[2] / n_len];
 
-					let mut directed: std::collections::HashSet<(usize, usize)> =
-						std::collections::HashSet::with_capacity(selected.len() * 4);
-					let mut interior_verts: std::collections::HashSet<usize> =
-						std::collections::HashSet::new();
-					for &fi in &selected {
-						let q = quads[fi];
-						for corner in 0..4 {
-							let u = q[corner];
-							let v = q[(corner + 1) % 4];
-							interior_verts.insert(u);
-							if u != v {
-								directed.insert((u, v));
+					let bevel_stages = [(depth * 0.25, 0.90f32), (depth * 0.75, 0.96f32)];
+					for (step_depth, step_scale) in bevel_stages {
+						let mut directed: std::collections::HashSet<(usize, usize)> =
+							std::collections::HashSet::with_capacity(selected.len() * 4);
+						let mut interior_verts: std::collections::HashSet<usize> =
+							std::collections::HashSet::new();
+						for &fi in &selected {
+							let q = quads[fi];
+							for corner in 0..4 {
+								let u = q[corner];
+								let v = q[(corner + 1) % 4];
+								interior_verts.insert(u);
+								if u != v {
+									directed.insert((u, v));
+								}
 							}
 						}
-					}
-					let boundary_edges: Vec<(usize, usize)> = directed
-						.iter()
-						.copied()
-						.filter(|&(u, v)| !directed.contains(&(v, u)))
-						.collect();
-					if !boundary_edges.is_empty() {
+						let boundary_edges: Vec<(usize, usize)> = directed
+							.iter()
+							.copied()
+							.filter(|&(u, v)| !directed.contains(&(v, u)))
+							.collect();
+						if boundary_edges.is_empty() {
+							break;
+						}
 						let mut boundary_verts: std::collections::HashSet<usize> =
 							std::collections::HashSet::with_capacity(boundary_edges.len());
 						for &(u, v) in &boundary_edges {
 							boundary_verts.insert(u);
 							boundary_verts.insert(v);
 						}
+						let mut b_center = [0.0f32; 3];
+						for &vi in &boundary_verts {
+							b_center[0] += positions[vi][0];
+							b_center[1] += positions[vi][1];
+							b_center[2] += positions[vi][2];
+						}
+						let inv_b = 1.0 / boundary_verts.len() as f32;
+						b_center[0] *= inv_b;
+						b_center[1] *= inv_b;
+						b_center[2] *= inv_b;
+
 						let mut sorted_bv: Vec<usize> = boundary_verts.into_iter().collect();
 						sorted_bv.sort_unstable();
 						let mut remap: std::collections::HashMap<usize, usize> =
@@ -4697,18 +4714,18 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 							let p = positions[vi];
 							let new_idx = positions.len();
 							positions.push([
-								p[0] + inward[0] * depth,
-								p[1] + inward[1] * depth,
-								p[2] + inward[2] * depth,
+								b_center[0] + (p[0] - b_center[0]) * step_scale + inward[0] * step_depth,
+								b_center[1] + (p[1] - b_center[1]) * step_scale + inward[1] * step_depth,
+								b_center[2] + (p[2] - b_center[2]) * step_scale + inward[2] * step_depth,
 							]);
 							remap.insert(vi, new_idx);
 						}
-						// Shift strictly interior cap vertices inward too so the pocket floor is recessed.
+						// Shift strictly interior cap vertices inward too so the pocket floor stays recessed.
 						for vi in interior_verts {
 							if !remap.contains_key(&vi) {
-								positions[vi][0] += inward[0] * depth;
-								positions[vi][1] += inward[1] * depth;
-								positions[vi][2] += inward[2] * depth;
+								positions[vi][0] += inward[0] * step_depth;
+								positions[vi][1] += inward[1] * step_depth;
+								positions[vi][2] += inward[2] * step_depth;
 							}
 						}
 						for &fi in &selected {
