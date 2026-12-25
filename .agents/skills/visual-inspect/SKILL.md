@@ -32,7 +32,7 @@ CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=/tmp/ulam-render-compare-target ./script
 ```
 (In sandboxed environments where the global cargo target lock is read-only or network is blocked, prefix `render-compare.rs` with `CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=/tmp/ulam-render-compare-target`.)
 
-- **`--mode normals` / `--mode view-normals`**: `--mode normals` maps world-space orientation (`n.x, n.z, n.y` -> RGB); `--mode view-normals` maps camera-space normals (`R=+X right, G=+Y down, B=+Z toward camera`), matching `vision-map.py` `ref normals` for direct 1:1 comparison.
+- **`--mode normals` / `--mode view-normals`**: `--mode normals` maps world-space orientation (`n.x, n.z, n.y` -> RGB); `--mode view-normals` maps camera-space normals (`R=+X right, G=+Y up, B=+Z toward camera`), matching Marigold `ref normals` for direct 1:1 comparison.
 - **`--mode clay`**: Neutral matte gray with directional lighting and shadows; use it to read volume, overhangs, and subtle curvature.
 - **`--mode depth`**: View-space proximity (`1.0` near, `0.0` far; 16-bit grayscale).
 - **`--mode lit`**: Checks final albedo, roughness, and shadow readability.

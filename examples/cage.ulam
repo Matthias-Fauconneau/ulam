@@ -233,3 +233,194 @@ fn make_quad_ellipsoid_cage(
     };
     (vertices: vertices, quads: quads)
 }
+
+/// Maps an integer cube-boundary lattice coordinate `(ix, iy, iz)` in `[0..d]^3`
+/// to a unique welded vertex index in `[0 .. 6*d*d + 1]`.
+fn cube_lattice_vertex_id(ix: int, iy: int, iz: int, d: int) -> int {
+    bx = ix == 0 || ix == d;
+    by = iy == 0 || iy == d;
+    bz = iz == 0 || iz == d;
+    n_interior = d - 1;
+    edge_base = 8;
+    face_base = 8 + 12 * n_interior;
+    face_count = n_interior * n_interior;
+    if bx && by && bz {
+        // 8 corners
+        (if ix == d { 1 } else { 0 })
+        + (if iy == d { 2 } else { 0 })
+        + (if iz == d { 4 } else { 0 })
+    } else if by && bz {
+        // 4 edges parallel to X
+        edge = (if iy == d { 1 } else { 0 }) + (if iz == d { 2 } else { 0 });
+        edge_base + edge * n_interior + (ix - 1)
+    } else if bx && bz {
+        // 4 edges parallel to Y
+        edge = 4 + (if ix == d { 1 } else { 0 }) + (if iz == d { 2 } else { 0 });
+        edge_base + edge * n_interior + (iy - 1)
+    } else if bx && by {
+        // 4 edges parallel to Z
+        edge = 8 + (if ix == d { 1 } else { 0 }) + (if iy == d { 2 } else { 0 });
+        edge_base + edge * n_interior + (iz - 1)
+    } else if iz == d {
+        face_base + 0 * face_count + (iy - 1) * n_interior + (ix - 1)
+    } else if iz == 0 {
+        face_base + 1 * face_count + (iy - 1) * n_interior + (ix - 1)
+    } else if ix == d {
+        face_base + 2 * face_count + (iy - 1) * n_interior + (iz - 1)
+    } else if ix == 0 {
+        face_base + 3 * face_count + (iy - 1) * n_interior + (iz - 1)
+    } else if iy == d {
+        face_base + 4 * face_count + (iz - 1) * n_interior + (ix - 1)
+    } else {
+        face_base + 5 * face_count + (iz - 1) * n_interior + (ix - 1)
+    }
+}
+
+/// Inverse of `cube_lattice_vertex_id`: returns normalized cube coordinate `[-1, 1]^3`
+/// for vertex index `vi` in `[0 .. 6*d*d + 1]`.
+fn cube_lattice_vertex_pos(vi: int, d: int) -> Vec3 {
+    n_interior = d - 1;
+    edge_base = 8;
+    face_base = 8 + 12 * n_interior;
+    face_count = n_interior * n_interior;
+    inv_d = 2.0 / d;
+    ix_iy_iz = if vi < edge_base {
+        cx = if (vi % 2) == 1 { d } else { 0 };
+        cy = if (int(floor(vi / 2)) % 2) == 1 { d } else { 0 };
+        cz = if (int(floor(vi / 4)) % 2) == 1 { d } else { 0 };
+        v3(cx * 1.0, cy * 1.0, cz * 1.0)
+    } else if vi < face_base {
+        ei = vi - edge_base;
+        edge = int(floor(ei / n_interior));
+        step = (ei - edge * n_interior) + 1;
+        if edge < 4 {
+            cy = if (edge % 2) == 1 { d } else { 0 };
+            cz = if (int(floor(edge / 2)) % 2) == 1 { d } else { 0 };
+            v3(step * 1.0, cy * 1.0, cz * 1.0)
+        } else if edge < 8 {
+            e = edge - 4;
+            cx = if (e % 2) == 1 { d } else { 0 };
+            cz = if (int(floor(e / 2)) % 2) == 1 { d } else { 0 };
+            v3(cx * 1.0, step * 1.0, cz * 1.0)
+        } else {
+            e = edge - 8;
+            cx = if (e % 2) == 1 { d } else { 0 };
+            cy = if (int(floor(e / 2)) % 2) == 1 { d } else { 0 };
+            v3(cx * 1.0, cy * 1.0, step * 1.0)
+        }
+    } else {
+        fi = vi - face_base;
+        face = int(floor(fi / face_count));
+        rem = fi - face * face_count;
+        a = int(floor(rem / n_interior)) + 1;
+        b = (rem - (a - 1) * n_interior) + 1;
+        if face == 0 {
+            v3(b * 1.0, a * 1.0, d * 1.0)
+        } else if face == 1 {
+            v3(b * 1.0, a * 1.0, 0.0)
+        } else if face == 2 {
+            v3(d * 1.0, a * 1.0, b * 1.0)
+        } else if face == 3 {
+            v3(0.0, a * 1.0, b * 1.0)
+        } else if face == 4 {
+            v3(b * 1.0, d * 1.0, a * 1.0)
+        } else {
+            v3(b * 1.0, 0.0, a * 1.0)
+        }
+    };
+    v3(
+        ix_iy_iz.x * inv_d - 1.0,
+        ix_iy_iz.y * inv_d - 1.0,
+        ix_iy_iz.z * inv_d - 1.0,
+    )
+}
+
+/// Projects a cube point in `[-1, 1]^3` onto a unit sphere with nearly uniform quad areas
+/// (avoids corner bunching under Catmull-Clark subdivision).
+fn spherify_cube_point(p: Vec3) -> Vec3 {
+    x2 = p.x * p.x;
+    y2 = p.y * p.y;
+    z2 = p.z * p.z;
+    v3(
+        p.x * sqrt(max_f(0.0, 1.0 - 0.5 * y2 - 0.5 * z2 + y2 * z2 / 3.0)),
+        p.y * sqrt(max_f(0.0, 1.0 - 0.5 * z2 - 0.5 * x2 + z2 * x2 / 3.0)),
+        p.z * sqrt(max_f(0.0, 1.0 - 0.5 * x2 - 0.5 * y2 + x2 * y2 / 3.0)),
+    )
+}
+
+/// Builds a closed, manifold, **pole-free** welded quad-sphere control cage (8 valence-3 corners,
+/// every other vertex valence-4, zero polar singularities, outward CCW winding).
+fn make_quad_sphere_cage(
+    center: Vec3,
+    radii: Vec3,
+    divisions: int = 6,
+) -> QuadCage {
+    d = if divisions < 2 { 2 } else { divisions };
+    total_verts = 6 * d * d + 2;
+    vertices = range(0, total_verts) |>> fn(vi: int) -> Vec3 {
+        u = spherify_cube_point(cube_lattice_vertex_pos(vi, d));
+        v3(
+            center.x + u.x * radii.x,
+            center.y + u.y * radii.y,
+            center.z + u.z * radii.z,
+        )
+    };
+    face_quads = d * d;
+    total_quads = 6 * face_quads;
+    quads = range(0, total_quads) |>> fn(qi: int) -> Quad {
+        face = int(floor(qi / face_quads));
+        rem = qi - face * face_quads;
+        r = int(floor(rem / d));
+        c = rem - r * d;
+        if face == 0 {
+            // +Z front
+            quad(
+                cube_lattice_vertex_id(c, r, d, d),
+                cube_lattice_vertex_id(c + 1, r, d, d),
+                cube_lattice_vertex_id(c + 1, r + 1, d, d),
+                cube_lattice_vertex_id(c, r + 1, d, d),
+            )
+        } else if face == 1 {
+            // -Z back
+            quad(
+                cube_lattice_vertex_id(c + 1, r, 0, d),
+                cube_lattice_vertex_id(c, r, 0, d),
+                cube_lattice_vertex_id(c, r + 1, 0, d),
+                cube_lattice_vertex_id(c + 1, r + 1, 0, d),
+            )
+        } else if face == 2 {
+            // +X right
+            quad(
+                cube_lattice_vertex_id(d, r, c + 1, d),
+                cube_lattice_vertex_id(d, r, c, d),
+                cube_lattice_vertex_id(d, r + 1, c, d),
+                cube_lattice_vertex_id(d, r + 1, c + 1, d),
+            )
+        } else if face == 3 {
+            // -X left
+            quad(
+                cube_lattice_vertex_id(0, r, c, d),
+                cube_lattice_vertex_id(0, r, c + 1, d),
+                cube_lattice_vertex_id(0, r + 1, c + 1, d),
+                cube_lattice_vertex_id(0, r + 1, c, d),
+            )
+        } else if face == 4 {
+            // +Y top
+            quad(
+                cube_lattice_vertex_id(c, d, r + 1, d),
+                cube_lattice_vertex_id(c + 1, d, r + 1, d),
+                cube_lattice_vertex_id(c + 1, d, r, d),
+                cube_lattice_vertex_id(c, d, r, d),
+            )
+        } else {
+            // -Y bottom
+            quad(
+                cube_lattice_vertex_id(c, 0, r, d),
+                cube_lattice_vertex_id(c + 1, 0, r, d),
+                cube_lattice_vertex_id(c + 1, 0, r + 1, d),
+                cube_lattice_vertex_id(c, 0, r + 1, d),
+            )
+        }
+    };
+    (vertices: vertices, quads: quads)
+}

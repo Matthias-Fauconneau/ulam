@@ -132,6 +132,11 @@ class ViewReference:
     reference_normals: np.ndarray | None = None
     reference_height: float = 1.0
     work_scale_factor: float = 1.0
+    normals_ref_path: Path | None = None
+    depth_ref_path: Path | None = None
+    reference_normal_map: np.ndarray | None = None
+    reference_depth_map: np.ndarray | None = None
+    roi_weight_map: np.ndarray | None = None
 
 
 @dataclass
@@ -148,6 +153,8 @@ class ViewScore:
     translate_x: int
     translate_y: int
     scale: float
+    normal_map_error: float = 0.0
+    depth_map_error: float = 0.0
 
 
 @dataclass
@@ -639,6 +646,195 @@ def prepare_view_references(
     return references
 
 
+def parse_view_paths(raw_specs: list[str], flag_name: str) -> dict[str, Path]:
+    paths: dict[str, Path] = {}
+    for spec in raw_specs:
+        if "=" not in spec:
+            raise ValueError(f"Invalid {flag_name} '{spec}': expected VIEW=PATH")
+        view, path_text = spec.split("=", 1)
+        path = Path(path_text.strip())
+        if not path.exists():
+            raise FileNotFoundError(f"{flag_name} file not found: {path}")
+        paths[view.strip()] = path
+    return paths
+
+
+def replace_glbviewer_mode(glbviewer_args: list[str], mode: str) -> list[str]:
+    out: list[str] = []
+    skip_next = False
+    replaced = False
+    for token in glbviewer_args:
+        if skip_next:
+            skip_next = False
+            continue
+        if token == "--mode":
+            out.extend(["--mode", mode])
+            skip_next = True
+            replaced = True
+        elif token.startswith("--mode="):
+            out.append(f"--mode={mode}")
+            replaced = True
+        else:
+            out.append(token)
+    if not replaced:
+        out.extend(["--mode", mode])
+    return out
+
+
+def load_normal_map_float(path: Path, target_w: int, target_h: int, flip_y: bool = False) -> np.ndarray:
+    img = Image.open(path).convert("RGB").resize((target_w, target_h), Image.Resampling.BILINEAR)
+    vec = np.asarray(img, dtype=np.float32) / 255.0 * 2.0 - 1.0
+    if flip_y:
+        vec[:, :, 1] *= -1.0
+    norm = np.linalg.norm(vec, axis=2, keepdims=True)
+    return vec / np.maximum(norm, 1e-6)
+
+
+def load_depth_map_float(path: Path, target_w: int, target_h: int) -> np.ndarray:
+    img = Image.open(path)
+    arr = np.asarray(img)
+    if arr.ndim == 3:
+        arr = arr[:, :, 0]
+    arr = arr.astype(np.float32)
+    vmax = float(arr.max())
+    if vmax > 255.0:
+        arr = arr / 65535.0
+    elif vmax > 1.0:
+        arr = arr / 255.0
+    resized = Image.fromarray(arr, mode="F").resize((target_w, target_h), Image.Resampling.BILINEAR)
+    return np.asarray(resized, dtype=np.float32)
+
+
+def parse_roi_boxes(raw_boxes: list[str]) -> dict[str, list[tuple[float, float, float, float, float]]]:
+    boxes: dict[str, list[tuple[float, float, float, float, float]]] = {}
+    for spec in raw_boxes:
+        if "=" not in spec:
+            raise ValueError(f"Invalid --roi-box '{spec}': expected VIEW=X0,Y0,X1,Y1[:WEIGHT]")
+        view, coords_text = spec.split("=", 1)
+        parts = [p.strip() for p in coords_text.split(",")]
+        if len(parts) == 4:
+            if ":" in parts[3]:
+                y1_text, w_text = parts[3].split(":", 1)
+                x0, y0, x1, y1, weight = float(parts[0]), float(parts[1]), float(parts[2]), float(y1_text), float(w_text)
+            else:
+                x0, y0, x1, y1, weight = float(parts[0]), float(parts[1]), float(parts[2]), float(parts[3]), 4.0
+        else:
+            raise ValueError(f"Invalid --roi-box '{spec}': expected VIEW=X0,Y0,X1,Y1[:WEIGHT]")
+        if weight < 0.0:
+            raise ValueError(f"--roi-box weight must be non-negative in '{spec}'")
+        boxes.setdefault(view.strip(), []).append((x0, y0, x1, y1, weight))
+    return boxes
+
+
+def build_roi_weight_map(
+    width: int,
+    height: int,
+    boxes: list[tuple[float, float, float, float, float]],
+    base_weight: float = 1.0,
+) -> np.ndarray | None:
+    if not boxes:
+        return None
+    weights = np.full((height, width), float(base_weight), dtype=np.float32)
+    for x0, y0, x1, y1, w in boxes:
+        px0 = max(0, min(width, int(round(x0 * width))))
+        py0 = max(0, min(height, int(round(y0 * height))))
+        px1 = max(0, min(width, int(round(x1 * width))))
+        py1 = max(0, min(height, int(round(y1 * height))))
+        if px1 > px0 and py1 > py0:
+            weights[py0:py1, px0:px1] = np.maximum(weights[py0:py1, px0:px1], float(w))
+    return weights
+
+
+def compute_normal_map_error(
+    ref_normals: np.ndarray,
+    ren_normals_path: Path,
+    valid_mask: np.ndarray,
+    scaled_w: int,
+    scaled_h: int,
+    tx: int,
+    ty: int,
+    weight_map: np.ndarray | None = None,
+) -> float:
+    ref_h, ref_w = valid_mask.shape
+    ren_img = Image.open(ren_normals_path).convert("RGB").resize(
+        (scaled_w, scaled_h), Image.Resampling.BILINEAR
+    )
+    ren_vec = np.asarray(ren_img, dtype=np.float32) / 255.0 * 2.0 - 1.0
+    canvas = np.zeros((ref_h, ref_w, 3), dtype=np.float32)
+    placed = np.zeros((ref_h, ref_w), dtype=bool)
+    src_x0 = max(0, -tx)
+    src_y0 = max(0, -ty)
+    dst_x0 = max(0, tx)
+    dst_y0 = max(0, ty)
+    copy_w = min(scaled_w - src_x0, ref_w - dst_x0)
+    copy_h = min(scaled_h - src_y0, ref_h - dst_y0)
+    if copy_w <= 0 or copy_h <= 0:
+        return 1.0
+    canvas[dst_y0 : dst_y0 + copy_h, dst_x0 : dst_x0 + copy_w] = ren_vec[
+        src_y0 : src_y0 + copy_h, src_x0 : src_x0 + copy_w
+    ]
+    placed[dst_y0 : dst_y0 + copy_h, dst_x0 : dst_x0 + copy_w] = True
+    mask = valid_mask & placed
+    if int(mask.sum()) < 16:
+        return 1.0
+    ren_n = canvas[mask]
+    ren_n = ren_n / np.maximum(np.linalg.norm(ren_n, axis=1, keepdims=True), 1e-6)
+    ref_n = ref_normals[mask]
+    dots = np.clip(np.sum(ren_n * ref_n, axis=1), -1.0, 1.0)
+    err = (1.0 - dots) * 0.5
+    if weight_map is not None:
+        w = weight_map[mask]
+        w_sum = float(w.sum())
+        if w_sum > 1e-6:
+            return float(np.sum(err * w) / w_sum)
+    return float(np.mean(err))
+
+
+def compute_depth_map_error(
+    ref_depth: np.ndarray,
+    ren_depth_path: Path,
+    valid_mask: np.ndarray,
+    scaled_w: int,
+    scaled_h: int,
+    tx: int,
+    ty: int,
+    weight_map: np.ndarray | None = None,
+) -> float:
+    ref_h, ref_w = valid_mask.shape
+    ren_d_small = load_depth_map_float(ren_depth_path, scaled_w, scaled_h)
+    canvas = np.zeros((ref_h, ref_w), dtype=np.float32)
+    placed = np.zeros((ref_h, ref_w), dtype=bool)
+    src_x0 = max(0, -tx)
+    src_y0 = max(0, -ty)
+    dst_x0 = max(0, tx)
+    dst_y0 = max(0, ty)
+    copy_w = min(scaled_w - src_x0, ref_w - dst_x0)
+    copy_h = min(scaled_h - src_y0, ref_h - dst_y0)
+    if copy_w <= 0 or copy_h <= 0:
+        return 1.0
+    canvas[dst_y0 : dst_y0 + copy_h, dst_x0 : dst_x0 + copy_w] = ren_d_small[
+        src_y0 : src_y0 + copy_h, src_x0 : src_x0 + copy_w
+    ]
+    placed[dst_y0 : dst_y0 + copy_h, dst_x0 : dst_x0 + copy_w] = True
+    mask = valid_mask & placed & (ref_depth > 1e-4) & (canvas > 1e-4)
+    if int(mask.sum()) < 16:
+        return 1.0
+    x = canvas[mask]
+    y = ref_depth[mask]
+    if float(np.std(x)) < 1e-6:
+        return 1.0
+    a_mat = np.stack([x, np.ones_like(x)], axis=1)
+    coeffs, _, _, _ = np.linalg.lstsq(a_mat, y, rcond=None)
+    pred = coeffs[0] * x + coeffs[1]
+    err = np.abs(pred - y)
+    if weight_map is not None:
+        w = weight_map[mask]
+        w_sum = float(w.sum())
+        if w_sum > 1e-6:
+            return float(np.sum(err * w) / w_sum)
+    return float(np.mean(err))
+
+
 def parse_view_weights(raw_weights: list[str]) -> dict[str, float]:
     parsed: dict[str, float] = {}
     for entry in raw_weights:
@@ -721,6 +917,8 @@ class SilhouetteFitter:
         timeout_seconds: int,
         verbose: bool,
         work_dir: Path,
+        normal_map_weight: float = 0.0,
+        depth_map_weight: float = 0.0,
     ) -> None:
         self.entry_file = entry_file
         self.modules = modules
@@ -737,6 +935,8 @@ class SilhouetteFitter:
         self.chamfer_p95_weight = chamfer_p95_weight
         self.protrusion_weight = protrusion_weight
         self.normal_weight = normal_weight
+        self.normal_map_weight = normal_map_weight
+        self.depth_map_weight = depth_map_weight
         self.worst_view_weight = worst_view_weight
         self.regularization = regularization
         self.smoothness_weight = smoothness_weight
@@ -831,15 +1031,27 @@ class SilhouetteFitter:
             )
         return glb_path
 
-    def _render_views(self, glb_path: Path, output_paths: list[Path]) -> None:
+    def _render_views(
+        self,
+        glb_path: Path,
+        output_paths: list[Path],
+        mode_override: str | None = None,
+        target_views: list[ViewReference] | None = None,
+    ) -> None:
+        args = (
+            replace_glbviewer_mode(self.glbviewer_args, mode_override)
+            if mode_override is not None
+            else self.glbviewer_args
+        )
         command = [
             self.glbviewer_binary,
             str(glb_path),
             "--size",
             self.render_size,
-            *self.glbviewer_args,
+            *args,
         ]
-        for view_ref, output_path in zip(self.view_references, output_paths):
+        views_to_render = target_views if target_views is not None else self.view_references
+        for view_ref, output_path in zip(views_to_render, output_paths):
             command.extend(["--view", view_ref.view, "--output", str(output_path)])
         completed = subprocess.run(
             command,
@@ -850,7 +1062,7 @@ class SilhouetteFitter:
         )
         missing = [str(path) for path in output_paths if not path.exists()]
         if completed.returncode != 0 or missing:
-            views = ", ".join(view_ref.view for view_ref in self.view_references)
+            views = ", ".join(view_ref.view for view_ref in views_to_render)
             raise RuntimeError(
                 f"`glbviewer` failed for views [{views}] (exit {completed.returncode}):\n"
                 f"command: {' '.join(command)}\n"
@@ -907,7 +1119,10 @@ class SilhouetteFitter:
         return [float(shared_scale)] * len(self.view_references)
 
     def _score_renders(
-        self, render_paths: list[Path]
+        self,
+        render_paths: list[Path],
+        normals_render_paths: dict[str, Path] | None = None,
+        depth_render_paths: dict[str, Path] | None = None,
     ) -> tuple[float, float, float, float, float, str, list[ViewScore]]:
         image_pairs = []
         render_masks: list[np.ndarray] = []
@@ -988,11 +1203,48 @@ class SilhouetteFitter:
             norm_scale = max(1.0, view_ref.reference_height)
             chamfer_norm = chamfer_px / norm_scale
             chamfer_p95_norm = chamfer_p95_px / norm_scale
+            valid_mask = (small_ref > 0.5) & (canvas > 0.5)
+            normal_map_error = 0.0
+            if (
+                self.normal_map_weight > 0.0
+                and normals_render_paths is not None
+                and view_ref.view in normals_render_paths
+                and view_ref.reference_normal_map is not None
+            ):
+                normal_map_error = compute_normal_map_error(
+                    view_ref.reference_normal_map,
+                    normals_render_paths[view_ref.view],
+                    valid_mask,
+                    scaled_w,
+                    scaled_h,
+                    tx,
+                    ty,
+                    weight_map=view_ref.roi_weight_map,
+                )
+            depth_map_error = 0.0
+            if (
+                self.depth_map_weight > 0.0
+                and depth_render_paths is not None
+                and view_ref.view in depth_render_paths
+                and view_ref.reference_depth_map is not None
+            ):
+                depth_map_error = compute_depth_map_error(
+                    view_ref.reference_depth_map,
+                    depth_render_paths[view_ref.view],
+                    valid_mask,
+                    scaled_w,
+                    scaled_h,
+                    tx,
+                    ty,
+                    weight_map=view_ref.roi_weight_map,
+                )
             view_loss = (
                 (1.0 - iou)
                 + self.chamfer_weight * chamfer_norm
                 + self.chamfer_p95_weight * chamfer_p95_norm
                 + self.normal_weight * normal_error
+                + self.normal_map_weight * normal_map_error
+                + self.depth_map_weight * depth_map_error
             )
 
             view_scores.append(
@@ -1009,6 +1261,8 @@ class SilhouetteFitter:
                     translate_x=int(round(tx / ref_factor)),
                     translate_y=int(round(ty / ref_factor)),
                     scale=float(view_scale),
+                    normal_map_error=float(normal_map_error),
+                    depth_map_error=float(depth_map_error),
                 )
             )
             normalized_weight = view_ref.weight / weight_sum
@@ -1049,6 +1303,20 @@ class SilhouetteFitter:
             glb_path = self._compile_model(param_values, eval_dir)
             render_paths = [eval_dir / f"{view_ref.view_name}.png" for view_ref in self.view_references]
             self._render_views(glb_path, render_paths)
+            normals_render_paths: dict[str, Path] | None = None
+            if self.normal_map_weight > 0.0:
+                n_views = [vr for vr in self.view_references if vr.reference_normal_map is not None]
+                if n_views:
+                    n_paths = [eval_dir / f"{vr.view_name}_view_normals.png" for vr in n_views]
+                    self._render_views(glb_path, n_paths, mode_override="view-normals", target_views=n_views)
+                    normals_render_paths = {vr.view: p for vr, p in zip(n_views, n_paths)}
+            depth_render_paths: dict[str, Path] | None = None
+            if self.depth_map_weight > 0.0:
+                d_views = [vr for vr in self.view_references if vr.reference_depth_map is not None]
+                if d_views:
+                    d_paths = [eval_dir / f"{vr.view_name}_depth.png" for vr in d_views]
+                    self._render_views(glb_path, d_paths, mode_override="depth", target_views=d_views)
+                    depth_render_paths = {vr.view: p for vr, p in zip(d_views, d_paths)}
             (
                 mean_iou,
                 mean_chamfer,
@@ -1057,7 +1325,11 @@ class SilhouetteFitter:
                 worst_view_loss,
                 worst_view,
                 view_scores,
-            ) = self._score_renders(render_paths)
+            ) = self._score_renders(
+                render_paths,
+                normals_render_paths=normals_render_paths,
+                depth_render_paths=depth_render_paths,
+            )
         except (RuntimeError, subprocess.TimeoutExpired) as error:
             if self.verbose:
                 with self._lock:
@@ -1072,11 +1344,21 @@ class SilhouetteFitter:
             smooth_penalty = self.smoothness_weight * float(np.mean(second_diff * second_diff))
         else:
             smooth_penalty = 0.0
+        weight_sum = sum(score.weight for score in view_scores) or 1.0
+        mean_map_term = sum(
+            (score.weight / weight_sum)
+            * (
+                self.normal_map_weight * score.normal_map_error
+                + self.depth_map_weight * score.depth_map_error
+            )
+            for score in view_scores
+        )
         mean_silhouette_loss = (
             (1.0 - mean_iou)
             + self.chamfer_weight * mean_chamfer
             + self.chamfer_p95_weight * mean_chamfer_p95
             + self.normal_weight * mean_normal_error
+            + mean_map_term
         )
         silhouette_loss = mean_silhouette_loss + self.worst_view_weight * (
             worst_view_loss - mean_silhouette_loss
@@ -1138,6 +1420,8 @@ class SilhouetteFitter:
                             "chamfer_p95_normalized": round(score.chamfer_p95_normalized, 6),
                             "chamfer_p95_pixels": round(score.chamfer_p95_pixels, 3),
                             "normal_error": round(score.normal_error, 6),
+                            "normal_map_error": round(score.normal_map_error, 6),
+                            "depth_map_error": round(score.depth_map_error, 6),
                             "scale": round(score.scale, 6),
                             "translate_x": score.translate_x,
                             "translate_y": score.translate_y,
@@ -1495,6 +1779,50 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Weight on 2D smoothed contour normal alignment error (`1 - dot(n_ren, n_ref)`) to penalize sharp spikes/cones on rounded curves (default: 0.5).",
     )
     parser.add_argument(
+        "--view-normals-ref",
+        action="append",
+        default=[],
+        metavar="VIEW=PATH",
+        help="Reference view-space normal map PNG for VIEW (repeatable; used when --normal-map-weight > 0).",
+    )
+    parser.add_argument(
+        "--view-depth-ref",
+        action="append",
+        default=[],
+        metavar="VIEW=PATH",
+        help="Reference depth map PNG for VIEW (repeatable; used when --depth-map-weight > 0).",
+    )
+    parser.add_argument(
+        "--normal-map-weight",
+        type=float,
+        default=0.0,
+        help="Weight on interior view-space normal angular error `(1 - dot)/2` inside mask intersection (default: 0.0).",
+    )
+    parser.add_argument(
+        "--depth-map-weight",
+        type=float,
+        default=0.0,
+        help="Weight on affine-aligned interior depth MAE inside mask intersection (default: 0.0).",
+    )
+    parser.add_argument(
+        "--flip-ref-normal-y",
+        action="store_true",
+        help="Flip reference normal green (Y) channel (only needed for legacy -Y-down normal maps; both Marigold and glbviewer use +Y-up).",
+    )
+    parser.add_argument(
+        "--roi-box",
+        action="append",
+        default=[],
+        metavar="VIEW=X0,Y0,X1,Y1[:WEIGHT]",
+        help="Normalized [0..1] ROI box weighting normal/depth loss higher on key features (default weight 4.0, repeatable).",
+    )
+    parser.add_argument(
+        "--roi-base-weight",
+        type=float,
+        default=1.0,
+        help="Baseline normal/depth weight for pixels outside --roi-box regions (default: 1.0).",
+    )
+    parser.add_argument(
         "--view-weight",
         action="append",
         default=[],
@@ -1713,6 +2041,26 @@ def main() -> int:
         args.work_size,
         clean_ref=args.clean_ref,
     )
+    normals_ref_paths = parse_view_paths(args.view_normals_ref, "--view-normals-ref")
+    depth_ref_paths = parse_view_paths(args.view_depth_ref, "--view-depth-ref")
+    roi_boxes = parse_roi_boxes(args.roi_box)
+    for view_ref in view_references:
+        small_ref, _ = align_renders.downsample_mask(view_ref.reference_mask, args.work_size)
+        ref_h, ref_w = small_ref.shape
+        if view_ref.view in normals_ref_paths:
+            view_ref.normals_ref_path = normals_ref_paths[view_ref.view]
+            view_ref.reference_normal_map = load_normal_map_float(
+                view_ref.normals_ref_path, ref_w, ref_h, flip_y=args.flip_ref_normal_y
+            )
+        if view_ref.view in depth_ref_paths:
+            view_ref.depth_ref_path = depth_ref_paths[view_ref.view]
+            view_ref.reference_depth_map = load_depth_map_float(
+                view_ref.depth_ref_path, ref_w, ref_h
+            )
+        view_roi = roi_boxes.get(view_ref.view, []) + roi_boxes.get("*", [])
+        view_ref.roi_weight_map = build_roi_weight_map(
+            ref_w, ref_h, view_roi, base_weight=args.roi_base_weight
+        )
     modules = read_shebang_modules(entry_file)
     ulam_binary = resolve_ulam_binary(args.ulam)
     glbviewer_binary = resolve_glbviewer_binary(args.glbviewer)
@@ -1745,6 +2093,8 @@ def main() -> int:
             timeout_seconds=args.timeout,
             verbose=args.verbose,
             work_dir=Path(temp_dir),
+            normal_map_weight=args.normal_map_weight,
+            depth_map_weight=args.depth_map_weight,
         )
 
         max_evals = 1 if args.dry_run else args.max_evals
