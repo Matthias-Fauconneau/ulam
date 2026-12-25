@@ -431,7 +431,46 @@ fn build_leg(side: float) -> Surface {
     loft_vertical_rail(keys, res_u: 44, steps: 5)
 }
 
-fn build_foot(side: float) -> Surface {
+fn build_ear(side: float) -> Surface {
+    h = human_landmarks;
+    keys = [
+        section_key(h.y_nose - 0.008, side * (h.x_cheek + 0.004), 0.004, -0.018, -0.012, 1.0),
+        section_key(h.y_nose + 0.004, side * (h.x_cheek + 0.008), 0.010, -0.026, -0.004, 0.82),
+        section_key(h.y_cheek + 0.002, side * (h.x_cheek + 0.010), 0.012, -0.032, -0.002, 0.78),
+        section_key(h.y_brow - 0.016, side * (h.x_cheek + 0.008), 0.010, -0.030, -0.006, 0.82),
+        section_key(h.y_brow - 0.004, side * (h.x_cheek + 0.003), 0.004, -0.020, -0.012, 1.0),
+    ];
+    loft_vertical_rail(keys, res_u: 18, steps: 3)
+}
+
+fn build_hair() -> Surface {
+    h = human_landmarks;
+    // Swept-back parted hair volume crowning above the brow & sides (`human_closeups_ref.png`).
+    keys = [
+        section_key(h.y_cheek + 0.004, 0.0, 0.010, h.z_cheek_back - 0.004, h.z_cheek_back + 0.006, 1.0),
+        section_key(h.y_brow - 0.008, 0.0, h.x_cheek + 0.004, h.z_brow_back - 0.008, h.z_cheek_front - 0.055, 0.90),
+        section_key(h.y_brow + 0.012, 0.0, h.x_brow + 0.005, h.z_brow_back - 0.009, h.z_brow_front - 0.010, 0.88),
+        section_key(h.y_cranium + 0.006, -0.003, h.x_cranium + 0.006, h.z_cranium_back - 0.008, h.z_cranium_front + 0.008, 0.86),
+        section_key(h.y_crown_shoulder + 0.008, -0.005, h.x_crown_shoulder + 0.010, h.z_crown_shoulder_back - 0.006, h.z_crown_shoulder_front + 0.014, 0.88),
+        section_key(h.y_crown + 0.010, -0.005, 0.010, -0.016, 0.022, 1.0),
+    ];
+    loft_vertical_rail(keys, res_u: 36, steps: 4)
+}
+
+fn build_toe(side: float, offset_x: float, length: float, width: float, height: float) -> Surface {
+    h = human_landmarks;
+    z0 = h.foot_toe_z - 0.038;
+    z1 = z0 + length;
+    keys = [
+        section_key(z0 - 0.006, offset_x, 0.002, 0.004, height * 0.65, 1.0),
+        section_key(z0 + 0.006, offset_x, width * 0.95, h.y_sole, height, 0.78),
+        section_key(z1 - 0.010, offset_x, width * 0.88, h.y_sole, height * 0.90, 0.78),
+        section_key(z1, offset_x, 0.002, 0.004, height * 0.45, 1.0),
+    ];
+    loft_foot_rail(keys, res_u: 14, steps: 2)
+}
+
+fn build_foot(side: float) -> [Surface] {
     h = human_landmarks;
     keys = [
         section_key(h.foot_heel_z, 0.0, 0.004, 0.014, 0.028, 1.0),
@@ -440,12 +479,21 @@ fn build_foot(side: float) -> Surface {
         section_key(-0.006, side * 0.004, h.foot_arch_width, h.y_sole + 0.002, 0.084, 0.76),
         section_key(0.048, side * 0.007, h.foot_ball_width * 0.96, h.y_sole, 0.056, 0.72),
         section_key(0.104, side * 0.007, h.foot_ball_width, h.y_sole, 0.036, 0.68),
-        section_key(0.138, side * 0.003, h.foot_toe_width, h.y_sole, 0.026, 0.66),
-        section_key(h.foot_toe_z, 0.0, 0.006, 0.006, 0.016, 1.0),
+        section_key(0.128, side * 0.003, h.foot_toe_width * 0.92, h.y_sole, 0.024, 0.68),
+        section_key(h.foot_toe_z - 0.016, 0.0, 0.004, 0.006, 0.016, 1.0),
     ];
-    local_foot = loft_foot_rail(keys, res_u: 32, steps: 4);
-    rotated = rotate_y(local_foot, side * h.foot_toe_out_rad);
-    translate_surface(rotated, v3(side * h.x_leg_ankle, 0.0, h.foot_center_z))
+    raw_parts = [
+        loft_foot_rail(keys, res_u: 32, steps: 4),
+        build_toe(side, -side * 0.026, 0.046, 0.012, 0.022),
+        build_toe(side, -side * 0.007, 0.044, 0.009, 0.019),
+        build_toe(side,  side * 0.010, 0.040, 0.0085, 0.018),
+        build_toe(side,  side * 0.026, 0.034, 0.008, 0.016),
+        build_toe(side,  side * 0.040, 0.026, 0.007, 0.014),
+    ];
+    raw_parts |>> fn(part: Surface) -> Surface {
+        rotated = rotate_y(part, side * h.foot_toe_out_rad);
+        translate_surface(rotated, v3(side * h.x_leg_ankle, 0.0, h.foot_center_z))
+    }
 }
 
 fn build_arm(side: float) -> Surface {
@@ -468,19 +516,31 @@ fn build_arm(side: float) -> Surface {
     loft_vertical_rail(keys, res_u: 36, steps: 4)
 }
 
+fn build_finger(side: float, offset_z: float, tip_y: float, radius: float, curl_x: float) -> Surface {
+    h = human_landmarks;
+    top_y = h.y_knuckle + 0.010;
+    mid_y = lerp(top_y, tip_y, 0.52);
+    keys = [
+        section_key(tip_y, side * (h.x_knuckle - curl_x), 0.002, offset_z - 0.002, offset_z + 0.002, 1.0),
+        section_key(tip_y + 0.008, side * (h.x_knuckle - curl_x * 0.85), radius * 0.82, offset_z - radius * 0.82, offset_z + radius * 0.82, 0.86),
+        section_key(mid_y, side * (h.x_knuckle - curl_x * 0.35), radius * 0.96, offset_z - radius * 0.96, offset_z + radius * 0.96, 0.86),
+        section_key(top_y - 0.004, side * h.x_knuckle, radius * 1.05, offset_z - radius * 1.05, offset_z + radius * 1.05, 0.88),
+        section_key(top_y + 0.006, side * h.x_knuckle, 0.003, offset_z - 0.003, offset_z + 0.003, 1.0),
+    ];
+    loft_vertical_rail(keys, res_u: 14, steps: 2)
+}
+
 fn build_hand(side: float) -> [Surface] {
     h = human_landmarks;
-    // Palm and gently curled finger mass
+    // Compact palm slab feeding into 5 separately lofted digits
     palm_keys = [
-        section_key(h.y_finger_tip, side * h.x_finger_tip, 0.003, h.z_finger_tip - 0.006, h.z_finger_tip + 0.006, 1.0),
-        section_key(h.y_finger_tip + 0.012, side * (h.x_finger_tip + 0.005), 0.010, h.z_finger_tip - 0.026, h.z_finger_tip + 0.030, 0.72),
-        section_key(h.y_finger_mid, side * h.x_finger_mid, 0.014, h.z_finger_mid - 0.040, h.z_finger_mid + 0.042, 0.68),
-        section_key(h.y_knuckle, side * h.x_knuckle, 0.018, h.z_knuckle - 0.044, h.z_knuckle + 0.046, 0.68),
+        section_key(h.y_knuckle - 0.006, side * h.x_knuckle, 0.003, h.z_knuckle - 0.008, h.z_knuckle + 0.008, 1.0),
+        section_key(h.y_knuckle + 0.004, side * h.x_knuckle, 0.017, h.z_knuckle - 0.042, h.z_knuckle + 0.044, 0.70),
         section_key(h.y_palm_mid, side * h.x_palm, 0.022, h.z_palm - 0.042, h.z_palm + 0.044, 0.72),
         section_key(h.y_wrist + 0.006, side * h.x_wrist, 0.026, h.z_wrist - 0.032, h.z_wrist + 0.032, 0.85),
         section_key(h.y_wrist + 0.018, side * h.x_wrist, 0.004, h.z_wrist - 0.006, h.z_wrist + 0.006, 1.0),
     ];
-    palm = loft_vertical_rail(palm_keys, res_u: 28, steps: 4);
+    palm = loft_vertical_rail(palm_keys, res_u: 28, steps: 3);
 
     // Opposable thumb curving inward and forward off the palm
     thumb_keys = [
@@ -491,9 +551,14 @@ fn build_hand(side: float) -> [Surface] {
         section_key(h.y_palm_mid + 0.018, side * 0.290, 0.016, 0.026 - 0.018, 0.026 + 0.018, 0.88),
         section_key(h.y_palm_mid + 0.028, side * 0.294, 0.004, 0.022 - 0.004, 0.022 + 0.004, 1.0),
     ];
-    thumb = loft_vertical_rail(thumb_keys, res_u: 18, steps: 3);
+    thumb = loft_vertical_rail(thumb_keys, res_u: 16, steps: 2);
 
-    [palm, thumb]
+    index = build_finger(side, h.z_knuckle + 0.032, h.y_finger_tip + 0.006, 0.0095, 0.024);
+    middle = build_finger(side, h.z_knuckle + 0.011, h.y_finger_tip, 0.0100, 0.028);
+    ring = build_finger(side, h.z_knuckle - 0.010, h.y_finger_tip + 0.008, 0.0092, 0.027);
+    pinky = build_finger(side, h.z_knuckle - 0.030, h.y_finger_tip + 0.020, 0.0080, 0.024);
+
+    [palm, thumb, index, middle, ring, pinky]
 }
 
 // --- Pass 2: Bounded Directional Plane Cuts & Surface-Projected Creases/Ridges ---
@@ -523,8 +588,8 @@ fn apply_anatomical_curves(surface: Surface) -> Surface {
         (curve: catmull_rom([v3(0.0, h.y_chest_upper - 0.010, h.z_chest_upper_front + 0.02), v3(0.0, h.y_chest_peak, h.z_chest_peak_front + 0.02), v3(0.0, h.y_waist, h.z_waist_front + 0.02), v3(0.0, h.y_glute_peak + 0.030, h.z_glute_front + 0.02)]), width: 0.016, depth: -0.0060, samples: 24, max_dist: 0.12, mirror_x: false, end_taper: 0.12),
         // Clavicle ridges sloping from suprasternal notch outward to acromions
         (curve: catmull_rom([v3(0.016, h.y_shoulder + 0.008, h.z_shoulder_front + 0.03), v3(0.088, h.y_shoulder + 0.014, h.z_shoulder_front + 0.02), v3(h.x_acromion - 0.010, h.y_acromion - 0.012, h.z_acromion_front + 0.03)]), width: 0.013, depth: 0.0055, samples: 18, max_dist: 0.12, mirror_x: true, end_taper: 0.18),
-        // Pectoral lower border crease
-        (curve: catmull_rom([v3(0.014, h.y_chest_low - 0.010, h.z_chest_low_front + 0.03), v3(0.086, h.y_chest_low - 0.004, h.z_chest_low_front + 0.03), v3(h.x_chest_low - 0.026, h.y_chest_low + 0.018, h.z_chest_low_front)]), width: 0.015, depth: -0.0058, samples: 18, max_dist: 0.12, mirror_x: true, end_taper: 0.15),
+        // Pectoral lower border crease (softened for organic transition)
+        (curve: catmull_rom([v3(0.014, h.y_chest_low - 0.010, h.z_chest_low_front + 0.03), v3(0.086, h.y_chest_low - 0.004, h.z_chest_low_front + 0.03), v3(h.x_chest_low - 0.026, h.y_chest_low + 0.018, h.z_chest_low_front)]), width: 0.018, depth: -0.0046, samples: 18, max_dist: 0.12, mirror_x: true, end_taper: 0.15),
         // Rectus abdominis tendinous intersections & lateral border
         (curve: catmull_rom([v3(0.006, h.y_ribs_mid + 0.004, h.z_ribs_mid_front + 0.03), v3(0.072, h.y_ribs_mid + 0.012, h.z_ribs_mid_front + 0.02)]), width: 0.012, depth: -0.0038, samples: 12, max_dist: 0.12, mirror_x: true, end_taper: 0.22),
         (curve: catmull_rom([v3(0.006, h.y_waist + 0.040, h.z_waist_front + 0.03), v3(0.070, h.y_waist + 0.046, h.z_waist_front + 0.02)]), width: 0.012, depth: -0.0036, samples: 12, max_dist: 0.12, mirror_x: true, end_taper: 0.22),
@@ -538,18 +603,19 @@ fn apply_anatomical_curves(surface: Surface) -> Surface {
         // Spinal midline furrow flanked by erector spinae ridges
         (curve: catmull_rom([v3(0.0, h.y_neck_base - 0.010, h.z_neck_base_back - 0.03), v3(0.0, h.y_chest_peak, h.z_chest_peak_back - 0.03), v3(0.0, h.y_waist, h.z_waist_back - 0.03), v3(0.0, h.y_hip_crest - 0.020, h.z_hip_crest_back - 0.03)]), width: 0.017, depth: -0.0085, samples: 26, max_dist: 0.12, mirror_x: false, end_taper: 0.12),
         (curve: catmull_rom([v3(0.036, h.y_chest_peak + 0.020, h.z_chest_peak_back - 0.03), v3(0.034, h.y_waist, h.z_waist_back - 0.03), v3(0.032, h.y_hip_crest - 0.015, h.z_hip_crest_back - 0.03)]), width: 0.024, depth: 0.0068, samples: 22, max_dist: 0.12, mirror_x: true, end_taper: 0.18),
-        // Scapular spine & medial/inferior borders
-        (curve: catmull_rom([v3(0.044, h.y_chest_upper - 0.008, h.z_chest_upper_back - 0.03), v3(0.148, h.y_shoulder - 0.008, h.z_shoulder_back - 0.02)]), width: 0.014, depth: 0.0052, samples: 16, max_dist: 0.12, mirror_x: true, end_taper: 0.20),
-        (curve: catmull_rom([v3(0.042, h.y_chest_upper - 0.012, h.z_chest_upper_back - 0.03), v3(0.068, h.y_ribs_mid + 0.040, h.z_ribs_mid_back - 0.03)]), width: 0.014, depth: 0.0044, samples: 14, max_dist: 0.12, mirror_x: true, end_taper: 0.20),
-        (curve: catmull_rom([v3(0.068, h.y_ribs_mid + 0.040, h.z_ribs_mid_back - 0.03), v3(0.148, h.y_chest_low + 0.010, h.z_chest_low_back - 0.02)]), width: 0.015, depth: -0.0042, samples: 14, max_dist: 0.12, mirror_x: true, end_taper: 0.20),
-        // Intergluteal cleft & lower gluteal crease
-        (curve: catmull_rom([v3(0.0, h.y_hip_crest - 0.032, h.z_hip_crest_back - 0.03), v3(0.0, h.y_glute_peak, h.z_glute_back - 0.03), v3(0.0, h.y_crotch + 0.014, h.z_pelvis_low_back - 0.03)]), width: 0.015, depth: -0.0125, samples: 18, max_dist: 0.12, mirror_x: false, end_taper: 0.12),
-        (curve: catmull_rom([v3(0.022, h.y_pelvis_low - 0.004, h.z_pelvis_low_back - 0.03), v3(0.078, h.y_pelvis_low + 0.000, h.z_pelvis_low_back - 0.03), v3(0.132, h.y_pelvis_low + 0.014, h.z_pelvis_low_back - 0.02)]), width: 0.016, depth: -0.0080, samples: 16, max_dist: 0.12, mirror_x: true, end_taper: 0.16),
+        // Scapular spine & medial/inferior borders (feathered)
+        (curve: catmull_rom([v3(0.044, h.y_chest_upper - 0.008, h.z_chest_upper_back - 0.03), v3(0.148, h.y_shoulder - 0.008, h.z_shoulder_back - 0.02)]), width: 0.020, depth: 0.0036, samples: 16, max_dist: 0.12, mirror_x: true, end_taper: 0.24),
+        (curve: catmull_rom([v3(0.042, h.y_chest_upper - 0.012, h.z_chest_upper_back - 0.03), v3(0.068, h.y_ribs_mid + 0.040, h.z_ribs_mid_back - 0.03)]), width: 0.019, depth: 0.0032, samples: 14, max_dist: 0.12, mirror_x: true, end_taper: 0.24),
+        (curve: catmull_rom([v3(0.068, h.y_ribs_mid + 0.040, h.z_ribs_mid_back - 0.03), v3(0.148, h.y_chest_low + 0.010, h.z_chest_low_back - 0.02)]), width: 0.020, depth: -0.0030, samples: 14, max_dist: 0.12, mirror_x: true, end_taper: 0.24),
+        // Intergluteal cleft & curved crescent lower gluteal fold
+        (curve: catmull_rom([v3(0.0, h.y_hip_crest - 0.036, h.z_hip_crest_back - 0.03), v3(0.0, h.y_glute_peak, h.z_glute_back - 0.03), v3(0.0, h.y_crotch + 0.016, h.z_pelvis_low_back - 0.03)]), width: 0.016, depth: -0.0110, samples: 18, max_dist: 0.12, mirror_x: false, end_taper: 0.16),
+        (curve: catmull_rom([v3(0.020, h.y_pelvis_low - 0.014, h.z_pelvis_low_back - 0.03), v3(0.074, h.y_pelvis_low - 0.008, h.z_pelvis_low_back - 0.03), v3(0.126, h.y_pelvis_low + 0.014, h.z_pelvis_low_back - 0.02)]), width: 0.022, depth: -0.0068, samples: 18, max_dist: 0.12, mirror_x: true, end_taper: 0.22),
 
         // --- Head & neck landmarks ---
-        (curve: catmull_rom([v3(0.0, h.y_brow - 0.010, h.z_brow_front + 0.03), v3(0.056, h.y_brow - 0.014, h.z_brow_front + 0.01)]), width: 0.010, depth: 0.0042, samples: 12, max_dist: 0.08, mirror_x: true, end_taper: 0.18),
-        (curve: catmull_rom([v3(0.016, h.y_chin + 0.006, h.z_chin_front + 0.02), v3(h.x_jaw - 0.004, h.y_jaw + 0.014, h.z_jaw_front - 0.03)]), width: 0.010, depth: 0.0038, samples: 14, max_dist: 0.08, mirror_x: true, end_taper: 0.18),
-        (curve: catmull_rom([v3(0.012, h.y_neck_base + 0.010, h.z_neck_base_front + 0.03), v3(0.052, h.y_jaw - 0.010, h.z_jaw_front - 0.06)]), width: 0.011, depth: 0.0036, samples: 12, max_dist: 0.08, mirror_x: true, end_taper: 0.20),
+        (curve: catmull_rom([v3(0.0, h.y_brow - 0.010, h.z_brow_front + 0.03), v3(0.056, h.y_brow - 0.014, h.z_brow_front + 0.01)]), width: 0.011, depth: 0.0040, samples: 12, max_dist: 0.08, mirror_x: true, end_taper: 0.18),
+        (curve: catmull_rom([v3(0.0, h.y_jaw + 0.006, h.z_jaw_front + 0.03), v3(0.022, h.y_jaw + 0.004, h.z_jaw_front + 0.02)]), width: 0.006, depth: -0.0032, samples: 10, max_dist: 0.06, mirror_x: true, end_taper: 0.25),
+        (curve: catmull_rom([v3(0.016, h.y_chin + 0.006, h.z_chin_front + 0.02), v3(h.x_jaw - 0.004, h.y_jaw + 0.014, h.z_jaw_front - 0.03)]), width: 0.013, depth: 0.0028, samples: 14, max_dist: 0.08, mirror_x: true, end_taper: 0.22),
+        (curve: catmull_rom([v3(0.012, h.y_neck_base + 0.010, h.z_neck_base_front + 0.03), v3(0.052, h.y_jaw - 0.010, h.z_jaw_front - 0.06)]), width: 0.012, depth: 0.0034, samples: 12, max_dist: 0.08, mirror_x: true, end_taper: 0.20),
 
         // --- Legs (bilateral via mirror_x) ---
         (curve: catmull_rom([v3(h.x_leg_ankle + 0.004, h.y_ankle + 0.020, h.z_ankle_front + 0.03), v3(h.x_leg_knee + 0.004, h.y_knee - 0.030, h.z_knee_front + 0.03)]), width: 0.012, depth: 0.0042, samples: 16, max_dist: 0.10, mirror_x: true, end_taper: 0.16),
@@ -603,24 +669,34 @@ fn sculpt_torso(surface: Surface) -> Surface {
         ) * side_mask;
         jaw_plane = bounded_plane_cut(
             v3(ax, y, z),
-            v3(h.x_jaw - 0.004, h.y_jaw - 0.006, 0.042),
-            v3(0.68, -0.64, 0.36),
-            0.055, 0.045, 0.065, 0.45
+            v3(h.x_jaw - 0.004, h.y_jaw - 0.006, h.z_jaw_front - 0.068),
+            v3(0.68, -0.58, 0.44),
+            0.055, 0.045, 0.065, 0.28
         );
         forehead_plane = bounded_plane_cut(
             pos,
             v3(0.0, h.y_cranium - 0.012, h.z_cranium_front - 0.008),
             v3(0.0, 0.28, 0.96),
-            0.085, 0.055, 0.060, 0.45
+            0.085, 0.055, 0.060, 0.42
         ) * front_mask;
 
-        // Broad secondary masses (pecs & orbital eye sockets)
-        pec_fullness = bump(y, h.y_chest_peak - 0.004, 0.055) * bump(ax, 0.086, 0.062) * 0.0085 * front_mask;
-        eye_socket = bump(y, h.y_cheek + 0.010, 0.016) * bump(ax, 0.030, 0.020) * -0.0070 * front_mask;
+        // Broad secondary masses (pecs, nipples, suprasternal notch, navel, glutes, facial planes)
+        pec_fullness = bump(y, h.y_chest_peak - 0.004, 0.055) * bump(ax, 0.086, 0.062) * 0.0090 * front_mask;
+        nipple = bump(y, h.y_chest_low + 0.022, 0.010) * bump(ax, 0.106, 0.010) * 0.0032 * front_mask;
+        suprasternal_notch = bump(y, h.y_shoulder + 0.018, 0.016) * bump(ax, 0.0, 0.018) * -0.0060 * front_mask;
+        navel = bump(y, h.y_waist + 0.004, 0.014) * bump(ax, 0.0, 0.014) * -0.0065 * front_mask;
+        glute_dome = bump(y, h.y_glute_peak - 0.010, 0.065) * bump(ax, 0.072, 0.056) * 0.0110 * back_mask;
+        eye_socket = bump(y, h.y_cheek + 0.010, 0.017) * bump(ax, 0.030, 0.020) * -0.0075 * front_mask;
+        eyeball_lid = bump(y, h.y_cheek + 0.009, 0.008) * bump(ax, 0.029, 0.012) * 0.0034 * front_mask;
+        cheekbone = bump(y, h.y_cheek - 0.008, 0.020) * bump(ax, 0.056, 0.022) * 0.0046 * smoothstep(0.0, 0.6, normal.z);
+        nose_bridge = bump(y, h.y_nose + 0.016, 0.024) * bump(ax, 0.0, 0.011) * 0.0068 * front_mask;
+        nose_alae = bump(y, h.y_nose - 0.004, 0.009) * bump(ax, 0.013, 0.008) * 0.0038 * front_mask;
+        lips = bump(y, h.y_jaw + 0.006, 0.011) * bump(ax, 0.0, 0.022) * 0.0042 * front_mask;
 
         pec_plane + abs_plane + oblique_plane + scapula_plane + sacrum_plane
             + temple_plane + jaw_plane + forehead_plane
-            + pec_fullness + eye_socket
+            + pec_fullness + nipple + suprasternal_notch + navel + glute_dome
+            + eye_socket + eyeball_lid + cheekbone + nose_bridge + nose_alae + lips
     })
 }
 
@@ -640,8 +716,12 @@ fn sculpt_leg(surface: Surface, side: float) -> Surface {
         ) * outer_mask;
         patella = bump(y, h.y_knee + 0.006, 0.030) * bump(local_x, 0.0, 0.026) * 0.0072 * front_mask;
         knee_hollow = bump(y, h.y_knee - 0.004, 0.026) * bump(abs(local_x), 0.042, 0.018) * -0.0045 * front_mask;
+        // Medial malleolus sits higher than lateral malleolus (`human_closeups_ref.png`)
+        inner_mask = smoothstep(0.10, 0.65, -normal.x * side);
+        medial_malleolus = bump(y, h.y_ankle - 0.004, 0.018) * bump(pos.z, -0.056, 0.020) * 0.0055 * inner_mask;
+        lateral_malleolus = bump(y, h.y_ankle - 0.022, 0.016) * bump(pos.z, -0.064, 0.020) * 0.0050 * outer_mask;
 
-        it_plane + patella + knee_hollow
+        it_plane + patella + knee_hollow + medial_malleolus + lateral_malleolus
     })
 }
 
@@ -668,12 +748,13 @@ fn sculpt_arm(surface: Surface, side: float) -> Surface {
 
 fn main() -> Surface = {
     h = human_landmarks;
-    // Pass 2 layers bounded directional plane cuts onto the Pass 1 lofts, extracts one
-    // watertight smin-blended manifold with smooth_union, and projects 3D anatomical
-    // crease/ridge curves directly onto the blended surface via sculpt_curves.
+    // Pass 4 adds ears, hair volume, 5-digit hands, 5-toe feet, malleoli, softened glute/pec
+    // sculpting, facial planes, and a canonical humanoid skinning skeleton.
     torso = build_torso_neck_head() |> sculpt_torso();
     leg_r = build_leg(1.0) |> sculpt_leg(1.0);
     leg_l = build_leg(-1.0) |> sculpt_leg(-1.0);
+    foot_r = build_foot(1.0);
+    foot_l = build_foot(-1.0);
     arm_r = build_arm(1.0) |> sculpt_arm(1.0);
     arm_l = build_arm(-1.0) |> sculpt_arm(-1.0);
     hand_r = build_hand(1.0);
@@ -682,32 +763,54 @@ fn main() -> Surface = {
     blended = smooth_union(
         surfaces: [
             torso,
+            build_ear(1.0),
+            build_ear(-1.0),
+            build_hair(),
             leg_r,
             leg_l,
-            build_foot(1.0),
-            build_foot(-1.0),
+            foot_r[0], foot_r[1], foot_r[2], foot_r[3], foot_r[4], foot_r[5],
+            foot_l[0], foot_l[1], foot_l[2], foot_l[3], foot_l[4], foot_l[5],
             arm_r,
             arm_l,
-            hand_r[0],
-            hand_r[1],
-            hand_l[0],
-            hand_l[1],
+            hand_r[0], hand_r[1], hand_r[2], hand_r[3], hand_r[4], hand_r[5],
+            hand_l[0], hand_l[1], hand_l[2], hand_l[3], hand_l[4], hand_l[5],
         ],
-        blend: 0.020,
+        blend: 0.018,
         res: 128,
         padding: 0.035,
         refine: [
-            (min: v3(-0.13, h.y_neck_mid, -0.14), max: v3(0.13, h.y_crown + 0.02, 0.16), scale: 2),
-            (min: v3(0.22, h.y_finger_tip - 0.02, -0.05), max: v3(0.34, h.y_wrist + 0.02, 0.08), scale: 2),
-            (min: v3(-0.34, h.y_finger_tip - 0.02, -0.05), max: v3(-0.22, h.y_wrist + 0.02, 0.08), scale: 2),
+            (min: v3(-0.14, h.y_neck_mid, -0.15), max: v3(0.14, h.y_crown + 0.03, 0.17), scale: 2),
+            (min: v3(0.22, h.y_finger_tip - 0.02, -0.05), max: v3(0.35, h.y_wrist + 0.02, 0.09), scale: 2),
+            (min: v3(-0.35, h.y_finger_tip - 0.02, -0.05), max: v3(-0.22, h.y_wrist + 0.02, 0.09), scale: 2),
+            (min: v3(0.05, -0.01, -0.14), max: v3(0.24, 0.11, 0.17), scale: 2),
+            (min: v3(-0.24, -0.01, -0.14), max: v3(-0.05, 0.11, 0.17), scale: 2),
         ],
         color: h.clay_color,
         name: "clay",
     );
 
-    blended |> apply_anatomical_curves() |> material(
-        name: "clay",
-        roughness: 0.78,
-        metallic: 0.0,
-    )
+    joints = [
+        (name: "pelvis",     parent: -1, position: v3(0.0, h.y_glute_peak, -0.01), radius: 0.16),
+        (name: "spine",      parent:  0, position: v3(0.0, h.y_waist, -0.005),     radius: 0.14),
+        (name: "chest",      parent:  1, position: v3(0.0, h.y_chest_peak, -0.02), radius: 0.17),
+        (name: "neck",       parent:  2, position: v3(0.0, h.y_neck_base, -0.03),  radius: 0.08),
+        (name: "head",       parent:  3, position: v3(0.0, h.y_jaw, 0.005),        radius: 0.11),
+        (name: "r_shoulder", parent:  2, position: v3(h.x_deltoid, h.y_deltoid_peak, h.z_deltoid), radius: 0.14),
+        (name: "r_elbow",    parent:  5, position: v3(h.x_elbow, h.y_elbow, h.z_elbow),            radius: 0.14),
+        (name: "r_wrist",    parent:  6, position: v3(h.x_wrist, h.y_wrist, h.z_wrist),            radius: 0.19),
+        (name: "l_shoulder", parent:  2, position: v3(-h.x_deltoid, h.y_deltoid_peak, h.z_deltoid), radius: 0.14),
+        (name: "l_elbow",    parent:  8, position: v3(-h.x_elbow, h.y_elbow, h.z_elbow),            radius: 0.14),
+        (name: "l_wrist",    parent:  9, position: v3(-h.x_wrist, h.y_wrist, h.z_wrist),            radius: 0.19),
+        (name: "r_hip",      parent:  0, position: v3(h.x_leg_hip, h.y_glute_peak, -0.015), radius: 0.15),
+        (name: "r_knee",     parent: 11, position: v3(h.x_leg_knee, h.y_knee, -0.02),       radius: 0.15),
+        (name: "r_ankle",    parent: 12, position: v3(h.x_leg_ankle, h.y_ankle, -0.06),     radius: 0.24),
+        (name: "l_hip",      parent:  0, position: v3(-h.x_leg_hip, h.y_glute_peak, -0.015), radius: 0.15),
+        (name: "l_knee",     parent: 14, position: v3(-h.x_leg_knee, h.y_knee, -0.02),       radius: 0.15),
+        (name: "l_ankle",    parent: 15, position: v3(-h.x_leg_ankle, h.y_ankle, -0.06),     radius: 0.24),
+    ];
+
+    blended
+        |> apply_anatomical_curves()
+        |> material(name: "clay", roughness: 0.78, metallic: 0.0)
+        |> skin(joints, sharpness: 4.5)
 };
