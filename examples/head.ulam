@@ -343,11 +343,11 @@ fn build_eye(side: float, target: Surface, z_override: float = -1000.0) -> Surfa
         |> material(name: "eye_iris", roughness: 0.05, metallic: 0.0, clearcoat: 1.0, clearcoat_roughness: 0.03, ior: 1.38);
 
     tear_path = catmull_rom([
-        v3(cx - side * 0.0096, cy - 0.0010, cz + 0.0056),
-        v3(cx - side * 0.0048, cy - 0.0033, cz + sclera_r * 0.90),
-        v3(cx,                 cy - 0.0038, cz + sclera_r * 0.95),
-        v3(cx + side * 0.0048, cy - 0.0032, cz + sclera_r * 0.89),
-        v3(cx + side * 0.0096, cy - 0.0008, cz + 0.0052),
+        v3(cx - side * 0.0092, cy - 0.0010, cz + 0.0052),
+        v3(cx - side * 0.0048, cy - 0.0030, cz + sclera_r * 0.85),
+        v3(cx,                 cy - 0.0034, cz + sclera_r * 0.88),
+        v3(cx + side * 0.0048, cy - 0.0029, cz + sclera_r * 0.84),
+        v3(cx + side * 0.0092, cy - 0.0008, cz + 0.0048),
     ]);
     tear_line = sweep_profile(
         curve: tear_path,
@@ -395,7 +395,7 @@ fn build_eyebrow(side: float, target: Surface) -> Surface {
     c = h.hair_color;
     spine = range(0, 11) |>> fn(i: int) -> Vec3 {
         t = i / 10.0;
-        x = side * (0.011 + 0.041 * t);
+        x = side * (0.012 + 0.045 * t);
         arch = 0.0044 * sin(t * pi * 0.85) + 0.0014 * t - 0.0048 * t * t;
         y_center = p.y_brow_eff - 0.0034 + arch;
         hit = raycast(target, v3(x, y_center, p.z_brow + 0.04), v3(0.0, 0.0, -1.0), max_dist: 0.10);
@@ -439,8 +439,8 @@ fn sculpt_head_cage_features(base_surf: Surface) -> Surface {
         // Brow ridge, glabella, nasion dip, and orbital recess (eased medially to relax inner-corner pinch)
         orbital_hollow = -0.0052 * kernel_ellipsoid_3d(p_sym, v3(0.0295, p.y_eye_eff + 0.001, p.z_brow - 0.004), v3(0.0205, 0.0135, 0.034)) * front_w;
         lower_orbit = -0.0018 * kernel_capsule_2d(ax, y, 0.014, p.y_eye_eff - 0.009, 0.038, p.y_eye_eff - 0.010, 0.0075) * front_w;
-        brow_arch = (cp.brow_proj * 1.55) * kernel_capsule_2d(ax, y, 0.008, p.y_brow_eff - 0.0015, 0.049, p.y_brow_eff - 0.0040, 0.0135) * front_side_w;
-        glabella = 0.0022 * kernel_ellipsoid_3d(p_sym, v3(0.0, p.y_brow_eff - 0.002, p.z_brow), v3(0.019, 0.013, 0.028)) * front_w;
+        brow_arch = (cp.brow_proj * 1.15) * kernel_capsule_2d(ax, y, 0.011, p.y_brow_eff + 0.0005, 0.058, p.y_brow_eff - 0.0025, 0.020) * front_side_w;
+        glabella = 0.0014 * kernel_ellipsoid_3d(p_sym, v3(0.0, p.y_brow_eff - 0.001, p.z_brow), v3(0.025, 0.016, 0.032)) * front_w;
         nasion_dip = -0.0030 * kernel_ellipsoid_3d(p_sym, v3(0.0, p.y_eye_eff + 0.007, p.z_brow - 0.002), v3(0.014, 0.0075, 0.022)) * front_w;
 
         // Cheekbone (zygoma), sub-malar buccal hollow, and mandible/jaw plane transition
@@ -475,17 +475,21 @@ fn sculpt_head_cage_features(base_surf: Surface) -> Surface {
         subnasale = -0.0022 * kernel_ellipsoid_3d(p_sym, v3(0.0, p.y_nose_eff - 0.0030, p.z_face + 0.003), v3(0.022, 0.011, 0.024)) * front_w;
 
         lw = cp.lip_half_width;
+        // Soft cylindrical dental-barrel wrap behind lips so view-normals curve smoothly around the muzzle
+        muzzle_wrap = 0.0036 * kernel_ellipsoid_3d(p_sym, v3(0.0, y_mouth, p.z_face - 0.004), v3(0.034, 0.022, 0.038)) * front_side_w;
         cupids_bow = 0.0014 * smoothstep(0.002, 0.009, ax) * (1.0 - smoothstep(0.009, 0.018, ax));
         philtrum = -0.0018 * kernel_capsule_2d(ax, y, 0.0, p.y_nose_eff - 0.007, 0.0, y_mouth + 0.007, 0.0052) * front_w;
         philtral_columns = 0.0012 * kernel_capsule_2d(ax, y, 0.0052, p.y_nose_eff - 0.007, 0.0068, y_mouth + 0.007, 0.0038) * front_w;
-        upper_lip = (0.0074 + cupids_bow) * kernel_capsule_2d(ax, y, 0.0, y_mouth + 0.0058, lw * 0.86, y_mouth + 0.0040, 0.0138) * front_w;
-        lower_lip = 0.0068 * kernel_capsule_2d(ax, y, 0.0, y_mouth - 0.0062, lw * 0.78, y_mouth - 0.0040, 0.0138) * front_w;
-        stomion = -(cp.lip_depth * 0.65) * kernel_capsule_2d(ax, y, 0.0, y_mouth, lw * 0.90, y_mouth + 0.0002, 0.0038) * front_w;
-        mouth_corners = -0.0009 * kernel_ellipsoid_3d(p_sym, v3(lw, y_mouth + 0.0008, p.z_face), v3(0.010, 0.009, 0.020)) * front_w;
-        labiomental = -0.0016 * kernel_capsule_2d(ax, y, 0.0, y_mouth - 0.014, 0.016, y_mouth - 0.0134, 0.0105) * front_w;
+        upper_tubercle = 0.0018 * kernel_ellipsoid_3d(p_sym, v3(0.0, y_mouth + 0.0048, p.z_face + 0.002), v3(0.009, 0.006, 0.018)) * front_w;
+        lower_pads = 0.0016 * kernel_ellipsoid_3d(p_sym, v3(0.0085, y_mouth - 0.0056, p.z_face + 0.002), v3(0.011, 0.0065, 0.018)) * front_w;
+        upper_lip = (0.0056 + cupids_bow) * kernel_capsule_2d(ax, y, 0.0, y_mouth + 0.0058, lw * 0.88, y_mouth + 0.0038, 0.0148) * front_w;
+        lower_lip = 0.0058 * kernel_capsule_2d(ax, y, 0.0, y_mouth - 0.0062, lw * 0.82, y_mouth - 0.0040, 0.0150) * front_w;
+        stomion = -(cp.lip_depth * 0.50) * kernel_capsule_2d(ax, y, 0.0, y_mouth, lw * 0.90, y_mouth + 0.0002, 0.0048) * front_w;
+        mouth_corners = -0.0005 * kernel_ellipsoid_3d(p_sym, v3(lw, y_mouth + 0.0008, p.z_face), v3(0.014, 0.011, 0.024)) * front_w;
+        labiomental = -0.0008 * kernel_capsule_2d(ax, y, 0.0, y_mouth - 0.014, 0.016, y_mouth - 0.0134, 0.0135) * front_w;
 
-        dn = orbital_hollow + lower_orbit + brow_arch + glabella + nasion_dip + zygoma + buccal_hollow + jaw_edge + submental_shelf + mouth_corners + labiomental;
-        dz = nose_bridge + nose_tip + nose_lobule + nose_alae + alar_sulcus + nostril_hollow + subnasale + philtrum + philtral_columns + upper_lip + lower_lip + stomion;
+        dn = orbital_hollow + lower_orbit + brow_arch + glabella + nasion_dip + zygoma + buccal_hollow + jaw_edge + submental_shelf + muzzle_wrap + mouth_corners + labiomental;
+        dz = nose_bridge + nose_tip + nose_lobule + nose_alae + alar_sulcus + nostril_hollow + subnasale + philtrum + philtral_columns + upper_tubercle + lower_pads + upper_lip + lower_lip + stomion;
         v3(normal.x * dn, normal.y * dn + nose_dy, normal.z * dn + dz)
     })
         |> smooth_mesh(iterations: 1, strength: 0.20)

@@ -38,8 +38,8 @@ let head_cage_params = (
     // Optional Stage 2 local-loop / sculpting parameters (unused while fitting the macro cage)
     nose_proj: 0.024,
     lip_depth: 0.00349,
-    lip_half_width: 0.02550,
-    brow_proj: 0.00460,
+    lip_half_width: 0.03050,
+    brow_proj: 0.00360,
     eye_plane_z: 0.07200,
     ear_z_offset: 0.00000,
 );
