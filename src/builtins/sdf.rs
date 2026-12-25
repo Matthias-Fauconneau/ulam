@@ -2054,6 +2054,9 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 	/// `target`'s outward normal by `offset`, using `parry3d` BVH closest-point queries.
 	/// Set `preserve_thickness: true` to translate closed 3D volumes relative to their
 	/// closest signed distance without collapsing them into a flat sheet.
+	/// Set `relax: N` (`relax_strength: 0.5`) to run `N` tangential Laplacian relaxation +
+	/// re-projection passes that equalize quad/triangle spacing along the target tangent plane
+	/// without shrinking volume.
 	register(
 		env,
 		"project_onto",
@@ -2088,6 +2091,16 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 				ty: nospan(bool::expected_type()),
 				default: Some(nospan(crate::ast::Expr::Bool(false))),
 			},
+			Parameter {
+				name: nospan("relax"),
+				ty: nospan(i64::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(0))),
+			},
+			Parameter {
+				name: nospan("relax_strength"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.5))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_env, args: &mut Args| {
@@ -2097,6 +2110,8 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 			let max_dist = args.get_or("max_dist", 0.05f32)?.max(0.0);
 			let preserve_thickness = args.get_or("preserve_thickness", false)?;
 			let recompute_normals = args.get_or("recompute_normals", false)?;
+			let relax = args.get_or::<i64>("relax", 0)?.clamp(0, 32) as usize;
+			let relax_strength = args.get_or("relax_strength", 0.5f32)?;
 			let out = crate::sculpt::project_surface_onto(
 				&surface,
 				&target,
@@ -2104,6 +2119,8 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 				max_dist,
 				preserve_thickness,
 				recompute_normals,
+				relax,
+				relax_strength,
 			);
 			Ok(Value::Surface(Rc::new(out)))
 		},

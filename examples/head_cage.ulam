@@ -213,6 +213,8 @@ fn main() -> Surface {
         subdivide: 2,
         max_dist: 0.06,
         offset: 0.0,
+        relax: 6,
+        relax_strength: 0.55,
         color: h.clay_color,
         name: "clay",
     ) |> material(name: "clay", roughness: 0.78, metallic: 0.0)

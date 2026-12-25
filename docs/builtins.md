@@ -156,7 +156,10 @@ fn pose(surface: Surface, poses: [(joint: string, yaw: float, pitch: float)]) ->
 /// `target`'s outward normal by `offset`, using `parry3d` BVH closest-point queries.
 /// Set `preserve_thickness: true` to translate closed 3D volumes relative to their
 /// closest signed distance without collapsing them into a flat sheet.
-fn project_onto(surface: Surface, target: Surface, offset: float = 0.0, max_dist: float = 0.05, preserve_thickness: bool = false, recompute_normals: bool = false) -> Surface
+/// Set `relax: N` (`relax_strength: 0.5`) to run `N` tangential Laplacian relaxation +
+/// re-projection passes that equalize quad/triangle spacing along the target tangent plane
+/// without shrinking volume.
+fn project_onto(surface: Surface, target: Surface, offset: float = 0.0, max_dist: float = 0.05, preserve_thickness: bool = false, recompute_normals: bool = false, relax: int = 0, relax_strength: float = 0.5) -> Surface
 /// Builds a welded indexed triangle `Surface` from `vertices` and quad faces `(a, b, c, d)`
 /// with an optional declarative `loops` list of ellipsoidal feature regions
 /// `(center, radii, rings, scale)` that inset concentric closed quad O-rings (with exact

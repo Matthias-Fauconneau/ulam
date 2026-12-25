@@ -338,6 +338,8 @@ pub fn project_surface_onto(
 	max_dist: f32,
 	preserve_thickness: bool,
 	recompute_normals: bool,
+	relax: usize,
+	relax_strength: f32,
 ) -> Surface {
 	let Some(query) = SurfaceQuery::from_surface(target) else {
 		return surface.clone();
@@ -385,6 +387,81 @@ pub fn project_surface_onto(
 						hit.point[1] + hit.normal[1] * offset,
 						hit.point[2] + hit.normal[2] * offset,
 					];
+				}
+			}
+
+			// Optional tangential Laplacian relaxation + re-projection: equalizes vertex spacing
+			// along the target tangent plane without shrinking volume or blurring silhouettes.
+			if relax > 0 && relax_strength > 0.0 {
+				let nv = sm.positions.len();
+				let mut neighbors: Vec<Vec<usize>> = vec![Vec::new(); nv];
+				for &[a, b, c] in &sm.indices {
+					for (u, v) in [(a as usize, b as usize), (b as usize, c as usize), (c as usize, a as usize)] {
+						if u < nv && v < nv && u != v {
+							neighbors[u].push(v);
+							neighbors[v].push(u);
+						}
+					}
+				}
+				for list in &mut neighbors {
+					list.sort_unstable();
+					list.dedup();
+				}
+				// Detect open boundary vertices so we keep neck/open edges pinned cleanly.
+				let mut edge_count: std::collections::HashMap<(usize, usize), usize> =
+					std::collections::HashMap::with_capacity(sm.indices.len() * 2);
+				for &[a, b, c] in &sm.indices {
+					for (u, v) in [(a as usize, b as usize), (b as usize, c as usize), (c as usize, a as usize)] {
+						let key = if u < v { (u, v) } else { (v, u) };
+						*edge_count.entry(key).or_insert(0) += 1;
+					}
+				}
+				let mut is_boundary = vec![false; nv];
+				for (&(u, v), &count) in &edge_count {
+					if count == 1 && u < nv && v < nv {
+						is_boundary[u] = true;
+						is_boundary[v] = true;
+					}
+				}
+
+				let step = relax_strength.clamp(0.0, 1.0);
+				for _ in 0..relax {
+					recompute_submesh_normals(sm);
+					let mut next_positions = sm.positions.clone();
+					for vi in 0..nv {
+						if is_boundary[vi] || neighbors[vi].is_empty() {
+							continue;
+						}
+						let p = sm.positions[vi];
+						let n = sm.normals.get(vi).copied().unwrap_or([0.0, 1.0, 0.0]);
+						let mut avg = [0.0f32; 3];
+						for &ni in &neighbors[vi] {
+							avg[0] += sm.positions[ni][0];
+							avg[1] += sm.positions[ni][1];
+							avg[2] += sm.positions[ni][2];
+						}
+						let inv = 1.0 / neighbors[vi].len() as f32;
+						let dx = avg[0] * inv - p[0];
+						let dy = avg[1] * inv - p[1];
+						let dz = avg[2] * inv - p[2];
+						let dn = dx * n[0] + dy * n[1] + dz * n[2];
+						let candidate = [
+							p[0] + step * (dx - dn * n[0]),
+							p[1] + step * (dy - dn * n[1]),
+							p[2] + step * (dz - dn * n[2]),
+						];
+						let hit = query.closest_point(candidate);
+						if hit.distance <= max_dist {
+							next_positions[vi] = [
+								hit.point[0] + hit.normal[0] * offset,
+								hit.point[1] + hit.normal[1] * offset,
+								hit.point[2] + hit.normal[2] * offset,
+							];
+						} else {
+							next_positions[vi] = candidate;
+						}
+					}
+					sm.positions = next_positions;
 				}
 			}
 		}

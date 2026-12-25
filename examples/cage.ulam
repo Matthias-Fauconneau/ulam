@@ -39,11 +39,21 @@ fn project_cage_onto(
     subdivide: int = 2,
     max_dist: float = 0.09,
     offset: float = 0.0,
+    relax: int = 4,
+    relax_strength: float = 0.5,
     color: Color = rgb(0.35, 0.27, 0.20),
     name: string = "clay",
 ) -> Surface {
     base = cage_to_surface(cage, loops: loops, subdivide: subdivide, color: color, name: name);
-    project_onto(base, target, offset: offset, max_dist: max_dist, recompute_normals: true)
+    project_onto(
+        base,
+        target,
+        offset: offset,
+        max_dist: max_dist,
+        recompute_normals: true,
+        relax: relax,
+        relax_strength: relax_strength,
+    )
 }
 
 /// Builds a closed coarse quad ellipsoid control cage around `center` with `rings` x `segments`.
