@@ -503,11 +503,11 @@ fn eye_socket_center(side: float, target: Surface) -> Vec3 {
     h = human_landmarks;
     cx = side * 0.027;
     cy = h.y_eye;
-    // Cast a deterministic -Z ray straight into the carved orbit floor (no nose-ridge snapping).
+    // Cast a deterministic -Z ray into the orbit floor; guard against hitting deep inside an
+    // open-loop socket recess (which would pull the eyeball too deep or fall back forward).
     hit = raycast(target, v3(cx, cy, h.z_brow_front + 0.04), v3(0.0, 0.0, -1.0), max_dist: 0.10);
-    surface_z = if hit.hit { hit.position.z } else { h.z_brow_front - 0.012 };
-    // sclera_r = 0.0105; seating center 0.0058 behind the carved socket floor exposes a natural
-    // curved sclera/iris dome (no wide-eyed pop) that the spherical-shell eyelids wrap directly around.
+    surface_z = if hit.hit && hit.position.z > 0.075 && hit.position.z < 0.090 { hit.position.z } else { 0.082 };
+    // sclera_r = 0.0105; seating center 0.0058 behind the socket plane exposes a natural curved dome.
     v3(cx, cy, surface_z - 0.0058)
 }
 

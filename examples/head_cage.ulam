@@ -59,8 +59,8 @@ fn make_anatomical_head_cage() -> QuadCage {
             else if r == 5  { 1.620 }                // oral fissure (stomion)
             else if r == 6  { 1.629 }                // upper lip loop
             else if r == 7  { h.y_nose }             // nose base / subnasale / alae
-            else if r == 8  { 1.662 }                // nose tip / zygomatic cheek
-            else if r == 9  { h.y_eye }              // orbital loop center
+            else if r == 8  { 1.668 }                // nose tip / lower orbital rim (tightens eye cell height)
+            else if r == 9  { h.y_eye - 0.002 }      // orbital loop center
             else if r == 10 { h.y_brow }             // supraorbital brow arch
             else if r == 11 { h.y_cranium + 0.012 }  // upper forehead / parietal
             else if r == 12 { h.y_crown_shoulder + 0.002 } // crown shoulder
@@ -242,8 +242,8 @@ fn main() -> Surface {
         (center: v3( 0.000, 1.656,   0.104), radii: v3(0.022, 0.018, 0.034), rings: 1, scale: 0.74), // nasal / alae O-loop
     ];
     orbital_open_loops = [
-        (center: v3( 0.027, h.y_eye - 0.002, 0.088), radii: v3(0.020, 0.020, 0.032), rings: 2, scale: 0.78, depth: 0.0065, crease: 0.75), // right orbital opening
-        (center: v3(-0.027, h.y_eye - 0.002, 0.088), radii: v3(0.020, 0.020, 0.032), rings: 2, scale: 0.78, depth: 0.0065, crease: 0.75), // left orbital opening
+        (center: v3( 0.027, h.y_eye - 0.002, 0.088), radii: v3(0.020, 0.017, 0.032), rings: 2, scale: 0.78, depth: 0.0065, crease: 0.75), // right orbital opening
+        (center: v3(-0.027, h.y_eye - 0.002, 0.088), radii: v3(0.020, 0.017, 0.032), rings: 2, scale: 0.78, depth: 0.0065, crease: 0.75), // left orbital opening
     ];
     // Semi-sharp Catmull-Clark anatomical plane creases (ring_len = 16, rows = 14):
     // Holds crisp mandibular jawline, brow shelf, and nasal bridge planes directly on the low-res cage.
