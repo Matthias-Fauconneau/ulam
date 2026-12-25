@@ -10,16 +10,12 @@
 
 Original `.ulam` files are never modified unless you pass `--apply`.
 
----
-
 ## Requirements & Reference Preparation
 
 - `ulam` binary (auto-detected at `target/release/ulam` or on `PATH`; override with `--ulam`).
 - `glbviewer` binary on `PATH` (override with `--glbviewer`).
 - **Cut single-view reference images**: each `--view-ref VIEW=PATH` must contain a single view matching that camera orientation (not a full multi-angle turnaround sheet).
 - Use `--clean-ref` whenever a reference image contains thin horizontal/vertical construction or grid lines (like `examples/head_front_ref.jpeg` and `examples/head_right_ref.jpeg`). It strips thin lines via `scripts/extract-profile.py` **before** filling interior mask holes, preventing enclosed white background rectangles from turning into solid foreground.
-
----
 
 ## Multi-View Head Example (`examples/head.ulam`)
 
@@ -52,35 +48,42 @@ Evaluations: 1 | loss: 0.22063 -> 0.22063 | mean IoU: 0.8775 -> 0.8775 | mean Ch
   view=right (w=1): loss=0.1475 IoU=0.9273 chamfer=2.73px p95=14.41px normal=0.0349 scale=3.0139 tx=189 ty=342 (IoU 0.9273->0.9273, loss 0.1475->0.1475)
 ```
 
-### 2. Fit `front` and `right` simultaneously (cranial & width envelope)
+### 2. Fit `front` and `right` simultaneously (full head envelope + ears)
 
-Lock the per-view scales solved on the baseline, blend in a worst-view penalty so improving one view cannot degrade the other, and optimize with parallel CMA-ES:
+Standalone `examples/head.ulam` `main()` includes bilateral ears (`head_ear_params`) alongside the cranial/width/squareness envelope (`head_cranium_params`). With ears present, both views align cleanly under `--scale-mode shared --lock-scale`:
 
 ```bash
 scripts/fit-silhouette.py examples/head.ulam \
   --view-ref front=examples/head_front_ref.jpeg \
   --view-ref right=examples/head_right_ref.jpeg \
-  --let-field scale_width=examples/head.ulam:scale_width:0.90:1.10 \
-  --let-field depth_back_offset=examples/head.ulam:depth_back_offset:-0.015:0.015 \
-  --let-field depth_front_offset=examples/head.ulam:depth_front_offset:-0.015:0.015 \
-  --let-field crown_lift=examples/head.ulam:crown_lift:-0.010:0.015 \
-  --let-field nape_tuck=examples/head.ulam:nape_tuck:-0.010:0.015 \
-  --let-field throat_tuck=examples/head.ulam:throat_tuck:-0.010:0.015 \
+  --let-field width_neck_offset=examples/head.ulam:width_neck_offset:-0.015:0.022 \
+  --let-field width_chin_offset=examples/head.ulam:width_chin_offset:-0.015:0.025 \
+  --let-field width_jaw_offset=examples/head.ulam:width_jaw_offset:-0.025:0.010 \
+  --let-field width_cheek_offset=examples/head.ulam:width_cheek_offset:-0.020:0.010 \
+  --let-field width_brow_offset=examples/head.ulam:width_brow_offset:-0.015:0.010 \
+  --let-field width_cranium_offset=examples/head.ulam:width_cranium_offset:-0.015:0.010 \
+  --let-field width_crown_shoulder_offset=examples/head.ulam:width_crown_shoulder_offset:-0.015:0.012 \
+  --let-field jaw_squareness_offset=examples/head.ulam:jaw_squareness_offset:-0.12:0.12 \
+  --let-field cranium_squareness_offset=examples/head.ulam:cranium_squareness_offset:-0.12:0.12 \
+  --let-field ear_x_offset=examples/head.ulam:ear_x_offset:-0.010:0.010 \
+  --let-field ear_y_offset=examples/head.ulam:ear_y_offset:-0.015:0.025 \
+  --let-field ear_scale=examples/head.ulam:ear_scale:0.75:1.30 \
+  --let-field crown_lift=examples/head.ulam:crown_lift:-0.005:0.015 \
+  --ignore-box "front=0,0.82,1,1" \
+  --ignore-box "right=0,0.82,1,1" \
   --glbviewer-args "--ortho --mode clay" \
   --clean-ref \
-  --scale-mode per-view \
+  --scale-mode shared \
   --lock-scale \
-  --view-weight front=1.0 \
-  --view-weight right=1.0 \
   --worst-view-weight 0.25 \
   --method cma-es \
-  --sigma 0.2 \
-  --max-evals 60 \
-  --save-diffs /tmp/head_fit_diffs \
-  --report /tmp/head_fit_report.json
+  --sigma 0.20 \
+  --max-evals 100 \
+  --save-diffs /tmp/head_full_fit_diffs \
+  --report /tmp/head_full_fit_report.json
 ```
 
-Inspect `/tmp/head_fit_diffs/front_diff.png` and `/tmp/head_fit_diffs/right_diff.png`. Once satisfied, re-run with `--apply` (or copy the winning values from the summary/report) to write them back into `examples/head.ulam`.
+This achieved **mean IoU `0.9606`** (`front`: IoU `0.9574`, chamfer `1.24px`; `right`: IoU `0.9637`, chamfer `1.26px`; shared scale `3.0235`) with zero bound hits. Inspect the diff PNGs, then re-run with `--apply` to write winning values back into `examples/head.ulam`.
 
 ### 3. Refine sagittal midline features (profile-dominant)
 
@@ -106,8 +109,6 @@ scripts/fit-silhouette.py examples/head.ulam \
   --save-diffs /tmp/head_profile_diffs
 ```
 
----
-
 ## Specifying Parameters
 
 All three parameter flags are repeatable and can be mixed:
@@ -117,8 +118,6 @@ All three parameter flags are repeatable and can be mixed:
 - **`--patch NAME=FILE:REGEX:MIN:MAX[:OCC]`**: patches capture group 1 of the `OCC`-th (0-based) regex match in `FILE`.
 
 Use `--precision N` (default `5`) to control decimal formatting, and `--apply` to write winning patch parameters back to their source files.
-
----
 
 ## Multi-View Alignment & Loss Options
 
@@ -159,8 +158,6 @@ silhouette_loss      = mean_silhouette_loss + worst_view_weight * (worst_view_lo
 total_loss           = silhouette_loss + regularization_penalty + smoothness_penalty
 ```
 
----
-
 ## Optimizer Methods & Performance
 
 - **`--method coord`** (default): alternating bounded 1D Brent searches. Great for 1–4 mostly decoupled parameters.
@@ -168,14 +165,12 @@ total_loss           = silhouette_loss + regularization_penalty + smoothness_pen
 - **`--method powell` / `nelder-mead` / `de`**: SciPy optimizers for comparison or low-budget exploration.
 - **`--coarse-override FILE:REGEX:VALUE`**: temporarily lowers expensive resolution literals during optimization only. When `--save-best-glb` or `--save-diffs` is set, the winner is automatically re-compiled and re-rendered at full resolution without overrides; `--apply` never writes overrides.
 
----
-
 ## Outputs & Reports
 
-- **Console output**: Prints every new best improvement (or every evaluation with `--verbose`), showing overall `loss`, weighted `mean_iou`, and per-view `loss`, `IoU`, and `chamfer` distance in pixels. The final summary also includes per-view `p95`, `normal`, `scale`, `tx`, `ty`, and baseline→best deltas.
+- **Console output**: Prints every new best improvement (or every evaluation with `--verbose`), showing overall `loss`, weighted `mean_iou`, and per-view `loss`, `IoU`, and `chamfer` distance in pixels. The final summary also includes per-view `p95`, `normal`, `scale`, `tx`, `ty`, baseline→best deltas, and warnings for any parameter whose winning value lands within 1% of its `min`/`max` bound.
 - **`--save-diffs DIR`**: Writes side-by-side overlay + silhouette diff PNGs via `scripts/align-renders.py` using the exact cleaned, hole-filled reference masks and solved scales from scoring.
 - **`--save-best-glb PATH`**: Copies the best compiled `.glb`.
 - **`--report PATH`**: Writes a JSON report containing:
-  - `model`, `method`, `evaluations`, `applied_files`
+  - `model`, `method`, `evaluations`, `applied_files`, `bound_hits`
   - `baseline` and `best` (including `worst_view`, `worst_view_loss`, `scale_mode`, `parameters`, and per-view `views` entries)
   - `history`: every evaluation with overall metrics, `worst_view`, `parameters`, elapsed time, and full per-view `views` breakdown.

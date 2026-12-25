@@ -8,18 +8,28 @@
 /// Set 1: Global cranial, jaw & front-silhouette envelope (never modifies midline facial features).
 let head_cranium_params = (
     scale_width: 1.0000,
-    width_neck_offset: 0.0,
-    width_chin_offset: 0.0,
-    width_jaw_offset: 0.0,
-    width_cheek_offset: 0.0,
-    width_brow_offset: 0.0,
-    width_cranium_offset: 0.0,
-    width_crown_shoulder_offset: 0.0,
+    width_neck_offset: 0.01524,
+    width_chin_offset: 0.00756,
+    width_jaw_offset: -0.00481,
+    width_cheek_offset: -0.00533,
+    width_brow_offset: -0.00269,
+    width_cranium_offset: -0.00393,
+    width_crown_shoulder_offset: 0.0049,
+    jaw_squareness_offset: 0.02445,
+    cranium_squareness_offset: -0.0121,
     depth_back_offset: -0.00169,
     depth_front_offset: 0.00147,
-    crown_lift: 0.00323,
+    crown_lift: 0.00315,
     nape_tuck: 0.00563,
     throat_tuck: 0.00514,
+);
+
+/// Set 4: Ear placement & scale (used by both standalone `main()` and `build_head_assembly()`).
+let head_ear_params = (
+    ear_x_offset: -0.00694,
+    ear_y_offset: 0.01291,
+    ear_z_offset: 0.0,
+    ear_scale: 1.16597,
 );
 
 /// Set 2: Decoupled sagittal midline feature primitives (localized C^2 lobes on top of the envelope).
@@ -226,11 +236,11 @@ fn build_head() -> Surface {
     keys = [
         // Pure smooth neck -> jaw -> cheek -> brow -> cranium -> crown envelope (zero feature kinks).
         head_key(h.y_neck_mid,         h.x_neck_mid + cr.width_neck_offset,                     -0.0830 + cr.nape_tuck,  0.0290,  0.0200 + cr.throat_tuck,  4.0, 0.96),
-        head_key(h.y_chin,             h.x_chin + cr.width_chin_offset,                         -0.0733,  0.0680,  0.0720,  4.0, 0.91),
-        head_key(h.y_jaw,              h.x_jaw + cr.width_jaw_offset,                           -0.0659,  0.0870,  0.0900,  4.0, 0.93),
+        head_key(h.y_chin,             h.x_chin + cr.width_chin_offset,                         -0.0733,  0.0680,  0.0720,  4.0, clamp(0.91 + cr.jaw_squareness_offset, 0.55, 1.15)),
+        head_key(h.y_jaw,              h.x_jaw + cr.width_jaw_offset,                           -0.0659,  0.0870,  0.0900,  4.0, clamp(0.93 + cr.jaw_squareness_offset, 0.55, 1.15)),
         head_key(h.y_cheek,            h.x_cheek + cr.width_cheek_offset,                       -0.0860,  0.0920,  0.0930,  4.0, 0.94),
-        head_key(h.y_brow,             h.x_brow + cr.width_brow_offset,                         -0.0958,  0.0940,  0.0945,  4.0, 0.95),
-        head_key(h.y_cranium,          h.x_cranium + cr.width_cranium_offset,                   -0.0911,  0.0904,  0.0904,  4.0, 0.96),
+        head_key(h.y_brow,             h.x_brow + cr.width_brow_offset,                         -0.0958,  0.0940,  0.0945,  4.0, clamp(0.95 + cr.cranium_squareness_offset, 0.55, 1.15)),
+        head_key(h.y_cranium,          h.x_cranium + cr.width_cranium_offset,                   -0.0911,  0.0904,  0.0904,  4.0, clamp(0.96 + cr.cranium_squareness_offset, 0.55, 1.15)),
         head_key(h.y_crown_shoulder,   h.x_crown_shoulder + cr.width_crown_shoulder_offset,     -0.0641,  0.0639,  0.0639,  4.0, 0.96),
         head_key(h.y_crown - 0.006,    0.036,                -0.0410,  0.0365,  0.0365,  4.0, 0.98),
         head_key(h.y_crown,            0.0001,               -0.0001,  0.0001,  0.0001,  4.0, 1.00),
@@ -346,31 +356,34 @@ fn head_base_loop(res_u: int = 72) -> Loop {
 
 fn build_ear(side: float) -> Surface {
     h = human_landmarks;
+    cr = head_cranium_params;
+    ep = head_ear_params;
     // Aligned vertically between nose base (1.642) and brow line (1.704) (`scripts/extract-profile.py` ear zone).
     // Combined directly onto the head (outside coarse smooth_union) so the helix stays crisp.
-    x_root = side * (h.x_cheek - 0.004);
+    x_root = side * (h.x_cheek + cr.width_cheek_offset - 0.004 + ep.ear_x_offset);
+    s = max_f(0.5, ep.ear_scale);
     plate_keys = [
-        section_key(h.y_nose - 0.002, x_root + side * 0.004, 0.004, -0.029, -0.014, 1.0),
-        section_key(h.y_nose + 0.012, x_root + side * 0.009, 0.006, -0.042, -0.010, 0.78),
-        section_key(h.y_cheek + 0.006, x_root + side * 0.011, 0.006, -0.049, -0.009, 0.72),
-        section_key(h.y_brow - 0.012, x_root + side * 0.009, 0.006, -0.045, -0.011, 0.76),
-        section_key(h.y_brow - 0.001, x_root + side * 0.004, 0.003, -0.032, -0.017, 1.0),
+        section_key(h.y_nose - 0.002, x_root + side * 0.004 * s, 0.004 * s, -0.029, -0.014, 1.0),
+        section_key(h.y_nose + 0.012, x_root + side * 0.009 * s, 0.006 * s, -0.042, -0.010, 0.78),
+        section_key(h.y_cheek + 0.006, x_root + side * 0.011 * s, 0.006 * s, -0.049, -0.009, 0.72),
+        section_key(h.y_brow - 0.012, x_root + side * 0.009 * s, 0.006 * s, -0.045, -0.011, 0.76),
+        section_key(h.y_brow - 0.001, x_root + side * 0.004 * s, 0.003 * s, -0.032, -0.017, 1.0),
     ];
     plate = loft_vertical_rail(plate_keys, res_u: 24, steps: 4);
 
     // Outer C-shaped helix rim curving from upper root around back to lower lobe
     helix_path = catmull_rom([
-        v3(x_root + side * 0.007, h.y_brow - 0.016, -0.012),
-        v3(x_root + side * 0.013, h.y_brow - 0.002, -0.025),
-        v3(x_root + side * 0.016, h.y_brow - 0.014, -0.045),
-        v3(x_root + side * 0.015, h.y_cheek + 0.006, -0.048),
-        v3(x_root + side * 0.012, h.y_nose + 0.012, -0.037),
-        v3(x_root + side * 0.009, h.y_nose + 0.002, -0.022),
+        v3(x_root + side * 0.007 * s, h.y_brow - 0.016, -0.012),
+        v3(x_root + side * 0.013 * s, h.y_brow - 0.002, -0.025),
+        v3(x_root + side * 0.016 * s, h.y_brow - 0.014, -0.045),
+        v3(x_root + side * 0.015 * s, h.y_cheek + 0.006, -0.048),
+        v3(x_root + side * 0.012 * s, h.y_nose + 0.012, -0.037),
+        v3(x_root + side * 0.009 * s, h.y_nose + 0.002, -0.022),
     ]);
     helix = sweep_profile(
         curve: helix_path,
         profile: fn(u: float, t: float) -> (x: float, y: float) {
-            r = lerp(0.0030, 0.0044, sin(t * pi)) * (if t > 0.72 { 1.18 } else { 1.0 });
+            r = lerp(0.0030, 0.0044, sin(t * pi)) * (if t > 0.72 { 1.18 } else { 1.0 }) * s;
             theta = u * 2.0 * pi;
             (x: cos(theta) * r, y: sin(theta) * r)
         },
@@ -382,14 +395,14 @@ fn build_ear(side: float) -> Surface {
 
     // Subtle inner antihelix ridge defining the concha bowl
     antihelix_path = catmull_rom([
-        v3(x_root + side * 0.010, h.y_brow - 0.014, -0.022),
-        v3(x_root + side * 0.013, h.y_cheek + 0.008, -0.036),
-        v3(x_root + side * 0.011, h.y_nose + 0.018, -0.029),
+        v3(x_root + side * 0.010 * s, h.y_brow - 0.014, -0.022),
+        v3(x_root + side * 0.013 * s, h.y_cheek + 0.008, -0.036),
+        v3(x_root + side * 0.011 * s, h.y_nose + 0.018, -0.029),
     ]);
     antihelix = sweep_profile(
         curve: antihelix_path,
         profile: fn(u: float, t: float) -> (x: float, y: float) {
-            r = lerp(0.0020, 0.0030, sin(t * pi));
+            r = lerp(0.0020, 0.0030, sin(t * pi)) * s;
             theta = u * 2.0 * pi;
             (x: cos(theta) * r, y: sin(theta) * r)
         },
@@ -400,7 +413,7 @@ fn build_ear(side: float) -> Surface {
     );
 
     combine([plate, helix, antihelix])
-        |> translate_surface(v3(0.0, -0.008, -0.004))
+        |> translate_surface(v3(0.0, -0.008 + ep.ear_y_offset, -0.004 + ep.ear_z_offset))
         |> orient_outward()
 }
 
@@ -660,8 +673,13 @@ fn build_head_assembly(torso_body: Surface) -> Surface {
 }
 
 /// Standalone head-only entry point (shadowed when `human.ulam` follows `head.ulam`).
+/// Includes bilateral ears so the front-view silhouette fits temple width without stretching into the ears.
 /// Run head-only via:
 ///   ulam examples/common.ulam examples/loft.ulam examples/human.ulam examples/head.ulam
 fn main() -> Surface {
-    build_head() |> material(name: "clay", roughness: 0.78, metallic: 0.0)
+    combine([
+        build_head(),
+        build_ear(1.0),
+        build_ear(-1.0),
+    ]) |> material(name: "clay", roughness: 0.78, metallic: 0.0)
 }

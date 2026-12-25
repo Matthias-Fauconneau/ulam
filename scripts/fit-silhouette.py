@@ -1789,15 +1789,43 @@ def main() -> int:
                 f"{delta_str}"
             )
         print("Parameters:")
+        bound_hits: list[dict[str, Any]] = []
         for spec in parameters:
             initial = spec.initial if spec.initial is not None else 0.0
             final = best.parameters[spec.name]
             delta = final - initial
+            normalized = spec.to_normalized(final)
+            bound_note = ""
+            if normalized <= 0.01:
+                bound_note = " [AT LOWER BOUND]"
+                bound_hits.append(
+                    {
+                        "name": spec.name,
+                        "side": "lower",
+                        "value": final,
+                        "bound": spec.minimum,
+                        "normalized": round(normalized, 6),
+                    }
+                )
+            elif normalized >= 0.99:
+                bound_note = " [AT UPPER BOUND]"
+                bound_hits.append(
+                    {
+                        "name": spec.name,
+                        "side": "upper",
+                        "value": final,
+                        "bound": spec.maximum,
+                        "normalized": round(normalized, 6),
+                    }
+                )
             print(
                 f"  {spec.name} ({spec.kind}): {initial:.{args.precision}f} -> "
                 f"{final:.{args.precision}f} (delta={delta:+.{args.precision}f}, "
-                f"bounds=[{spec.minimum}, {spec.maximum}])"
+                f"bounds=[{spec.minimum}, {spec.maximum}]){bound_note}"
             )
+        if bound_hits:
+            names = ", ".join(f"{hit['name']} ({hit['side']})" for hit in bound_hits)
+            print(f"Warning: parameter(s) hit search bound (within 1%): {names}")
 
         if fitter.coarse_overrides_by_file and (args.save_best_glb is not None or args.save_diffs is not None):
             final_dir = Path(temp_dir) / "final_full_res"
@@ -1868,6 +1896,7 @@ def main() -> int:
                     ],
                 },
                 "applied_files": applied_files,
+                "bound_hits": bound_hits,
                 "history": fitter.history,
             }
             args.report.parent.mkdir(parents=True, exist_ok=True)
