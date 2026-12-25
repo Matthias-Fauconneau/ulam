@@ -360,131 +360,139 @@ fn build_ear(side: float) -> Surface {
     cr = head_cranium_params;
     ep = head_ear_params;
     // Aligned vertically between nose base (1.642) and brow line (1.704).
-    // Sculpted as a single watertight 3D SDF (`sdf_mesh`) with smooth `smin`/`smax` fillets:
-    // rolled C-helix, rounded earlobe, scapha trough, antihelix Y-fold, triangular fossa,
-    // deep concha bowl, canal hollow, tragus, and antitragus — zero tube seams, zero `max_f`
-    // creases, and impossible to punch through the back face.
+    // Pure explicit parametric auricle (no SDFs): smooth tilted backing shell with a soft
+    // single-bowl concha depression, continuous rolled C-helix merging into the rounded earlobe,
+    // smoothly tapered antihelix Y-fold (stem + superior/inferior crura), and anterior tragus.
     x_root = side * (h.x_cheek + cr.width_cheek_offset - 0.005 + ep.ear_x_offset);
     s = max_f(0.5, ep.ear_scale);
     cy = h.y_cheek - 0.004 + ep.ear_y_offset;
-    cz = -0.026 + ep.ear_z_offset;
+    cz = -0.025 + ep.ear_z_offset;
 
-    sd_cap = fn(p: Vec3, a: Vec3, b: Vec3, r: float) -> float {
-        pa = v3(p.x - a.x, p.y - a.y, p.z - a.z);
-        ba = v3(b.x - a.x, b.y - a.y, b.z - a.z);
-        ba_dot = ba.x * ba.x + ba.y * ba.y + ba.z * ba.z;
-        hh = clamp((pa.x * ba.x + pa.y * ba.y + pa.z * ba.z) / max_f(ba_dot, 0.00000001), 0.0, 1.0);
-        dx = pa.x - ba.x * hh;
-        dy = pa.y - ba.y * hh;
-        dz = pa.z - ba.z * hh;
-        sqrt(dx * dx + dy * dy + dz * dz) - r
+    // Gentle ~12 deg natural posterior tilt around X so top leans back and lobe tucks forward
+    ear_pt = fn(lx: float, ly: float, lz: float) -> Vec3 {
+        cos_t = 0.978;
+        sin_t = 0.208;
+        ry = ly * cos_t - lz * sin_t;
+        rz = ly * sin_t + lz * cos_t;
+        v3(x_root + side * lx * s, cy + ry * s, cz + rz * s)
     };
 
-    sd_ell = fn(p: Vec3, c: Vec3, rad: Vec3) -> float {
-        dx = (p.x - c.x) / rad.x;
-        dy = (p.y - c.y) / rad.y;
-        dz = (p.z - c.z) / rad.z;
-        k0 = sqrt(dx * dx + dy * dy + dz * dz);
-        min_r = min_f(rad.x, min_f(rad.y, rad.z));
-        (k0 - 1.0) * min_r
-    };
+    // 1. Broad, smooth tilted ear backing shell (thicker than concha carve so back face stays clean)
+    plate_keys = [
+        section_key(-0.026, 0.0010, 0.0042, -0.010,  0.005, 1.0),
+        section_key(-0.018, 0.0022, 0.0048, -0.014,  0.009, 0.90),
+        section_key(-0.008, 0.0030, 0.0052, -0.016,  0.012, 0.84),
+        section_key( 0.004, 0.0034, 0.0054, -0.017,  0.013, 0.82),
+        section_key( 0.016, 0.0032, 0.0052, -0.016,  0.012, 0.84),
+        section_key( 0.025, 0.0024, 0.0046, -0.012,  0.009, 0.92),
+        section_key( 0.030, 0.0014, 0.0038, -0.006,  0.005, 1.0),
+    ];
+    plate_raw = loft_vertical_rail(plate_keys, res_u: 44, steps: 6)
+        |> map_vertices(recompute_normals: true, field: fn(pos: Vec3, norm: Vec3, uv: uv, color: Color) -> Vertex {
+            // Note: loft_vertical_rail uses (x, y, z); here y is local ly, x is local lx, z is local lz.
+            (position: ear_pt(pos.x, pos.y, pos.z), normal: norm, uv: uv, color: color)
+        });
+    // Single soft concave concha depression on the outer face only (cannot poke through back face)
+    plate = displace(plate_raw, recompute_normals: true, field: fn(pos: Vec3, normal: Vec3, _uv: uv) -> Vec3 {
+        out_w = smoothstep(0.20, 0.78, normal.x * side);
+        ly = (pos.y - cy) / s;
+        lz = (pos.z - cz) / s;
+        concha = kernel_ellipse_2d(lz, ly, 0.001, -0.003, 0.0095, 0.0125);
+        fossa = kernel_ellipse_2d(lz, ly, 0.000, 0.014, 0.0065, 0.0055);
+        carve = -(0.0036 * concha + 0.0018 * fossa) * s * out_w;
+        v3(side * carve, 0.0, 0.0)
+    });
 
-    // Local ear bounding box in scaled meters (+lx outward, +ly up, +lz forward)
-    min_b = v3(-0.008 * s, -0.036 * s, -0.024 * s);
-    max_b = v3( 0.018 * s,  0.036 * s,  0.020 * s);
-
-    ear_local = sdf_mesh(
-        min: min_b,
-        max: max_b,
-        res_x: 34,
-        res_y: 64,
-        res_z: 48,
-        eval_sdf: fn(p_raw: Vec3) -> float {
-            // Undo ear scale and apply gentle ~12 deg natural posterior tilt around X
-            px = p_raw.x / s;
-            ry = p_raw.y / s;
-            rz = p_raw.z / s;
-            cos_t = 0.978;
-            sin_t = 0.208;
-            py = ry * cos_t + rz * sin_t;
-            pz = -ry * sin_t + rz * cos_t;
-            p = v3(px, py, pz);
-
-            // 1. Broad, smooth ear backing shell (wider at top third, gently rounded back flare)
-            width_z = 0.0155 + 0.0035 * smoothstep(-0.018, 0.016, py);
-            flare_x = 0.0038 * smoothstep(0.010, -0.016, pz);
-            d_base = sd_ell(v3(px - flare_x, py, pz + 0.001), v3(0.0020, 0.000, 0.000), v3(0.0056, 0.0295, width_z));
-
-            // 2. Smooth continuous C-shaped outer helix rim wrapping into the earlobe
-            h0 = v3(0.0040,  0.0045,  0.0105); // crus helicis inside upper concha
-            h1 = v3(0.0062,  0.0195,  0.0095);
-            h2 = v3(0.0078,  0.0278,  0.0005); // top arch
-            h3 = v3(0.0088,  0.0220, -0.0105);
-            h4 = v3(0.0090,  0.0080, -0.0152); // posterior rim
-            h5 = v3(0.0082, -0.0080, -0.0138);
-            h6 = v3(0.0062, -0.0225, -0.0050); // earlobe
-            h7 = v3(0.0038, -0.0205,  0.0055);
-            d_helix = smin(
-                smin(smin(sd_cap(p, h0, h1, 0.0028), sd_cap(p, h1, h2, 0.0034), 0.0032),
-                     smin(sd_cap(p, h2, h3, 0.0038), sd_cap(p, h3, h4, 0.0038), 0.0032), 0.0032),
-                smin(smin(sd_cap(p, h4, h5, 0.0036), sd_cap(p, h5, h6, 0.0044), 0.0032),
-                     sd_cap(p, h6, h7, 0.0054), 0.0035),
-                0.0032
-            );
-            d = smin(d_base, d_helix, 0.0030);
-
-            // 3. Smooth antihelix Y-fold (main stem + superior crus + inferior crus)
-            a0 = v3(0.0060, -0.0120, -0.0035);
-            a1 = v3(0.0074,  0.0005, -0.0078);
-            a2 = v3(0.0072,  0.0115, -0.0062);
-            a_sup = v3(0.0064, 0.0210, -0.0035);
-            a_inf = v3(0.0056, 0.0125,  0.0048);
-            d_antihelix = smin(
-                smin(sd_cap(p, a0, a1, 0.0030), sd_cap(p, a1, a2, 0.0032), 0.0028),
-                smin(sd_cap(p, a2, a_sup, 0.0028), sd_cap(p, a2, a_inf, 0.0026), 0.0028),
-                0.0028
-            );
-            d = smin(d, d_antihelix, 0.0030);
-
-            // 4. Rounded tragus & subtle antitragus framing the concha opening
-            d_tragus = sd_ell(p, v3(0.0058, -0.0045, 0.0095), v3(0.0036, 0.0058, 0.0036));
-            d_antitragus = sd_ell(p, v3(0.0062, -0.0135, 0.0002), v3(0.0030, 0.0036, 0.0038));
-            d = smin(d, smin(d_tragus, d_antitragus, 0.0022), 0.0024);
-
-            // 5. Smooth scapha trough between helix and antihelix + triangular fossa pocket
-            d_scapha = smin(
-                sd_cap(p, v3(0.0098, 0.016, -0.0095), v3(0.0102, 0.001, -0.0118), 0.0026),
-                sd_cap(p, v3(0.0102, 0.001, -0.0118), v3(0.0088, -0.010, -0.0088), 0.0024),
-                0.0024
-            );
-            d = smax(d, -d_scapha, 0.0024);
-
-            d_fossa = sd_ell(p, v3(0.0094, 0.0170, 0.0010), v3(0.0046, 0.0048, 0.0054));
-            d = smax(d, -d_fossa, 0.0022);
-
-            // 6. Deep smooth concha bowl & ear canal opening (carved cleanly into the front face)
-            d_concha = sd_ell(p, v3(0.0100, -0.0035, 0.0015), v3(0.0076, 0.0110, 0.0078));
-            d_canal = sd_ell(p, v3(0.0062, -0.0050, 0.0042), v3(0.0068, 0.0052, 0.0042));
-            d = smax(d, -smin(d_concha, d_canal, 0.0022), 0.0026);
-
-            // Flatten medial mounting face slightly so it seats cleanly into the temple
-            d = smax(d, -(px + 0.0048), 0.0020);
-
-            d * s
+    // 2. Smooth continuous rolled C-helix rim wrapping cleanly into the rounded earlobe
+    helix_path = catmull_rom([
+        ear_pt(0.0035,  0.0060,  0.0105),
+        ear_pt(0.0062,  0.0185,  0.0095),
+        ear_pt(0.0076,  0.0272,  0.0015),
+        ear_pt(0.0086,  0.0245, -0.0090),
+        ear_pt(0.0090,  0.0125, -0.0155),
+        ear_pt(0.0084, -0.0020, -0.0160),
+        ear_pt(0.0072, -0.0150, -0.0120),
+        ear_pt(0.0052, -0.0235, -0.0035),
+        ear_pt(0.0030, -0.0215,  0.0050),
+    ]);
+    helix = sweep_profile(
+        curve: helix_path,
+        profile: fn(u: float, t: float) -> (x: float, y: float) {
+            root_taper = smoothstep(0.0, 0.14, t);
+            lobe_swell = 1.0 + 0.55 * smoothstep(0.68, 0.90, t) * (1.0 - smoothstep(0.92, 1.0, t));
+            end_fade = 1.0 - 0.65 * smoothstep(0.90, 1.0, t);
+            r = lerp(0.0016, 0.0038, root_taper) * lobe_swell * end_fade * s;
+            theta = u * 2.0 * pi;
+            (x: cos(theta) * r * 0.85, y: sin(theta) * r)
         },
-        shade: fn(_p: Vec3, _n: Vec3) -> Color { h.clay_color },
+        resolution_u: 14,
+        resolution_v: 36,
+        color: fn(_u: float, _t: float) -> Color { h.clay_color },
+        cap_ends: true,
     );
 
-    ear_local
-        |> map_vertices(recompute_normals: true, field: fn(pos: Vec3, norm: Vec3, uv: uv, color: Color) -> Vertex {
-            (
-                position: v3(x_root + side * pos.x, cy + pos.y, cz + pos.z),
-                normal: norm,
-                uv: uv,
-                color: color,
-            )
-        })
-        |> smooth_mesh(iterations: 1, strength: 0.35)
+    // 3. Smooth antihelix main stem + superior crus (tapers flush into the shell at both ends)
+    antihelix_path = catmull_rom([
+        ear_pt(0.0042, -0.0130, -0.0030),
+        ear_pt(0.0066, -0.0025, -0.0078),
+        ear_pt(0.0068,  0.0095, -0.0072),
+        ear_pt(0.0054,  0.0205, -0.0035),
+    ]);
+    antihelix = sweep_profile(
+        curve: antihelix_path,
+        profile: fn(u: float, t: float) -> (x: float, y: float) {
+            taper = smoothstep(0.0, 0.22, t) * (1.0 - smoothstep(0.78, 1.0, t));
+            r = lerp(0.0008, 0.0030, taper) * s;
+            theta = u * 2.0 * pi;
+            (x: cos(theta) * r * 0.82, y: sin(theta) * r)
+        },
+        resolution_u: 12,
+        resolution_v: 20,
+        color: fn(_u: float, _t: float) -> Color { h.clay_color },
+        cap_ends: true,
+    );
+
+    // 4. Inferior crus branching cleanly from the upper antihelix stem to merge flush into the shell
+    inferior_crus_path = catmull_rom([
+        ear_pt(0.0062, 0.0095, -0.0068),
+        ear_pt(0.0056, 0.0112,  0.0005),
+        ear_pt(0.0034, 0.0102,  0.0072),
+    ]);
+    inferior_crus = sweep_profile(
+        curve: inferior_crus_path,
+        profile: fn(u: float, t: float) -> (x: float, y: float) {
+            taper = smoothstep(0.0, 0.25, t) * (1.0 - smoothstep(0.72, 1.0, t));
+            r = lerp(0.0006, 0.0024, taper) * s;
+            theta = u * 2.0 * pi;
+            (x: cos(theta) * r * 0.80, y: sin(theta) * r)
+        },
+        resolution_u: 10,
+        resolution_v: 14,
+        color: fn(_u: float, _t: float) -> Color { h.clay_color },
+        cap_ends: true,
+    );
+
+    // 5. Soft rounded tragus guarding the anterior concha opening
+    tragus_path = catmull_rom([
+        ear_pt(0.0024,  0.0015, 0.0092),
+        ear_pt(0.0052, -0.0045, 0.0098),
+        ear_pt(0.0024, -0.0110, 0.0086),
+    ]);
+    tragus = sweep_profile(
+        curve: tragus_path,
+        profile: fn(u: float, t: float) -> (x: float, y: float) {
+            taper = smoothstep(0.0, 0.28, t) * (1.0 - smoothstep(0.72, 1.0, t));
+            r = lerp(0.0006, 0.0028, taper) * s;
+            theta = u * 2.0 * pi;
+            (x: cos(theta) * r, y: sin(theta) * r)
+        },
+        resolution_u: 10,
+        resolution_v: 12,
+        color: fn(_u: float, _t: float) -> Color { h.clay_color },
+        cap_ends: true,
+    );
+
+    combine([plate, helix, antihelix, inferior_crus, tragus])
         |> orient_outward()
 }
 
