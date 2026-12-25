@@ -524,3 +524,10 @@ fn build_head_assembly(torso_body: Surface) -> Surface {
 
     combine([head_mesh, neck_collar, ears, eyelids, hair_and_brows, eyes])
 }
+
+/// Standalone head-only entry point (shadowed when `human.ulam` follows `head.ulam`).
+/// Run head-only via:
+///   ulam examples/common.ulam examples/loft.ulam examples/human.ulam examples/head.ulam
+fn main() -> Surface {
+    build_head() |> material(name: "clay", roughness: 0.78, metallic: 0.0)
+}
