@@ -91,16 +91,21 @@ fn build_head() -> Surface {
     keys = [
         // Base ring bridged cleanly down onto `clay_body` via `bridge_loops()`
         head_key(h.y_neck_mid,         h.x_neck_mid,         -0.0830 + cr.nape_tuck,  0.0290,  0.0078 + cr.throat_tuck,  4.0, 0.96),
+        // Crisp cervicomental (throat-to-chin) corner eliminating diagonal submental webbing
+        head_key(1.5680,               h.x_neck_mid + 0.002, -0.0785,  0.0260,  0.0250,  4.0, 0.94),
+        head_key(1.5735,               h.x_chin - 0.006,     -0.0755,  0.0560,  0.0640,  4.5, 0.90),
         // Chin bottom (menton) -> chin peak -> mentolabial -> lower lip -> mouth -> upper lip
-        head_key(h.y_chin,             h.x_chin,             -0.0733,  0.0770,  0.0933,  5.0, 0.88),
+        head_key(h.y_chin,             h.x_chin,             -0.0733,  0.0770,  0.0900,  5.0, 0.88),
         head_key(1.5964,               h.x_chin + 0.014,     -0.0674,  0.0885,  0.0962,  6.0, 0.90),
         head_key(1.6080,               h.x_jaw - 0.004,      -0.0665,  0.0895,  0.0980, 10.0, 0.91),
         head_key(1.6150,               h.x_jaw - 0.002,      -0.0661,  0.0915,  0.1064, 14.0, 0.92),
         head_key(h.y_jaw,              h.x_jaw,              -0.0659,  0.0920,  0.1015, 14.0, 0.92),
         head_key(1.6283,               h.x_jaw + 0.003,      -0.0671,  0.0930,  0.1071, 14.0, 0.92),
+        // Crisp subnasale recess eliminating diagonal under-nose webbing
+        head_key(1.6380,               h.x_nose - 0.002,     -0.0695,  0.0932,  0.0985, 16.0, 0.92),
         // Nose base (subnasale) -> nose tip -> mid-bridge -> eye line -> brow -> cranium -> hairline -> crown
-        head_key(h.y_nose,             h.x_nose,             -0.0711,  0.0935,  0.1110, 18.0, 0.92),
-        head_key(1.6565,               h.x_nose + 0.003,     -0.0795,  0.0945,  0.1235, 24.0, 0.93),
+        head_key(h.y_nose,             h.x_nose,             -0.0711,  0.0935,  0.1015, 20.0, 0.92),
+        head_key(1.6565,               h.x_nose + 0.003,     -0.0795,  0.0945,  0.1235, 26.0, 0.93),
         head_key(h.y_cheek,            h.x_cheek,            -0.0860,  0.0950,  0.1125, 26.0, 0.94),
         head_key(h.y_eye,              h.x_brow,             -0.0939,  0.0955,  0.0990, 18.0, 0.95),
         head_key(h.y_brow,             h.x_brow,             -0.0958,  0.0960,  0.1010,  6.0, 0.95),
