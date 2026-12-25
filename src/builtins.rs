@@ -4123,6 +4123,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			};
 			for sm in &mut out.submeshes {
 				let n_verts = sm.positions.len();
+				sm.ensure_normals();
 				let has_normals = sm.normals.len() == n_verts;
 				let has_uvs = sm.uvs.len() == n_verts;
 				let mut new_positions = Vec::with_capacity(n_verts);
@@ -4241,6 +4242,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			};
 			for sm in &mut out.submeshes {
 				let n_verts = sm.positions.len();
+				sm.ensure_normals();
 				let has_normals = sm.normals.len() == n_verts;
 				let has_uvs = sm.uvs.len() == n_verts;
 				let has_colors = sm.colors.len() == n_verts;

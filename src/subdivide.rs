@@ -254,9 +254,7 @@ fn subdivide_submesh_with_predicate<F>(
 	if sm.indices.is_empty() || sm.positions.is_empty() {
 		return;
 	}
-	if sm.normals.len() != sm.positions.len() {
-		sm.normals = vec![[0.0, 1.0, 0.0]; sm.positions.len()];
-	}
+	sm.ensure_normals();
 
 	for pass in 0..max_passes {
 		let mut edge_mid: HashMap<(u32, u32), u32> = HashMap::new();

@@ -16,6 +16,82 @@ type Loop = (
 	closed: bool,
 );
 
+/// Samples a `Loop`'s position at normalized parameter `u` in `[0, 1]` via linear interpolation.
+fn sample_loop_position(loop: Loop, u: float) -> Vec3 {
+    n = len(loop.points);
+    if n == 0 {
+        v3(0.0, 0.0, 0.0)
+    } else if n == 1 {
+        loop.points[0].position
+    } else {
+        scaled = if loop.closed {
+            (u - floor(u)) * n
+        } else {
+            clamp(u, 0.0, 1.0) * (n - 1)
+        };
+        i0 = int(floor(scaled));
+        i1 = if loop.closed {
+            (i0 + 1) - int(floor((i0 + 1) / n)) * n
+        } else if i0 + 1 < n {
+            i0 + 1
+        } else {
+            n - 1
+        };
+        frac = scaled - floor(scaled);
+        lerp3(loop.points[i0].position, loop.points[i1].position, frac)
+    }
+}
+
+/// Bridges two 3D `Loop`s smoothly via `bandmesh` using per-segment bands (JIT-friendly).
+fn bridge_loops(
+    loop_a: Loop,
+    loop_b: Loop,
+    res_u: int = 72,
+    res_v: int = 6,
+    color: Color = rgb(0.5, 0.5, 0.5),
+    ease: fn(float) -> float = smooth,
+    zone: string = ""
+) -> Surface {
+    c = color;
+    closed = loop_a.closed && loop_b.closed;
+    pts_a = range(0, res_u + (if closed { 0 } else { 1 })) |>> fn(i: int) -> Vec3 {
+        u = if closed { i / res_u } else { i / res_u };
+        sample_loop_position(loop_a, u)
+    };
+    pts_b = range(0, res_u + (if closed { 0 } else { 1 })) |>> fn(i: int) -> Vec3 {
+        u = if closed { i / res_u } else { i / res_u };
+        sample_loop_position(loop_b, u)
+    };
+    bands = range(0, res_v) |>> fn(j: int) -> Band {
+        t0 = ease(j / res_v);
+        t1 = ease((j + 1) / res_v);
+        ring0 = range(0, len(pts_a)) |>> fn(i: int) -> Vec3 { lerp3(pts_a[i], pts_b[i], t0) };
+        ring1 = range(0, len(pts_a)) |>> fn(i: int) -> Vec3 { lerp3(pts_a[i], pts_b[i], t1) };
+        (
+            field: fn(u: float, t: float) -> Vertex {
+                idx_f = if closed { (u - floor(u)) * res_u } else { clamp(u, 0.0, 1.0) * res_u };
+                i0 = int(floor(idx_f));
+                i1 = if closed {
+                    if i0 + 1 >= res_u { 0 } else { i0 + 1 }
+                } else {
+                    if i0 + 1 <= res_u { i0 + 1 } else { res_u }
+                };
+                fu = idx_f - floor(idx_f);
+                p0 = lerp3(ring0[i0], ring0[i1], fu);
+                p1 = lerp3(ring1[i0], ring1[i1], fu);
+                (position: lerp3(p0, p1, t), color: c)
+            },
+            res_v: 1,
+            v0: j / res_v,
+            v1: (j + 1) / res_v,
+            crease: false,
+            u_closed: closed,
+            zone: zone,
+        )
+    };
+    (bands |> bandmesh(res_u: res_u)).surface
+}
+
 /// Projects each point of `loop` onto the closest triangle of `target` within `max_dist`,
 /// optionally filtered to `part`, lifting the hit position along its normal by `offset`.
 fn project_loop(loop: Loop, target: Surface, offset: float = 0.0, max_dist: float = 0.1, part: string = "") -> Loop {

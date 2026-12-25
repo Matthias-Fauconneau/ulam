@@ -206,6 +206,20 @@ pub struct SubMesh {
 	pub zones: Vec<ZoneRange>,
 }
 
+impl SubMesh {
+	/// Computes area-weighted smooth vertex normals when `normals` is missing or
+	/// misaligned with `positions` and the submesh has triangles. Leaves
+	/// already-populated normals untouched.
+	pub fn ensure_normals(&mut self) {
+		if self.normals.len() != self.positions.len()
+			&& !self.positions.is_empty()
+			&& !self.indices.is_empty()
+		{
+			self.normals = Surface::compute_smooth_normals(&self.positions, &self.indices);
+		}
+	}
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AoTarget {
 	Vertex,
@@ -783,7 +797,16 @@ impl Surface {
 		let mut out_submeshes = Vec::with_capacity(self.submeshes.len());
 		for sm in &self.submeshes {
 			let n_verts = sm.positions.len();
-			let has_normals = sm.normals.len() == n_verts;
+			let computed_normals;
+			let source_normals: &[[f32; 3]] = if sm.normals.len() == n_verts {
+				&sm.normals
+			} else if !sm.indices.is_empty() {
+				computed_normals = Self::compute_smooth_normals(&sm.positions, &sm.indices);
+				&computed_normals
+			} else {
+				&[]
+			};
+			let has_normals = source_normals.len() == n_verts;
 			let has_tangents = sm.tangents.len() == n_verts;
 			let has_colors = sm.colors.len() == n_verts;
 			let has_uvs = sm.uvs.len() == n_verts;
@@ -794,13 +817,17 @@ impl Surface {
 			let mut labels = Vec::with_capacity(n_verts);
 			for i in 0..n_verts {
 				let p = sm.positions[i];
-				let n = if has_normals { sm.normals[i] } else { [0.0, 1.0, 0.0] };
+				let n = if has_normals { source_normals[i] } else { [0.0, 1.0, 0.0] };
 				let uv = if has_uvs { sm.uvs[i] } else { [0.0, 0.0] };
 				labels.push(region(p, n, uv)?);
 			}
 
 			let mut positions = sm.positions.clone();
-			let mut normals = sm.normals.clone();
+			let mut normals = if has_normals && sm.normals.len() != n_verts {
+				source_normals.to_vec()
+			} else {
+				sm.normals.clone()
+			};
 			let mut tangents = sm.tangents.clone();
 			let mut colors = sm.colors.clone();
 			let mut uvs = sm.uvs.clone();
@@ -1165,6 +1192,8 @@ impl Surface {
 			if any_normals {
 				if sm.normals.len() == n {
 					normals.extend_from_slice(&sm.normals);
+				} else if !sm.indices.is_empty() {
+					normals.extend(Self::compute_smooth_normals(&sm.positions, &sm.indices));
 				} else {
 					normals.resize(normals.len() + n, [0.0, 1.0, 0.0]);
 				}
@@ -4858,38 +4887,7 @@ impl Surface {
 			if sm.positions.is_empty() || sm.indices.is_empty() {
 				continue;
 			}
-			let mut normals = vec![[0.0f32; 3]; sm.positions.len()];
-			for tri in &sm.indices {
-				let i0 = tri[0] as usize;
-				let i1 = tri[1] as usize;
-				let i2 = tri[2] as usize;
-				let p0 = sm.positions[i0];
-				let p1 = sm.positions[i1];
-				let p2 = sm.positions[i2];
-				let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
-				let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
-				let wn = [
-					e1[1] * e2[2] - e1[2] * e2[1],
-					e1[2] * e2[0] - e1[0] * e2[2],
-					e1[0] * e2[1] - e1[1] * e2[0],
-				];
-				for idx in [i0, i1, i2] {
-					normals[idx][0] += wn[0];
-					normals[idx][1] += wn[1];
-					normals[idx][2] += wn[2];
-				}
-			}
-			for n in &mut normals {
-				let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-				if len > 1e-10 {
-					n[0] /= len;
-					n[1] /= len;
-					n[2] /= len;
-				} else {
-					*n = [0.0, 1.0, 0.0];
-				}
-			}
-			sm.normals = normals;
+			sm.normals = Self::compute_smooth_normals(&sm.positions, &sm.indices);
 			sm.tangents.clear();
 		}
 	}

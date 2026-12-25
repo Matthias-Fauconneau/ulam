@@ -36,10 +36,19 @@ impl SurfaceQuery {
 
 		for sm in &surface.submeshes {
 			let base = vertices.len() as u32;
-			let has_normals = sm.normals.len() == sm.positions.len();
+			let computed_normals;
+			let source_normals: &[[f32; 3]] = if sm.normals.len() == sm.positions.len() {
+				&sm.normals
+			} else if !sm.indices.is_empty() {
+				computed_normals = Surface::compute_smooth_normals(&sm.positions, &sm.indices);
+				&computed_normals
+			} else {
+				&[]
+			};
+			let has_normals = source_normals.len() == sm.positions.len();
 			for (i, p) in sm.positions.iter().enumerate() {
 				vertices.push(Vector::new(p[0], p[1], p[2]));
-				vertex_normals.push(if has_normals { sm.normals[i] } else { [0.0, 1.0, 0.0] });
+				vertex_normals.push(if has_normals { source_normals[i] } else { [0.0, 1.0, 0.0] });
 			}
 			let pos_len = sm.positions.len();
 			for tri in &sm.indices {
@@ -218,6 +227,7 @@ pub fn sculpt_curves_on_surface(
 
 	let mut out = surface.clone();
 	for sm in &mut out.submeshes {
+		sm.ensure_normals();
 		if sm.normals.len() != sm.positions.len() {
 			sm.normals = vec![[0.0, 1.0, 0.0]; sm.positions.len()];
 		}
@@ -312,34 +322,7 @@ pub fn sculpt_curves_on_surface(
 }
 
 fn recompute_submesh_normals(sm: &mut crate::surface::SubMesh) {
-	sm.normals = vec![[0.0f32; 3]; sm.positions.len()];
-	for tri in &sm.indices {
-		let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-		if i0 >= sm.positions.len() || i1 >= sm.positions.len() || i2 >= sm.positions.len() {
-			continue;
-		}
-		let a = sm.positions[i0];
-		let b = sm.positions[i1];
-		let c = sm.positions[i2];
-		let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-		let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-		let nx = e1[1] * e2[2] - e1[2] * e2[1];
-		let ny = e1[2] * e2[0] - e1[0] * e2[2];
-		let nz = e1[0] * e2[1] - e1[1] * e2[0];
-		for idx in [i0, i1, i2] {
-			sm.normals[idx][0] += nx;
-			sm.normals[idx][1] += ny;
-			sm.normals[idx][2] += nz;
-		}
-	}
-	for n in &mut sm.normals {
-		let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-		if len > 1e-8 {
-			*n = [n[0] / len, n[1] / len, n[2] / len];
-		} else {
-			*n = [0.0, 1.0, 0.0];
-		}
-	}
+	sm.normals = Surface::compute_smooth_normals(&sm.positions, &sm.indices);
 }
 
 /// Projects vertices of `surface` within `max_dist` onto `target` along `target`'s

@@ -321,6 +321,19 @@ def build_diff_image(result: AlignmentResult, aligned_rgba: np.ndarray, mode: st
     return Image.fromarray(diff_rgb, mode="RGB")
 
 
+REFERENCE_EXTENSIONS = (".png", ".jpeg", ".jpg")
+
+
+def find_reference_path(render_path: Path) -> Path | None:
+    """Find a matching `<stem>_ref<ext>` file for a render path."""
+    suffixes = list(dict.fromkeys((render_path.suffix, *REFERENCE_EXTENSIONS)))
+    for ext in suffixes:
+        candidate = render_path.with_name(f"{render_path.stem}_ref{ext}")
+        if candidate.exists():
+            return candidate
+    return None
+
+
 def resolve_pairs(args: argparse.Namespace) -> list[tuple[Path, Path]]:
     pairs: list[tuple[Path, Path]] = []
 
@@ -332,16 +345,20 @@ def resolve_pairs(args: argparse.Namespace) -> list[tuple[Path, Path]]:
         render_path = Path(render_str)
         if render_path.stem.endswith("_ref"):
             continue
-        ref_path = render_path.with_name(f"{render_path.stem}_ref{render_path.suffix}")
-        if not ref_path.exists():
+        ref_path = find_reference_path(render_path)
+        if ref_path is None:
+            expected = ", ".join(
+                f"{render_path.stem}_ref{ext}"
+                for ext in dict.fromkeys((render_path.suffix, *REFERENCE_EXTENSIONS))
+            )
             raise FileNotFoundError(
-                f"Reference image not found for {render_path}: expected {ref_path}"
+                f"Reference image not found for {render_path}: expected one of {expected}"
             )
         pairs.append((render_path, ref_path))
 
     if not pairs:
         raise ValueError(
-            "Provide one or more render paths (auto-paired with *_ref.png) "
+            "Provide one or more render paths (auto-paired with *_ref.{png,jpeg,jpg}) "
             "or --pair RENDER REF."
         )
 
@@ -364,7 +381,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "renders",
         nargs="*",
-        help="Render PNG paths (auto-paired with <stem>_ref<suffix>).",
+        help="Render PNG paths (auto-paired with <stem>_ref.{png,jpeg,jpg}, preferring the render's suffix).",
     )
     parser.add_argument(
         "--pair",
