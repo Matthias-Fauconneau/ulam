@@ -304,6 +304,39 @@ def parse_let_field_parameter(spec_text: str, precision: int) -> ParameterSpec:
     )
 
 
+def parse_coarse_override(spec_text: str) -> tuple[Path, re.Pattern[str], str]:
+    """Parse '--coarse-override FILE:REGEX:VALUE' (applied only during optimization, never on --apply)."""
+    parts = spec_text.split(":")
+    if len(parts) < 3:
+        raise ValueError(
+            f"Invalid --coarse-override '{spec_text}': expected FILE:REGEX:VALUE"
+        )
+    source_path = Path(parts[0]).resolve()
+    if not source_path.exists():
+        raise FileNotFoundError(f"Coarse override file not found: {source_path}")
+    override_value = parts[-1].strip()
+    regex_text = ":".join(parts[1:-1])
+    pattern = re.compile(regex_text, re.MULTILINE)
+    text = source_path.read_text(encoding="utf-8")
+    find_match_span(text, pattern, 0, f"coarse:{source_path.name}")
+    return source_path, pattern, override_value
+
+
+def apply_coarse_overrides_to_text(
+    text: str, overrides: list[tuple[re.Pattern[str], str]]
+) -> str:
+    """Apply non-overlapping temporary literal overrides for coarse optimization evals."""
+    replacements: list[tuple[int, int, str]] = []
+    for pattern, value in overrides:
+        start, end, _ = find_match_span(text, pattern, 0, pattern.pattern)
+        replacements.append((start, end, value))
+    replacements.sort(key=lambda item: item[0], reverse=True)
+    patched = text
+    for start, end, value in replacements:
+        patched = patched[:start] + value + patched[end:]
+    return patched
+
+
 def apply_patches_to_text(
     text: str, specs_and_values: list[tuple[ParameterSpec, float]]
 ) -> str:
@@ -617,6 +650,8 @@ class SilhouetteFitter:
         regularization: float,
         smoothness_weight: float,
         fixed_scale: float | None,
+        lock_scale: bool,
+        coarse_overrides: list[tuple[Path, re.Pattern[str], str]],
         timeout_seconds: int,
         verbose: bool,
         work_dir: Path,
@@ -638,6 +673,10 @@ class SilhouetteFitter:
         self.regularization = regularization
         self.smoothness_weight = smoothness_weight
         self.fixed_scale = fixed_scale
+        self.lock_scale = lock_scale
+        self.coarse_overrides_by_file: dict[Path, list[tuple[re.Pattern[str], str]]] = {}
+        for source_path, pattern, value in coarse_overrides:
+            self.coarse_overrides_by_file.setdefault(source_path, []).append((pattern, value))
         self.timeout_seconds = timeout_seconds
         self.verbose = verbose
         self.work_dir = work_dir
@@ -651,6 +690,9 @@ class SilhouetteFitter:
             if spec.kind == "patch" and spec.source_file is not None:
                 if spec.source_file not in self.source_texts:
                     self.source_texts[spec.source_file] = spec.source_file.read_text(encoding="utf-8")
+        for source_path in self.coarse_overrides_by_file:
+            if source_path not in self.source_texts:
+                self.source_texts[source_path] = source_path.read_text(encoding="utf-8")
 
         self.cache: dict[tuple[float, ...], EvaluationResult] = {}
         self.history: list[dict[str, Any]] = []
@@ -658,21 +700,26 @@ class SilhouetteFitter:
         self.best_result: EvaluationResult | None = None
         self._lock = threading.Lock()
 
-    def _prepare_module_paths(self, param_values: dict[str, float], eval_dir: Path) -> list[Path]:
+    def _prepare_module_paths(
+        self, param_values: dict[str, float], eval_dir: Path, use_coarse: bool = True
+    ) -> list[Path]:
         patches_by_file: dict[Path, list[tuple[ParameterSpec, float]]] = {}
         for spec in self.parameters:
             if spec.kind == "patch" and spec.source_file is not None:
                 patches_by_file.setdefault(spec.source_file, []).append((spec, param_values[spec.name]))
 
-        if not patches_by_file:
+        active_coarse = self.coarse_overrides_by_file if use_coarse else {}
+        if not patches_by_file and not active_coarse:
             return self.modules
 
         resolved_modules: list[Path] = []
         for module in self.modules:
-            if module in patches_by_file:
-                patched_text = apply_patches_to_text(
-                    self.source_texts[module], patches_by_file[module]
-                )
+            if module in patches_by_file or module in active_coarse:
+                patched_text = self.source_texts[module]
+                if module in patches_by_file:
+                    patched_text = apply_patches_to_text(patched_text, patches_by_file[module])
+                if module in active_coarse:
+                    patched_text = apply_coarse_overrides_to_text(patched_text, active_coarse[module])
                 temp_path = eval_dir / module.name
                 temp_path.write_text(patched_text, encoding="utf-8")
                 resolved_modules.append(temp_path)
@@ -680,9 +727,11 @@ class SilhouetteFitter:
                 resolved_modules.append(module)
         return resolved_modules
 
-    def _compile_model(self, param_values: dict[str, float], eval_dir: Path) -> Path:
+    def _compile_model(
+        self, param_values: dict[str, float], eval_dir: Path, use_coarse: bool = True
+    ) -> Path:
         glb_path = eval_dir / "candidate.glb"
-        module_paths = self._prepare_module_paths(param_values, eval_dir)
+        module_paths = self._prepare_module_paths(param_values, eval_dir, use_coarse=use_coarse)
         command = [
             self.ulam_binary,
             "-o",
@@ -756,8 +805,10 @@ class SilhouetteFitter:
                 )
             )
 
-        if self.fixed_scale is not None:
-            shared_scale = self.fixed_scale
+        with self._lock:
+            current_fixed_scale = self.fixed_scale
+        if current_fixed_scale is not None:
+            shared_scale = current_fixed_scale
         elif any(view_ref.ignore_mask is not None for view_ref in self.view_references):
             shared_scale = solve_masked_shared_scale(
                 self.view_references, render_masks, self.work_size, self.refine_size
@@ -766,6 +817,10 @@ class SilhouetteFitter:
             shared_scale = align_renders.solve_shared_scale(
                 image_pairs, self.work_size, self.refine_size
             )
+        if self.lock_scale and current_fixed_scale is None:
+            with self._lock:
+                if self.fixed_scale is None:
+                    self.fixed_scale = float(shared_scale)
 
         view_scores: list[ViewScore] = []
         total_iou = 0.0
@@ -1284,6 +1339,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional fixed uniform scale instead of solving shared scale per evaluation.",
     )
     parser.add_argument(
+        "--lock-scale",
+        action="store_true",
+        help="Solve shared uniform scale once on the baseline evaluation and lock it for all subsequent evaluations.",
+    )
+    parser.add_argument(
+        "--coarse-override",
+        action="append",
+        default=[],
+        metavar="FILE:REGEX:VALUE",
+        help="Temporary literal override (e.g. lower smooth_union res) applied only during optimization, never on --apply or final export (repeatable).",
+    )
+    parser.add_argument(
         "--clean-ref",
         action="store_true",
         help="Strip thin construction/grid lines from reference images using `scripts/extract-profile.py`.",
@@ -1409,6 +1476,7 @@ def main() -> int:
             return 1
         seen_names.add(spec.name)
 
+    coarse_overrides = [parse_coarse_override(text) for text in args.coarse_override]
     ignore_boxes = parse_ignore_boxes(args.ignore_box)
     view_references = prepare_view_references(
         args.view_ref, ignore_boxes, args.alpha_threshold, args.work_size, clean_ref=args.clean_ref
@@ -1437,6 +1505,8 @@ def main() -> int:
             regularization=args.regularization,
             smoothness_weight=args.smoothness_weight,
             fixed_scale=args.scale,
+            lock_scale=args.lock_scale,
+            coarse_overrides=coarse_overrides,
             timeout_seconds=args.timeout,
             verbose=args.verbose,
             work_dir=Path(temp_dir),
@@ -1477,6 +1547,18 @@ def main() -> int:
                 f"{final:.{args.precision}f} (delta={delta:+.{args.precision}f}, "
                 f"bounds=[{spec.minimum}, {spec.maximum}])"
             )
+
+        if fitter.coarse_overrides_by_file and (args.save_best_glb is not None or args.save_diffs is not None):
+            final_dir = Path(temp_dir) / "final_full_res"
+            final_dir.mkdir(parents=True, exist_ok=True)
+            final_glb = fitter._compile_model(best.parameters, final_dir, use_coarse=False)
+            final_renders: list[Path] = []
+            for view_ref in fitter.view_references:
+                render_path = final_dir / f"{view_ref.view_name}.png"
+                fitter._render_view(final_glb, view_ref, render_path)
+                final_renders.append(render_path)
+            best.glb_path = final_glb
+            best.render_paths = final_renders
 
         if args.save_best_glb is not None and best.glb_path is not None:
             args.save_best_glb.parent.mkdir(parents=True, exist_ok=True)

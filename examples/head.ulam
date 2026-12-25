@@ -11,16 +11,16 @@ let head_cranium_params = (
     depth_back_offset: -0.00169,
     depth_front_offset: 0.00147,
     crown_lift: 0.00323,
-    nape_tuck: 0.00381,
-    throat_tuck: 0.00338,
+    nape_tuck: 0.005,
+    throat_tuck: 0.008,
 );
 
 /// Set 2: Decoupled sagittal midline feature primitives (localized C^2 lobes on top of the envelope).
 let head_profile_params = (
-    chin_projection: 0.00226,
-    lip_upper_projection: -0.00582,
-    lip_lower_projection: -0.0061,
-    nose_tip_projection: -0.00201,
+    chin_projection: 0.00059,
+    lip_upper_projection: -0.00633,
+    lip_lower_projection: -0.00501,
+    nose_tip_projection: -0.00461,
     nose_bridge_projection: -0.0007,
     brow_projection: -0.00383,
 );
