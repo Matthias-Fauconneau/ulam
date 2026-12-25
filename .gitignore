@@ -7,6 +7,7 @@ __pycache__
 *.glb
 *.json
 *.pose
+*_ref.md
 TODO.md
 Cargo.lock
 gh-assets
