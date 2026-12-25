@@ -4916,6 +4916,89 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
+	/// Extrudes closed open-boundary loops of `surface` whose centroids lie inside `[min, max]`
+	/// inward along `-dir` (where `dir` is normalized `direction` if non-zero, else the loop's
+	/// average vertex normal) by `depth`, optionally shrinking toward each loop centroid by `inset`
+	/// over `steps` rings, and optionally capping the innermost ring (`cap: true`).
+	register(
+		env,
+		"extrude_loop",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("depth"),
+				ty: nospan(f32::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("inset"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.0))),
+			},
+			Parameter {
+				name: nospan("steps"),
+				ty: nospan(i64::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(1))),
+			},
+			Parameter {
+				name: nospan("direction"),
+				ty: nospan(vec3::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Record(vec![
+					("x", nospan(crate::ast::Expr::Float(0.0))),
+					("y", nospan(crate::ast::Expr::Float(0.0))),
+					("z", nospan(crate::ast::Expr::Float(0.0))),
+				]))),
+			},
+			Parameter {
+				name: nospan("cap"),
+				ty: nospan(bool::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Bool(false))),
+			},
+			Parameter {
+				name: nospan("min"),
+				ty: nospan(vec3::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Record(vec![
+					("x", nospan(crate::ast::Expr::Float(-1000.0))),
+					("y", nospan(crate::ast::Expr::Float(-1000.0))),
+					("z", nospan(crate::ast::Expr::Float(-1000.0))),
+				]))),
+			},
+			Parameter {
+				name: nospan("max"),
+				ty: nospan(vec3::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Record(vec![
+					("x", nospan(crate::ast::Expr::Float(1000.0))),
+					("y", nospan(crate::ast::Expr::Float(1000.0))),
+					("z", nospan(crate::ast::Expr::Float(1000.0))),
+				]))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let depth = args.get::<f32>("depth")?;
+			let inset = args.get_or("inset", 0.0f32)?;
+			let steps = args.get_or::<i64>("steps", 1)?.clamp(1, 32) as usize;
+			let direction = args.get_or("direction", vec3([0.0, 0.0, 0.0]))?;
+			let cap = args.get_or("cap", false)?;
+			let min_bound = args.get_or("min", vec3([-1000.0, -1000.0, -1000.0]))?;
+			let max_bound = args.get_or("max", vec3([1000.0, 1000.0, 1000.0]))?;
+			Ok(Value::Surface(Rc::new(surface.extrude_loop(
+				depth,
+				inset,
+				steps,
+				direction.0,
+				cap,
+				min_bound.0,
+				max_bound.0,
+			))))
+		},
+	);
+
 	/// Assigns non-overlapping 3x2 dominant-normal box-projected UVs per submesh,
 	/// splitting only UV seam vertices while preserving smooth welded normals and all
 	/// other vertex attributes. Use right before `bake(..., target: "texture")` on meshes

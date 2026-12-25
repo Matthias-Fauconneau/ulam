@@ -7268,6 +7268,298 @@ mod mesh_sdf_tests {
 }
 
 impl Surface {
+	/// Extrudes closed open-boundary loops whose centroids fall inside `[min_bound, max_bound]`
+	/// inward along `-dir` (where `dir` is `direction` if non-zero, else the loop's average
+	/// vertex normal) by `depth`, optionally shrinking toward each loop centroid by `inset`
+	/// over `steps` segments, and optionally capping the innermost ring.
+	#[allow(clippy::too_many_arguments)]
+	pub fn extrude_loop(
+		&self,
+		depth: f32,
+		inset: f32,
+		steps: usize,
+		direction: [f32; 3],
+		cap: bool,
+		min_bound: [f32; 3],
+		max_bound: [f32; 3],
+	) -> Surface {
+		let steps = steps.max(1);
+		let dir_len = (direction[0] * direction[0]
+			+ direction[1] * direction[1]
+			+ direction[2] * direction[2])
+			.sqrt();
+		let fixed_dir = if dir_len > 1e-6 {
+			Some([
+				direction[0] / dir_len,
+				direction[1] / dir_len,
+				direction[2] / dir_len,
+			])
+		} else {
+			None
+		};
+
+		let out_submeshes = self
+			.submeshes
+			.iter()
+			.map(|sm| {
+				if sm.positions.is_empty() || sm.indices.is_empty() {
+					return sm.clone();
+				}
+				let nv = sm.positions.len();
+				let has_normals = sm.normals.len() == nv;
+				let has_tangents = sm.tangents.len() == nv;
+				let has_colors = sm.colors.len() == nv;
+				let has_uvs = sm.uvs.len() == nv;
+				let has_biome = sm.biome_weights.len() == nv;
+				let has_joints = sm.joints.len() == nv;
+				let has_weights = sm.weights.len() == nv;
+
+				// Collect directed boundary edges (u -> v where v -> u is absent).
+				let mut directed: std::collections::HashSet<(u32, u32)> =
+					std::collections::HashSet::with_capacity(sm.indices.len() * 3);
+				for &[a, b, c] in &sm.indices {
+					directed.insert((a, b));
+					directed.insert((b, c));
+					directed.insert((c, a));
+				}
+				let mut next_map: std::collections::HashMap<u32, Vec<u32>> =
+					std::collections::HashMap::new();
+				for &(u, v) in &directed {
+					if !directed.contains(&(v, u)) {
+						next_map.entry(u).or_default().push(v);
+					}
+				}
+				if next_map.is_empty() {
+					return sm.clone();
+				}
+
+				// Trace ordered boundary loops.
+				let mut visited: std::collections::HashSet<(u32, u32)> =
+					std::collections::HashSet::new();
+				let mut loops: Vec<Vec<u32>> = Vec::new();
+				let mut start_keys: Vec<u32> = next_map.keys().copied().collect();
+				start_keys.sort_unstable();
+				for start in start_keys {
+					let targets = next_map[&start].clone();
+					for first_next in targets {
+						if visited.contains(&(start, first_next)) {
+							continue;
+						}
+						let mut ring = vec![start];
+						let mut cur = start;
+						let mut nxt = first_next;
+						let mut guard = 0usize;
+						while guard < nv + 4 {
+							guard += 1;
+							visited.insert((cur, nxt));
+							if nxt == start {
+								break;
+							}
+							ring.push(nxt);
+							let Some(cands) = next_map.get(&nxt) else {
+								break;
+							};
+							let next_opt = cands
+								.iter()
+								.copied()
+								.find(|&cand| !visited.contains(&(nxt, cand)));
+							let Some(nn) = next_opt else {
+								break;
+							};
+							cur = nxt;
+							nxt = nn;
+						}
+						if ring.len() >= 3 {
+							loops.push(ring);
+						}
+					}
+				}
+
+				let mut positions = sm.positions.clone();
+				let mut normals = sm.normals.clone();
+				let mut tangents = sm.tangents.clone();
+				let mut colors = sm.colors.clone();
+				let mut uvs = sm.uvs.clone();
+				let mut biome_weights = sm.biome_weights.clone();
+				let mut joints = sm.joints.clone();
+				let mut weights = sm.weights.clone();
+				let mut indices = sm.indices.clone();
+
+				for ring in loops {
+					let k = ring.len();
+					let mut center = [0.0f32; 3];
+					let mut avg_n = [0.0f32; 3];
+					for &vi in &ring {
+						let p = sm.positions[vi as usize];
+						center[0] += p[0];
+						center[1] += p[1];
+						center[2] += p[2];
+						if has_normals {
+							let n = sm.normals[vi as usize];
+							avg_n[0] += n[0];
+							avg_n[1] += n[1];
+							avg_n[2] += n[2];
+						}
+					}
+					let inv_k = 1.0 / k as f32;
+					center[0] *= inv_k;
+					center[1] *= inv_k;
+					center[2] *= inv_k;
+					if center[0] < min_bound[0]
+						|| center[0] > max_bound[0]
+						|| center[1] < min_bound[1]
+						|| center[1] > max_bound[1]
+						|| center[2] < min_bound[2]
+						|| center[2] > max_bound[2]
+					{
+						continue;
+					}
+					let dir = if let Some(fd) = fixed_dir {
+						fd
+					} else {
+						let n_len = (avg_n[0] * avg_n[0]
+							+ avg_n[1] * avg_n[1]
+							+ avg_n[2] * avg_n[2])
+							.sqrt();
+						if n_len > 1e-6 {
+							[avg_n[0] / n_len, avg_n[1] / n_len, avg_n[2] / n_len]
+						} else {
+							[0.0, 0.0, 1.0]
+						}
+					};
+
+					let mut prev_ring = ring.clone();
+					for step in 1..=steps {
+						let t = step as f32 / steps as f32;
+						let shrink = (1.0 - inset * t).max(0.05);
+						let push = -depth * t;
+						let mut next_ring = Vec::with_capacity(k);
+						for &orig_vi in &ring {
+							let p0 = sm.positions[orig_vi as usize];
+							let px = center[0] + (p0[0] - center[0]) * shrink + dir[0] * push;
+							let py = center[1] + (p0[1] - center[1]) * shrink + dir[1] * push;
+							let pz = center[2] + (p0[2] - center[2]) * shrink + dir[2] * push;
+							let new_vi = positions.len() as u32;
+							positions.push([px, py, pz]);
+							if has_normals {
+								// Point collar normals gently inward toward the loop centroid.
+								let dx = center[0] - p0[0];
+								let dy = center[1] - p0[1];
+								let dz = center[2] - p0[2];
+								let dl = (dx * dx + dy * dy + dz * dz).sqrt();
+								if dl > 1e-6 {
+									let n0 = sm.normals[orig_vi as usize];
+									let bx = n0[0] * 0.35 + (dx / dl) * 0.65;
+									let by = n0[1] * 0.35 + (dy / dl) * 0.65;
+									let bz = n0[2] * 0.35 + (dz / dl) * 0.65;
+									let bl = (bx * bx + by * by + bz * bz).sqrt().max(1e-6);
+									normals.push([bx / bl, by / bl, bz / bl]);
+								} else {
+									normals.push(sm.normals[orig_vi as usize]);
+								}
+							}
+							if has_tangents {
+								tangents.push(sm.tangents[orig_vi as usize]);
+							}
+							if has_colors {
+								colors.push(sm.colors[orig_vi as usize]);
+							}
+							if has_uvs {
+								uvs.push(sm.uvs[orig_vi as usize]);
+							}
+							if has_biome {
+								biome_weights.push(sm.biome_weights[orig_vi as usize]);
+							}
+							if has_joints {
+								joints.push(sm.joints[orig_vi as usize]);
+							}
+							if has_weights {
+								weights.push(sm.weights[orig_vi as usize]);
+							}
+							next_ring.push(new_vi);
+						}
+
+						// Stitch watertight quad collar preserving boundary winding (v -> u).
+						for i in 0..k {
+							let i_next = (i + 1) % k;
+							let u0 = prev_ring[i];
+							let v0 = prev_ring[i_next];
+							let u1 = next_ring[i];
+							let v1 = next_ring[i_next];
+							indices.push([v0, u0, u1]);
+							indices.push([v0, u1, v1]);
+						}
+						prev_ring = next_ring;
+					}
+
+					if cap {
+						let cap_vi = positions.len() as u32;
+						let cap_pos = [
+							center[0] - dir[0] * depth,
+							center[1] - dir[1] * depth,
+							center[2] - dir[2] * depth,
+						];
+						positions.push(cap_pos);
+						if has_normals {
+							normals.push(dir);
+						}
+						if has_tangents {
+							tangents.push([1.0, 0.0, 0.0, 1.0]);
+						}
+						if has_colors {
+							colors.push(sm.colors[ring[0] as usize]);
+						}
+						if has_uvs {
+							uvs.push(sm.uvs[ring[0] as usize]);
+						}
+						if has_biome {
+							biome_weights.push(sm.biome_weights[ring[0] as usize]);
+						}
+						if has_joints {
+							joints.push(sm.joints[ring[0] as usize]);
+						}
+						if has_weights {
+							weights.push(sm.weights[ring[0] as usize]);
+						}
+						for i in 0..k {
+							let i_next = (i + 1) % k;
+							indices.push([prev_ring[i_next], prev_ring[i], cap_vi]);
+						}
+					}
+				}
+
+				SubMesh {
+					positions,
+					normals,
+					tangents,
+					colors,
+					uvs,
+					biome_weights,
+					joints,
+					weights,
+					skin_index: sm.skin_index,
+					indices,
+					material: sm.material.clone(),
+					texture: sm.texture.clone(),
+					sdf_info: sm.sdf_info,
+					instance_transforms: sm.instance_transforms.clone(),
+					instance_colors: sm.instance_colors.clone(),
+					instance_normals: sm.instance_normals.clone(),
+					instance_joints: sm.instance_joints.clone(),
+					instance_weights: sm.instance_weights.clone(),
+					zones: sm.zones.clone(),
+				}
+			})
+			.collect();
+
+		Surface {
+			submeshes: out_submeshes,
+			joints: self.joints.clone(),
+			skins: self.skins.clone(),
+			placements: self.placements.clone(),
+		}
+	}
+
 	/// Assigns non-overlapping 3x2 box-projected UVs per submesh based on each triangle's
 	/// dominant face normal, splitting only UV seam vertices while preserving smooth normals
 	/// and all other vertex attributes.
@@ -7481,5 +7773,36 @@ mod cut_by_field_tests {
 		let u_span = sm.uvs.iter().map(|uv| uv[0]).fold(f32::NEG_INFINITY, f32::max)
 			- sm.uvs.iter().map(|uv| uv[0]).fold(f32::INFINITY, f32::min);
 		assert!(u_span > 0.8);
+	}
+
+	#[test]
+	fn extrude_loop_closes_open_quad_with_watertight_cap_and_respects_bounds() {
+		// Flat quad in XY plane facing +Z with 4 open boundary edges.
+		let mut surf = Surface::from_mesh(
+			vec![
+				[-1.0, -1.0, 0.0],
+				[1.0, -1.0, 0.0],
+				[1.0, 1.0, 0.0],
+				[-1.0, 1.0, 0.0],
+			],
+			vec![[0.5, 0.5, 0.5]; 4],
+			vec![[0, 1, 2], [0, 2, 3]],
+		);
+		surf.recompute_smooth_normals();
+
+		// Bounding box excluding loop centroid leaves mesh untouched.
+		let untouched = surf.extrude_loop(0.5, 0.0, 1, [0.0, 0.0, 1.0], false, [10.0, 10.0, 10.0], [20.0, 20.0, 20.0]);
+		assert_eq!(untouched.submeshes[0].positions.len(), 4);
+		assert_eq!(untouched.submeshes[0].indices.len(), 2);
+
+		// Extrude inward along -Z by 0.5 in 2 steps with a cap.
+		let extruded = surf.extrude_loop(0.5, 0.2, 2, [0.0, 0.0, 1.0], true, [-5.0, -5.0, -5.0], [5.0, 5.0, 5.0]);
+		let sm = &extruded.submeshes[0];
+		// 4 original + 2*4 ring verts + 1 cap vert = 13 verts
+		assert_eq!(sm.positions.len(), 13);
+		// 2 original + 2*8 collar tris + 4 cap tris = 22 tris
+		assert_eq!(sm.indices.len(), 22);
+		let min_z = sm.positions.iter().map(|p| p[2]).fold(f32::INFINITY, f32::min);
+		assert!((min_z + 0.5).abs() < 1e-5);
 	}
 }

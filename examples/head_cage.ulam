@@ -335,9 +335,18 @@ fn main() -> Surface {
                 |> translate_surface(v3(0.0, 0.0, -0.012))
                 |> material(name: "eye_socket", roughness: 0.92, metallic: 0.0)
         } else {
-            // Unwrap welded `quad_mesh` surface onto a 3x2 box atlas after `smooth_mesh` so
-            // `bake(target: "texture")` generates real PBR clay grain + roughness maps.
+            // Extrude both almond orbital cutout loops inward into watertight eyelid collars + capped sockets
+            // (bounded to the anterior eye region so the open neck base ring is untouched).
             p
+                |> extrude_loop(
+                    depth: 0.0095,
+                    inset: 0.14,
+                    steps: 3,
+                    direction: v3(0.0, 0.0, 1.0),
+                    cap: true,
+                    min: v3(-0.06, 1.65, 0.05),
+                    max: v3(0.06, 1.72, 0.14),
+                )
                 |> unwrap_box_uvs(gutter: 0.02)
                 |> bake(
                     rays: 0,

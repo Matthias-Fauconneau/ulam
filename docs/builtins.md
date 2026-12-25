@@ -85,6 +85,11 @@ fn ensure_clearance(surface: Surface, base: any, clearance: float = 0.002, max_d
 fn eval_frame(curve: CubicPath, t: float) -> frame
 fn eval_tangent_frame(curve: CubicPath, t: float) -> frame
 fn exp(x: float) -> float
+/// Extrudes closed open-boundary loops of `surface` whose centroids lie inside `[min, max]`
+/// inward along `-dir` (where `dir` is normalized `direction` if non-zero, else the loop's
+/// average vertex normal) by `depth`, optionally shrinking toward each loop centroid by `inset`
+/// over `steps` rings, and optionally capping the innermost ring (`cap: true`).
+fn extrude_loop(surface: Surface, depth: float, inset: float = 0.0, steps: int = 1, direction: vec3 = (x: 0.0, y: 0.0, z: 0.0), cap: bool = false, min: vec3 = (x: -1000.0, y: -1000.0, z: -1000.0), max: vec3 = (x: 1000.0, y: 1000.0, z: 1000.0)) -> Surface
 /// Extrudes `layers` concentric shell copies of `surface` along vertex normals up to `thickness`
 /// (or per-vertex height from `thickness_map(position, normal)`), ramping alpha cutoff from
 /// `cutoff_start` to `cutoff_end` and vertex AO multiplier from `ao_start` to `ao_end`.
