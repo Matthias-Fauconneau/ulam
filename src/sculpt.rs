@@ -331,6 +331,78 @@ fn recompute_submesh_normals(sm: &mut crate::surface::SubMesh) {
 /// When `preserve_thickness` is true, each submesh is shifted along its local target
 /// normals relative to its closest signed distance so closed 3D volumes (such as
 /// eyebrows, straps, or armor plates) retain their thickness instead of flattening.
+pub fn smooth_surface(surface: &Surface, iterations: usize, strength: f32) -> Surface {
+	let mut out = surface.clone();
+	if iterations == 0 || strength <= 0.0 {
+		return out;
+	}
+	let lambda = strength.clamp(0.0, 0.8);
+	// Classic Taubin negative pass coefficient (mu < -lambda) prevents volume shrinkage.
+	let mu = -lambda * 1.04;
+	for sm in &mut out.submeshes {
+		let nv = sm.positions.len();
+		if nv == 0 || sm.indices.is_empty() {
+			continue;
+		}
+		let mut neighbors: Vec<Vec<usize>> = vec![Vec::new(); nv];
+		let mut edge_count: std::collections::HashMap<(usize, usize), usize> =
+			std::collections::HashMap::with_capacity(sm.indices.len() * 2);
+		for &[a, b, c] in &sm.indices {
+			for (u, v) in [
+				(a as usize, b as usize),
+				(b as usize, c as usize),
+				(c as usize, a as usize),
+			] {
+				if u < nv && v < nv && u != v {
+					neighbors[u].push(v);
+					neighbors[v].push(u);
+					let key = if u < v { (u, v) } else { (v, u) };
+					*edge_count.entry(key).or_insert(0) += 1;
+				}
+			}
+		}
+		for list in &mut neighbors {
+			list.sort_unstable();
+			list.dedup();
+		}
+		let mut is_boundary = vec![false; nv];
+		for (&(u, v), &count) in &edge_count {
+			if count == 1 {
+				is_boundary[u] = true;
+				is_boundary[v] = true;
+			}
+		}
+
+		let mut next_positions = sm.positions.clone();
+		for _ in 0..iterations {
+			for factor in [lambda, mu] {
+				for vi in 0..nv {
+					if is_boundary[vi] || neighbors[vi].is_empty() {
+						next_positions[vi] = sm.positions[vi];
+						continue;
+					}
+					let p = sm.positions[vi];
+					let mut avg = [0.0f32; 3];
+					for &ni in &neighbors[vi] {
+						avg[0] += sm.positions[ni][0];
+						avg[1] += sm.positions[ni][1];
+						avg[2] += sm.positions[ni][2];
+					}
+					let inv = 1.0 / neighbors[vi].len() as f32;
+					next_positions[vi] = [
+						p[0] + factor * (avg[0] * inv - p[0]),
+						p[1] + factor * (avg[1] * inv - p[1]),
+						p[2] + factor * (avg[2] * inv - p[2]),
+					];
+				}
+				std::mem::swap(&mut sm.positions, &mut next_positions);
+			}
+		}
+		recompute_submesh_normals(sm);
+	}
+	out
+}
+
 pub fn project_surface_onto(
 	surface: &Surface,
 	target: &Surface,

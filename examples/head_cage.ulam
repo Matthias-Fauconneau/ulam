@@ -233,7 +233,9 @@ fn main() -> Surface {
         curve: mouth_curve,
         facing: v3(0.0, 0.0, 1.0),
         depth: 0.0075,
-        rim_height: 0.0020,
-        rim_width: 0.0080,
-    ) |> material(name: "clay", roughness: 0.78, metallic: 0.0)
+        rim_height: 0.0014,
+        rim_width: 0.0100,
+    )
+        |> smooth_mesh(iterations: 4, strength: 0.5)
+        |> material(name: "clay", roughness: 0.78, metallic: 0.0)
 }

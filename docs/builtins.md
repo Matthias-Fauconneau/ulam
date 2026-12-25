@@ -218,6 +218,9 @@ fn skin(surface: Surface, joints: [(name: string, parent: int, position: vec3, r
 /// Keeps the top 4 positive weights normalized per vertex; returning an empty list
 /// falls back to automatic distance-based weighting using `sharpness`.
 fn skin_weights(surface: Surface, joints: [(name: string, parent: int, position: vec3, radius: float)], field: any, sharpness: float = 4.0) -> Surface
+/// Applies `iterations` passes of volume-preserving Taubin smoothing (`strength` in `0..0.8`)
+/// to each submesh of `surface`, pinning open boundary vertices and recomputing smooth normals.
+fn smooth_mesh(surface: Surface, iterations: int = 2, strength: float = 0.5) -> Surface
 /// Smoothly unions `surfaces` via BVH-backed signed distance fields (`smin` with radius `blend`)
 /// and extracts a single watertight manifold mesh using dual contouring.
 /// Supports isotropic `res` (scaled automatically by bounding-box aspect ratio), optional

@@ -2126,6 +2126,38 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
+	/// Applies `iterations` passes of volume-preserving Taubin smoothing (`strength` in `0..0.8`)
+	/// to each submesh of `surface`, pinning open boundary vertices and recomputing smooth normals.
+	register(
+		env,
+		"smooth_mesh",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("iterations"),
+				ty: nospan(i64::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(2))),
+			},
+			Parameter {
+				name: nospan("strength"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.5))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let iterations = args.get_or::<i64>("iterations", 2)?.clamp(0, 64) as usize;
+			let strength = args.get_or("strength", 0.5f32)?;
+			let out = crate::sculpt::smooth_surface(&surface, iterations, strength);
+			Ok(Value::Surface(Rc::new(out)))
+		},
+	);
+
 	/// Adaptively subdivides edges of `surface` inside each axis-aligned region
 	/// `(min, max, target_edge[, max_subdiv])` using conforming midpoint splits
 	/// so local `displace()` sculpting stays crisp without increasing global density.
