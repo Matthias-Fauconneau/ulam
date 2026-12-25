@@ -11,18 +11,18 @@ let head_cranium_params = (
     depth_back_offset: -0.00169,
     depth_front_offset: 0.00147,
     crown_lift: 0.00323,
-    nape_tuck: 0.00401,
-    throat_tuck: 0.00656,
+    nape_tuck: 0.00563,
+    throat_tuck: 0.00793,
 );
 
 /// Set 2: Decoupled sagittal midline feature primitives (localized C^2 lobes on top of the envelope).
 let head_profile_params = (
-    chin_projection: 0.0026,
-    lip_upper_projection: -0.0051,
-    lip_lower_projection: -0.00362,
-    nose_tip_projection: -0.00298,
-    nose_bridge_projection: -0.0007,
-    brow_projection: -0.00383,
+    chin_projection: -0.00101,
+    lip_upper_projection: -0.00337,
+    lip_lower_projection: -0.00042,
+    nose_tip_projection: -0.00167,
+    nose_bridge_projection: -0.00878,
+    brow_projection: -0.0093,
 );
 
 /// Set 3: Decoupled lateral/anterior sculpting primitives (front & 3/4 views only).
@@ -167,33 +167,56 @@ fn build_neck_cylinder() -> Surface {
     ([band] |> bandmesh(res_u: 64)).surface
 }
 
-/// Feature-curve pure-lofted head mesh (analytic single-band loft parameterized by physical `y`).
-/// Zero marching-cubes voxel artifacts, zero band seams, and ~6x faster compilation than `smooth_union`.
+/// Layer 1: Compact-support C2 Wendland anatomical feature kernels applied in (x, y) space.
+/// Because every kernel hits exact 0.0 (value, slope, curvature) outside its elliptical/capsule footprint,
+/// mouth, lip, nose, and chin features CANNOT leak horizontally across the cheek or neck.
+fn apply_head_feature_kernels(surface: Surface) -> Surface {
+    h = human_landmarks;
+    p = head_profile_params;
+    displace(surface, recompute_normals: true, field: fn(pos: Vec3, normal: Vec3, _uv: uv) -> Vec3 {
+        if pos.y < h.y_neck_mid || pos.z < 0.01 {
+            v3(0.0, 0.0, 0.0)
+        } else {
+            ax = abs(pos.x);
+            y = pos.y;
+            front_w = smoothstep(0.10, 0.55, normal.z);
+
+            // Nose dorsal bridge slopes smoothly from nasion (eye line) down to nose tip
+            bridge_slope = smoothstep(h.y_eye + 0.004, 1.6555, y);
+            nose_bridge = (0.014 + p.nose_bridge_projection * 0.5) * bridge_slope * kernel_capsule_2d(ax, y, 0.0, h.y_eye + 0.002, 0.0, 1.6555, 0.022);
+            nose_tip = (0.017 + p.nose_tip_projection) * kernel_ellipse_2d(ax, y, 0.0, 1.6540, 0.018, 0.017);
+            subnasale = -0.005 * kernel_ellipse_2d(ax, y, 0.0, 1.637, 0.020, 0.012);
+
+            // Soft full upper & lower lip capsules + gentle oral fissure groove
+            upper_lip = (0.009 + p.lip_upper_projection * 0.5) * kernel_capsule_2d(ax, y, 0.0, 1.6285, 0.019, 1.6260, 0.015);
+            mouth_groove = -0.0035 * kernel_capsule_2d(ax, y, 0.0, 1.6200, 0.020, 1.6195, 0.0075);
+            lower_lip = (0.009 + p.lip_lower_projection * 0.5) * kernel_capsule_2d(ax, y, 0.0, 1.6130, 0.017, 1.6140, 0.015);
+
+            // Chin (mentum) lobe & gentle brow ridge capsule
+            chin = (0.013 + p.chin_projection * 0.6) * kernel_ellipse_2d(ax, y, 0.0, 1.592, 0.032, 0.028);
+            brow = (0.005 + p.brow_projection * 0.3) * kernel_capsule_2d(ax, y, 0.0, h.y_brow, 0.044, h.y_brow - 0.003, 0.024);
+
+            dz = (nose_bridge + nose_tip + subnasale + upper_lip + mouth_groove + lower_lip + chin + brow) * front_w;
+            v3(0.0, 0.0, dz)
+        }
+    })
+}
+
+/// Feature-curve pure-lofted head base egg (7 smooth knots only — NO mouth/nose/chin knots in the ring stack!).
+/// Compact-support C2 Wendland feature kernels are layered on top by `apply_head_feature_kernels()`,
+/// making circumferential horizontal cheek creases mathematically impossible.
 fn build_head() -> Surface {
     h = human_landmarks;
     cr = head_cranium_params;
     c = h.clay_color;
     keys = [
-        // Base ring bridged cleanly down onto `clay_body` via `bridge_loops()`.
-        // Smooth, gradual cheek/jaw curve eliminates both voxel stair-stepping and horizontal bands.
-        head_key(h.y_neck_mid,         h.x_neck_mid,         -0.0830 + cr.nape_tuck,  0.0290,  0.0120 + cr.throat_tuck,  4.0, 0.96),
-        head_key(1.5640,               h.x_neck_mid + 0.004, -0.0785,  0.0440,  0.0280 + cr.throat_tuck * 0.6,  4.0, 0.94),
-        // Chin bottom (menton) -> chin peak -> mentolabial -> lower lip -> mouth -> upper lip
-        head_key(h.y_chin,             h.x_chin,             -0.0733,  0.0600,  0.0740,  4.5, 0.90),
-        head_key(1.5880,               h.x_chin + 0.008,     -0.0700,  0.0730,  0.0875,  5.2, 0.89),
-        head_key(1.5990,               h.x_chin + 0.014,     -0.0674,  0.0825,  0.0940,  6.5, 0.90),
-        head_key(1.6085,               h.x_jaw - 0.004,      -0.0665,  0.0875,  0.0965, 10.0, 0.91),
-        head_key(1.6160,               h.x_jaw - 0.002,      -0.0661,  0.0905,  0.1025, 14.0, 0.92),
-        head_key(h.y_jaw,              h.x_jaw,              -0.0659,  0.0915,  0.1010, 14.0, 0.92),
-        head_key(1.6285,               h.x_jaw + 0.003,      -0.0671,  0.0930,  0.1045, 14.0, 0.92),
-        // Nose base (subnasale) -> nose tip -> mid-bridge -> eye line -> brow -> cranium -> crown
-        head_key(h.y_nose,             h.x_nose,             -0.0711,  0.0935,  0.1005, 18.0, 0.92),
-        head_key(1.6555,               h.x_nose + 0.003,     -0.0795,  0.0945,  0.1190, 24.0, 0.93),
-        head_key(h.y_cheek,            h.x_cheek,            -0.0860,  0.0950,  0.1125, 26.0, 0.94),
-        head_key(h.y_eye,              h.x_brow,             -0.0939,  0.0955,  0.0990, 18.0, 0.95),
-        head_key(h.y_brow,             h.x_brow,             -0.0958,  0.0960,  0.1010,  6.0, 0.95),
+        // Pure smooth neck -> jaw -> cheek -> brow -> cranium -> crown envelope (zero feature kinks).
+        head_key(h.y_neck_mid,         h.x_neck_mid,         -0.0830 + cr.nape_tuck,  0.0290,  0.0200 + cr.throat_tuck,  4.0, 0.96),
+        head_key(h.y_chin,             h.x_chin,             -0.0733,  0.0680,  0.0720,  4.0, 0.91),
+        head_key(h.y_jaw,              h.x_jaw,              -0.0659,  0.0870,  0.0900,  4.0, 0.93),
+        head_key(h.y_cheek,            h.x_cheek,            -0.0860,  0.0920,  0.0930,  4.0, 0.94),
+        head_key(h.y_brow,             h.x_brow,             -0.0958,  0.0940,  0.0945,  4.0, 0.95),
         head_key(h.y_cranium,          h.x_cranium,          -0.0911,  0.0904,  0.0904,  4.0, 0.96),
-        head_key(1.7642,               h.x_cranium * 0.86,   -0.0790,  0.0793,  0.0793,  4.0, 0.96),
         head_key(h.y_crown_shoulder,   h.x_crown_shoulder,   -0.0641,  0.0639,  0.0639,  4.0, 0.96),
         head_key(h.y_crown - 0.006,    0.036,                -0.0410,  0.0365,  0.0365,  4.0, 0.98),
         head_key(h.y_crown,            0.004,                -0.0040,  0.0040,  0.0040,  4.0, 1.00),
@@ -204,23 +227,13 @@ fn build_head() -> Surface {
     single_band = (
         field: fn(u: float, t: float) -> Vertex {
             y_raw = lerp(y_min, y_max, clamp(t, 0.0, 1.0));
-            i = if y_raw >= keys[17].y { 17 }
-                else if y_raw >= keys[16].y { 16 }
-                else if y_raw >= keys[15].y { 15 }
-                else if y_raw >= keys[14].y { 14 }
-                else if y_raw >= keys[13].y { 13 }
-                else if y_raw >= keys[12].y { 12 }
-                else if y_raw >= keys[11].y { 11 }
-                else if y_raw >= keys[10].y { 10 }
-                else if y_raw >= keys[9].y  { 9 }
-                else if y_raw >= keys[8].y  { 8 }
-                else if y_raw >= keys[7].y  { 7 }
-                else if y_raw >= keys[6].y  { 6 }
-                else if y_raw >= keys[5].y  { 5 }
-                else if y_raw >= keys[4].y  { 4 }
-                else if y_raw >= keys[3].y  { 3 }
-                else if y_raw >= keys[2].y  { 2 }
-                else if y_raw >= keys[1].y  { 1 }
+            i = if y_raw >= keys[7].y { 7 }
+                else if y_raw >= keys[6].y { 6 }
+                else if y_raw >= keys[5].y { 5 }
+                else if y_raw >= keys[4].y { 4 }
+                else if y_raw >= keys[3].y { 3 }
+                else if y_raw >= keys[2].y { 2 }
+                else if y_raw >= keys[1].y { 1 }
                 else { 0 };
             k0 = keys[if i > 0 { i - 1 } else { 0 }];
             k1 = keys[i];
@@ -245,8 +258,7 @@ fn build_head() -> Surface {
             zb = hermite_val(k0.z_back, k1.z_back, k2.z_back, k3.z_back, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) + back_shift;
             front_shift = cr.depth_front_offset * smoothstep(h.y_neck_mid, h.y_jaw, y_raw);
             zf = smooth_hermite_val(k0.z_front_cheek, k1.z_front_cheek, k2.z_front_cheek, k3.z_front_cheek, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) + front_shift;
-            // Keep strict Fritsch-Carlson monotone clamping on the midline channel only.
-            zm = hermite_val(k0.z_front_midline, k1.z_front_midline, k2.z_front_midline, k3.z_front_midline, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) + front_shift;
+            zm = smooth_hermite_val(k0.z_front_midline, k1.z_front_midline, k2.z_front_midline, k3.z_front_midline, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) + front_shift;
             mp = max_f(1.5, smooth_hermite_val(k0.midline_power, k1.midline_power, k2.midline_power, k3.midline_power, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next));
             sq = clamp(smooth_hermite_val(k0.squareness, k1.squareness, k2.squareness, k3.squareness, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next), 0.55, 1.15);
             theta = u * 2.0 * pi;
@@ -258,8 +270,7 @@ fn build_head() -> Surface {
             half_depth = max_f(0.002, 0.5 * (zf - zb));
             front_w = max_f(0.0, st);
             midline_bump = (zm - zf) * pow(front_w, mp);
-            feature_bump = eval_head_midline_features(y_raw) * pow(front_w, 10.0);
-            (position: v3(sx * hw, y, z_center + sz * half_depth + midline_bump + feature_bump), color: c)
+            (position: v3(sx * hw, y, z_center + sz * half_depth + midline_bump), color: c)
         },
         res_v: 120,
         v0: 0.0,
@@ -269,6 +280,7 @@ fn build_head() -> Surface {
         zone: "",
     );
     ([single_band] |> bandmesh(res_u: 128)).surface
+        |> apply_head_feature_kernels()
 }
 
 /// Samples a closed 360-degree radial ring on `target` at height `y` by raycasting inward toward `(0, y, center_z)`.

@@ -51,6 +51,55 @@ fn bump(x: float, center: float, width: float) -> float {
     exp(-d * d)
 }
 
+/// Compact-support Wendland C2 radial kernel on normalized distance `r >= 0`.
+/// Equals `1.0` at `r == 0.0` with zero slope, and exact `0.0` (value, 1st, and 2nd derivatives) for `r >= 1.0`.
+fn wendland_c2(r: float) -> float {
+    if r >= 1.0 {
+        0.0
+    } else {
+        u = 1.0 - max_f(0.0, r);
+        u2 = u * u;
+        u2 * u2 * (4.0 * max_f(0.0, r) + 1.0)
+    }
+}
+
+/// Compact-support C2 2D elliptical feature lobe centered at `(cx, cy)` with half-axes `(rx, ry)`.
+/// Guaranteed zero value, slope, and curvature outside its elliptical footprint (prevents horizontal ring leaks).
+fn kernel_ellipse_2d(x: float, y: float, cx: float, cy: float, rx: float, ry: float) -> float {
+    dx = (x - cx) / max_f(0.00001, rx);
+    dy = (y - cy) / max_f(0.00001, ry);
+    wendland_c2(sqrt(dx * dx + dy * dy))
+}
+
+/// Compact-support C2 3D ellipsoidal feature lobe centered at `center` with half-axes `radii`.
+fn kernel_ellipsoid_3d(pos: Vec3, center: Vec3, radii: Vec3) -> float {
+    dx = (pos.x - center.x) / max_f(0.00001, radii.x);
+    dy = (pos.y - center.y) / max_f(0.00001, radii.y);
+    dz = (pos.z - center.z) / max_f(0.00001, radii.z);
+    wendland_c2(sqrt(dx * dx + dy * dy + dz * dz))
+}
+
+/// Compact-support C2 2D capsule ridge/groove along segment `(x0, y0) -> (x1, y1)` with falloff `radius`.
+fn kernel_capsule_2d(
+    x: float,
+    y: float,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    radius: float,
+) -> float {
+    abx = x1 - x0;
+    aby = y1 - y0;
+    denom = abx * abx + aby * aby;
+    t = if denom <= 0.00000001 { 0.0 } else { clamp(((x - x0) * abx + (y - y0) * aby) / denom, 0.0, 1.0) };
+    px = x0 + abx * t;
+    py = y0 + aby * t;
+    dx = x - px;
+    dy = y - py;
+    wendland_c2(sqrt(dx * dx + dy * dy) / max_f(0.00001, radius))
+}
+
 /// Raises `base` to the power `exponent` (returns `0.0` for `base <= 0.0` unless `exponent == 0.0`).
 fn pow(base: float, exponent: float) -> float {
     if exponent == 0.0 {
