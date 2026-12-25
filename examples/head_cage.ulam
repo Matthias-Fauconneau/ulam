@@ -29,9 +29,9 @@ let head_cage_params = (
     lip_half_width: 0.02550,
     brow_proj: 0.00320,
     ear_out_offset: 0.00050,
-    ear_y_offset: 0.00442,
+    ear_y_offset: 0.01733,
     ear_z_offset: 0.00065,
-    ear_scale: 0.86097,
+    ear_scale: 1.00387,
 );
 
 /// Builds a closed-ring anatomical quad control cage around `human_landmarks` with
@@ -360,28 +360,19 @@ fn main() -> Surface {
     }) |> combine();
     sculpted_open = clay_textured;
 
-    // Seat ears cleanly against the actual projected head temple using `head_cage_params`.
+    // Seat ears cleanly against the actual projected head temple using `head_cage_params`
+    // as the single source of truth (no double-offset or double-scale with `head_ear_params`).
     build_cage_ear = fn(side: float) -> Surface {
-        hit = raycast(sculpted, v3(side * 0.12, h.y_cheek + cp.ear_y_offset, -0.026 + cp.ear_z_offset), v3(-side, 0.0, 0.0), max_dist: 0.10);
-        ear_surf = build_ear(side);
-        ref_x = side * (h.x_cheek + head_cranium_params.width_cheek_offset - 0.005 + head_ear_params.ear_x_offset);
-        dx = if hit.hit { (hit.position.x - side * 0.003 + side * cp.ear_out_offset) - ref_x } else { side * cp.ear_out_offset };
-        ear_pivot = v3(ref_x + dx, h.y_cheek, -0.024);
-        s = cp.ear_scale;
-        ear_surf
-            |> translate_surface(v3(dx, 0.0, 0.0))
-            |> map_vertices(recompute_normals: false, field: fn(pos: Vec3, norm: Vec3, uv: uv, color: Color) -> Vertex {
-                (
-                    position: v3(
-                        ear_pivot.x + (pos.x - ear_pivot.x) * s,
-                        ear_pivot.y + (pos.y - ear_pivot.y) * s + cp.ear_y_offset,
-                        ear_pivot.z + (pos.z - ear_pivot.z) * s + cp.ear_z_offset,
-                    ),
-                    normal: norm,
-                    uv: uv,
-                    color: color,
-                )
-            })
+        hit = raycast(sculpted, v3(side * 0.12, h.y_cheek + cp.ear_y_offset, -0.025 + cp.ear_z_offset), v3(-side, 0.0, 0.0), max_dist: 0.10);
+        x_root = if hit.hit { hit.position.x - side * 0.003 + side * cp.ear_out_offset } else { side * (cp.temple_width + cp.ear_out_offset) };
+        build_ear(
+            side,
+            x_root_override: x_root,
+            y_offset: cp.ear_y_offset,
+            z_offset: cp.ear_z_offset,
+            scale: cp.ear_scale,
+            use_head_ear_params: false,
+        )
     };
     ears = combine([
         build_cage_ear(1.0),

@@ -304,7 +304,14 @@ fn head_base_loop(res_u: int = 72) -> Loop {
     (points: pts, closed: true)
 }
 
-fn build_ear(side: float) -> Surface {
+fn build_ear(
+    side: float,
+    x_root_override: float = -1000.0,
+    y_offset: float = 0.0,
+    z_offset: float = 0.0,
+    scale: float = 0.0,
+    use_head_ear_params: bool = true,
+) -> Surface {
     h = human_landmarks;
     cr = head_cranium_params;
     ep = head_ear_params;
@@ -312,10 +319,25 @@ fn build_ear(side: float) -> Surface {
     // Pure explicit parametric auricle (no SDFs): smooth tilted backing shell with a soft
     // single-bowl concha depression, continuous rolled C-helix merging into the rounded earlobe,
     // smoothly tapered antihelix Y-fold (stem + superior/inferior crura), and anterior tragus.
-    x_root = side * (h.x_cheek + cr.width_cheek_offset - 0.005 + ep.ear_x_offset);
-    s = max_f(0.5, ep.ear_scale);
-    cy = h.y_cheek - 0.004 + ep.ear_y_offset;
-    cz = -0.025 + ep.ear_z_offset;
+    // Pass `use_head_ear_params: false` with explicit `x_root_override`, `y_offset`, `z_offset`,
+    // and `scale` when a caller (such as `head_cage.ulam`) owns ear placement exclusively.
+    eff_y = if use_head_ear_params { ep.ear_y_offset + y_offset } else { y_offset };
+    eff_z = if use_head_ear_params { ep.ear_z_offset + z_offset } else { z_offset };
+    eff_scale = if scale > 0.0 {
+        if use_head_ear_params { ep.ear_scale * scale } else { scale }
+    } else if use_head_ear_params {
+        ep.ear_scale
+    } else {
+        1.0
+    };
+    x_root = if x_root_override > -999.0 {
+        x_root_override
+    } else {
+        side * (h.x_cheek + cr.width_cheek_offset - 0.005 + (if use_head_ear_params { ep.ear_x_offset } else { 0.0 }))
+    };
+    s = max_f(0.5, eff_scale);
+    cy = h.y_cheek - 0.004 + eff_y;
+    cz = -0.025 + eff_z;
 
     // Gentle ~12 deg natural posterior tilt around X so top leans back and lobe tucks forward
     ear_pt = fn(lx: float, ly: float, lz: float) -> Vec3 {
