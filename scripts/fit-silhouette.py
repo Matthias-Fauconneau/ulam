@@ -1,0 +1,1180 @@
+#!/usr/bin/env python3
+"""Automated silhouette-fitting parameter optimizer for `.ulam` models.
+
+Eliminates manual parameter-tweaking loops by compiling a `.ulam` model with
+candidate numeric parameters, rendering one or more views via `glbviewer`,
+aligning them against reference images (reusing `scripts/align-renders.py`
+FFT cross-correlation + shared uniform scale), and optimizing a smooth
+composite silhouette loss (IoU error + symmetric Chamfer distance + optional
+L2 regularization toward initial values).
+
+Supports two parameter modes without changing the `ulam` compiler:
+  - CLI parameters (`--param name=min:max`): passed as `--name <value>` to
+    `ulam` for scripts whose `main(...)` declares float parameters.
+  - Source patch parameters (`--patch name=file:regex_with_value_group:min:max`
+    or `--let-field name=file:field:min:max`): patches a numeric literal in a
+    temporary copy of the `.ulam` file during optimization. Only writes back
+    to the original source file when `--apply` is specified.
+
+Example (CLI params):
+  scripts/fit-silhouette.py examples/model.ulam \\
+      --view-ref right=examples/model_right_ref.png \\
+      --param width=0.05:0.15 --param depth=0.04:0.12 \\
+      --method powell --max-evals 60 --save-diffs /tmp/fit_diffs
+
+Example (patching an existing .ulam file in-place via temp copies):
+  scripts/fit-silhouette.py examples/human.ulam \\
+      --view-ref right=examples/head_right_ref.jpeg \\
+      --glbviewer-args "--ortho --mode clay --only-part head" \\
+      --let-field nose_front=examples/human.ulam:z_nose_front:0.09:0.14 \\
+      --let-field chin_front=examples/human.ulam:z_chin_front:0.05:0.11 \\
+      --method coord --max-evals 50 --report /tmp/fit_report.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import math
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from PIL import Image
+from scipy import ndimage, optimize
+
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+
+
+def load_align_renders_module() -> Any:
+    """Import reusable mask/alignment helpers from scripts/align-renders.py."""
+    module_path = SCRIPT_DIR / "align-renders.py"
+    spec = importlib.util.spec_from_file_location("align_renders", module_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Failed to load {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+align_renders = load_align_renders_module()
+
+
+@dataclass
+class ParameterSpec:
+    name: str
+    kind: str  # "cli" or "patch"
+    minimum: float
+    maximum: float
+    initial: float | None = None
+    source_file: Path | None = None
+    pattern: re.Pattern[str] | None = None
+    occurrence: int = 0
+    precision: int = 5
+
+    def to_normalized(self, value: float) -> float:
+        span = self.maximum - self.minimum
+        if span <= 0.0:
+            return 0.0
+        return float(np.clip((value - self.minimum) / span, 0.0, 1.0))
+
+    def from_normalized(self, normalized: float) -> float:
+        clamped = float(np.clip(normalized, 0.0, 1.0))
+        return self.minimum + clamped * (self.maximum - self.minimum)
+
+    def format_value(self, value: float) -> str:
+        formatted = f"{value:.{self.precision}f}"
+        if "." in formatted:
+            formatted = formatted.rstrip("0").rstrip(".")
+            if "." not in formatted:
+                formatted += ".0"
+        return formatted
+
+
+@dataclass
+class ViewReference:
+    view: str
+    reference_path: Path
+    reference_rgba: np.ndarray
+    reference_mask: np.ndarray
+    ignore_mask: np.ndarray | None = None
+    view_name: str = ""
+    reference_edges: np.ndarray | None = None
+    reference_distance: np.ndarray | None = None
+    work_scale_factor: float = 1.0
+
+
+@dataclass
+class ViewScore:
+    view: str
+    iou: float
+    chamfer_normalized: float
+    chamfer_pixels: float
+    translate_x: int
+    translate_y: int
+    scale: float
+
+
+@dataclass
+class EvaluationResult:
+    loss: float
+    mean_iou: float
+    mean_chamfer: float
+    regularization_penalty: float
+    parameters: dict[str, float]
+    views: list[ViewScore]
+    glb_path: Path | None = None
+    render_paths: list[Path] | None = None
+
+
+def parse_bounds(bounds_text: str) -> tuple[float, float, float | None]:
+    """Parse 'min:max' or 'init:min:max'."""
+    parts = [part.strip() for part in bounds_text.split(":")]
+    if len(parts) == 2:
+        minimum, maximum = float(parts[0]), float(parts[1])
+        initial = None
+    elif len(parts) == 3:
+        initial, minimum, maximum = float(parts[0]), float(parts[1]), float(parts[2])
+    else:
+        raise ValueError(
+            f"Invalid bounds '{bounds_text}': expected 'min:max' or 'init:min:max'"
+        )
+    if maximum <= minimum:
+        raise ValueError(f"Upper bound must exceed lower bound in '{bounds_text}'")
+    return minimum, maximum, initial
+
+
+def parse_cli_parameter(spec_text: str, precision: int) -> ParameterSpec:
+    """Parse '--param name=min:max' or '--param name=init:min:max'."""
+    if "=" not in spec_text:
+        raise ValueError(f"Invalid --param '{spec_text}': expected name=min:max")
+    name, bounds_text = spec_text.split("=", 1)
+    name = name.strip()
+    if not name:
+        raise ValueError(f"Empty parameter name in --param '{spec_text}'")
+    minimum, maximum, initial = parse_bounds(bounds_text)
+    if initial is None:
+        initial = 0.5 * (minimum + maximum)
+    return ParameterSpec(
+        name=name,
+        kind="cli",
+        minimum=minimum,
+        maximum=maximum,
+        initial=initial,
+        precision=precision,
+    )
+
+
+def find_match_span(
+    text: str, pattern: re.Pattern[str], occurrence: int, label: str
+) -> tuple[int, int, str]:
+    """Locate capture group 1 of the nth match in text."""
+    matches = list(pattern.finditer(text))
+    if occurrence < 0 or occurrence >= len(matches):
+        raise ValueError(
+            f"Parameter '{label}': pattern {pattern.pattern!r} matched {len(matches)} "
+            f"times, cannot select occurrence {occurrence}"
+        )
+    match = matches[occurrence]
+    if match.lastindex is None or match.lastindex < 1:
+        raise ValueError(
+            f"Parameter '{label}': regex must have a capture group (...) around the numeric value"
+        )
+    start, end = match.span(1)
+    return start, end, match.group(1)
+
+
+def parse_patch_parameter(spec_text: str, precision: int) -> ParameterSpec:
+    """Parse '--patch name=file:regex:min:max[:occurrence]'."""
+    if "=" not in spec_text:
+        raise ValueError(
+            f"Invalid --patch '{spec_text}': expected name=file:regex:min:max"
+        )
+    name, rest = spec_text.split("=", 1)
+    name = name.strip()
+    parts = rest.split(":")
+    if len(parts) < 4:
+        raise ValueError(
+            f"Invalid --patch '{spec_text}': expected name=file:regex:min:max[:occurrence]"
+        )
+    source_path = Path(parts[0]).resolve()
+    if not source_path.exists():
+        raise FileNotFoundError(f"Patch source file not found: {source_path}")
+
+    # Allow colons inside regex by consuming from the right.
+    occurrence = 0
+    if len(parts) >= 5 and re.fullmatch(r"\d+", parts[-1]):
+        try:
+            float(parts[-3])
+            float(parts[-2])
+            occurrence = int(parts[-1])
+            bounds_text = f"{parts[-3]}:{parts[-2]}"
+            regex_text = ":".join(parts[1:-3])
+        except ValueError:
+            bounds_text = f"{parts[-2]}:{parts[-1]}"
+            regex_text = ":".join(parts[1:-2])
+    else:
+        bounds_text = f"{parts[-2]}:{parts[-1]}"
+        regex_text = ":".join(parts[1:-2])
+
+    minimum, maximum, _ = parse_bounds(bounds_text)
+    pattern = re.compile(regex_text, re.MULTILINE)
+    text = source_path.read_text(encoding="utf-8")
+    _, _, raw_value = find_match_span(text, pattern, occurrence, name)
+    initial = float(raw_value)
+    return ParameterSpec(
+        name=name,
+        kind="patch",
+        minimum=minimum,
+        maximum=maximum,
+        initial=initial,
+        source_file=source_path,
+        pattern=pattern,
+        occurrence=occurrence,
+        precision=precision,
+    )
+
+
+def parse_let_field_parameter(spec_text: str, precision: int) -> ParameterSpec:
+    """Parse '--let-field name=file:field:min:max[:occurrence]'."""
+    if "=" not in spec_text:
+        raise ValueError(
+            f"Invalid --let-field '{spec_text}': expected name=file:field:min:max"
+        )
+    name, rest = spec_text.split("=", 1)
+    name = name.strip()
+    parts = rest.split(":")
+    if len(parts) not in (4, 5):
+        raise ValueError(
+            f"Invalid --let-field '{spec_text}': expected name=file:field:min:max[:occurrence]"
+        )
+    source_path = Path(parts[0]).resolve()
+    if not source_path.exists():
+        raise FileNotFoundError(f"Source file not found: {source_path}")
+    field = parts[1].strip()
+    minimum, maximum, _ = parse_bounds(f"{parts[2]}:{parts[3]}")
+    occurrence = int(parts[4]) if len(parts) == 5 else 0
+    number_pattern = r"([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)"
+    # Matches either `field: 0.123` (record field) or `let field = 0.123` (top-level let).
+    regex_text = rf"\b(?:let\s+)?{re.escape(field)}\s*[:=]\s*{number_pattern}"
+    pattern = re.compile(regex_text, re.MULTILINE)
+    text = source_path.read_text(encoding="utf-8")
+    _, _, raw_value = find_match_span(text, pattern, occurrence, name)
+    initial = float(raw_value)
+    return ParameterSpec(
+        name=name,
+        kind="patch",
+        minimum=minimum,
+        maximum=maximum,
+        initial=initial,
+        source_file=source_path,
+        pattern=pattern,
+        occurrence=occurrence,
+        precision=precision,
+    )
+
+
+def apply_patches_to_text(
+    text: str, specs_and_values: list[tuple[ParameterSpec, float]]
+) -> str:
+    """Apply non-overlapping numeric literal replacements to a file's text."""
+    replacements: list[tuple[int, int, str, str]] = []
+    for spec, value in specs_and_values:
+        assert spec.pattern is not None
+        start, end, _ = find_match_span(text, spec.pattern, spec.occurrence, spec.name)
+        replacements.append((start, end, spec.format_value(value), spec.name))
+
+    # Apply from end to start so earlier byte offsets remain valid.
+    replacements.sort(key=lambda item: item[0], reverse=True)
+    for index in range(len(replacements) - 1):
+        current_start = replacements[index][0]
+        previous_end = replacements[index + 1][1]
+        if previous_end > current_start:
+            raise ValueError(
+                f"Overlapping patch spans for '{replacements[index][3]}' and "
+                f"'{replacements[index + 1][3]}'"
+            )
+
+    patched = text
+    for start, end, formatted, _ in replacements:
+        patched = patched[:start] + formatted + patched[end:]
+    return patched
+
+
+def read_shebang_modules(entry_file: Path) -> list[Path]:
+    """Read module paths declared on a `.ulam` shebang line if present."""
+    lines = entry_file.read_text(encoding="utf-8").splitlines()
+    if not lines or not lines[0].startswith("#!"):
+        return [entry_file.resolve()]
+    tokens = shlex.split(lines[0][2:].strip())
+    if "ulam" not in tokens:
+        return [entry_file.resolve()]
+    ulam_index = tokens.index("ulam")
+    module_tokens = [token for token in tokens[ulam_index + 1 :] if not token.startswith("-")]
+    if not module_tokens:
+        return [entry_file.resolve()]
+    return [(entry_file.parent / token).resolve() for token in module_tokens]
+
+
+def load_ignore_mask(
+    width: int, height: int, boxes: list[tuple[float, float, float, float]]
+) -> np.ndarray | None:
+    if not boxes:
+        return None
+    mask = np.zeros((height, width), dtype=bool)
+    for x0, y0, x1, y1 in boxes:
+        px0 = max(0, min(width, int(round(x0 * width))))
+        py0 = max(0, min(height, int(round(y0 * height))))
+        px1 = max(0, min(width, int(round(x1 * width))))
+        py1 = max(0, min(height, int(round(y1 * height))))
+        if px1 > px0 and py1 > py0:
+            mask[py0:py1, px0:px1] = True
+    return mask
+
+
+def compute_edge_map(mask: np.ndarray) -> np.ndarray:
+    binary = mask > 0.5
+    if not np.any(binary):
+        return np.zeros_like(binary, dtype=bool)
+    eroded = ndimage.binary_erosion(binary, border_value=0)
+    return binary & ~eroded
+
+
+def compute_chamfer_distance(
+    reference_distance: np.ndarray,
+    reference_edges: np.ndarray,
+    render_mask: np.ndarray,
+) -> float:
+    """Symmetric Chamfer distance in pixels between two binary masks' boundaries."""
+    render_edges = compute_edge_map(render_mask)
+    if not np.any(reference_edges) or not np.any(render_edges):
+        return float(max(render_mask.shape))
+    render_distance = ndimage.distance_transform_edt(~render_edges)
+    ref_to_ren = float(render_distance[reference_edges].mean())
+    ren_to_ref = float(reference_distance[render_edges].mean())
+    return 0.5 * (ref_to_ren + ren_to_ref)
+
+
+def prepare_view_references(
+    view_specs: list[str],
+    ignore_boxes: dict[str, list[tuple[float, float, float, float]]],
+    alpha_threshold: int,
+    work_size: int,
+) -> list[ViewReference]:
+    references: list[ViewReference] = []
+    for spec in view_specs:
+        if "=" not in spec:
+            raise ValueError(
+                f"Invalid --view-ref '{spec}': expected VIEW=PATH (e.g. right=examples/head_right_ref.jpeg)"
+            )
+        view, ref_str = spec.split("=", 1)
+        view = view.strip()
+        ref_path = Path(ref_str).resolve()
+        if not ref_path.exists():
+            raise FileNotFoundError(f"Reference image not found: {ref_path}")
+
+        rgba = np.asarray(Image.open(ref_path).convert("RGBA"), dtype=np.uint8)
+        mask = align_renders.extract_foreground_mask(rgba, alpha_threshold)
+        boxes = ignore_boxes.get(view, []) + ignore_boxes.get("*", [])
+        ignore_mask = load_ignore_mask(rgba.shape[1], rgba.shape[0], boxes)
+        if ignore_mask is not None:
+            mask = mask & ~ignore_mask
+
+        small_ref, factor = align_renders.downsample_mask(mask, work_size)
+        edges = compute_edge_map(small_ref)
+        distance = (
+            ndimage.distance_transform_edt(~edges)
+            if np.any(edges)
+            else np.zeros_like(small_ref, dtype=np.float64)
+        )
+        references.append(
+            ViewReference(
+                view=view,
+                reference_path=ref_path,
+                reference_rgba=rgba,
+                reference_mask=mask,
+                ignore_mask=ignore_mask,
+                view_name=re.sub(r"[^a-zA-Z0-9_-]+", "_", view),
+                reference_edges=edges,
+                reference_distance=distance,
+                work_scale_factor=factor,
+            )
+        )
+    return references
+
+
+def parse_ignore_boxes(raw_boxes: list[str]) -> dict[str, list[tuple[float, float, float, float]]]:
+    parsed: dict[str, list[tuple[float, float, float, float]]] = {}
+    for entry in raw_boxes:
+        if "=" not in entry:
+            raise ValueError(f"Invalid --ignore-box '{entry}': expected VIEW=X0,Y0,X1,Y1")
+        key, coords_text = entry.split("=", 1)
+        coords = [float(value.strip()) for value in coords_text.split(",")]
+        if len(coords) != 4:
+            raise ValueError(f"Invalid --ignore-box '{entry}': expected 4 coordinates")
+        parsed.setdefault(key.strip(), []).append((coords[0], coords[1], coords[2], coords[3]))
+    return parsed
+
+
+def resolve_ulam_binary(explicit: str | None) -> str:
+    if explicit:
+        return explicit
+    repo_release = SCRIPT_DIR.parent / "target" / "release" / "ulam"
+    if repo_release.exists() and os.access(repo_release, os.X_OK):
+        return str(repo_release)
+    found = shutil.which("ulam")
+    if found:
+        return found
+    raise FileNotFoundError("Could not locate `ulam` binary (pass --ulam /path/to/ulam)")
+
+
+def resolve_glbviewer_binary(explicit: str | None) -> str:
+    if explicit:
+        return explicit
+    found = shutil.which("glbviewer")
+    if found:
+        return found
+    raise FileNotFoundError(
+        "Could not locate `glbviewer` binary (pass --glbviewer /path/to/glbviewer)"
+    )
+
+
+class SilhouetteFitter:
+    def __init__(
+        self,
+        entry_file: Path,
+        modules: list[Path],
+        parameters: list[ParameterSpec],
+        view_references: list[ViewReference],
+        ulam_binary: str,
+        glbviewer_binary: str,
+        glbviewer_args: list[str],
+        render_size: str,
+        alpha_threshold: int,
+        work_size: int,
+        refine_size: int,
+        chamfer_weight: float,
+        regularization: float,
+        fixed_scale: float | None,
+        timeout_seconds: int,
+        verbose: bool,
+        work_dir: Path,
+    ) -> None:
+        self.entry_file = entry_file
+        self.modules = modules
+        self.parameters = parameters
+        self.view_references = view_references
+        self.ulam_binary = ulam_binary
+        self.glbviewer_binary = glbviewer_binary
+        self.glbviewer_args = glbviewer_args
+        self.render_size = render_size
+        self.alpha_threshold = alpha_threshold
+        self.work_size = work_size
+        self.refine_size = refine_size
+        self.chamfer_weight = chamfer_weight
+        self.regularization = regularization
+        self.fixed_scale = fixed_scale
+        self.timeout_seconds = timeout_seconds
+        self.verbose = verbose
+        self.work_dir = work_dir
+
+        self.initial_vector = np.array(
+            [spec.to_normalized(spec.initial or 0.5 * (spec.minimum + spec.maximum)) for spec in parameters],
+            dtype=np.float64,
+        )
+        self.source_texts: dict[Path, str] = {}
+        for spec in parameters:
+            if spec.kind == "patch" and spec.source_file is not None:
+                if spec.source_file not in self.source_texts:
+                    self.source_texts[spec.source_file] = spec.source_file.read_text(encoding="utf-8")
+
+        self.cache: dict[tuple[float, ...], EvaluationResult] = {}
+        self.history: list[dict[str, Any]] = []
+        self.evaluation_count = 0
+        self.best_result: EvaluationResult | None = None
+
+    def _prepare_module_paths(self, param_values: dict[str, float], eval_dir: Path) -> list[Path]:
+        patches_by_file: dict[Path, list[tuple[ParameterSpec, float]]] = {}
+        for spec in self.parameters:
+            if spec.kind == "patch" and spec.source_file is not None:
+                patches_by_file.setdefault(spec.source_file, []).append((spec, param_values[spec.name]))
+
+        if not patches_by_file:
+            return self.modules
+
+        resolved_modules: list[Path] = []
+        for module in self.modules:
+            if module in patches_by_file:
+                patched_text = apply_patches_to_text(
+                    self.source_texts[module], patches_by_file[module]
+                )
+                temp_path = eval_dir / module.name
+                temp_path.write_text(patched_text, encoding="utf-8")
+                resolved_modules.append(temp_path)
+            else:
+                resolved_modules.append(module)
+        return resolved_modules
+
+    def _compile_model(self, param_values: dict[str, float], eval_dir: Path) -> Path:
+        glb_path = eval_dir / "candidate.glb"
+        module_paths = self._prepare_module_paths(param_values, eval_dir)
+        command = [
+            self.ulam_binary,
+            "-o",
+            str(glb_path),
+            *[str(path) for path in module_paths],
+        ]
+        for spec in self.parameters:
+            if spec.kind == "cli":
+                command.extend([f"--{spec.name}", spec.format_value(param_values[spec.name])])
+
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=self.timeout_seconds,
+            check=False,
+        )
+        if completed.returncode != 0 or not glb_path.exists():
+            raise RuntimeError(
+                f"`ulam` failed (exit {completed.returncode}):\n"
+                f"command: {' '.join(command)}\n"
+                f"stderr: {completed.stderr[-1200:]}"
+            )
+        return glb_path
+
+    def _render_view(self, glb_path: Path, view_ref: ViewReference, output_path: Path) -> None:
+        command = [
+            self.glbviewer_binary,
+            str(glb_path),
+            "--view",
+            view_ref.view,
+            "--size",
+            self.render_size,
+            "--output",
+            str(output_path),
+            *self.glbviewer_args,
+        ]
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=self.timeout_seconds,
+            check=False,
+        )
+        if completed.returncode != 0 or not output_path.exists():
+            raise RuntimeError(
+                f"`glbviewer` failed for view '{view_ref.view}' (exit {completed.returncode}):\n"
+                f"command: {' '.join(command)}\n"
+                f"stderr: {completed.stderr[-1200:]}"
+            )
+
+    def _score_renders(
+        self, render_paths: list[Path]
+    ) -> tuple[float, float, list[ViewScore]]:
+        image_pairs = []
+        render_masks: list[np.ndarray] = []
+        for view_ref, render_path in zip(self.view_references, render_paths):
+            render_rgba = np.asarray(Image.open(render_path).convert("RGBA"), dtype=np.uint8)
+            render_mask = align_renders.extract_foreground_mask(render_rgba, self.alpha_threshold)
+            render_masks.append(render_mask)
+            image_pairs.append(
+                align_renders.ImagePair(
+                    name=view_ref.view_name,
+                    render_path=render_path,
+                    ref_path=view_ref.reference_path,
+                    render_rgba=render_rgba,
+                    ref_rgba=view_ref.reference_rgba,
+                    render_mask=render_mask,
+                    ref_mask=view_ref.reference_mask,
+                    ignore_mask=view_ref.ignore_mask,
+                )
+            )
+
+        if self.fixed_scale is not None:
+            shared_scale = self.fixed_scale
+        else:
+            shared_scale = align_renders.solve_shared_scale(
+                image_pairs, self.work_size, self.refine_size
+            )
+
+        view_scores: list[ViewScore] = []
+        total_iou = 0.0
+        total_chamfer = 0.0
+        for view_ref, render_mask in zip(self.view_references, render_masks):
+            small_ref, ref_factor = align_renders.downsample_mask(
+                view_ref.reference_mask, self.work_size
+            )
+            scaled_w = max(1, int(round(render_mask.shape[1] * shared_scale * ref_factor)))
+            scaled_h = max(1, int(round(render_mask.shape[0] * shared_scale * ref_factor)))
+            scaled_render = align_renders.resize_mask(render_mask, scaled_w, scaled_h)
+            tx, ty, iou, _ = align_renders.find_best_translation(small_ref, scaled_render)
+
+            # Place aligned render mask on small_ref grid to compute symmetric Chamfer distance.
+            ref_h, ref_w = small_ref.shape
+            canvas = np.zeros((ref_h, ref_w), dtype=np.float32)
+            src_x0 = max(0, -tx)
+            src_y0 = max(0, -ty)
+            dst_x0 = max(0, tx)
+            dst_y0 = max(0, ty)
+            copy_w = min(scaled_w - src_x0, ref_w - dst_x0)
+            copy_h = min(scaled_h - src_y0, ref_h - dst_y0)
+            if copy_w > 0 and copy_h > 0:
+                canvas[dst_y0 : dst_y0 + copy_h, dst_x0 : dst_x0 + copy_w] = scaled_render[
+                    src_y0 : src_y0 + copy_h, src_x0 : src_x0 + copy_w
+                ]
+
+            if view_ref.ignore_mask is not None:
+                small_ignore = align_renders.resize_mask(
+                    view_ref.ignore_mask.astype(np.float32), ref_w, ref_h
+                ) > 0.5
+                canvas[small_ignore] = 0.0
+
+            assert view_ref.reference_distance is not None
+            assert view_ref.reference_edges is not None
+            chamfer_px = compute_chamfer_distance(
+                view_ref.reference_distance, view_ref.reference_edges, canvas
+            )
+            diagonal = math.hypot(ref_h, ref_w)
+            chamfer_norm = chamfer_px / diagonal if diagonal > 0 else 0.0
+
+            view_scores.append(
+                ViewScore(
+                    view=view_ref.view,
+                    iou=float(iou),
+                    chamfer_normalized=float(chamfer_norm),
+                    chamfer_pixels=float(chamfer_px),
+                    translate_x=int(round(tx / ref_factor)),
+                    translate_y=int(round(ty / ref_factor)),
+                    scale=float(shared_scale),
+                )
+            )
+            total_iou += iou
+            total_chamfer += chamfer_norm
+
+        count = max(1, len(view_scores))
+        return total_iou / count, total_chamfer / count, view_scores
+
+    def evaluate(self, normalized_vector: np.ndarray) -> float:
+        clipped = np.clip(normalized_vector, 0.0, 1.0)
+        cache_key = tuple(round(float(value), 5) for value in clipped)
+        if cache_key in self.cache:
+            return self.cache[cache_key].loss
+
+        self.evaluation_count += 1
+        param_values = {
+            spec.name: spec.from_normalized(float(value))
+            for spec, value in zip(self.parameters, clipped)
+        }
+        eval_dir = self.work_dir / f"eval_{self.evaluation_count:04d}"
+        eval_dir.mkdir(parents=True, exist_ok=True)
+
+        start_time = time.monotonic()
+        try:
+            glb_path = self._compile_model(param_values, eval_dir)
+            render_paths: list[Path] = []
+            for view_ref in self.view_references:
+                render_path = eval_dir / f"{view_ref.view_name}.png"
+                self._render_view(glb_path, view_ref, render_path)
+                render_paths.append(render_path)
+            mean_iou, mean_chamfer, view_scores = self._score_renders(render_paths)
+        except (RuntimeError, subprocess.TimeoutExpired) as error:
+            if self.verbose:
+                print(f"[eval {self.evaluation_count:03d}] FAILED: {error}", file=sys.stderr)
+            shutil.rmtree(eval_dir, ignore_errors=True)
+            return 10.0
+
+        delta = clipped - self.initial_vector
+        reg_penalty = self.regularization * float(np.mean(delta * delta)) if delta.size else 0.0
+        loss = (1.0 - mean_iou) + self.chamfer_weight * mean_chamfer + reg_penalty
+
+        result = EvaluationResult(
+            loss=float(loss),
+            mean_iou=float(mean_iou),
+            mean_chamfer=float(mean_chamfer),
+            regularization_penalty=float(reg_penalty),
+            parameters=param_values,
+            views=view_scores,
+            glb_path=glb_path,
+            render_paths=render_paths,
+        )
+        self.cache[cache_key] = result
+        elapsed = time.monotonic() - start_time
+
+        is_new_best = self.best_result is None or result.loss < self.best_result.loss
+        if is_new_best:
+            previous_best_dir = (
+                self.best_result.glb_path.parent
+                if self.best_result is not None and self.best_result.glb_path is not None
+                else None
+            )
+            self.best_result = result
+            if previous_best_dir is not None and previous_best_dir != eval_dir:
+                shutil.rmtree(previous_best_dir, ignore_errors=True)
+        else:
+            shutil.rmtree(eval_dir, ignore_errors=True)
+
+        self.history.append(
+            {
+                "eval": self.evaluation_count,
+                "loss": round(result.loss, 6),
+                "mean_iou": round(result.mean_iou, 6),
+                "mean_chamfer": round(result.mean_chamfer, 6),
+                "elapsed_seconds": round(elapsed, 3),
+                "parameters": {k: round(v, 6) for k, v in param_values.items()},
+                "best": is_new_best,
+            }
+        )
+
+        if self.verbose or is_new_best:
+            tag = " *BEST*" if is_new_best else ""
+            view_summary = ", ".join(
+                f"{score.view}: IoU={score.iou:.4f} chamfer={score.chamfer_pixels:.1f}px"
+                for score in view_scores
+            )
+            print(
+                f"[eval {self.evaluation_count:03d}] loss={result.loss:.5f} "
+                f"mean_iou={result.mean_iou:.4f} ({view_summary}) {elapsed:.2f}s{tag}"
+            )
+        return float(loss)
+
+    def run_coordinate_descent(self, max_evals: int, tol: float) -> np.ndarray:
+        """Bounded 1D Brent minimization per parameter in alternating passes."""
+        current = self.initial_vector.copy()
+        current_loss = self.evaluate(current)
+        while self.evaluation_count < max_evals:
+            round_start_loss = current_loss
+            for index in range(len(self.parameters)):
+                if self.evaluation_count >= max_evals:
+                    break
+                remaining = max_evals - self.evaluation_count
+                eval_budget = max(3, min(9, remaining))
+
+                def objective_1d(value: float) -> float:
+                    candidate = current.copy()
+                    candidate[index] = float(value)
+                    return self.evaluate(candidate)
+
+                opt = optimize.minimize_scalar(
+                    objective_1d,
+                    bounds=(0.0, 1.0),
+                    method="bounded",
+                    options={"maxiter": eval_budget, "xatol": max(1e-3, tol)},
+                )
+                if float(opt.fun) < current_loss:
+                    current[index] = float(np.clip(opt.x, 0.0, 1.0))
+                    current_loss = float(opt.fun)
+            if round_start_loss - current_loss < tol:
+                break
+        return current
+
+    def optimize(self, method: str, max_evals: int, tol: float, seed: int) -> EvaluationResult:
+        # Always evaluate the baseline first.
+        self.evaluate(self.initial_vector)
+        if len(self.parameters) == 0 or max_evals <= 1:
+            assert self.best_result is not None
+            return self.best_result
+
+        if method == "coord":
+            self.run_coordinate_descent(max_evals=max_evals, tol=tol)
+        elif method == "powell":
+            optimize.minimize(
+                self.evaluate,
+                self.initial_vector,
+                method="Powell",
+                bounds=[(0.0, 1.0)] * len(self.parameters),
+                options={"maxfev": max_evals, "ftol": tol, "xtol": tol},
+            )
+        elif method == "nelder-mead":
+            simplex = np.vstack([self.initial_vector] * (len(self.parameters) + 1))
+            for index in range(len(self.parameters)):
+                step = 0.15 if simplex[index + 1, index] < 0.8 else -0.15
+                simplex[index + 1, index] = np.clip(simplex[index + 1, index] + step, 0.0, 1.0)
+            optimize.minimize(
+                self.evaluate,
+                self.initial_vector,
+                method="Nelder-Mead",
+                bounds=[(0.0, 1.0)] * len(self.parameters),
+                options={
+                    "initial_simplex": simplex,
+                    "maxfev": max_evals,
+                    "xatol": tol,
+                    "fatol": tol,
+                },
+            )
+        elif method == "de":
+            popsize = max(4, min(10, max_evals // max(1, len(self.parameters) * 2)))
+            maxiter = max(1, (max_evals // max(1, popsize * len(self.parameters))) - 1)
+            optimize.differential_evolution(
+                self.evaluate,
+                bounds=[(0.0, 1.0)] * len(self.parameters),
+                x0=self.initial_vector,
+                seed=seed,
+                maxiter=maxiter,
+                popsize=popsize,
+                tol=tol,
+                polish=False,
+            )
+        else:
+            raise ValueError(f"Unknown optimization method: {method}")
+
+        assert self.best_result is not None
+        return self.best_result
+
+    def apply_best_patches(self, best: EvaluationResult) -> list[Path]:
+        patches_by_file: dict[Path, list[tuple[ParameterSpec, float]]] = {}
+        for spec in self.parameters:
+            if spec.kind == "patch" and spec.source_file is not None:
+                patches_by_file.setdefault(spec.source_file, []).append(
+                    (spec, best.parameters[spec.name])
+                )
+        written: list[Path] = []
+        for source_file, items in patches_by_file.items():
+            original = self.source_texts[source_file]
+            updated = apply_patches_to_text(original, items)
+            source_file.write_text(updated, encoding="utf-8")
+            written.append(source_file)
+        return written
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Automatically optimize numeric `.ulam` parameters to fit one or more "
+            "reference silhouettes using `ulam`, `glbviewer`, and `align-renders.py`."
+        )
+    )
+    parser.add_argument("model", type=Path, help="Entry `.ulam` script path.")
+    parser.add_argument(
+        "--view-ref",
+        action="append",
+        required=True,
+        metavar="VIEW=PATH",
+        help="Camera view and reference image path (repeatable, e.g. right=examples/head_right_ref.jpeg).",
+    )
+    parser.add_argument(
+        "--param",
+        action="append",
+        default=[],
+        metavar="NAME=MIN:MAX",
+        help="CLI float parameter passed as `--NAME <val>` to `ulam` (repeatable).",
+    )
+    parser.add_argument(
+        "--let-field",
+        action="append",
+        default=[],
+        metavar="NAME=FILE:FIELD:MIN:MAX[:OCC]",
+        help="Patch a record field or top-level `let` numeric literal in a `.ulam` file (repeatable).",
+    )
+    parser.add_argument(
+        "--patch",
+        action="append",
+        default=[],
+        metavar="NAME=FILE:REGEX:MIN:MAX[:OCC]",
+        help="Patch capture group 1 of a regex match in a `.ulam` file (repeatable).",
+    )
+    parser.add_argument(
+        "--method",
+        choices=("coord", "powell", "nelder-mead", "de"),
+        default="coord",
+        help="Optimization algorithm (default: coord).",
+    )
+    parser.add_argument(
+        "--max-evals",
+        type=int,
+        default=40,
+        help="Maximum number of compile+render evaluations (default: 40).",
+    )
+    parser.add_argument(
+        "--tol",
+        type=float,
+        default=1e-3,
+        help="Convergence tolerance (default: 1e-3).",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help="Deterministic seed for stochastic optimizers (default: 42).",
+    )
+    parser.add_argument(
+        "--precision",
+        type=int,
+        default=5,
+        help="Decimal places when formatting candidate values (default: 5).",
+    )
+    parser.add_argument(
+        "--chamfer-weight",
+        type=float,
+        default=1.5,
+        help="Weight on normalized symmetric Chamfer distance (default: 1.5).",
+    )
+    parser.add_argument(
+        "--regularization",
+        type=float,
+        default=0.0,
+        help="L2 penalty weight pulling normalized parameters toward initial values (default: 0.0).",
+    )
+    parser.add_argument(
+        "--scale",
+        type=float,
+        default=None,
+        help="Optional fixed uniform scale instead of solving shared scale per evaluation.",
+    )
+    parser.add_argument(
+        "--ignore-box",
+        action="append",
+        default=[],
+        metavar="VIEW=X0,Y0,X1,Y1",
+        help="Normalized [0..1] box to ignore in VIEW (or '*') during scoring (repeatable).",
+    )
+    parser.add_argument(
+        "--glbviewer-args",
+        default="--ortho --mode clay",
+        help="Extra flags forwarded to `glbviewer` (default: '--ortho --mode clay').",
+    )
+    parser.add_argument(
+        "--render-size",
+        default="512x512",
+        help="Render resolution for optimization evaluations (default: 512x512).",
+    )
+    parser.add_argument(
+        "--alpha-threshold",
+        type=int,
+        default=16,
+        help="Alpha threshold for foreground extraction (default: 16).",
+    )
+    parser.add_argument(
+        "--work-size",
+        type=int,
+        default=256,
+        help="Max image dimension during optimization scoring (default: 256).",
+    )
+    parser.add_argument(
+        "--refine-size",
+        type=int,
+        default=512,
+        help="Max image dimension during shared-scale refinement (default: 512).",
+    )
+    parser.add_argument("--ulam", default=None, help="Path to `ulam` binary.")
+    parser.add_argument("--glbviewer", default=None, help="Path to `glbviewer` binary.")
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        default=120,
+        help="Per-command timeout in seconds (default: 120).",
+    )
+    parser.add_argument(
+        "--save-best-glb",
+        type=Path,
+        default=None,
+        help="Copy the best compiled `.glb` to this path.",
+    )
+    parser.add_argument(
+        "--save-diffs",
+        type=Path,
+        default=None,
+        help="Directory to save final visual diff PNGs generated via `align-renders.py`.",
+    )
+    parser.add_argument(
+        "--report",
+        type=Path,
+        default=None,
+        help="Write a JSON summary report including optimization history.",
+    )
+    parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="Write winning patch parameters back into their `.ulam` source files.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Evaluate only the baseline parameters and verify matches without optimizing.",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Print every evaluation instead of only new best improvements.",
+    )
+    return parser
+
+
+def save_alignment_diffs(
+    fitter: SilhouetteFitter, best: EvaluationResult, output_dir: Path
+) -> None:
+    if not best.render_paths:
+        return
+    output_dir.mkdir(parents=True, exist_ok=True)
+    command = [sys.executable, str(SCRIPT_DIR / "align-renders.py"), "-o", str(output_dir), "--mode", "both"]
+    for view_ref, render_path in zip(fitter.view_references, best.render_paths):
+        command.extend(["--pair", str(render_path), str(view_ref.reference_path)])
+    if fitter.fixed_scale is not None:
+        command.extend(["--scale", str(fitter.fixed_scale)])
+    subprocess.run(command, check=True)
+
+
+def main() -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args()
+
+    entry_file = args.model.resolve()
+    if not entry_file.exists():
+        print(f"Error: model file not found: {entry_file}", file=sys.stderr)
+        return 1
+
+    parameters: list[ParameterSpec] = []
+    for text in args.param:
+        parameters.append(parse_cli_parameter(text, args.precision))
+    for text in args.let_field:
+        parameters.append(parse_let_field_parameter(text, args.precision))
+    for text in args.patch:
+        parameters.append(parse_patch_parameter(text, args.precision))
+
+    if not parameters:
+        print("Error: specify at least one --param, --let-field, or --patch", file=sys.stderr)
+        return 1
+
+    seen_names: set[str] = set()
+    for spec in parameters:
+        if spec.name in seen_names:
+            print(f"Error: duplicate parameter name '{spec.name}'", file=sys.stderr)
+            return 1
+        seen_names.add(spec.name)
+
+    ignore_boxes = parse_ignore_boxes(args.ignore_box)
+    view_references = prepare_view_references(
+        args.view_ref, ignore_boxes, args.alpha_threshold, args.work_size
+    )
+    modules = read_shebang_modules(entry_file)
+    ulam_binary = resolve_ulam_binary(args.ulam)
+    glbviewer_binary = resolve_glbviewer_binary(args.glbviewer)
+    glbviewer_args = shlex.split(args.glbviewer_args)
+
+    with tempfile.TemporaryDirectory(prefix="ulam-fit-") as temp_dir:
+        fitter = SilhouetteFitter(
+            entry_file=entry_file,
+            modules=modules,
+            parameters=parameters,
+            view_references=view_references,
+            ulam_binary=ulam_binary,
+            glbviewer_binary=glbviewer_binary,
+            glbviewer_args=glbviewer_args,
+            render_size=args.render_size,
+            alpha_threshold=args.alpha_threshold,
+            work_size=args.work_size,
+            refine_size=args.refine_size,
+            chamfer_weight=args.chamfer_weight,
+            regularization=args.regularization,
+            fixed_scale=args.scale,
+            timeout_seconds=args.timeout,
+            verbose=args.verbose,
+            work_dir=Path(temp_dir),
+        )
+
+        max_evals = 1 if args.dry_run else args.max_evals
+        best = fitter.optimize(
+            method=args.method,
+            max_evals=max_evals,
+            tol=args.tol,
+            seed=args.seed,
+        )
+        baseline = fitter.history[0] if fitter.history else None
+
+        print("\n=== Fit Summary ===")
+        if baseline is not None:
+            print(
+                f"Evaluations: {fitter.evaluation_count} | "
+                f"loss: {baseline['loss']:.5f} -> {best.loss:.5f} | "
+                f"mean IoU: {baseline['mean_iou']:.4f} -> {best.mean_iou:.4f} | "
+                f"mean Chamfer: {baseline['mean_chamfer']:.5f} -> {best.mean_chamfer:.5f}"
+            )
+        for view_score in best.views:
+            print(
+                f"  view={view_score.view}: IoU={view_score.iou:.4f} "
+                f"chamfer={view_score.chamfer_pixels:.2f}px "
+                f"scale={view_score.scale:.4f} tx={view_score.translate_x} ty={view_score.translate_y}"
+            )
+        print("Parameters:")
+        for spec in parameters:
+            initial = spec.initial if spec.initial is not None else 0.0
+            final = best.parameters[spec.name]
+            delta = final - initial
+            print(
+                f"  {spec.name} ({spec.kind}): {initial:.{args.precision}f} -> "
+                f"{final:.{args.precision}f} (delta={delta:+.{args.precision}f}, "
+                f"bounds=[{spec.minimum}, {spec.maximum}])"
+            )
+
+        if args.save_best_glb is not None and best.glb_path is not None:
+            args.save_best_glb.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(best.glb_path, args.save_best_glb)
+            print(f"Saved best GLB: {args.save_best_glb}")
+
+        if args.save_diffs is not None:
+            save_alignment_diffs(fitter, best, args.save_diffs)
+            print(f"Saved diff overlays: {args.save_diffs}")
+
+        applied_files: list[str] = []
+        if args.apply and not args.dry_run:
+            written = fitter.apply_best_patches(best)
+            applied_files = [str(path) for path in written]
+            if written:
+                print(f"Applied patches to: {', '.join(applied_files)}")
+            else:
+                cli_flags = " ".join(
+                    f"--{spec.name} {spec.format_value(best.parameters[spec.name])}"
+                    for spec in parameters
+                    if spec.kind == "cli"
+                )
+                print(f"No patch parameters to apply. Winning CLI flags: {cli_flags}")
+
+        if args.report is not None:
+            report = {
+                "model": str(entry_file),
+                "method": args.method,
+                "evaluations": fitter.evaluation_count,
+                "baseline": baseline,
+                "best": {
+                    "loss": best.loss,
+                    "mean_iou": best.mean_iou,
+                    "mean_chamfer": best.mean_chamfer,
+                    "regularization_penalty": best.regularization_penalty,
+                    "parameters": best.parameters,
+                    "views": [
+                        {
+                            "view": score.view,
+                            "iou": score.iou,
+                            "chamfer_normalized": score.chamfer_normalized,
+                            "chamfer_pixels": score.chamfer_pixels,
+                            "scale": score.scale,
+                            "translate_x": score.translate_x,
+                            "translate_y": score.translate_y,
+                        }
+                        for score in best.views
+                    ],
+                },
+                "applied_files": applied_files,
+                "history": fitter.history,
+            }
+            args.report.parent.mkdir(parents=True, exist_ok=True)
+            args.report.write_text(json.dumps(report, indent=2), encoding="utf-8")
+            print(f"Saved report: {args.report}")
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
