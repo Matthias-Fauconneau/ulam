@@ -1726,6 +1726,235 @@ pub(super) fn register_sdf<'t>(env: &mut Environment<'t>) {
 			Ok(Value::String(path))
 		},
 	);
+
+	/// Smoothly unions `surfaces` via BVH-backed signed distance fields (`smin` with radius `blend`)
+	/// and extracts a single watertight manifold mesh using dual contouring.
+	/// Supports isotropic `res` (scaled automatically by bounding-box aspect ratio), optional
+	/// explicit `res_x`/`res_y`/`res_z` overrides, local `refine` boxes, `padding`, uniform `color`,
+	/// and submesh `name`.
+	register(
+		env,
+		"smooth_union",
+		vec![
+			Parameter {
+				name: nospan("surfaces"),
+				ty: nospan(Vec::<Rc<Surface>>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("blend"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.03))),
+			},
+			Parameter {
+				name: nospan("res"),
+				ty: nospan(usize::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(96))),
+			},
+			Parameter {
+				name: nospan("res_x"),
+				ty: nospan(usize::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(0))),
+			},
+			Parameter {
+				name: nospan("res_y"),
+				ty: nospan(usize::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(0))),
+			},
+			Parameter {
+				name: nospan("res_z"),
+				ty: nospan(usize::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(0))),
+			},
+			Parameter {
+				name: nospan("padding"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.0))),
+			},
+			Parameter {
+				name: nospan("refine"),
+				ty: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(Type::anonymous(
+					TypeKind::Record(vec![
+						("min", nospan(vec3::expected_type())),
+						("max", nospan(vec3::expected_type())),
+						("scale", nospan(usize::expected_type())),
+					]),
+				)))))),
+				default: Some(nospan(crate::ast::Expr::List(Vec::new()))),
+			},
+			Parameter {
+				name: nospan("color"),
+				ty: nospan(rgb3::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Record(vec![
+					("r", nospan(crate::ast::Expr::Float(-1.0))),
+					("g", nospan(crate::ast::Expr::Float(-1.0))),
+					("b", nospan(crate::ast::Expr::Float(-1.0))),
+				]))),
+			},
+			Parameter {
+				name: nospan("name"),
+				ty: nospan(String::expected_type()),
+				default: Some(nospan(crate::ast::Expr::String(String::new()))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_env, args: &mut Args| {
+			let surfaces = args.get::<Vec<Rc<Surface>>>("surfaces")?;
+			let blend = args.get_or("blend", 0.03f32)?.max(0.0);
+			let res = args.get_or("res", 96usize)?.max(4);
+			let res_x = args.get_or("res_x", 0usize)?;
+			let res_y = args.get_or("res_y", 0usize)?;
+			let res_z = args.get_or("res_z", 0usize)?;
+			let padding_arg = args.get_or("padding", 0.0f32)?;
+			let refine_vals = args.get_or("refine", Vec::<Value>::new())?;
+			let rgb3(color_arg) = args.get_or("color", rgb3([-1.0, -1.0, -1.0]))?;
+			let name = args.get_or("name", String::new())?;
+			let span = args.call_span;
+
+			let mut refine_boxes = Vec::with_capacity(refine_vals.len());
+			for rv in &refine_vals {
+				if let Value::Record(fields) = rv {
+					let min_v = fields.iter().find(|(k, _)| *k == "min").map(|(_, v)| v);
+					let max_v = fields.iter().find(|(k, _)| *k == "max").map(|(_, v)| v);
+					let scale_v = fields.iter().find(|(k, _)| *k == "scale").map(|(_, v)| v);
+					if let (Some(mnv), Some(mxv)) = (min_v, max_v) {
+						let vec3(r_min) = vec3::from_value(mnv, span)?;
+						let vec3(r_max) = vec3::from_value(mxv, span)?;
+						let scale = match scale_v {
+							Some(sv) => usize::from_value(sv, span)?,
+							None => 2,
+						};
+						refine_boxes.push(crate::sdf::SdfRefineBox {
+							min: r_min,
+							max: r_max,
+							scale,
+						});
+					}
+				}
+			}
+
+			let mut mesh_sdfs = Vec::with_capacity(surfaces.len());
+			for surf in &surfaces {
+				if let Some(sdf) = crate::surface::MeshSdf::from_surface(surf) {
+					mesh_sdfs.push(sdf);
+				}
+			}
+			if mesh_sdfs.is_empty() {
+				return Ok(Value::Surface(Rc::new(Surface {
+					submeshes: Vec::new(),
+					joints: Vec::new(),
+					skins: Vec::new(),
+					placements: Vec::new(),
+				})));
+			}
+
+			let mut bmin = [f32::INFINITY; 3];
+			let mut bmax = [f32::NEG_INFINITY; 3];
+			for sdf in &mesh_sdfs {
+				for axis in 0..3 {
+					bmin[axis] = bmin[axis].min(sdf.bounds_min[axis]);
+					bmax[axis] = bmax[axis].max(sdf.bounds_max[axis]);
+				}
+			}
+			let pad = if padding_arg > 0.0 {
+				padding_arg
+			} else {
+				(blend * 1.5).max(0.02)
+			};
+			for axis in 0..3 {
+				bmin[axis] -= pad;
+				bmax[axis] += pad;
+			}
+
+			let mut grid_res = crate::sdf::isotropic_grid_resolution(bmin, bmax, res);
+			if res_x > 0 {
+				grid_res[0] = res_x.max(4);
+			}
+			if res_y > 0 {
+				grid_res[1] = res_y.max(4);
+			}
+			if res_z > 0 {
+				grid_res[2] = res_z.max(4);
+			}
+
+			let smin_poly = |a: f32, b: f32, k: f32| -> f32 {
+				if k <= 0.0 {
+					a.min(b)
+				} else {
+					let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
+					b + (a - b) * h - k * h * (1.0 - h)
+				}
+			};
+
+			let mesh = crate::sdf::extract_dual_contouring_refined(
+				bmin,
+				bmax,
+				grid_res,
+				&refine_boxes,
+				None,
+				|p| {
+					let mut d = mesh_sdfs[0].signed_distance(p);
+					for sdf in &mesh_sdfs[1..] {
+						let box_d = aabb_signed_distance(p, sdf.bounds_min, sdf.bounds_max);
+						if box_d > d + blend {
+							continue;
+						}
+						let di = sdf.signed_distance(p);
+						d = smin_poly(d, di, blend);
+					}
+					d
+				},
+			);
+
+			let uniform_color = if color_arg[0] >= 0.0 {
+				Some(color_arg)
+			} else {
+				None
+			};
+			let colors: Vec<[f32; 3]> = if let Some(col) = uniform_color {
+				vec![col; mesh.positions.len()]
+			} else {
+				let inv_w = 1.0 / blend.max(0.005);
+				mesh.positions
+					.iter()
+					.map(|&p| {
+						let mut sum = [0.0f32; 3];
+						let mut w_total = 0.0f32;
+						for sdf in &mesh_sdfs {
+							let d = sdf.unsigned_distance(p);
+							let w = (-d * inv_w).exp();
+							sum[0] += sdf.representative_color[0] * w;
+							sum[1] += sdf.representative_color[1] * w;
+							sum[2] += sdf.representative_color[2] * w;
+							w_total += w;
+						}
+						if w_total > 1e-8 {
+							[sum[0] / w_total, sum[1] / w_total, sum[2] / w_total]
+						} else {
+							mesh_sdfs[0].representative_color
+						}
+					})
+					.collect()
+			};
+
+			let mut surf = Surface::from_mesh_with_biome(
+				mesh.positions,
+				colors,
+				Vec::new(),
+				mesh.indices,
+			);
+			if let Some(sm) = surf.submeshes.first_mut() {
+				sm.normals = mesh.normals;
+				sm.material.name = if name.is_empty() { None } else { Some(name) };
+				sm.sdf_info = Some(crate::surface::SdfGridInfo {
+					res: mesh.grid_res,
+					min_voxel: mesh.min_voxel,
+					max_voxel: mesh.max_voxel,
+				});
+			}
+			Ok(Value::Surface(Rc::new(surf)))
+		},
+	);
 }
 
 fn render_sdf_slice_rgb(distances: &[f32], resolution: usize, extent: f32) -> Vec<u8> {

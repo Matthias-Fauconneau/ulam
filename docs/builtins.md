@@ -194,6 +194,12 @@ fn skin(surface: Surface, joints: [(name: string, parent: int, position: vec3, r
 /// Keeps the top 4 positive weights normalized per vertex; returning an empty list
 /// falls back to automatic distance-based weighting using `sharpness`.
 fn skin_weights(surface: Surface, joints: [(name: string, parent: int, position: vec3, radius: float)], field: any, sharpness: float = 4.0) -> Surface
+/// Smoothly unions `surfaces` via BVH-backed signed distance fields (`smin` with radius `blend`)
+/// and extracts a single watertight manifold mesh using dual contouring.
+/// Supports isotropic `res` (scaled automatically by bounding-box aspect ratio), optional
+/// explicit `res_x`/`res_y`/`res_z` overrides, local `refine` boxes, `padding`, uniform `color`,
+/// and submesh `name`.
+fn smooth_union(surfaces: [Surface], blend: float = 0.03, res: int = 96, res_x: int = 0, res_y: int = 0, res_z: int = 0, padding: float = 0.0, refine: [(min: vec3, max: vec3, scale: int)] = [], color: rgb3 = (r: -1.0, g: -1.0, b: -1.0), name: string = "") -> Surface
 fn snap_to(surface: Surface, point: vec3) -> frame
 /// Thickens open sheet surfaces along their vertex normals into closed solid shells
 /// with crisp-normal side walls and optional chamfered bevel rims along boundary edges.
