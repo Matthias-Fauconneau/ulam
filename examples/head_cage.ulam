@@ -196,15 +196,24 @@ fn make_anatomical_head_cage() -> QuadCage {
 /// Standalone verification entry point: builds the Layer 1 `build_head()` target and projects
 /// the subdivided anatomical quad edge-loop cage onto it via `project_cage_onto(...)`.
 fn main() -> Surface {
+    h = human_landmarks;
     target = build_head() |> material(name: "clay", roughness: 0.78, metallic: 0.0);
     cage = make_anatomical_head_cage();
+    // Single declarative list of concentric closed quad O-loops (zero chaining, zero face indices):
+    feature_loops = [
+        (center: v3( 0.027, h.y_eye, 0.090), radii: v3(0.024, 0.018, 0.036), rings: 2, scale: 0.74), // right orbital O-loop
+        (center: v3(-0.027, h.y_eye, 0.090), radii: v3(0.024, 0.018, 0.036), rings: 2, scale: 0.74), // left orbital O-loop
+        (center: v3( 0.000, 1.620,   0.095), radii: v3(0.032, 0.016, 0.036), rings: 2, scale: 0.72), // oral O-loop
+        (center: v3( 0.000, 1.656,   0.106), radii: v3(0.022, 0.018, 0.036), rings: 1, scale: 0.74), // nasal O-loop
+    ];
     project_cage_onto(
         cage: cage,
         target: target,
+        loops: feature_loops,
         subdivide: 2,
         max_dist: 0.06,
         offset: 0.0,
-        color: human_landmarks.clay_color,
+        color: h.clay_color,
         name: "clay",
     ) |> material(name: "clay", roughness: 0.78, metallic: 0.0)
 }

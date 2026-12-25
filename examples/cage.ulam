@@ -4,15 +4,18 @@
 // arbitrary valence-3/4/5+ edge-loop cages subdivide in O(N) with true welded smooth normals.
 
 type Quad = (a: int, b: int, c: int, d: int);
+type FeatureLoop = (center: Vec3, radii: Vec3, rings: int, scale: float);
 type QuadCage = (vertices: [Vec3], quads: [Quad]);
 
 /// Builds an indexed quad record `(a, b, c, d)`.
 fn quad(a: int, b: int, c: int, d: int) -> Quad = (a: a, b: b, c: c, d: d);
 
-/// Converts a `QuadCage` to a welded smooth `Surface`, optionally applying `subdivide` rounds
-/// of exact Catmull-Clark subdivision.
+/// Converts a `QuadCage` to a welded smooth `Surface`, optionally insetting a single declarative
+/// list of concentric closed quad O-loops (`loops`) and applying `subdivide` rounds of exact
+/// Catmull-Clark subdivision.
 fn cage_to_surface(
     cage: QuadCage,
+    loops: [FeatureLoop] = [],
     subdivide: int = 2,
     color: Color = rgb(0.35, 0.27, 0.20),
     name: string = "clay",
@@ -20,24 +23,26 @@ fn cage_to_surface(
     quad_mesh(
         vertices: cage.vertices,
         quads: cage.quads,
+        loops: loops,
         subdivide: subdivide,
         color: color,
         name: name,
     )
 }
 
-/// Subdivides a quad edge-loop cage with Catmull-Clark and projects its welded smooth surface
-/// onto `target` via `project_onto(...)` so clean edge-loop topology snaps onto any sculpted form.
+/// Insets declarative concentric `loops` into a quad cage, subdivides with Catmull-Clark, and
+/// projects its welded smooth surface onto `target` via `project_onto(...)`.
 fn project_cage_onto(
     cage: QuadCage,
     target: Surface,
+    loops: [FeatureLoop] = [],
     subdivide: int = 2,
     max_dist: float = 0.09,
     offset: float = 0.0,
     color: Color = rgb(0.35, 0.27, 0.20),
     name: string = "clay",
 ) -> Surface {
-    base = cage_to_surface(cage, subdivide: subdivide, color: color, name: name);
+    base = cage_to_surface(cage, loops: loops, subdivide: subdivide, color: color, name: name);
     project_onto(base, target, offset: offset, max_dist: max_dist, recompute_normals: true)
 }
 

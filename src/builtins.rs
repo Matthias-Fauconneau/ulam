@@ -4401,8 +4401,10 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 	);
 
 	/// Builds a welded indexed triangle `Surface` from `vertices` and quad faces `(a, b, c, d)`
-	/// with optional exact Catmull-Clark subdivision (`subdivide: int = 0`) and area-weighted
-	/// smooth vertex normals across shared vertices (including extraordinary valence-3/5+ vertices).
+	/// with an optional declarative `loops` list of ellipsoidal feature regions
+	/// `(center, radii, rings, scale)` that inset concentric closed quad O-rings (with exact
+	/// valence-3/5 extraordinary corners), optional Catmull-Clark subdivision (`subdivide`), and
+	/// area-weighted smooth vertex normals across all shared vertices.
 	register(
 		env,
 		"quad_mesh",
@@ -4423,6 +4425,18 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					])),
 				))))),
 				default: None,
+			},
+			Parameter {
+				name: nospan("loops"),
+				ty: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(
+					Type::anonymous(TypeKind::Record(vec![
+						("center", nospan(vec3::expected_type())),
+						("radii", nospan(vec3::expected_type())),
+						("rings", nospan(i64::expected_type())),
+						("scale", nospan(f32::expected_type())),
+					])),
+				))))),
+				default: Some(nospan(crate::ast::Expr::List(Vec::new()))),
 			},
 			Parameter {
 				name: nospan("subdivide"),
@@ -4448,6 +4462,7 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		|_, args: &mut Args| {
 			let vertices_raw = args.get::<Vec<vec3>>("vertices")?;
 			let quads_val = args.get::<Vec<Value>>("quads")?;
+			let loops_val = args.get_or::<Vec<Value>>("loops", Vec::new())?;
 			let subdivide_steps = args.get_or::<i64>("subdivide", 0)?.clamp(0, 5) as usize;
 			let color_val = args.get_or::<rgb3>("color", rgb3([0.7, 0.7, 0.7]))?;
 			let name = args.get_or::<String>("name", String::new())?;
@@ -4484,6 +4499,136 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					}
 				}
 				quads.push([a as usize, b as usize, c as usize, d as usize]);
+			}
+
+			// Declarative concentric quad O-loop insets: one pass per region in `loops`.
+			// Inserts closed quad rings with exact valence-3/5 extraordinary corners — zero chaining.
+			for loop_item in &loops_val {
+				let fields = match loop_item {
+					Value::Record(map) => map,
+					other => {
+						return Err(TypeError::Mismatch {
+							expected: nospan(Type::anonymous(TypeKind::Record(vec![
+								("center", nospan(vec3::expected_type())),
+								("radii", nospan(vec3::expected_type())),
+								("rings", nospan(i64::expected_type())),
+								("scale", nospan(f32::expected_type())),
+							]))),
+							actual: Spanned::new(other.type_of(), call_span),
+						});
+					},
+				};
+				let center = extract::<vec3>(fields, "center", call_span)?.0;
+				let radii = extract::<vec3>(fields, "radii", call_span)?.0;
+				let rings = extract::<i64>(fields, "rings", call_span)?.clamp(0, 6) as usize;
+				let scale = extract::<f32>(fields, "scale", call_span)?.clamp(0.15, 0.95);
+				if rings == 0 {
+					continue;
+				}
+				let rx = radii[0].max(1e-5);
+				let ry = radii[1].max(1e-5);
+				let rz = radii[2].max(1e-5);
+
+				// Select non-degenerate quads whose centroid falls inside the ellipsoidal region.
+				let selected: Vec<usize> = quads
+					.iter()
+					.enumerate()
+					.filter_map(|(fi, q)| {
+						if q[0] == q[3] || q[2] == q[3] {
+							return None;
+						}
+						let mut cx = 0.0f32;
+						let mut cy = 0.0f32;
+						let mut cz = 0.0f32;
+						for &vi in q {
+							cx += positions[vi][0];
+							cy += positions[vi][1];
+							cz += positions[vi][2];
+						}
+						let dx = (cx * 0.25 - center[0]) / rx;
+						let dy = (cy * 0.25 - center[1]) / ry;
+						let dz = (cz * 0.25 - center[2]) / rz;
+						if dx * dx + dy * dy + dz * dz <= 1.0 {
+							Some(fi)
+						} else {
+							None
+						}
+					})
+					.collect();
+				if selected.is_empty() {
+					continue;
+				}
+
+				for _ in 0..rings {
+					let mut directed: std::collections::HashSet<(usize, usize)> =
+						std::collections::HashSet::with_capacity(selected.len() * 4);
+					for &fi in &selected {
+						let q = quads[fi];
+						for corner in 0..4 {
+							let u = q[corner];
+							let v = q[(corner + 1) % 4];
+							if u != v {
+								directed.insert((u, v));
+							}
+						}
+					}
+					let boundary_edges: Vec<(usize, usize)> = directed
+						.iter()
+						.copied()
+						.filter(|&(u, v)| !directed.contains(&(v, u)))
+						.collect();
+					if boundary_edges.is_empty() {
+						break;
+					}
+
+					// Compute centroid of the boundary loop so inner rings scale cleanly inward.
+					let mut boundary_verts: std::collections::HashSet<usize> =
+						std::collections::HashSet::with_capacity(boundary_edges.len());
+					for &(u, v) in &boundary_edges {
+						boundary_verts.insert(u);
+						boundary_verts.insert(v);
+					}
+					let mut b_center = [0.0f32; 3];
+					for &vi in &boundary_verts {
+						b_center[0] += positions[vi][0];
+						b_center[1] += positions[vi][1];
+						b_center[2] += positions[vi][2];
+					}
+					let inv_b = 1.0 / boundary_verts.len() as f32;
+					b_center[0] *= inv_b;
+					b_center[1] *= inv_b;
+					b_center[2] *= inv_b;
+
+					let mut sorted_bv: Vec<usize> = boundary_verts.into_iter().collect();
+					sorted_bv.sort_unstable();
+					let mut remap: std::collections::HashMap<usize, usize> =
+						std::collections::HashMap::with_capacity(sorted_bv.len());
+					for vi in sorted_bv {
+						let p = positions[vi];
+						let new_p = [
+							b_center[0] + (p[0] - b_center[0]) * scale,
+							b_center[1] + (p[1] - b_center[1]) * scale,
+							b_center[2] + (p[2] - b_center[2]) * scale,
+						];
+						let new_idx = positions.len();
+						positions.push(new_p);
+						remap.insert(vi, new_idx);
+					}
+
+					// Shrink selected interior patch to use the new inner vertices.
+					for &fi in &selected {
+						for slot in &mut quads[fi] {
+							if let Some(&mapped) = remap.get(slot) {
+								*slot = mapped;
+							}
+						}
+					}
+
+					// Stitch closed outward-facing quad O-ring from outer boundary to inner boundary.
+					for (u, v) in boundary_edges {
+						quads.push([u, v, remap[&v], remap[&u]]);
+					}
+				}
 			}
 
 			// Exact O(N) Catmull-Clark subdivision (handles interior, boundary, and extraordinary vertices).

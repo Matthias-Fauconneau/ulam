@@ -158,9 +158,11 @@ fn pose(surface: Surface, poses: [(joint: string, yaw: float, pitch: float)]) ->
 /// closest signed distance without collapsing them into a flat sheet.
 fn project_onto(surface: Surface, target: Surface, offset: float = 0.0, max_dist: float = 0.05, preserve_thickness: bool = false, recompute_normals: bool = false) -> Surface
 /// Builds a welded indexed triangle `Surface` from `vertices` and quad faces `(a, b, c, d)`
-/// with optional exact Catmull-Clark subdivision (`subdivide: int = 0`) and area-weighted
-/// smooth vertex normals across shared vertices (including extraordinary valence-3/5+ vertices).
-fn quad_mesh(vertices: [vec3], quads: [(a: int, b: int, c: int, d: int)], subdivide: int = 0, color: rgb3 = (r: 0.7, g: 0.7, b: 0.7), name: string = "") -> Surface
+/// with an optional declarative `loops` list of ellipsoidal feature regions
+/// `(center, radii, rings, scale)` that inset concentric closed quad O-rings (with exact
+/// valence-3/5 extraordinary corners), optional Catmull-Clark subdivision (`subdivide`), and
+/// area-weighted smooth vertex normals across all shared vertices.
+fn quad_mesh(vertices: [vec3], quads: [(a: int, b: int, c: int, d: int)], loops: [(center: vec3, radii: vec3, rings: int, scale: float)] = [], subdivide: int = 0, color: rgb3 = (r: 0.7, g: 0.7, b: 0.7), name: string = "") -> Surface
 fn rand(seed: int, x: int, y: int, z: int) -> float
 fn range(start: int, stop: int) -> [int]
 /// Casts a directional ray from `origin` along `dir` against triangles of `surface`
