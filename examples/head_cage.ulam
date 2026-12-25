@@ -1,7 +1,5 @@
+#!/usr/bin/env -S ulam common.ulam cage.ulam loft.ulam human.ulam head.ulam head_cage.ulam
 // Reusable anatomical quad edge-loop head control cage (meters, +Y up, +Z front).
-// Expects `common.ulam`, `cage.ulam`, `loft.ulam`, `human.ulam`, and `head.ulam` to be loaded:
-//   target/release/ulam examples/common.ulam examples/cage.ulam examples/loft.ulam \
-//       examples/human.ulam examples/head.ulam examples/head_cage.ulam -o head_cage.glb
 //
 // Builds a symmetric, manifold, Catmull-Clark-ready quad control cage with concentric edge loops
 // flowing along the four core anatomical landmark groups:
@@ -17,6 +15,7 @@
 /// concentric topological loops shaped around the eyes, mouth, nose, and jawline.
 fn make_anatomical_head_cage() -> QuadCage {
     h = human_landmarks;
+    cr = head_cranium_params;
 
     // Half-head topology uses 10 vertical flow rows (neck -> chin -> lower lip -> mouth ->
     // upper lip -> nose base -> nose/cheek -> eye -> brow -> cranium -> crown) and 10 angular
@@ -54,18 +53,18 @@ fn make_anatomical_head_cage() -> QuadCage {
             else            { h.y_cranium + 0.022 }; // upper cranium / crown transition
 
         // Base elliptical width (x) and front/back depth (z) per row
-        hw = if r == 0  { h.x_neck_mid }
-            else if r == 1  { h.x_neck_mid + 0.002 }
-            else if r == 2  { h.x_chin + 0.004 }
-            else if r == 3  { h.x_chin + 0.014 }
-            else if r == 4  { h.x_jaw - 0.002 }
-            else if r == 5  { h.x_jaw }
-            else if r == 6  { h.x_jaw + 0.003 }
-            else if r == 7  { h.x_nose }
-            else if r == 8  { h.x_cheek }
-            else if r == 9  { h.x_brow }
-            else if r == 10 { h.x_brow }
-            else            { h.x_cranium * 0.88 };
+        hw = if r == 0  { h.x_neck_mid + cr.width_neck_offset }
+            else if r == 1  { h.x_neck_mid + cr.width_neck_offset + 0.002 }
+            else if r == 2  { h.x_chin + cr.width_chin_offset + 0.004 }
+            else if r == 3  { h.x_chin + cr.width_chin_offset + 0.014 }
+            else if r == 4  { h.x_jaw + cr.width_jaw_offset - 0.002 }
+            else if r == 5  { h.x_jaw + cr.width_jaw_offset }
+            else if r == 6  { h.x_jaw + cr.width_jaw_offset + 0.003 }
+            else if r == 7  { h.x_nose + 0.5 * (cr.width_jaw_offset + cr.width_cheek_offset) }
+            else if r == 8  { h.x_cheek + cr.width_cheek_offset }
+            else if r == 9  { h.x_brow + cr.width_brow_offset }
+            else if r == 10 { h.x_brow + cr.width_brow_offset }
+            else            { (h.x_cranium + cr.width_cranium_offset) * 0.88 };
 
         z_back = if r == 0  { -0.082 }
             else if r == 1  { -0.078 }
@@ -228,7 +227,7 @@ fn main() -> Surface {
         corner_sharpness: 1.5,
         segments: 32,
     );
-    sculpt_closed_curve_recess(
+    sculpted = sculpt_closed_curve_recess(
         surface: projected,
         curve: mouth_curve,
         facing: v3(0.0, 0.0, 1.0),
@@ -236,6 +235,10 @@ fn main() -> Surface {
         rim_height: 0.0014,
         rim_width: 0.0100,
     )
-        |> smooth_mesh(iterations: 4, strength: 0.5)
-        |> material(name: "clay", roughness: 0.78, metallic: 0.0)
+        |> smooth_mesh(iterations: 4, strength: 0.5);
+    combine([
+        sculpted,
+        build_ear(1.0),
+        build_ear(-1.0),
+    ]) |> material(name: "clay", roughness: 0.78, metallic: 0.0)
 }
