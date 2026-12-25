@@ -125,6 +125,7 @@ class ViewReference:
     reference_mask: np.ndarray
     ignore_mask: np.ndarray | None = None
     view_name: str = ""
+    weight: float = 1.0
     reference_edges: np.ndarray | None = None
     reference_distance: np.ndarray | None = None
     reference_indices: np.ndarray | None = None
@@ -136,6 +137,8 @@ class ViewReference:
 @dataclass
 class ViewScore:
     view: str
+    weight: float
+    loss: float
     iou: float
     chamfer_normalized: float
     chamfer_pixels: float
@@ -154,6 +157,8 @@ class EvaluationResult:
     mean_chamfer: float
     mean_chamfer_p95: float
     mean_normal_error: float
+    worst_view_loss: float
+    worst_view: str
     regularization_penalty: float
     smoothness_penalty: float
     parameters: dict[str, float]
@@ -563,12 +568,14 @@ def compute_chamfer_metrics(
 def prepare_view_references(
     view_specs: list[str],
     ignore_boxes: dict[str, list[tuple[float, float, float, float]]],
+    view_weights: dict[str, float],
     alpha_threshold: int,
     work_size: int,
     clean_ref: bool = False,
 ) -> list[ViewReference]:
     extract_profile = load_extract_profile_module() if clean_ref else None
     references: list[ViewReference] = []
+    seen_views: set[str] = set()
     for spec in view_specs:
         if "=" not in spec:
             raise ValueError(
@@ -576,6 +583,7 @@ def prepare_view_references(
             )
         view, ref_str = spec.split("=", 1)
         view = view.strip()
+        seen_views.add(view)
         ref_path = Path(ref_str).resolve()
         if not ref_path.exists():
             raise FileNotFoundError(f"Reference image not found: {ref_path}")
@@ -611,6 +619,7 @@ def prepare_view_references(
                 reference_mask=mask,
                 ignore_mask=ignore_mask,
                 view_name=re.sub(r"[^a-zA-Z0-9_-]+", "_", view),
+                weight=view_weights.get(view, 1.0),
                 reference_edges=edges,
                 reference_distance=distance,
                 reference_indices=indices,
@@ -619,7 +628,30 @@ def prepare_view_references(
                 work_scale_factor=factor,
             )
         )
+    unknown_weight_views = sorted(set(view_weights) - seen_views)
+    if unknown_weight_views:
+        raise ValueError(
+            f"--view-weight specified for unknown view(s): {', '.join(unknown_weight_views)}"
+        )
     return references
+
+
+def parse_view_weights(raw_weights: list[str]) -> dict[str, float]:
+    parsed: dict[str, float] = {}
+    for entry in raw_weights:
+        if "=" not in entry:
+            raise ValueError(f"Invalid --view-weight '{entry}': expected VIEW=WEIGHT")
+        view, weight_text = entry.split("=", 1)
+        view = view.strip()
+        if not view:
+            raise ValueError(f"Empty view name in --view-weight '{entry}'")
+        weight = float(weight_text.strip())
+        if not math.isfinite(weight) or weight <= 0.0:
+            raise ValueError(
+                f"Weight for view '{view}' must be a positive finite number, got {weight_text!r}"
+            )
+        parsed[view] = weight
+    return parsed
 
 
 def parse_ignore_boxes(raw_boxes: list[str]) -> dict[str, list[tuple[float, float, float, float]]]:
@@ -676,9 +708,11 @@ class SilhouetteFitter:
         chamfer_p95_weight: float,
         protrusion_weight: float,
         normal_weight: float,
+        worst_view_weight: float,
         regularization: float,
         smoothness_weight: float,
         fixed_scale: float | None,
+        scale_mode: str,
         lock_scale: bool,
         coarse_overrides: list[tuple[Path, re.Pattern[str], str]],
         timeout_seconds: int,
@@ -700,9 +734,16 @@ class SilhouetteFitter:
         self.chamfer_p95_weight = chamfer_p95_weight
         self.protrusion_weight = protrusion_weight
         self.normal_weight = normal_weight
+        self.worst_view_weight = worst_view_weight
         self.regularization = regularization
         self.smoothness_weight = smoothness_weight
         self.fixed_scale = fixed_scale
+        self.scale_mode = scale_mode
+        self.fixed_view_scales: dict[str, float] = (
+            {view_ref.view: fixed_scale for view_ref in view_references}
+            if fixed_scale is not None
+            else {}
+        )
         self.lock_scale = lock_scale
         self.coarse_overrides_by_file: dict[Path, list[tuple[re.Pattern[str], str]]] = {}
         for source_path, pattern, value in coarse_overrides:
@@ -787,18 +828,16 @@ class SilhouetteFitter:
             )
         return glb_path
 
-    def _render_view(self, glb_path: Path, view_ref: ViewReference, output_path: Path) -> None:
+    def _render_views(self, glb_path: Path, output_paths: list[Path]) -> None:
         command = [
             self.glbviewer_binary,
             str(glb_path),
-            "--view",
-            view_ref.view,
             "--size",
             self.render_size,
-            "--output",
-            str(output_path),
             *self.glbviewer_args,
         ]
+        for view_ref, output_path in zip(self.view_references, output_paths):
+            command.extend(["--view", view_ref.view, "--output", str(output_path)])
         completed = subprocess.run(
             command,
             capture_output=True,
@@ -806,16 +845,67 @@ class SilhouetteFitter:
             timeout=self.timeout_seconds,
             check=False,
         )
-        if completed.returncode != 0 or not output_path.exists():
+        missing = [str(path) for path in output_paths if not path.exists()]
+        if completed.returncode != 0 or missing:
+            views = ", ".join(view_ref.view for view_ref in self.view_references)
             raise RuntimeError(
-                f"`glbviewer` failed for view '{view_ref.view}' (exit {completed.returncode}):\n"
+                f"`glbviewer` failed for views [{views}] (exit {completed.returncode}):\n"
                 f"command: {' '.join(command)}\n"
+                f"missing: {missing}\n"
                 f"stderr: {completed.stderr[-1200:]}"
             )
 
+    def _resolve_view_scales(
+        self,
+        image_pairs: list[Any],
+        render_masks: list[np.ndarray],
+    ) -> list[float]:
+        if self.scale_mode == "per-view":
+            scales: list[float] = []
+            for view_ref, pair, render_mask in zip(
+                self.view_references, image_pairs, render_masks
+            ):
+                with self._lock:
+                    locked_scale = self.fixed_view_scales.get(view_ref.view)
+                if locked_scale is not None:
+                    view_scale = locked_scale
+                elif view_ref.ignore_mask is not None:
+                    view_scale = solve_masked_shared_scale(
+                        [view_ref], [render_mask], self.work_size, self.refine_size
+                    )
+                else:
+                    view_scale = align_renders.solve_shared_scale(
+                        [pair], self.work_size, self.refine_size
+                    )
+                if self.lock_scale and locked_scale is None:
+                    with self._lock:
+                        self.fixed_view_scales.setdefault(view_ref.view, float(view_scale))
+                        view_scale = self.fixed_view_scales[view_ref.view]
+                scales.append(float(view_scale))
+            return scales
+
+        with self._lock:
+            current_fixed_scale = self.fixed_scale
+        if current_fixed_scale is not None:
+            shared_scale = current_fixed_scale
+        elif any(view_ref.ignore_mask is not None for view_ref in self.view_references):
+            shared_scale = solve_masked_shared_scale(
+                self.view_references, render_masks, self.work_size, self.refine_size
+            )
+        else:
+            shared_scale = align_renders.solve_shared_scale(
+                image_pairs, self.work_size, self.refine_size
+            )
+        if self.lock_scale and current_fixed_scale is None:
+            with self._lock:
+                if self.fixed_scale is None:
+                    self.fixed_scale = float(shared_scale)
+                shared_scale = self.fixed_scale
+        return [float(shared_scale)] * len(self.view_references)
+
     def _score_renders(
         self, render_paths: list[Path]
-    ) -> tuple[float, float, float, float, list[ViewScore]]:
+    ) -> tuple[float, float, float, float, float, str, list[ViewScore]]:
         image_pairs = []
         render_masks: list[np.ndarray] = []
         for view_ref, render_path in zip(self.view_references, render_paths):
@@ -835,34 +925,22 @@ class SilhouetteFitter:
                 )
             )
 
-        with self._lock:
-            current_fixed_scale = self.fixed_scale
-        if current_fixed_scale is not None:
-            shared_scale = current_fixed_scale
-        elif any(view_ref.ignore_mask is not None for view_ref in self.view_references):
-            shared_scale = solve_masked_shared_scale(
-                self.view_references, render_masks, self.work_size, self.refine_size
-            )
-        else:
-            shared_scale = align_renders.solve_shared_scale(
-                image_pairs, self.work_size, self.refine_size
-            )
-        if self.lock_scale and current_fixed_scale is None:
-            with self._lock:
-                if self.fixed_scale is None:
-                    self.fixed_scale = float(shared_scale)
+        view_scales = self._resolve_view_scales(image_pairs, render_masks)
 
         view_scores: list[ViewScore] = []
-        total_iou = 0.0
-        total_chamfer = 0.0
-        total_chamfer_p95 = 0.0
-        total_normal_error = 0.0
-        for view_ref, render_mask in zip(self.view_references, render_masks):
+        weight_sum = sum(view_ref.weight for view_ref in self.view_references) or 1.0
+        weighted_iou = 0.0
+        weighted_chamfer = 0.0
+        weighted_chamfer_p95 = 0.0
+        weighted_normal_error = 0.0
+        for view_ref, render_mask, view_scale in zip(
+            self.view_references, render_masks, view_scales
+        ):
             small_ref, ref_factor = align_renders.downsample_mask(
                 view_ref.reference_mask, self.work_size
             )
-            scaled_w = max(1, int(round(render_mask.shape[1] * shared_scale * ref_factor)))
-            scaled_h = max(1, int(round(render_mask.shape[0] * shared_scale * ref_factor)))
+            scaled_w = max(1, int(round(render_mask.shape[1] * view_scale * ref_factor)))
+            scaled_h = max(1, int(round(render_mask.shape[0] * view_scale * ref_factor)))
             scaled_render = align_renders.resize_mask(render_mask, scaled_w, scaled_h)
             tx, ty, iou, _ = align_renders.find_best_translation(small_ref, scaled_render)
 
@@ -907,10 +985,18 @@ class SilhouetteFitter:
             norm_scale = max(1.0, view_ref.reference_height)
             chamfer_norm = chamfer_px / norm_scale
             chamfer_p95_norm = chamfer_p95_px / norm_scale
+            view_loss = (
+                (1.0 - iou)
+                + self.chamfer_weight * chamfer_norm
+                + self.chamfer_p95_weight * chamfer_p95_norm
+                + self.normal_weight * normal_error
+            )
 
             view_scores.append(
                 ViewScore(
                     view=view_ref.view,
+                    weight=float(view_ref.weight),
+                    loss=float(view_loss),
                     iou=float(iou),
                     chamfer_normalized=float(chamfer_norm),
                     chamfer_pixels=float(chamfer_px),
@@ -919,20 +1005,23 @@ class SilhouetteFitter:
                     normal_error=float(normal_error),
                     translate_x=int(round(tx / ref_factor)),
                     translate_y=int(round(ty / ref_factor)),
-                    scale=float(shared_scale),
+                    scale=float(view_scale),
                 )
             )
-            total_iou += iou
-            total_chamfer += chamfer_norm
-            total_chamfer_p95 += chamfer_p95_norm
-            total_normal_error += normal_error
+            normalized_weight = view_ref.weight / weight_sum
+            weighted_iou += normalized_weight * iou
+            weighted_chamfer += normalized_weight * chamfer_norm
+            weighted_chamfer_p95 += normalized_weight * chamfer_p95_norm
+            weighted_normal_error += normalized_weight * normal_error
 
-        count = max(1, len(view_scores))
+        worst_score = max(view_scores, key=lambda score: score.loss)
         return (
-            total_iou / count,
-            total_chamfer / count,
-            total_chamfer_p95 / count,
-            total_normal_error / count,
+            weighted_iou,
+            weighted_chamfer,
+            weighted_chamfer_p95,
+            weighted_normal_error,
+            worst_score.loss,
+            worst_score.view,
             view_scores,
         )
 
@@ -955,14 +1044,17 @@ class SilhouetteFitter:
         start_time = time.monotonic()
         try:
             glb_path = self._compile_model(param_values, eval_dir)
-            render_paths: list[Path] = []
-            for view_ref in self.view_references:
-                render_path = eval_dir / f"{view_ref.view_name}.png"
-                self._render_view(glb_path, view_ref, render_path)
-                render_paths.append(render_path)
-            mean_iou, mean_chamfer, mean_chamfer_p95, mean_normal_error, view_scores = (
-                self._score_renders(render_paths)
-            )
+            render_paths = [eval_dir / f"{view_ref.view_name}.png" for view_ref in self.view_references]
+            self._render_views(glb_path, render_paths)
+            (
+                mean_iou,
+                mean_chamfer,
+                mean_chamfer_p95,
+                mean_normal_error,
+                worst_view_loss,
+                worst_view,
+                view_scores,
+            ) = self._score_renders(render_paths)
         except (RuntimeError, subprocess.TimeoutExpired) as error:
             if self.verbose:
                 with self._lock:
@@ -977,14 +1069,16 @@ class SilhouetteFitter:
             smooth_penalty = self.smoothness_weight * float(np.mean(second_diff * second_diff))
         else:
             smooth_penalty = 0.0
-        loss = (
+        mean_silhouette_loss = (
             (1.0 - mean_iou)
             + self.chamfer_weight * mean_chamfer
             + self.chamfer_p95_weight * mean_chamfer_p95
             + self.normal_weight * mean_normal_error
-            + reg_penalty
-            + smooth_penalty
         )
+        silhouette_loss = mean_silhouette_loss + self.worst_view_weight * (
+            worst_view_loss - mean_silhouette_loss
+        )
+        loss = silhouette_loss + reg_penalty + smooth_penalty
 
         result = EvaluationResult(
             loss=float(loss),
@@ -992,6 +1086,8 @@ class SilhouetteFitter:
             mean_chamfer=float(mean_chamfer),
             mean_chamfer_p95=float(mean_chamfer_p95),
             mean_normal_error=float(mean_normal_error),
+            worst_view_loss=float(worst_view_loss),
+            worst_view=worst_view,
             regularization_penalty=float(reg_penalty),
             smoothness_penalty=float(smooth_penalty),
             parameters=param_values,
@@ -1022,8 +1118,29 @@ class SilhouetteFitter:
                     "loss": round(result.loss, 6),
                     "mean_iou": round(result.mean_iou, 6),
                     "mean_chamfer": round(result.mean_chamfer, 6),
+                    "mean_chamfer_p95": round(result.mean_chamfer_p95, 6),
+                    "mean_normal_error": round(result.mean_normal_error, 6),
+                    "worst_view": result.worst_view,
+                    "worst_view_loss": round(result.worst_view_loss, 6),
                     "elapsed_seconds": round(elapsed, 3),
                     "parameters": {k: round(v, 6) for k, v in param_values.items()},
+                    "views": [
+                        {
+                            "view": score.view,
+                            "weight": round(score.weight, 6),
+                            "loss": round(score.loss, 6),
+                            "iou": round(score.iou, 6),
+                            "chamfer_normalized": round(score.chamfer_normalized, 6),
+                            "chamfer_pixels": round(score.chamfer_pixels, 3),
+                            "chamfer_p95_normalized": round(score.chamfer_p95_normalized, 6),
+                            "chamfer_p95_pixels": round(score.chamfer_p95_pixels, 3),
+                            "normal_error": round(score.normal_error, 6),
+                            "scale": round(score.scale, 6),
+                            "translate_x": score.translate_x,
+                            "translate_y": score.translate_y,
+                        }
+                        for score in view_scores
+                    ],
                     "best": is_new_best,
                 }
             )
@@ -1031,7 +1148,7 @@ class SilhouetteFitter:
             if self.verbose or is_new_best:
                 tag = " *BEST*" if is_new_best else ""
                 view_summary = ", ".join(
-                    f"{score.view}: IoU={score.iou:.4f} chamfer={score.chamfer_pixels:.1f}px"
+                    f"{score.view}: loss={score.loss:.4f} IoU={score.iou:.4f} chamfer={score.chamfer_pixels:.1f}px"
                     for score in view_scores
                 )
                 print(
@@ -1375,6 +1492,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Weight on 2D smoothed contour normal alignment error (`1 - dot(n_ren, n_ref)`) to penalize sharp spikes/cones on rounded curves (default: 0.5).",
     )
     parser.add_argument(
+        "--view-weight",
+        action="append",
+        default=[],
+        metavar="VIEW=WEIGHT",
+        help="Relative positive loss weight for VIEW when optimizing multiple views (default: 1.0 per view, repeatable).",
+    )
+    parser.add_argument(
+        "--worst-view-weight",
+        type=float,
+        default=0.0,
+        help="Blend factor [0..1] adding the worst-view silhouette loss gap above the weighted mean (default: 0.0 = mean only).",
+    )
+    parser.add_argument(
         "--regularization",
         type=float,
         default=0.0,
@@ -1390,12 +1520,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--scale",
         type=float,
         default=None,
-        help="Optional fixed uniform scale instead of solving shared scale per evaluation.",
+        help="Optional fixed uniform scale instead of solving scale per evaluation.",
+    )
+    parser.add_argument(
+        "--scale-mode",
+        choices=("shared", "per-view"),
+        default="shared",
+        help="Solve one shared uniform scale across all views or an independent scale per view (default: shared).",
     )
     parser.add_argument(
         "--lock-scale",
         action="store_true",
-        help="Solve shared uniform scale once on the baseline evaluation and lock it for all subsequent evaluations.",
+        help="Solve scale (shared or per-view) once on the baseline evaluation and lock it for all subsequent evaluations.",
     )
     parser.add_argument(
         "--coarse-override",
@@ -1494,6 +1630,26 @@ def save_alignment_diffs(
     if not best.render_paths:
         return
     output_dir.mkdir(parents=True, exist_ok=True)
+    if fitter.scale_mode == "per-view":
+        for view_ref, render_path, view_score in zip(
+            fitter.view_references, best.render_paths, best.views
+        ):
+            command = [
+                sys.executable,
+                str(SCRIPT_DIR / "align-renders.py"),
+                "-o",
+                str(output_dir),
+                "--mode",
+                "both",
+                "--pair",
+                str(render_path),
+                str(view_ref.reference_path),
+                "--scale",
+                str(view_score.scale),
+            ]
+            subprocess.run(command, check=True)
+        return
+
     command = [sys.executable, str(SCRIPT_DIR / "align-renders.py"), "-o", str(output_dir), "--mode", "both"]
     for view_ref, render_path in zip(fitter.view_references, best.render_paths):
         command.extend(["--pair", str(render_path), str(view_ref.reference_path)])
@@ -1530,10 +1686,20 @@ def main() -> int:
             return 1
         seen_names.add(spec.name)
 
+    if args.worst_view_weight < 0.0:
+        print("Error: --worst-view-weight must be non-negative", file=sys.stderr)
+        return 1
+
     coarse_overrides = [parse_coarse_override(text) for text in args.coarse_override]
     ignore_boxes = parse_ignore_boxes(args.ignore_box)
+    view_weights = parse_view_weights(args.view_weight)
     view_references = prepare_view_references(
-        args.view_ref, ignore_boxes, args.alpha_threshold, args.work_size, clean_ref=args.clean_ref
+        args.view_ref,
+        ignore_boxes,
+        view_weights,
+        args.alpha_threshold,
+        args.work_size,
+        clean_ref=args.clean_ref,
     )
     modules = read_shebang_modules(entry_file)
     ulam_binary = resolve_ulam_binary(args.ulam)
@@ -1557,9 +1723,11 @@ def main() -> int:
             chamfer_p95_weight=args.chamfer_p95_weight,
             protrusion_weight=args.protrusion_weight,
             normal_weight=args.normal_weight,
+            worst_view_weight=args.worst_view_weight,
             regularization=args.regularization,
             smoothness_weight=args.smoothness_weight,
             fixed_scale=args.scale,
+            scale_mode=args.scale_mode,
             lock_scale=args.lock_scale,
             coarse_overrides=coarse_overrides,
             timeout_seconds=args.timeout,
@@ -1577,6 +1745,11 @@ def main() -> int:
             jobs=max(1, args.jobs),
         )
         baseline = fitter.history[0] if fitter.history else None
+        baseline_views = (
+            {entry["view"]: entry for entry in baseline.get("views", [])}
+            if baseline is not None
+            else {}
+        )
 
         print("\n=== Fit Summary ===")
         if baseline is not None:
@@ -1584,13 +1757,24 @@ def main() -> int:
                 f"Evaluations: {fitter.evaluation_count} | "
                 f"loss: {baseline['loss']:.5f} -> {best.loss:.5f} | "
                 f"mean IoU: {baseline['mean_iou']:.4f} -> {best.mean_iou:.4f} | "
-                f"mean Chamfer: {baseline['mean_chamfer']:.5f} -> {best.mean_chamfer:.5f}"
+                f"mean Chamfer: {baseline['mean_chamfer']:.5f} -> {best.mean_chamfer:.5f} | "
+                f"worst view: {best.worst_view} ({best.worst_view_loss:.5f})"
             )
         for view_score in best.views:
+            base_view = baseline_views.get(view_score.view)
+            delta_str = ""
+            if base_view is not None:
+                delta_str = (
+                    f" (IoU {base_view['iou']:.4f}->{view_score.iou:.4f}, "
+                    f"loss {base_view['loss']:.4f}->{view_score.loss:.4f})"
+                )
             print(
-                f"  view={view_score.view}: IoU={view_score.iou:.4f} "
-                f"chamfer={view_score.chamfer_pixels:.2f}px "
+                f"  view={view_score.view} (w={view_score.weight:g}): "
+                f"loss={view_score.loss:.4f} IoU={view_score.iou:.4f} "
+                f"chamfer={view_score.chamfer_pixels:.2f}px p95={view_score.chamfer_p95_pixels:.2f}px "
+                f"normal={view_score.normal_error:.4f} "
                 f"scale={view_score.scale:.4f} tx={view_score.translate_x} ty={view_score.translate_y}"
+                f"{delta_str}"
             )
         print("Parameters:")
         for spec in parameters:
@@ -1607,11 +1791,8 @@ def main() -> int:
             final_dir = Path(temp_dir) / "final_full_res"
             final_dir.mkdir(parents=True, exist_ok=True)
             final_glb = fitter._compile_model(best.parameters, final_dir, use_coarse=False)
-            final_renders: list[Path] = []
-            for view_ref in fitter.view_references:
-                render_path = final_dir / f"{view_ref.view_name}.png"
-                fitter._render_view(final_glb, view_ref, render_path)
-                final_renders.append(render_path)
+            final_renders = [final_dir / f"{view_ref.view_name}.png" for view_ref in fitter.view_references]
+            fitter._render_views(final_glb, final_renders)
             best.glb_path = final_glb
             best.render_paths = final_renders
 
@@ -1648,14 +1829,25 @@ def main() -> int:
                     "loss": best.loss,
                     "mean_iou": best.mean_iou,
                     "mean_chamfer": best.mean_chamfer,
+                    "mean_chamfer_p95": best.mean_chamfer_p95,
+                    "mean_normal_error": best.mean_normal_error,
+                    "worst_view": best.worst_view,
+                    "worst_view_loss": best.worst_view_loss,
+                    "scale_mode": args.scale_mode,
                     "regularization_penalty": best.regularization_penalty,
+                    "smoothness_penalty": best.smoothness_penalty,
                     "parameters": best.parameters,
                     "views": [
                         {
                             "view": score.view,
+                            "weight": score.weight,
+                            "loss": score.loss,
                             "iou": score.iou,
                             "chamfer_normalized": score.chamfer_normalized,
                             "chamfer_pixels": score.chamfer_pixels,
+                            "chamfer_p95_normalized": score.chamfer_p95_normalized,
+                            "chamfer_p95_pixels": score.chamfer_p95_pixels,
+                            "normal_error": score.normal_error,
                             "scale": score.scale,
                             "translate_x": score.translate_x,
                             "translate_y": score.translate_y,
