@@ -1,0 +1,98 @@
+// Reusable quad edge-loop control cage + Catmull-Clark subdivision + surface projection module.
+// Expects `common.ulam` to be loaded before this module.
+// Backed by the single lean `quad_mesh(vertices, quads, subdivide, color, name)` builtin so
+// arbitrary valence-3/4/5+ edge-loop cages subdivide in O(N) with true welded smooth normals.
+
+type Quad = (a: int, b: int, c: int, d: int);
+type QuadCage = (vertices: [Vec3], quads: [Quad]);
+
+/// Builds an indexed quad record `(a, b, c, d)`.
+fn quad(a: int, b: int, c: int, d: int) -> Quad = (a: a, b: b, c: c, d: d);
+
+/// Converts a `QuadCage` to a welded smooth `Surface`, optionally applying `subdivide` rounds
+/// of exact Catmull-Clark subdivision.
+fn cage_to_surface(
+    cage: QuadCage,
+    subdivide: int = 2,
+    color: Color = rgb(0.35, 0.27, 0.20),
+    name: string = "clay",
+) -> Surface {
+    quad_mesh(
+        vertices: cage.vertices,
+        quads: cage.quads,
+        subdivide: subdivide,
+        color: color,
+        name: name,
+    )
+}
+
+/// Subdivides a quad edge-loop cage with Catmull-Clark and projects its welded smooth surface
+/// onto `target` via `project_onto(...)` so clean edge-loop topology snaps onto any sculpted form.
+fn project_cage_onto(
+    cage: QuadCage,
+    target: Surface,
+    subdivide: int = 2,
+    max_dist: float = 0.09,
+    offset: float = 0.0,
+    color: Color = rgb(0.35, 0.27, 0.20),
+    name: string = "clay",
+) -> Surface {
+    base = cage_to_surface(cage, subdivide: subdivide, color: color, name: name);
+    project_onto(base, target, offset: offset, max_dist: max_dist, recompute_normals: true)
+}
+
+/// Builds a closed coarse quad ellipsoid control cage around `center` with `rings` x `segments`.
+/// Ideal starting cage for organic forms before Catmull-Clark subdivision and surface projection.
+fn make_quad_ellipsoid_cage(
+    center: Vec3,
+    radii: Vec3,
+    segments: int = 12,
+    rings: int = 8,
+) -> QuadCage {
+    ring_count = rings * segments;
+    total_verts = ring_count + 2;
+    bottom_idx = ring_count;
+    top_idx = ring_count + 1;
+    vertices = range(0, total_verts) |>> fn(idx: int) -> Vec3 {
+        if idx == bottom_idx {
+            v3(center.x, center.y - radii.y, center.z)
+        } else if idx == top_idx {
+            v3(center.x, center.y + radii.y, center.z)
+        } else {
+            ri = int(floor(idx / segments));
+            si = idx - ri * segments;
+            v = (ri + 1) / (rings + 1);
+            phi = (v - 0.5) * pi;
+            cp = cos(phi);
+            sp = sin(phi);
+            theta = (si / segments) * 2.0 * pi;
+            v3(
+                center.x + cos(theta) * cp * radii.x,
+                center.y + sp * radii.y,
+                center.z + sin(theta) * cp * radii.z,
+            )
+        }
+    };
+    band_count = (rings - 1) * segments;
+    total_faces = band_count + segments * 2;
+    quads = range(0, total_faces) |>> fn(fi: int) -> Quad {
+        if fi < band_count {
+            ri = int(floor(fi / segments));
+            si = fi - ri * segments;
+            r0 = ri * segments;
+            r1 = (ri + 1) * segments;
+            s_next = (si + 1) % segments;
+            quad(r0 + si, r0 + s_next, r1 + s_next, r1 + si)
+        } else if fi < band_count + segments {
+            si = fi - band_count;
+            s_next = (si + 1) % segments;
+            quad(bottom_idx, s_next, si, bottom_idx)
+        } else {
+            si = fi - band_count - segments;
+            s_next = (si + 1) % segments;
+            top_base = (rings - 1) * segments;
+            quad(top_base + si, top_base + s_next, top_idx, top_base + si)
+        }
+    };
+    (vertices: vertices, quads: quads)
+}

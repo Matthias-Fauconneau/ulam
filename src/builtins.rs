@@ -4400,6 +4400,284 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
+	/// Builds a welded indexed triangle `Surface` from `vertices` and quad faces `(a, b, c, d)`
+	/// with optional exact Catmull-Clark subdivision (`subdivide: int = 0`) and area-weighted
+	/// smooth vertex normals across shared vertices (including extraordinary valence-3/5+ vertices).
+	register(
+		env,
+		"quad_mesh",
+		vec![
+			Parameter {
+				name: nospan("vertices"),
+				ty: nospan(Vec::<vec3>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("quads"),
+				ty: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(
+					Type::anonymous(TypeKind::Record(vec![
+						("a", nospan(i64::expected_type())),
+						("b", nospan(i64::expected_type())),
+						("c", nospan(i64::expected_type())),
+						("d", nospan(i64::expected_type())),
+					])),
+				))))),
+				default: None,
+			},
+			Parameter {
+				name: nospan("subdivide"),
+				ty: nospan(i64::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(0))),
+			},
+			Parameter {
+				name: nospan("color"),
+				ty: nospan(rgb3::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Record(vec![
+					("r", nospan(crate::ast::Expr::Float(0.7))),
+					("g", nospan(crate::ast::Expr::Float(0.7))),
+					("b", nospan(crate::ast::Expr::Float(0.7))),
+				]))),
+			},
+			Parameter {
+				name: nospan("name"),
+				ty: nospan(String::expected_type()),
+				default: Some(nospan(crate::ast::Expr::String(String::new()))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_, args: &mut Args| {
+			let vertices_raw = args.get::<Vec<vec3>>("vertices")?;
+			let quads_val = args.get::<Vec<Value>>("quads")?;
+			let subdivide_steps = args.get_or::<i64>("subdivide", 0)?.clamp(0, 5) as usize;
+			let color_val = args.get_or::<rgb3>("color", rgb3([0.7, 0.7, 0.7]))?;
+			let name = args.get_or::<String>("name", String::new())?;
+			let call_span = args.call_span;
+
+			let mut positions: Vec<[f32; 3]> = vertices_raw.iter().map(|v| v.0).collect();
+			let initial_vertex_count = positions.len();
+			let mut quads: Vec<[usize; 4]> = Vec::with_capacity(quads_val.len());
+			for item in &quads_val {
+				let fields = match item {
+					Value::Record(map) => map,
+					other => {
+						return Err(TypeError::Mismatch {
+							expected: nospan(Type::anonymous(TypeKind::Record(vec![
+								("a", nospan(i64::expected_type())),
+								("b", nospan(i64::expected_type())),
+								("c", nospan(i64::expected_type())),
+								("d", nospan(i64::expected_type())),
+							]))),
+							actual: Spanned::new(other.type_of(), call_span),
+						});
+					},
+				};
+				let a = extract::<i64>(fields, "a", call_span)?;
+				let b = extract::<i64>(fields, "b", call_span)?;
+				let c = extract::<i64>(fields, "c", call_span)?;
+				let d = extract::<i64>(fields, "d", call_span)?;
+				for index in [a, b, c, d] {
+					if index < 0 || index as usize >= initial_vertex_count {
+						return Err(TypeError::Mismatch {
+							expected: nospan(i64::expected_type()),
+							actual: nospan(i64::expected_type()),
+						});
+					}
+				}
+				quads.push([a as usize, b as usize, c as usize, d as usize]);
+			}
+
+			// Exact O(N) Catmull-Clark subdivision (handles interior, boundary, and extraordinary vertices).
+			for _ in 0..subdivide_steps {
+				let nv = positions.len();
+				let nf = quads.len();
+				let mut face_points = Vec::with_capacity(nf);
+				let mut edge_map: std::collections::HashMap<(usize, usize), Vec<usize>> =
+					std::collections::HashMap::with_capacity(nf * 2);
+				let mut vertex_faces: Vec<Vec<usize>> = vec![Vec::new(); nv];
+				for (fi, q) in quads.iter().enumerate() {
+					let mut fp = [0.0f32; 3];
+					for &vi in q {
+						fp[0] += positions[vi][0];
+						fp[1] += positions[vi][1];
+						fp[2] += positions[vi][2];
+						vertex_faces[vi].push(fi);
+					}
+					face_points.push([fp[0] * 0.25, fp[1] * 0.25, fp[2] * 0.25]);
+					for corner in 0..4 {
+						let u = q[corner];
+						let v = q[(corner + 1) % 4];
+						if u == v {
+							continue;
+						}
+						let key = if u < v { (u, v) } else { (v, u) };
+						edge_map.entry(key).or_default().push(fi);
+					}
+				}
+
+				let mut edge_index: std::collections::HashMap<(usize, usize), usize> =
+					std::collections::HashMap::with_capacity(edge_map.len());
+				let mut edge_points = Vec::with_capacity(edge_map.len());
+				let mut vertex_edges: Vec<Vec<(usize, bool)>> = vec![Vec::new(); nv];
+				for (&(u, v), adj_faces) in &edge_map {
+					let ei = edge_points.len();
+					edge_index.insert((u, v), ei);
+					let is_boundary = adj_faces.len() == 1;
+					let ep = if adj_faces.len() == 2 {
+						let f0 = face_points[adj_faces[0]];
+						let f1 = face_points[adj_faces[1]];
+						[
+							(positions[u][0] + positions[v][0] + f0[0] + f1[0]) * 0.25,
+							(positions[u][1] + positions[v][1] + f0[1] + f1[1]) * 0.25,
+							(positions[u][2] + positions[v][2] + f0[2] + f1[2]) * 0.25,
+						]
+					} else {
+						[
+							(positions[u][0] + positions[v][0]) * 0.5,
+							(positions[u][1] + positions[v][1]) * 0.5,
+							(positions[u][2] + positions[v][2]) * 0.5,
+						]
+					};
+					edge_points.push(ep);
+					vertex_edges[u].push((v, is_boundary));
+					vertex_edges[v].push((u, is_boundary));
+				}
+
+				let mut new_positions = vec![[0.0f32; 3]; nv + nf + edge_points.len()];
+				for vi in 0..nv {
+					let boundary_neighbors: Vec<usize> = vertex_edges[vi]
+						.iter()
+						.filter_map(|&(other, is_b)| if is_b { Some(other) } else { None })
+						.collect();
+					if boundary_neighbors.len() >= 2 {
+						let p = positions[vi];
+						let n0 = positions[boundary_neighbors[0]];
+						let n1 = positions[boundary_neighbors[1]];
+						new_positions[vi] = [
+							(6.0 * p[0] + n0[0] + n1[0]) * 0.125,
+							(6.0 * p[1] + n0[1] + n1[1]) * 0.125,
+							(6.0 * p[2] + n0[2] + n1[2]) * 0.125,
+						];
+					} else if !vertex_faces[vi].is_empty() && !vertex_edges[vi].is_empty() {
+						let n_f = vertex_faces[vi].len() as f32;
+						let n_e = vertex_edges[vi].len() as f32;
+						let mut f_avg = [0.0f32; 3];
+						for &fi in &vertex_faces[vi] {
+							f_avg[0] += face_points[fi][0];
+							f_avg[1] += face_points[fi][1];
+							f_avg[2] += face_points[fi][2];
+						}
+						let mut r_avg = [0.0f32; 3];
+						for &(other, _) in &vertex_edges[vi] {
+							r_avg[0] += (positions[vi][0] + positions[other][0]) * 0.5;
+							r_avg[1] += (positions[vi][1] + positions[other][1]) * 0.5;
+							r_avg[2] += (positions[vi][2] + positions[other][2]) * 0.5;
+						}
+						let p = positions[vi];
+						new_positions[vi] = [
+							(f_avg[0] / n_f + 2.0 * (r_avg[0] / n_e) + (n_e - 3.0) * p[0]) / n_e,
+							(f_avg[1] / n_f + 2.0 * (r_avg[1] / n_e) + (n_e - 3.0) * p[1]) / n_e,
+							(f_avg[2] / n_f + 2.0 * (r_avg[2] / n_e) + (n_e - 3.0) * p[2]) / n_e,
+						];
+					} else {
+						new_positions[vi] = positions[vi];
+					}
+				}
+				let face_base = nv;
+				let edge_base = nv + nf;
+				for (fi, fp) in face_points.iter().enumerate() {
+					new_positions[face_base + fi] = *fp;
+				}
+				for (ei, ep) in edge_points.iter().enumerate() {
+					new_positions[edge_base + ei] = *ep;
+				}
+
+				let mut new_quads = Vec::with_capacity(nf * 4);
+				let lookup = |u: usize, v: usize| -> usize {
+					let key = if u < v { (u, v) } else { (v, u) };
+					edge_base + edge_index[&key]
+				};
+				for (fi, q) in quads.iter().enumerate() {
+					let fp = face_base + fi;
+					let [a, b, c, d] = *q;
+					if a == d {
+						// Preserve pole triangles cleanly without zero-area duplicates.
+						let eab = lookup(a, b);
+						let ebc = lookup(b, c);
+						let eca = lookup(c, a);
+						new_quads.push([a, eab, fp, eca]);
+						new_quads.push([eab, b, ebc, fp]);
+						new_quads.push([fp, ebc, c, eca]);
+					} else if c == d {
+						let eab = lookup(a, b);
+						let ebc = lookup(b, c);
+						let eca = lookup(c, a);
+						new_quads.push([a, eab, fp, eca]);
+						new_quads.push([eab, b, ebc, fp]);
+						new_quads.push([fp, ebc, c, eca]);
+					} else {
+						let eab = lookup(a, b);
+						let ebc = lookup(b, c);
+						let ecd = lookup(c, d);
+						let eda = lookup(d, a);
+						new_quads.push([a, eab, fp, eda]);
+						new_quads.push([eab, b, ebc, fp]);
+						new_quads.push([fp, ebc, c, ecd]);
+						new_quads.push([eda, fp, ecd, d]);
+					}
+				}
+				positions = new_positions;
+				quads = new_quads;
+			}
+
+			let vertex_count = positions.len();
+			let mut indices = Vec::with_capacity(quads.len() * 2);
+			for &[a, b, c, d] in &quads {
+				if a != b && b != c && c != a {
+					indices.push([a as u32, b as u32, c as u32]);
+				}
+				if a != c && c != d && d != a {
+					indices.push([a as u32, c as u32, d as u32]);
+				}
+			}
+
+			let normals = vec![[0.0, 1.0, 0.0]; vertex_count];
+			let colors = vec![color_val.0; vertex_count];
+			let uvs = vec![[0.0, 0.0]; vertex_count];
+			let mut material = crate::surface::PbrMaterial::default();
+			if !name.is_empty() {
+				material.name = Some(name);
+			}
+			let mut surface = Surface {
+				submeshes: vec![crate::surface::SubMesh {
+					positions,
+					normals,
+					tangents: Vec::new(),
+					colors,
+					uvs,
+					biome_weights: Vec::new(),
+					joints: Vec::new(),
+					weights: Vec::new(),
+					skin_index: None,
+					indices,
+					material,
+					texture: None,
+					sdf_info: None,
+					instance_transforms: Vec::new(),
+					instance_colors: Vec::new(),
+					instance_normals: Vec::new(),
+					instance_joints: Vec::new(),
+					instance_weights: Vec::new(),
+					zones: Vec::new(),
+				}],
+				joints: Vec::new(),
+				skins: Vec::new(),
+				placements: Vec::new(),
+			};
+			surface.recompute_smooth_normals();
+			Ok(Value::Surface(Rc::new(surface)))
+		},
+	);
+
 	io::register_io(env);
 	sweep_rail::register_sweep_rail(env);
 	#[cfg(feature = "full")]
