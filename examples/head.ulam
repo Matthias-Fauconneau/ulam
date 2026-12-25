@@ -3,6 +3,53 @@
 // `section_key` to be in scope when imported via shebang:
 //   #!/usr/bin/env -S ulam common.ulam loft.ulam head.ulam human.ulam
 
+// --- Three Orthogonal, Low-Dimensional Head Parameter Sets ---
+// Kept intentionally decoupled so each set can be fitted independently with
+// `scripts/fit-silhouette.py --let-field` without parameters fighting each other.
+
+/// Set 1: Global cranial & jaw envelope (never modifies midline facial features).
+let head_cranium_params = (
+    scale_width: 1.0000,
+    depth_back_offset: -0.00169,
+    depth_front_offset: 0.00468,
+    crown_lift: 0.00323,
+    nape_tuck: 0.00237,
+    throat_tuck: -0.00071,
+);
+
+/// Set 2: Decoupled sagittal midline feature primitives (localized C^2 lobes on top of the envelope).
+let head_profile_params = (
+    chin_projection: -0.00792,
+    lip_upper_projection: -0.00324,
+    lip_lower_projection: -0.00501,
+    nose_tip_projection: -0.00387,
+    nose_bridge_projection: -0.00597,
+    brow_projection: -0.00208,
+);
+
+/// Set 3: Decoupled lateral/anterior sculpting primitives (front & 3/4 views only).
+let head_lateral_params = (
+    eye_socket_depth: -0.0085,
+    cheekbone_height: 0.0045,
+    nose_alae_width: 0.0115,
+    nose_alae_projection: 0.0070,
+    philtrum_depth: -0.0016,
+);
+
+/// Evaluates decoupled additive sagittal midline feature lobes at height `y` (meters).
+/// Because each feature is a compact localized bump, adjusting one never disturbs neighbor tangents.
+fn eval_head_midline_features(y: float) -> float {
+    h = human_landmarks;
+    p = head_profile_params;
+    chin = p.chin_projection * bump(y, h.y_chin + 0.012, 0.016);
+    lower_lip = p.lip_lower_projection * bump(y, 1.6150, 0.008);
+    upper_lip = p.lip_upper_projection * bump(y, 1.6283, 0.008);
+    nose_tip = p.nose_tip_projection * bump(y, 1.6565, 0.012);
+    nose_bridge = p.nose_bridge_projection * bump(y, h.y_cheek + 0.008, 0.014);
+    brow = p.brow_projection * bump(y, h.y_brow, 0.018);
+    chin + lower_lip + upper_lip + nose_tip + nose_bridge + brow
+}
+
 /// Evaluates a single cross-section ring of the feature-curve head loft.
 /// Uses the exact sagittal front/back bounds from `scripts/extract-profile.py` plus a
 /// focused midline protrusion (`nose_protrusion`) so the nose/lips/chin silhouette is built
@@ -39,10 +86,11 @@ fn head_key(
 /// Profile keys come directly from `scripts/extract-profile.py examples/head_right_ref.jpeg`.
 fn build_head() -> Surface {
     h = human_landmarks;
+    cr = head_cranium_params;
     c = h.clay_color;
     keys = [
         // Base ring bridged cleanly down onto `clay_body` via `bridge_loops()`
-        head_key(h.y_neck_mid,         h.x_neck_mid,         -0.0830,  0.0290,  0.0078,  4.0, 0.96),
+        head_key(h.y_neck_mid,         h.x_neck_mid,         -0.0830 + cr.nape_tuck,  0.0290,  0.0078 + cr.throat_tuck,  4.0, 0.96),
         // Chin bottom (menton) -> chin peak -> mentolabial -> lower lip -> mouth -> upper lip
         head_key(h.y_chin,             h.x_chin,             -0.0733,  0.0770,  0.0933,  5.0, 0.88),
         head_key(1.5964,               h.x_chin + 0.014,     -0.0674,  0.0885,  0.0962,  6.0, 0.90),
@@ -76,11 +124,15 @@ fn build_head() -> Surface {
                 w1 = 0.5 * (2.0 - 5.0 * t2 + 3.0 * t3);
                 w2 = 0.5 * (t + 4.0 * t2 - 3.0 * t3);
                 w3 = 0.5 * (-t2 + t3);
-                y = k0.y * w0 + k1.y * w1 + k2.y * w2 + k3.y * w3;
-                hw = max_f(0.002, k0.half_width * w0 + k1.half_width * w1 + k2.half_width * w2 + k3.half_width * w3);
-                zb = k0.z_back * w0 + k1.z_back * w1 + k2.z_back * w2 + k3.z_back * w3;
-                zf = k0.z_front_cheek * w0 + k1.z_front_cheek * w1 + k2.z_front_cheek * w2 + k3.z_front_cheek * w3;
-                zm = k0.z_front_midline * w0 + k1.z_front_midline * w1 + k2.z_front_midline * w2 + k3.z_front_midline * w3;
+                y_raw = k0.y * w0 + k1.y * w1 + k2.y * w2 + k3.y * w3;
+                crown_w = smoothstep(h.y_brow, h.y_crown, y_raw);
+                y = y_raw + cr.crown_lift * crown_w;
+                hw = max_f(0.002, (k0.half_width * w0 + k1.half_width * w1 + k2.half_width * w2 + k3.half_width * w3) * cr.scale_width);
+                back_shift = cr.depth_back_offset * smoothstep(h.y_jaw, h.y_cranium, y_raw) + cr.nape_tuck * (1.0 - smoothstep(h.y_neck_mid, h.y_jaw, y_raw));
+                zb = k0.z_back * w0 + k1.z_back * w1 + k2.z_back * w2 + k3.z_back * w3 + back_shift;
+                front_shift = cr.depth_front_offset * smoothstep(h.y_neck_mid, h.y_chin, y_raw);
+                zf = k0.z_front_cheek * w0 + k1.z_front_cheek * w1 + k2.z_front_cheek * w2 + k3.z_front_cheek * w3 + front_shift;
+                zm = k0.z_front_midline * w0 + k1.z_front_midline * w1 + k2.z_front_midline * w2 + k3.z_front_midline * w3 + front_shift;
                 mp = max_f(1.5, k0.midline_power * w0 + k1.midline_power * w1 + k2.midline_power * w2 + k3.midline_power * w3);
                 sq = clamp(k0.squareness * w0 + k1.squareness * w1 + k2.squareness * w2 + k3.squareness * w3, 0.55, 1.15);
                 theta = u * 2.0 * pi;
@@ -92,7 +144,8 @@ fn build_head() -> Surface {
                 half_depth = max_f(0.002, 0.5 * (zf - zb));
                 front_w = max_f(0.0, st);
                 midline_bump = (zm - zf) * pow(front_w, mp);
-                (position: v3(sx * hw, y, z_center + sz * half_depth + midline_bump), color: c)
+                feature_bump = eval_head_midline_features(y_raw) * pow(front_w, 10.0);
+                (position: v3(sx * hw, y, z_center + sz * half_depth + midline_bump + feature_bump), color: c)
             },
             res_v: 6,
             v0: i / n,
@@ -128,11 +181,12 @@ fn sample_neck_loop(target: Surface, y: float, center_z: float, res_u: int = 72)
 /// Builds the exact closed ring matching `build_head()`'s bottom `head_key` at `y_neck_mid`.
 fn head_base_loop(res_u: int = 72) -> Loop {
     h = human_landmarks;
+    cr = head_cranium_params;
     y = h.y_neck_mid;
-    hw = h.x_neck_mid;
-    zb = -0.0830;
+    hw = h.x_neck_mid * cr.scale_width;
+    zb = -0.0830 + cr.nape_tuck;
     zf = 0.0290;
-    zm = 0.0078;
+    zm = 0.0078 + cr.throat_tuck;
     z_center = 0.5 * (zb + zf);
     half_depth = 0.5 * (zf - zb);
     pts = range(0, res_u) |>> fn(i: int) -> (position: Vec3, normal: Vec3, uv: uv) {
@@ -377,6 +431,7 @@ fn build_eyebrow(side: float, target: Surface) -> Surface {
 /// this pass only adds recessed orbital sockets, cheekbones, flared alae, and philtrum.
 fn sculpt_face(surface: Surface) -> Surface {
     h = human_landmarks;
+    lat = head_lateral_params;
     y_eye = h.y_eye;
     y_nose_base = h.y_nose;
     y_mouth = h.y_jaw;
@@ -389,16 +444,16 @@ fn sculpt_face(surface: Surface) -> Surface {
             front_mask = smoothstep(0.08, 0.55, normal.z);
 
             // Recessed orbital sockets and subtle upper/lower eyelid fullness
-            eye_socket = bump(y, y_eye, 0.014) * bump(ax, 0.027, 0.016) * -0.0085 * front_mask;
+            eye_socket = bump(y, y_eye, 0.014) * bump(ax, 0.027, 0.016) * lat.eye_socket_depth * front_mask;
             upper_lid = bump(y, y_eye + 0.006, 0.0055) * bump(ax, 0.027, 0.011) * 0.0028 * front_mask;
             lower_lid = bump(y, y_eye - 0.006, 0.0050) * bump(ax, 0.027, 0.010) * 0.0020 * front_mask;
 
             // Zygomatic cheekbones
-            cheekbone = bump(y, h.y_cheek + 0.004, 0.017) * bump(ax, 0.046, 0.018) * 0.0045 * smoothstep(0.0, 0.55, normal.z);
+            cheekbone = bump(y, h.y_cheek + 0.004, 0.017) * bump(ax, 0.046, 0.018) * lat.cheekbone_height * smoothstep(0.0, 0.55, normal.z);
 
             // Flared nostril alae & subtle philtrum groove (midline nose/lips/chin live in the base loft!)
-            nose_alae = bump(y, y_nose_base + 0.006, 0.0075) * bump(ax, 0.0115, 0.0070) * 0.0070 * front_mask;
-            philtrum = bump(y, 0.5 * (y_nose_base + y_mouth), 0.0055) * bump(ax, 0.0, 0.0038) * -0.0016 * front_mask;
+            nose_alae = bump(y, y_nose_base + 0.006, 0.0075) * bump(ax, lat.nose_alae_width, 0.0070) * lat.nose_alae_projection * front_mask;
+            philtrum = bump(y, 0.5 * (y_nose_base + y_mouth), 0.0055) * bump(ax, 0.0, 0.0038) * lat.philtrum_depth * front_mask;
 
             dz = eye_socket + upper_lid + lower_lid + cheekbone + nose_alae + philtrum;
             v3(0.0, 0.0, dz)

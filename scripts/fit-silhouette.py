@@ -356,6 +356,107 @@ def load_ignore_mask(
     return mask
 
 
+def compute_masked_iou(
+    ref_mask: np.ndarray,
+    scaled_render: np.ndarray,
+    tx: int,
+    ty: int,
+    ignore_mask: np.ndarray | None,
+) -> float:
+    """Compute IoU between ref_mask and translated scaled_render with ignore_mask zeroed on both."""
+    ref_h, ref_w = ref_mask.shape
+    scaled_h, scaled_w = scaled_render.shape
+    canvas = np.zeros((ref_h, ref_w), dtype=np.float32)
+    src_x0 = max(0, -tx)
+    src_y0 = max(0, -ty)
+    dst_x0 = max(0, tx)
+    dst_y0 = max(0, ty)
+    copy_w = min(scaled_w - src_x0, ref_w - dst_x0)
+    copy_h = min(scaled_h - src_y0, ref_h - dst_y0)
+    if copy_w > 0 and copy_h > 0:
+        canvas[dst_y0 : dst_y0 + copy_h, dst_x0 : dst_x0 + copy_w] = scaled_render[
+            src_y0 : src_y0 + copy_h, src_x0 : src_x0 + copy_w
+        ]
+    ref_binary = ref_mask > 0.5
+    ren_binary = canvas > 0.5
+    if ignore_mask is not None:
+        ref_binary = ref_binary & ~ignore_mask
+        ren_binary = ren_binary & ~ignore_mask
+    intersection = float(np.logical_and(ref_binary, ren_binary).sum())
+    union = float(np.logical_or(ref_binary, ren_binary).sum())
+    return intersection / union if union > 0.0 else 0.0
+
+
+def solve_masked_shared_scale(
+    view_references: list[ViewReference],
+    render_masks: list[np.ndarray],
+    work_size: int,
+    refine_size: int,
+) -> float:
+    """Solve uniform shared scale maximizing mean masked IoU when ignore boxes are active."""
+    height_ratios = []
+    for view_ref, render_mask in zip(view_references, render_masks):
+        ref_h = align_renders.bounding_box_height(view_ref.reference_mask)
+        ren_h = align_renders.bounding_box_height(render_mask)
+        if ref_h > 0 and ren_h > 0:
+            height_ratios.append(ref_h / float(ren_h))
+    if not height_ratios:
+        return 1.0
+
+    min_scale = max(0.05, min(height_ratios) * 0.65)
+    max_scale = max(height_ratios) * 1.25
+
+    def prepare(max_dim: int) -> list[tuple[np.ndarray, np.ndarray, np.ndarray | None]]:
+        prepared = []
+        for view_ref, render_mask in zip(view_references, render_masks):
+            ref_small, factor = align_renders.downsample_mask(view_ref.reference_mask, max_dim)
+            ren_w = max(1, int(round(render_mask.shape[1] * factor)))
+            ren_h = max(1, int(round(render_mask.shape[0] * factor)))
+            ren_small = align_renders.resize_mask(render_mask, ren_w, ren_h)
+            ign_small = (
+                align_renders.resize_mask(
+                    view_ref.ignore_mask.astype(np.float32), ref_small.shape[1], ref_small.shape[0]
+                )
+                > 0.5
+                if view_ref.ignore_mask is not None
+                else None
+            )
+            prepared.append((ref_small, ren_small, ign_small))
+        return prepared
+
+    def mean_score(
+        prepared: list[tuple[np.ndarray, np.ndarray, np.ndarray | None]], scale: float
+    ) -> float:
+        total = 0.0
+        for ref_small, ren_small, ign_small in prepared:
+            tw = max(1, int(round(ren_small.shape[1] * scale)))
+            th = max(1, int(round(ren_small.shape[0] * scale)))
+            scaled = align_renders.resize_mask(ren_small, tw, th)
+            tx, ty, _, _ = align_renders.find_best_translation(ref_small, scaled)
+            total += compute_masked_iou(ref_small, scaled, tx, ty, ign_small)
+        return total / len(prepared) if prepared else 0.0
+
+    coarse = prepare(work_size)
+    best_scale = 0.5 * (min_scale + max_scale)
+    best_score = -1.0
+    for candidate in np.linspace(min_scale, max_scale, 25):
+        score = mean_score(coarse, float(candidate))
+        if score > best_score:
+            best_score = score
+            best_scale = float(candidate)
+
+    fine = prepare(refine_size)
+    step = (max_scale - min_scale) / 24.0
+    low = max(min_scale, best_scale - 1.5 * step)
+    high = min(max_scale, best_scale + 1.5 * step)
+    for candidate in np.linspace(low, high, 17):
+        score = mean_score(fine, float(candidate))
+        if score > best_score:
+            best_score = score
+            best_scale = float(candidate)
+    return best_scale
+
+
 def compute_edge_map(mask: np.ndarray) -> np.ndarray:
     binary = mask > 0.5
     if not np.any(binary):
@@ -626,6 +727,10 @@ class SilhouetteFitter:
 
         if self.fixed_scale is not None:
             shared_scale = self.fixed_scale
+        elif any(view_ref.ignore_mask is not None for view_ref in self.view_references):
+            shared_scale = solve_masked_shared_scale(
+                self.view_references, render_masks, self.work_size, self.refine_size
+            )
         else:
             shared_scale = align_renders.solve_shared_scale(
                 image_pairs, self.work_size, self.refine_size
