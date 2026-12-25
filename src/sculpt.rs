@@ -483,6 +483,9 @@ pub fn project_surface_onto(
 				.map(|vi| touched_recess[vi] && !touched_outer[vi])
 				.collect();
 
+			// Project all outer vertices continuously onto `target` and record smooth target normals
+			// so tangential relaxation operates in the target's tangent plane rather than the cage's.
+			let mut target_normals = vec![[0.0f32, 1.0, 0.0]; nv];
 			for (vi, p) in sm.positions.iter_mut().enumerate() {
 				if is_recess_only[vi] {
 					continue;
@@ -494,11 +497,12 @@ pub fn project_surface_onto(
 						hit.point[1] + hit.normal[1] * offset,
 						hit.point[2] + hit.normal[2] * offset,
 					];
+					target_normals[vi] = hit.normal;
 				}
 			}
 
 			// Optional tangential Laplacian relaxation + re-projection: equalizes vertex spacing
-			// along the target tangent plane without shrinking volume or blurring silhouettes.
+			// along the smooth target tangent plane without shrinking volume or blurring silhouettes.
 			if relax > 0 && relax_strength > 0.0 {
 				let mut neighbors: Vec<Vec<usize>> = vec![Vec::new(); nv];
 				for &[a, b, c] in &sm.indices {
@@ -532,14 +536,14 @@ pub fn project_surface_onto(
 
 				let step = relax_strength.clamp(0.0, 1.0);
 				for _ in 0..relax {
-					recompute_submesh_normals(sm);
 					let mut next_positions = sm.positions.clone();
+					let mut next_normals = target_normals.clone();
 					for vi in 0..nv {
 						if is_boundary[vi] || is_recess_only[vi] || neighbors[vi].is_empty() {
 							continue;
 						}
 						let p = sm.positions[vi];
-						let n = sm.normals.get(vi).copied().unwrap_or([0.0, 1.0, 0.0]);
+						let n = target_normals[vi];
 						let mut avg = [0.0f32; 3];
 						for &ni in &neighbors[vi] {
 							avg[0] += sm.positions[ni][0];
@@ -563,11 +567,13 @@ pub fn project_surface_onto(
 								hit.point[1] + hit.normal[1] * offset,
 								hit.point[2] + hit.normal[2] * offset,
 							];
+							next_normals[vi] = hit.normal;
 						} else {
 							next_positions[vi] = candidate;
 						}
 					}
 					sm.positions = next_positions;
+					target_normals = next_normals;
 				}
 			}
 		}

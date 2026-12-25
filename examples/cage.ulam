@@ -56,9 +56,9 @@ fn closed_slit_curve(
 }
 
 /// Post-projection smooth `C²` recess + rim-roll modifier driven by any closed XY polyline `curve`.
-/// Displaces every vertex along its own smooth local normal using signed distance to `curve`:
+/// Displaces every vertex along the constant uniform `facing` direction using signed distance to `curve`:
 /// negative inside the opening (recessed by `depth`), smooth rim-roll bump (`rim_height`) around
-/// the lip/edge margin (`rim_width`), gated by `dot(normal, facing)` so rear faces are untouched.
+/// the lip/edge margin (`rim_width`).
 /// Works identically for mouths, nostrils, eye sockets, ear conchae, or mechanical vents.
 fn sculpt_closed_curve_recess(
     surface: Surface,

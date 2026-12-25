@@ -196,7 +196,11 @@ fn make_anatomical_head_cage() -> QuadCage {
 /// the subdivided anatomical quad edge-loop cage onto it via `project_cage_onto(...)`.
 fn main() -> Surface {
     h = human_landmarks;
-    target = build_head() |> material(name: "clay", roughness: 0.78, metallic: 0.0);
+    // Soften steep lip-shelf overhangs on the projection target slightly so the radial oral O-loop
+    // projects smoothly without pleating; `sculpt_closed_curve_recess` adds the crisp slit post-projection.
+    target = build_head()
+        |> smooth_mesh(iterations: 4, strength: 0.55)
+        |> material(name: "clay", roughness: 0.78, metallic: 0.0);
     cage = make_anatomical_head_cage();
     // Single declarative list of concentric closed quad O-loops (pure topology, zero recess hacks):
     // Ordered outer -> inner so the face-mask loop cleanly frames the orbital, oral, and nasal loops.
@@ -214,8 +218,8 @@ fn main() -> Surface {
         subdivide: 3,
         max_dist: 0.06,
         offset: 0.0,
-        relax: 6,
-        relax_strength: 0.55,
+        relax: 16,
+        relax_strength: 0.70,
         color: h.clay_color,
         name: "clay",
     );
@@ -235,7 +239,7 @@ fn main() -> Surface {
         rim_height: 0.0014,
         rim_width: 0.0100,
     )
-        |> smooth_mesh(iterations: 4, strength: 0.5);
+        |> smooth_mesh(iterations: 8, strength: 0.6);
     combine([
         sculpted,
         build_ear(1.0),
