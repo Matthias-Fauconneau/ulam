@@ -780,7 +780,125 @@ class SilhouetteFitter:
                 break
         return current
 
-    def optimize(self, method: str, max_evals: int, tol: float, seed: int) -> EvaluationResult:
+    def run_cma_es(self, max_evals: int, tol: float, seed: int, sigma_init: float) -> np.ndarray:
+        """Pure-NumPy Hansen (2016) CMA-ES in normalized [0, 1]^n space."""
+        dimension = len(self.parameters)
+        if dimension == 1:
+            return self.run_coordinate_descent(max_evals=max_evals, tol=tol)
+
+        rng = np.random.default_rng(seed)
+        mean = self.initial_vector.copy()
+        sigma = float(max(1e-4, sigma_init))
+
+        population_size = max(4, 4 + int(3.0 * math.log(dimension)))
+        mu = population_size // 2
+        raw_weights = np.log(mu + 0.5) - np.log(np.arange(1, mu + 1, dtype=np.float64))
+        weights = raw_weights / raw_weights.sum()
+        mu_eff = 1.0 / float(np.sum(weights * weights))
+
+        c_sigma = (mu_eff + 2.0) / (dimension + mu_eff + 5.0)
+        d_sigma = (
+            1.0
+            + 2.0 * max(0.0, math.sqrt((mu_eff - 1.0) / (dimension + 1.0)) - 1.0)
+            + c_sigma
+        )
+        c_c = (4.0 + mu_eff / dimension) / (dimension + 4.0 + 2.0 * mu_eff / dimension)
+        c_1 = 2.0 / ((dimension + 1.3) ** 2 + mu_eff)
+        c_mu = min(
+            1.0 - c_1,
+            2.0 * (mu_eff - 2.0 + 1.0 / mu_eff) / ((dimension + 2.0) ** 2 + mu_eff),
+        )
+        chi_n = math.sqrt(dimension) * (
+            1.0 - 1.0 / (4.0 * dimension) + 1.0 / (21.0 * dimension * dimension)
+        )
+
+        path_sigma = np.zeros(dimension, dtype=np.float64)
+        path_cov = np.zeros(dimension, dtype=np.float64)
+        rotation = np.eye(dimension, dtype=np.float64)
+        axis_scales = np.ones(dimension, dtype=np.float64)
+        covariance = np.eye(dimension, dtype=np.float64)
+        inv_sqrt_cov = np.eye(dimension, dtype=np.float64)
+
+        generation = 0
+        while self.evaluation_count < max_evals:
+            generation += 1
+            remaining = max_evals - self.evaluation_count
+            batch_size = population_size if remaining >= population_size else remaining
+            if batch_size < 2:
+                break
+
+            candidates: list[np.ndarray] = []
+            steps: list[np.ndarray] = []
+            penalized_losses: list[float] = []
+
+            for _ in range(batch_size):
+                z = rng.standard_normal(dimension)
+                step = rotation @ (axis_scales * z)
+                candidate = mean + sigma * step
+                clipped = np.clip(candidate, 0.0, 1.0)
+                overshoot = candidate - clipped
+                boundary_penalty = 0.01 * float(np.dot(overshoot, overshoot))
+                raw_loss = self.evaluate(clipped)
+                candidates.append(candidate)
+                steps.append(step)
+                penalized_losses.append(raw_loss + boundary_penalty)
+
+            order = np.argsort(penalized_losses)
+            active_mu = min(mu, len(order))
+            if active_mu < mu:
+                active_weights = weights[:active_mu]
+                active_weights = active_weights / active_weights.sum()
+            else:
+                active_weights = weights
+
+            selected_steps = np.array([steps[index] for index in order[:active_mu]], dtype=np.float64)
+            selected_candidates = np.array(
+                [candidates[index] for index in order[:active_mu]], dtype=np.float64
+            )
+            mean_step = active_weights @ selected_steps
+            mean = np.clip(active_weights @ selected_candidates, 0.0, 1.0)
+
+            path_sigma = (1.0 - c_sigma) * path_sigma + math.sqrt(
+                c_sigma * (2.0 - c_sigma) * mu_eff
+            ) * (inv_sqrt_cov @ mean_step)
+            path_sigma_norm = float(np.linalg.norm(path_sigma))
+
+            h_sigma = float(
+                (path_sigma_norm / math.sqrt(1.0 - (1.0 - c_sigma) ** (2 * generation)))
+                < (1.4 + 2.0 / (dimension + 1.0)) * chi_n
+            )
+            path_cov = (1.0 - c_c) * path_cov + h_sigma * math.sqrt(
+                c_c * (2.0 - c_c) * mu_eff
+            ) * mean_step
+
+            delta_h = (1.0 - h_sigma) * c_c * (2.0 - c_c)
+            rank_one = np.outer(path_cov, path_cov)
+            rank_mu = (selected_steps.T * active_weights) @ selected_steps
+            covariance = (
+                (1.0 - c_1 - c_mu + c_1 * delta_h) * covariance
+                + c_1 * rank_one
+                + c_mu * rank_mu
+            )
+            covariance = 0.5 * (covariance + covariance.T)
+
+            sigma *= math.exp((c_sigma / d_sigma) * (path_sigma_norm / chi_n - 1.0))
+            eigenvalues, rotation = np.linalg.eigh(covariance)
+            eigenvalues = np.maximum(eigenvalues, 1e-12)
+            axis_scales = np.sqrt(eigenvalues)
+            inv_sqrt_cov = (rotation / axis_scales) @ rotation.T
+
+            if sigma < tol * 0.1 or float(np.max(axis_scales)) * sigma < tol * 0.1:
+                break
+        return mean
+
+    def optimize(
+        self,
+        method: str,
+        max_evals: int,
+        tol: float,
+        seed: int,
+        sigma: float = 0.2,
+    ) -> EvaluationResult:
         # Always evaluate the baseline first.
         self.evaluate(self.initial_vector)
         if len(self.parameters) == 0 or max_evals <= 1:
@@ -789,6 +907,8 @@ class SilhouetteFitter:
 
         if method == "coord":
             self.run_coordinate_descent(max_evals=max_evals, tol=tol)
+        elif method == "cma-es":
+            self.run_cma_es(max_evals=max_evals, tol=tol, seed=seed, sigma_init=sigma)
         elif method == "powell":
             optimize.minimize(
                 self.evaluate,
@@ -887,9 +1007,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--method",
-        choices=("coord", "powell", "nelder-mead", "de"),
+        choices=("coord", "cma-es", "powell", "nelder-mead", "de"),
         default="coord",
         help="Optimization algorithm (default: coord).",
+    )
+    parser.add_argument(
+        "--sigma",
+        type=float,
+        default=0.2,
+        help="Initial normalized step size for CMA-ES in [0, 1] space (default: 0.2).",
     )
     parser.add_argument(
         "--max-evals",
@@ -1090,6 +1216,7 @@ def main() -> int:
             max_evals=max_evals,
             tol=args.tol,
             seed=args.seed,
+            sigma=args.sigma,
         )
         baseline = fitter.history[0] if fitter.history else None
 
