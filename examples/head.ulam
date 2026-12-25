@@ -499,21 +499,25 @@ fn build_ear(
     ])
 }
 
-fn eye_socket_center(side: float, target: Surface) -> Vec3 {
+fn eye_socket_center(side: float, target: Surface, z_override: float = -1000.0) -> Vec3 {
     h = human_landmarks;
     cx = side * 0.027;
     cy = h.y_eye;
-    // Cast a deterministic -Z ray into the orbit floor; guard against hitting deep inside an
-    // open-loop socket recess (which would pull the eyeball too deep or fall back forward).
-    hit = raycast(target, v3(cx, cy, h.z_brow_front + 0.04), v3(0.0, 0.0, -1.0), max_dist: 0.10);
-    surface_z = if hit.hit && hit.position.z > 0.075 && hit.position.z < 0.090 { hit.position.z } else { 0.082 };
+    // Prefer an explicit landmark/param Z anchor (`z_override`) to avoid circular raycast coupling
+    // against open-loop orbital recesses, brow overhangs, or extruded socket collars.
+    surface_z = if z_override > -999.0 {
+        z_override
+    } else {
+        hit = raycast(target, v3(cx, cy, h.z_brow_front + 0.04), v3(0.0, 0.0, -1.0), max_dist: 0.10);
+        if hit.hit { hit.position.z } else { 0.082 }
+    };
     // sclera_r = 0.0105; seating center 0.0058 behind the socket plane exposes a natural curved dome.
     v3(cx, cy, surface_z - 0.0058)
 }
 
-fn build_eyelids(side: float, target: Surface) -> Surface {
+fn build_eyelids(side: float, target: Surface, z_override: float = -1000.0) -> Surface {
     h = human_landmarks;
-    center = eye_socket_center(side, target);
+    center = eye_socket_center(side, target, z_override: z_override);
     cx = center.x;
     cy = center.y;
     cz = center.z;
@@ -577,8 +581,8 @@ fn build_eyelids(side: float, target: Surface) -> Surface {
     combine([make_lid_shell(true), make_lid_shell(false)])
 }
 
-fn build_eye(side: float, target: Surface) -> Surface {
-    center = eye_socket_center(side, target);
+fn build_eye(side: float, target: Surface, z_override: float = -1000.0) -> Surface {
+    center = eye_socket_center(side, target, z_override: z_override);
     cx = center.x;
     cy = center.y;
     cz = center.z;

@@ -28,6 +28,7 @@ let head_cage_params = (
     lip_depth: 0.00349,
     lip_half_width: 0.02550,
     brow_proj: 0.00320,
+    eye_plane_z: 0.08200,
     ear_out_offset: 0.00050,
     ear_y_offset: 0.01733,
     ear_z_offset: 0.00065,
@@ -367,8 +368,8 @@ fn main() -> Surface {
         build_cage_ear(-1.0),
     ]) |> material(name: "clay", roughness: 0.78, metallic: 0.0);
     eyelids = combine([
-        build_eyelids(1.0, sculpted),
-        build_eyelids(-1.0, sculpted),
+        build_eyelids(1.0, sculpted, z_override: cp.eye_plane_z),
+        build_eyelids(-1.0, sculpted, z_override: cp.eye_plane_z),
     ]) |> material(name: "clay", roughness: 0.78, metallic: 0.0);
     brows = combine([
         build_eyebrow(1.0, sculpted),
@@ -394,8 +395,8 @@ fn main() -> Surface {
         )
         |> material(name: "hair", roughness: 0.62, metallic: 0.0);
     eyes = combine([
-        build_eye(1.0, sculpted),
-        build_eye(-1.0, sculpted),
+        build_eye(1.0, sculpted, z_override: cp.eye_plane_z),
+        build_eye(-1.0, sculpted, z_override: cp.eye_plane_z),
     ]) |> orient_outward();
     combine([sculpted_open, ears, eyelids, brows, eyes])
 }
