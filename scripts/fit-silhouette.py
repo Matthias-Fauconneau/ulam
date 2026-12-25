@@ -72,6 +72,18 @@ def load_align_renders_module() -> Any:
 align_renders = load_align_renders_module()
 
 
+def load_extract_profile_module() -> Any:
+    """Lazy-load silhouette cleaning helpers from scripts/extract-profile.py."""
+    module_path = SCRIPT_DIR / "extract-profile.py"
+    spec = importlib.util.spec_from_file_location("extract_profile", module_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Failed to load {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 @dataclass
 class ParameterSpec:
     name: str
@@ -372,7 +384,9 @@ def prepare_view_references(
     ignore_boxes: dict[str, list[tuple[float, float, float, float]]],
     alpha_threshold: int,
     work_size: int,
+    clean_ref: bool = False,
 ) -> list[ViewReference]:
+    extract_profile = load_extract_profile_module() if clean_ref else None
     references: list[ViewReference] = []
     for spec in view_specs:
         if "=" not in spec:
@@ -386,7 +400,14 @@ def prepare_view_references(
             raise FileNotFoundError(f"Reference image not found: {ref_path}")
 
         rgba = np.asarray(Image.open(ref_path).convert("RGBA"), dtype=np.uint8)
-        mask = align_renders.extract_foreground_mask(rgba, alpha_threshold)
+        if extract_profile is not None:
+            rgb = rgba[..., :3]
+            background = extract_profile.estimate_background_color(rgb)
+            mask, _ = extract_profile.extract_silhouette_mask(
+                rgb, background, background_tolerance=12.0, opening_size=0
+            )
+        else:
+            mask = align_renders.extract_foreground_mask(rgba, alpha_threshold)
         boxes = ignore_boxes.get(view, []) + ignore_boxes.get("*", [])
         ignore_mask = load_ignore_mask(rgba.shape[1], rgba.shape[0], boxes)
         if ignore_mask is not None:
@@ -622,7 +643,7 @@ class SilhouetteFitter:
             scaled_render = align_renders.resize_mask(render_mask, scaled_w, scaled_h)
             tx, ty, iou, _ = align_renders.find_best_translation(small_ref, scaled_render)
 
-            # Place aligned render mask on small_ref grid to compute symmetric Chamfer distance.
+            # Place aligned render mask on small_ref grid so ignore_mask applies to both IoU and Chamfer.
             ref_h, ref_w = small_ref.shape
             canvas = np.zeros((ref_h, ref_w), dtype=np.float32)
             src_x0 = max(0, -tx)
@@ -641,6 +662,11 @@ class SilhouetteFitter:
                     view_ref.ignore_mask.astype(np.float32), ref_w, ref_h
                 ) > 0.5
                 canvas[small_ignore] = 0.0
+                ref_binary = small_ref > 0.5
+                ren_binary = canvas > 0.5
+                intersection = float(np.logical_and(ref_binary, ren_binary).sum())
+                union = float(np.logical_or(ref_binary, ren_binary).sum())
+                iou = intersection / union if union > 0.0 else 0.0
 
             assert view_ref.reference_distance is not None
             assert view_ref.reference_edges is not None
@@ -1060,6 +1086,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional fixed uniform scale instead of solving shared scale per evaluation.",
     )
     parser.add_argument(
+        "--clean-ref",
+        action="store_true",
+        help="Strip thin construction/grid lines from reference images using `scripts/extract-profile.py`.",
+    )
+    parser.add_argument(
         "--ignore-box",
         action="append",
         default=[],
@@ -1182,7 +1213,7 @@ def main() -> int:
 
     ignore_boxes = parse_ignore_boxes(args.ignore_box)
     view_references = prepare_view_references(
-        args.view_ref, ignore_boxes, args.alpha_threshold, args.work_size
+        args.view_ref, ignore_boxes, args.alpha_threshold, args.work_size, clean_ref=args.clean_ref
     )
     modules = read_shebang_modules(entry_file)
     ulam_binary = resolve_ulam_binary(args.ulam)
