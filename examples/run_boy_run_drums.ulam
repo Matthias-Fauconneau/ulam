@@ -1,0 +1,231 @@
+#!/usr/bin/env -S ulam common.ulam run_boy_run_monolith.ulam run_boy_run_drums.ulam
+// Symmetrical tribal / marching drum set with X-braced bass drums, upright war drums,
+// hemp diagonal rope lacing, burnished brass hoops, and drumsticks.
+
+// --- Drum Palette (Linear RGB PBR Albedo) ---
+let rbr_wood_dark: Color   = (r: 0.065, g: 0.042, b: 0.028);
+let rbr_wood_mid: Color    = (r: 0.115, g: 0.072, b: 0.044);
+let rbr_parchment: Color   = (r: 0.72,  g: 0.63,  b: 0.46);
+let rbr_rope: Color        = (r: 0.56,  g: 0.46,  b: 0.30);
+let rbr_brass: Color       = (r: 0.76,  g: 0.56,  b: 0.22);
+let rbr_stick_wood: Color  = (r: 0.48,  g: 0.34,  b: 0.19);
+
+/// Builds a cylindrical drum hoop/ring aligned with the Y axis at height `y`.
+fn drum_hoop_y(y: float, r_inner: float, r_outer: float, height: float, res_u: int, color: Color) -> Surface {
+    y0 = y - height * 0.5;
+    y1 = y + height * 0.5;
+    outer = gridmesh(res_u: res_u, res_v: 2, field: fn(u: float, t: float) -> Vertex {
+        a = u * 2.0 * pi;
+        (position: v3(cos(a) * r_outer, lerp(y0, y1, t), sin(a) * r_outer), color: color)
+    });
+    inner = gridmesh(res_u: res_u, res_v: 2, field: fn(u: float, t: float) -> Vertex {
+        a = u * 2.0 * pi;
+        (position: v3(cos(a) * r_inner, lerp(y1, y0, t), sin(a) * r_inner), color: color)
+    });
+    top = gridmesh(res_u: res_u, res_v: 2, field: fn(u: float, t: float) -> Vertex {
+        a = u * 2.0 * pi;
+        r = lerp(r_inner, r_outer, t);
+        (position: v3(cos(a) * r, y1, sin(a) * r), color: color)
+    });
+    bot = gridmesh(res_u: res_u, res_v: 2, field: fn(u: float, t: float) -> Vertex {
+        a = u * 2.0 * pi;
+        r = lerp(r_outer, r_inner, t);
+        (position: v3(cos(a) * r, y0, sin(a) * r), color: color)
+    });
+    combine([outer, inner, top, bot])
+}
+
+/// Builds a diagonal strut cylinder between arbitrary 3D points `p0` and `p1`.
+fn strut_between(p0: Vec3, p1: Vec3, radius: float, res_u: int, color: Color) -> Surface {
+    axis = sub3(p1, p0);
+    dir = norm3(axis);
+    ref_v = if abs(dir.y) < 0.85 { v3(0.0, 1.0, 0.0) } else { v3(1.0, 0.0, 0.0) };
+    u_ax = norm3(cross3(dir, ref_v));
+    v_ax = norm3(cross3(u_ax, dir));
+    cyl(p0, p1, u_ax, v_ax, radius, radius, res_u, color)
+}
+
+/// Diagonal rope lacing zig-zagging cleanly around a vertical drum shell.
+fn drum_rope_lacing(r: float, y0: float, y1: float, zig_count: int, rope_r: float) -> Surface {
+    segments = range(0, zig_count) |>> fn(i: int) -> Surface {
+        a0 = (i / zig_count) * 2.0 * pi;
+        am = ((i + 0.5) / zig_count) * 2.0 * pi;
+        a1 = ((i + 1.0) / zig_count) * 2.0 * pi;
+        p0 = v3(cos(a0) * r, y0, sin(a0) * r);
+        pm = v3(cos(am) * r, y1, sin(am) * r);
+        p1 = v3(cos(a1) * r, y0, sin(a1) * r);
+        // Subtle leather collar band midpoint ring lug
+        combine([
+            strut_between(p0, pm, rope_r, 6, rbr_rope),
+            strut_between(pm, p1, rope_r, 6, rbr_rope),
+        ])
+    };
+    combine(segments)
+}
+
+/// Large angled marching bass drum on an X-braced dark wood stand (origin at deck ground y=0).
+fn build_bass_drum_unit(with_sticks: bool) -> Surface {
+    r = 0.46;
+    half_len = 0.28;
+    center_y = 0.78;
+    tilt = 0.26; // slight upward tilt so parchment face catches heroic front lighting
+
+    // Drum body built vertically around Y then tilted around X to face +Z
+    shell_wood = cyl_y(0.0, -half_len, half_len, 0.0, r, r, 24, rbr_wood_mid);
+    head_top   = cyl_y(0.0, half_len - 0.015, half_len + 0.008, 0.0, r - 0.02, r - 0.02, 24, rbr_parchment);
+    head_bot   = cyl_y(0.0, -half_len - 0.008, -half_len + 0.015, 0.0, r - 0.02, r - 0.02, 24, rbr_parchment);
+
+    hoops = combine([
+        drum_hoop_y( half_len - 0.01, r - 0.025, r + 0.032, 0.055, 24, rbr_brass),
+        drum_hoop_y(-half_len + 0.01, r - 0.025, r + 0.032, 0.055, 24, rbr_brass),
+        drum_hoop_y( 0.0, r + 0.004, r + 0.018, 0.025, 24, rbr_brass),
+    ]);
+
+    ropes = drum_rope_lacing(r + 0.024, -half_len + 0.02, half_len - 0.02, 12, 0.012);
+
+    // Orient drum cylinder axis to face +Z (tilt slightly upward)
+    drum_wood_tilted = shell_wood
+        |> rotate_x(pi * 0.5 - tilt)
+        |> translate_surface(v3(0.0, center_y, 0.0))
+        |> merge_submeshes(name: "drum_wood")
+        |> material(roughness: 0.68, metallic: 0.0);
+
+    drum_heads_tilted = combine([head_top, head_bot])
+        |> rotate_x(pi * 0.5 - tilt)
+        |> translate_surface(v3(0.0, center_y, 0.0))
+        |> merge_submeshes(name: "drum_head")
+        |> material(roughness: 0.82, metallic: 0.0);
+
+    drum_brass_tilted = hoops
+        |> rotate_x(pi * 0.5 - tilt)
+        |> translate_surface(v3(0.0, center_y, 0.0))
+        |> merge_submeshes(name: "drum_brass")
+        |> material(roughness: 0.28, metallic: 0.88);
+
+    drum_rope_tilted = ropes
+        |> rotate_x(pi * 0.5 - tilt)
+        |> translate_surface(v3(0.0, center_y, 0.0))
+        |> merge_submeshes(name: "drum_rope")
+        |> material(roughness: 0.90, metallic: 0.0);
+
+    // X-braced dark wooden cradle stand grounded cleanly at y = 0
+    leg_z = 0.22;
+    leg_x_bot = 0.44;
+    leg_x_top = 0.34;
+    leg_y_top = 0.62;
+    stand_parts = combine([
+        // Front X legs
+        strut_between(v3(-leg_x_bot, 0.0,  leg_z), v3( leg_x_top, leg_y_top,  leg_z), 0.032, 6, rbr_wood_dark),
+        strut_between(v3( leg_x_bot, 0.0,  leg_z), v3(-leg_x_top, leg_y_top,  leg_z), 0.032, 6, rbr_wood_dark),
+        // Back X legs
+        strut_between(v3(-leg_x_bot, 0.0, -leg_z), v3( leg_x_top, leg_y_top, -leg_z), 0.032, 6, rbr_wood_dark),
+        strut_between(v3( leg_x_bot, 0.0, -leg_z), v3(-leg_x_top, leg_y_top, -leg_z), 0.032, 6, rbr_wood_dark),
+        // Cross stretchers
+        strut_between(v3(-0.32, 0.26,  leg_z), v3(-0.32, 0.26, -leg_z), 0.024, 6, rbr_wood_dark),
+        strut_between(v3( 0.32, 0.26,  leg_z), v3( 0.32, 0.26, -leg_z), 0.024, 6, rbr_wood_dark),
+        strut_between(v3(-0.30, 0.56,  leg_z), v3(-0.30, 0.56, -leg_z), 0.026, 6, rbr_wood_dark),
+        strut_between(v3( 0.30, 0.56,  leg_z), v3( 0.30, 0.56, -leg_z), 0.026, 6, rbr_wood_dark),
+        strut_between(v3(0.0, 0.30, -leg_z), v3(0.0, 0.30, leg_z), 0.028, 6, rbr_wood_dark),
+    ]);
+    stand = stand_parts
+        |> merge_submeshes(name: "drum_stand")
+        |> material(roughness: 0.72, metallic: 0.0);
+
+    sticks = if with_sticks {
+        combine([
+            strut_between(v3(-0.08, center_y + 0.02, 0.34), v3( 0.38, center_y + 0.38, 0.52), 0.015, 6, rbr_stick_wood),
+            strut_between(v3( 0.02, center_y - 0.04, 0.36), v3( 0.42, center_y + 0.24, 0.56), 0.015, 6, rbr_stick_wood),
+        ])
+            |> merge_submeshes(name: "drum_sticks")
+            |> material(roughness: 0.65, metallic: 0.0)
+    } else {
+        combine([])
+    };
+
+    combine([drum_wood_tilted, drum_heads_tilted, drum_brass_tilted, drum_rope_tilted, stand, sticks])
+}
+
+/// Shorter upright tribal/war drum on 4 flared wood legs (origin at deck ground y=0).
+fn build_upright_drum_unit() -> Surface {
+    r = 0.27;
+    y_bot = 0.14;
+    y_top = 0.72;
+
+    shell_wood = cyl_y(0.0, y_bot, y_top, 0.0, r * 0.94, r, 20, rbr_wood_mid)
+        |> merge_submeshes(name: "drum_wood")
+        |> material(roughness: 0.68, metallic: 0.0);
+
+    head_top = cyl_y(0.0, y_top - 0.01, y_top + 0.012, 0.0, r - 0.012, r - 0.012, 20, rbr_parchment)
+        |> merge_submeshes(name: "drum_head")
+        |> material(roughness: 0.82, metallic: 0.0);
+
+    hoops = combine([
+        drum_hoop_y(y_top - 0.01, r - 0.016, r + 0.022, 0.042, 20, rbr_brass),
+        drum_hoop_y(y_bot + 0.04, r * 0.94 - 0.012, r * 0.94 + 0.020, 0.038, 20, rbr_brass),
+    ])
+        |> merge_submeshes(name: "drum_brass")
+        |> material(roughness: 0.28, metallic: 0.88);
+
+    ropes = drum_rope_lacing(r + 0.012, y_bot + 0.06, y_top - 0.02, 10, 0.010)
+        |> merge_submeshes(name: "drum_rope")
+        |> material(roughness: 0.90, metallic: 0.0);
+
+    // 4 stout flared legs seated cleanly at y = 0
+    legs = range(0, 4) |>> fn(i: int) -> Surface {
+        a = (i / 4.0) * 2.0 * pi + pi * 0.25;
+        p_top = v3(cos(a) * (r * 0.88), y_bot + 0.14, sin(a) * (r * 0.88));
+        p_bot = v3(cos(a) * (r * 1.02), 0.0, sin(a) * (r * 1.02));
+        strut_between(p_bot, p_top, 0.024, 6, rbr_wood_dark)
+    };
+    stand = combine(legs)
+        |> merge_submeshes(name: "drum_stand")
+        |> material(roughness: 0.72, metallic: 0.0);
+
+    combine([shell_wood, head_top, hoops, ropes, stand])
+}
+
+/// Symmetrical curved marching & tribal drum formation seated on the concrete side decks.
+fn build_drum_ensemble() -> Surface {
+    y = rbr_deck_top_y;
+
+    bass_plain  = build_bass_drum_unit(false);
+    bass_sticks = build_bass_drum_unit(true);
+    upright     = build_upright_drum_unit();
+
+    // Place a mirrored drum unit at (side * x, y, z) rotated to face inward toward the runner
+    place_bass = fn(unit: Surface, x: float, z: float, yaw: float) -> Surface {
+        unit |> rotate_y(yaw) |> translate_surface(v3(x, y, z))
+    };
+    place_upright = fn(x: float, z: float) -> Surface {
+        upright |> translate_surface(v3(x, y, z))
+    };
+
+    // Left flank (-X): 3 sweeping bass drums seated flat on main deck (z > -0.95) + 2 foreground upright war drums
+    left_group = combine([
+        place_bass(bass_sticks, -3.92,  0.58,  0.72),
+        place_bass(bass_plain,  -3.22, -0.14,  0.54),
+        place_bass(bass_plain,  -2.38, -0.68,  0.34),
+        place_upright(-2.72,  0.66),
+        place_upright(-2.00,  0.04),
+    ]);
+
+    // Right flank (+X): exact mirrored rhythm
+    right_group = combine([
+        place_bass(bass_sticks,  3.92,  0.58, -0.72),
+        place_bass(bass_plain,   3.22, -0.14, -0.54),
+        place_bass(bass_plain,   2.38, -0.68, -0.34),
+        place_upright( 2.72,  0.66),
+        place_upright( 2.00,  0.04),
+    ]);
+
+    combine([left_group, right_group])
+}
+
+fn main() -> Surface {
+    combine([
+        build_brutalist_plinth(),
+        build_monolith(),
+        build_winged_statue(),
+        build_drum_ensemble(),
+    ])
+}

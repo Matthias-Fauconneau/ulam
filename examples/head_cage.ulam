@@ -27,13 +27,13 @@ let head_cage_params = (
     neck_ratio: 1.15400,          // neck half-width / jaw_width (keeps continuous neck->jaw budget)
 
     // Continuous sagittal envelope controls (single flow from neck -> submental -> chin -> brow -> occiput)
-    chin_fwd: -0.00443,            // anterior chin (menton) offset relative to landmark
-    throat_z_offset: -0.00441,    // anterior neck base offset relative to landmark
+    chin_fwd: -0.00936,            // anterior chin (menton) offset relative to landmark
+    throat_z_offset: -0.01618,    // anterior neck base offset relative to landmark
     nape_z_offset: 0.018,       // posterior neck base offset relative to landmark
     occiput_z_offset: 0.00088,   // posterior occiput peak offset relative to landmark
     brow_z_offset: 0.00000,       // broad brow-plane anterior offset relative to landmark
-    submental_y_offset: 0.01135,  // vertical offset of the 2D (y, z) submental shelf height
-    submental_z_offset: 0.01312,  // anterior offset of the throat->shelf corner relative to throat
+    submental_y_offset: 0.00928,  // vertical offset of the 2D (y, z) submental shelf height
+    submental_z_offset: 0.01742,  // anterior offset of the throat->shelf corner relative to throat
 
     // Optional Stage 2 local-loop / sculpting parameters (unused while fitting the macro cage)
     nose_proj: 0.024,
@@ -217,11 +217,11 @@ fn make_anatomical_head_cage() -> QuadCage {
     btc = p.brow_to_chin;
     ch = p.cranial_height;
 
-    // 2D (y, z) submental shelf anchor — lets actual edge loops carry the horizontal shelf in Y
-    // instead of forcing a uniform-y z_front(v) spline to approximate dz/dy -> infinity.
-    y_submental = clamp(p.y_chin_eff - 0.006 + cp.submental_y_offset, p.y_neck_base + 0.008, p.y_chin_eff + 0.008);
+    // 2D (y, z) submental shelf anchor — keeps r=1 strictly below menton (r=3) so the front chin
+    // forms one smooth tapered curve instead of a bunched flat double-wave shelf.
+    y_submental = clamp(p.y_chin_eff - 0.006 + cp.submental_y_offset, p.y_neck_base + 0.006, p.y_chin_eff + 0.000);
     z_submental = p.z_throat + cp.submental_z_offset;
-    y_menton = p.y_chin_eff + 0.010;
+    y_menton = p.y_chin_eff + 0.004;
 
     y_top = p.y_brow_eff + lerp(0.52, 0.78, clamp(cp.crown_roundness, 0.0, 1.0)) * ch;
     hw_top = p.hw_shoulder;
@@ -269,17 +269,19 @@ fn make_anatomical_head_cage() -> QuadCage {
             // (r=1 throat-neck corner, r=2 horizontal under-chin shelf, r=3 menton -> gonion rail).
             mandible_arc = sin(clamp(v / 0.55, 0.0, 1.0) * pi);
             y_side = lerp(p.y_neck_base, y_top, v) + 0.008 * btc * mandible_arc;
-            // Explicit oblique jaw rail on r=3: rises from menton (u=0) toward gonion below the earlobe (u=0.5)
-            y_gonion = lerp(y_menton, p.y_nose_eff - 0.008, smoothstep(0.18, 0.56, u) * (1.0 - smoothstep(0.56, 0.90, u)));
+            // Oblique jaw rail on r=3: curves upward immediately from menton (u=0) toward gonion (u=0.56)
+            // with zero flat horizontal band across the front chin.
+            y_gonion = lerp(y_menton, p.y_nose_eff - 0.006, smoothstep(0.0, 0.56, u) * (1.0 - smoothstep(0.56, 0.90, u)));
             y_front = if r == 1 {
                 y_submental
             } else if r == 2 {
-                y_submental + 0.003
+                lerp(y_submental, y_gonion, 0.45)
             } else if r == 3 {
                 y_gonion
             } else {
                 v_upper = (r - 3) / (rows - 4);
-                lerp(y_gonion, y_top, v_upper)
+                y_gonion_ref = lerp(p.y_chin_eff + 0.010, p.y_nose_eff - 0.008, smoothstep(0.18, 0.56, u) * (1.0 - smoothstep(0.56, 0.90, u)));
+                lerp(y_gonion_ref, y_top, v_upper)
             };
             y_val = lerp(y_side, y_front, u_front);
 
@@ -431,8 +433,8 @@ fn build_head_cage_surface(
             (center: v3(0.000, lerp(p.y_nose_eff, p.y_eye_eff, 0.30), p.z_face + 0.010), radii: v3(0.022, 0.018, 0.034), rings: 1, scale: 0.74),
         ];
         orbital_open_loops = [
-            (center: v3( 0.027, p.y_eye_eff - 0.002, p.z_brow - 0.006), radii: v3(0.021, 0.0175, 0.032), rings: 2, scale: 0.78, depth: 0.0075, crease: 0.60),
-            (center: v3(-0.027, p.y_eye_eff - 0.002, p.z_brow - 0.006), radii: v3(0.021, 0.0175, 0.032), rings: 2, scale: 0.78, depth: 0.0075, crease: 0.60),
+            (center: v3( 0.032, p.y_eye_eff - 0.002, p.z_brow - 0.006), radii: v3(0.021, 0.0175, 0.032), rings: 2, scale: 0.78, depth: 0.0075, crease: 0.60),
+            (center: v3(-0.032, p.y_eye_eff - 0.002, p.z_brow - 0.006), radii: v3(0.021, 0.0175, 0.032), rings: 2, scale: 0.78, depth: 0.0075, crease: 0.60),
         ];
         // Semi-sharp Catmull-Clark crease along the r=3 mandibular border (menton -> gonion)
         // so subdivision preserves a crisp jawline over the neck instead of softening it into a pillow.
@@ -442,8 +444,8 @@ fn build_head_cage_surface(
             (a: vert_idx(3, i0), b: vert_idx(3, i1), sharpness: s)
         };
         jaw_creases = [
-            jaw_edge(0, 1, 0.70), jaw_edge(1, 2, 0.78), jaw_edge(2, 3, 0.82), jaw_edge(3, 4, 0.72),
-            jaw_edge(0, 15, 0.70), jaw_edge(15, 14, 0.78), jaw_edge(14, 13, 0.82), jaw_edge(13, 12, 0.72),
+            jaw_edge(0, 1, 0.20), jaw_edge(1, 2, 0.45), jaw_edge(2, 3, 0.72), jaw_edge(3, 4, 0.65),
+            jaw_edge(0, 15, 0.20), jaw_edge(15, 14, 0.45), jaw_edge(14, 13, 0.72), jaw_edge(13, 12, 0.65),
         ];
         cage_to_surface(
             cage: cage,

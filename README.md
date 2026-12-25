@@ -44,6 +44,7 @@
   <tr>
     <td><a href="examples/armored_mannequin.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/armored_mannequin.webp" alt="armored_mannequin" /></a></td>
     <td><a href="examples/disguised_face.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/disguised_face.webp" alt="disguised_face" /></a></td>
+    <td><a href="examples/run_boy_run.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/run_boy_run.webp" alt="run_boy_run" /></a></td>
   </tr>
 </table>
 

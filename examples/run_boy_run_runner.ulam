@@ -1,0 +1,232 @@
+#!/usr/bin/env -S ulam common.ulam run_boy_run_monolith.ulam run_boy_run_drums.ulam run_boy_run_runner.ulam
+// Stylized matte-obsidian mid-stride runner silhouette with coat tails and flowing scarf
+// for the "Run Boy Run" diorama scene.
+
+// --- Runner Palette (Linear RGB PBR Albedo) ---
+let rbr_obsidian_coat: Color  = (r: 0.045, g: 0.047, b: 0.052);
+let rbr_obsidian_skin: Color  = (r: 0.068, g: 0.070, b: 0.076);
+let rbr_obsidian_scarf: Color = (r: 0.088, g: 0.090, b: 0.098);
+let rbr_obsidian_boot: Color  = (r: 0.032, g: 0.033, b: 0.036);
+
+/// Builds a smooth tapered ellipsoid-section limb between two joint points `p0` and `p1`.
+fn runner_segment(
+    p0: Vec3,
+    p1: Vec3,
+    rx0: float,
+    rz0: float,
+    rx1: float,
+    rz1: float,
+    res_u: int,
+    color: Color
+) -> Surface {
+    axis = sub3(p1, p0);
+    length = len3(axis);
+    dir = if length > 0.0001 { scale3(axis, 1.0 / length) } else { v3(0.0, 1.0, 0.0) };
+    ref_v = if abs(dir.z) < 0.85 { v3(0.0, 0.0, 1.0) } else { v3(1.0, 0.0, 0.0) };
+    u_ax = norm3(cross3(dir, ref_v));
+    v_ax = norm3(cross3(u_ax, dir));
+
+    body = gridmesh(res_u: res_u, res_v: 6, field: fn(u: float, t: float) -> Vertex {
+        a = u * 2.0 * pi;
+        // Slight organic mid-limb muscle swell
+        swell = 1.0 + 0.08 * sin(t * pi);
+        rx = lerp(rx0, rx1, t) * swell;
+        rz = lerp(rz0, rz1, t) * swell;
+        pos = add3(lerp3(p0, p1, t), add3(scale3(u_ax, cos(a) * rx), scale3(v_ax, sin(a) * rz)));
+        (position: pos, color: color)
+    });
+    cap0 = gridmesh(res_u: res_u, res_v: 2, field: fn(u: float, t: float) -> Vertex {
+        a = u * 2.0 * pi;
+        pos = add3(p0, add3(scale3(u_ax, cos(a) * rx0 * t), scale3(v_ax, sin(a) * rz0 * t)));
+        (position: pos, color: color)
+    });
+    cap1 = gridmesh(res_u: res_u, res_v: 2, field: fn(u: float, t: float) -> Vertex {
+        a = u * 2.0 * pi;
+        pos = add3(p1, add3(scale3(u_ax, cos(a) * rx1 * t), scale3(v_ax, sin(a) * rz1 * t)));
+        (position: pos, color: color)
+    });
+    combine([body, cap0, cap1])
+}
+
+/// Builds a spherical joint cap at `center` with radius `r`.
+fn runner_joint(center: Vec3, r: float, color: Color) -> Surface {
+    gridmesh(res_u: 10, res_v: 6, field: fn(u: float, t: float) -> Vertex {
+        theta = u * 2.0 * pi;
+        phi = t * pi;
+        sp = sin(phi);
+        pos = add3(center, v3(cos(theta) * sp * r, cos(phi) * r, sin(theta) * sp * r));
+        (position: pos, color: color)
+    })
+}
+
+/// Thick flowing wind-swept ribbon mesh for scarf tails or coat panels.
+fn flowing_ribbon(
+    root: Vec3,
+    length: float,
+    width0: float,
+    width1: float,
+    thickness: float,
+    drop: float,
+    wave_amp: float,
+    wave_freq: float,
+    phase: float,
+    spread_x: float,
+    color: Color
+) -> Surface {
+    center_pt = fn(u: float) -> Vec3 {
+        v3(
+            root.x + spread_x * u + sin(u * wave_freq * pi + phase) * wave_amp * u,
+            root.y - drop * u * u + cos(u * (wave_freq * 0.85) * pi + phase) * wave_amp * 0.55 * u,
+            root.z - length * u
+        )
+    };
+    top = gridmesh(res_u: 18, res_v: 4, field: fn(u: float, t: float) -> Vertex {
+        c = center_pt(u);
+        w = lerp(width0, width1, u) * 0.5;
+        s = (t - 0.5) * 2.0;
+        arch = (1.0 - s * s) * 0.025;
+        (position: v3(c.x + s * w * 0.45, c.y + arch + thickness * 0.5, c.z - abs(s) * 0.03), color: color)
+    });
+    bot = gridmesh(res_u: 18, res_v: 4, field: fn(u: float, t: float) -> Vertex {
+        c = center_pt(u);
+        w = lerp(width0, width1, u) * 0.5;
+        s = (0.5 - t) * 2.0;
+        arch = (1.0 - s * s) * 0.025;
+        (position: v3(c.x + s * w * 0.45, c.y + arch - thickness * 0.5, c.z - abs(s) * 0.03), color: color)
+    });
+    combine([top, bot])
+}
+
+/// Dynamic mid-stride stylized runner placed in canonical local coordinates (lowest foot at y=0, facing +Z).
+fn build_runner_local() -> Surface {
+    // --- Joint Coordinates (leaning ~24° forward sprint pose) ---
+    hip_center = v3(0.0, 0.96, 0.0);
+    waist      = v3(0.0, 1.18, 0.12);
+    chest_top  = v3(0.0, 1.48, 0.28);
+    neck_base  = v3(0.0, 1.54, 0.30);
+    head_c     = v3(0.0, 1.72, 0.38);
+
+    // Shoulders twisted dynamically (left shoulder forward, right shoulder back)
+    sh_l = v3(-0.22, 1.45, 0.33);
+    sh_r = v3( 0.22, 1.45, 0.22);
+
+    // Arms in crisp counter-swing
+    el_l = v3(-0.30, 1.24, 0.56);
+    ha_l = v3(-0.20, 1.46, 0.72); // left arm punched forward & up
+
+    el_r = v3( 0.34, 1.22, -0.02);
+    ha_r = v3( 0.38, 1.06, -0.22); // right arm sweeping back
+
+    // Legs in heroic mid-stride
+    hip_l = v3(-0.11, 0.94, 0.00);
+    kn_l  = v3(-0.12, 0.52, -0.26);
+    ak_l  = v3(-0.12, 0.16, -0.60);
+    toe_l = v3(-0.12, 0.03, -0.44); // rear push-off foot just kissing ground y=0
+
+    hip_r = v3( 0.11, 0.96, 0.02);
+    kn_r  = v3( 0.14, 0.78, 0.44);  // front knee punched high
+    ak_r  = v3( 0.14, 0.38, 0.24);
+    toe_r = v3( 0.14, 0.26, 0.40);
+
+    // --- Coat & Torso ---
+    torso = combine([
+        runner_segment(hip_center, waist,     0.155, 0.125, 0.145, 0.115, 12, rbr_obsidian_coat),
+        runner_segment(waist,      chest_top, 0.145, 0.115, 0.205, 0.135, 12, rbr_obsidian_coat),
+        runner_joint(sh_l, 0.088, rbr_obsidian_coat),
+        runner_joint(sh_r, 0.088, rbr_obsidian_coat),
+        // Raised brutalist coat collar framing neck & jaw
+        runner_segment(v3(0.0, 1.48, 0.26), v3(0.0, 1.60, 0.28), 0.115, 0.105, 0.105, 0.095, 10, rbr_obsidian_coat),
+    ]);
+
+    // Billowing split coat tails flying backward behind the sprint
+    coat_tails = combine([
+        flowing_ribbon(v3(-0.10, 0.98, -0.06), 0.78, 0.28, 0.42, 0.035, 0.18, 0.08, 1.2, 0.0, -0.14, rbr_obsidian_coat),
+        flowing_ribbon(v3( 0.10, 0.98, -0.06), 0.74, 0.28, 0.40, 0.035, 0.22, 0.09, 1.3, 1.1,  0.12, rbr_obsidian_coat),
+        flowing_ribbon(v3( 0.00, 1.00, -0.08), 0.62, 0.22, 0.30, 0.028, 0.14, 0.06, 1.0, 0.6,  0.00, rbr_obsidian_coat),
+    ]);
+
+    // --- Head & Swept Hair ---
+    head = combine([
+        runner_segment(neck_base, v3(0.0, 1.64, 0.34), 0.064, 0.062, 0.058, 0.060, 10, rbr_obsidian_skin),
+        // Sculpted jawline + cranium
+        runner_segment(v3(0.0, 1.62, 0.37), v3(0.0, 1.79, 0.38), 0.072, 0.092, 0.096, 0.115, 12, rbr_obsidian_skin),
+        runner_joint(head_c, 0.098, rbr_obsidian_skin),
+        // Swept-back angular hair crest for crisp speed silhouette
+        runner_segment(v3(0.0, 1.78, 0.39), v3(0.0, 1.84, 0.24), 0.094, 0.075, 0.055, 0.042, 8, rbr_obsidian_boot),
+    ]);
+
+    // --- Arms & Fists ---
+    arms = combine([
+        runner_segment(sh_l, el_l, 0.072, 0.072, 0.058, 0.058, 10, rbr_obsidian_coat),
+        runner_joint(el_l, 0.058, rbr_obsidian_coat),
+        runner_segment(el_l, ha_l, 0.058, 0.058, 0.046, 0.046, 10, rbr_obsidian_coat),
+        runner_joint(ha_l, 0.056, rbr_obsidian_skin),
+
+        runner_segment(sh_r, el_r, 0.072, 0.072, 0.058, 0.058, 10, rbr_obsidian_coat),
+        runner_joint(el_r, 0.058, rbr_obsidian_coat),
+        runner_segment(el_r, ha_r, 0.058, 0.058, 0.046, 0.046, 10, rbr_obsidian_coat),
+        runner_joint(ha_r, 0.056, rbr_obsidian_skin),
+    ]);
+
+    // --- Legs & Boots ---
+    legs = combine([
+        // Left driving leg (rear)
+        runner_segment(hip_l, kn_l, 0.096, 0.096, 0.068, 0.072, 10, rbr_obsidian_coat),
+        runner_joint(kn_l, 0.068, rbr_obsidian_coat),
+        runner_segment(kn_l, ak_l, 0.066, 0.070, 0.048, 0.052, 10, rbr_obsidian_coat),
+        // Right high-drive leg (front)
+        runner_segment(hip_r, kn_r, 0.096, 0.096, 0.068, 0.072, 10, rbr_obsidian_coat),
+        runner_joint(kn_r, 0.068, rbr_obsidian_coat),
+        runner_segment(kn_r, ak_r, 0.066, 0.070, 0.048, 0.052, 10, rbr_obsidian_coat),
+    ]);
+
+    boots = combine([
+        runner_segment(ak_l, toe_l, 0.056, 0.062, 0.048, 0.042, 8, rbr_obsidian_boot),
+        runner_joint(ak_l, 0.056, rbr_obsidian_boot),
+        runner_segment(ak_r, toe_r, 0.056, 0.062, 0.048, 0.042, 8, rbr_obsidian_boot),
+        runner_joint(ak_r, 0.056, rbr_obsidian_boot),
+    ]);
+
+    // --- Flowing Scarf ---
+    scarf_wrap = runner_segment(v3(0.0, 1.50, 0.30), v3(0.0, 1.61, 0.32), 0.118, 0.118, 0.112, 0.112, 12, rbr_obsidian_scarf);
+    scarf_tails = combine([
+        flowing_ribbon(v3(-0.04, 1.56, 0.20), 0.96, 0.14, 0.09, 0.022, 0.04, 0.09, 1.6, 0.2, -0.08, rbr_obsidian_scarf),
+        flowing_ribbon(v3( 0.05, 1.52, 0.20), 0.80, 0.12, 0.08, 0.020, 0.12, 0.08, 1.4, 1.8,  0.10, rbr_obsidian_scarf),
+    ]);
+
+    // Combine with distinct material roughnesses for subtle obsidian edge readability
+    coat_mesh = combine([torso, coat_tails, arms, legs])
+        |> merge_submeshes(name: "runner_coat")
+        |> material(roughness: 0.56, metallic: 0.06);
+
+    head_mesh = head
+        |> merge_submeshes(name: "runner_head")
+        |> material(roughness: 0.48, metallic: 0.04);
+
+    boots_mesh = boots
+        |> merge_submeshes(name: "runner_boots")
+        |> material(roughness: 0.36, metallic: 0.10);
+
+    scarf_mesh = combine([scarf_wrap, scarf_tails])
+        |> merge_submeshes(name: "runner_scarf")
+        |> material(roughness: 0.82, metallic: 0.0);
+
+    combine([coat_mesh, head_mesh, boots_mesh, scarf_mesh])
+}
+
+/// Positions the runner Hero cleanly on top of the central raised concrete causeway.
+fn build_runner() -> Surface {
+    build_runner_local()
+        |> rotate_y(-0.22) // heroic dynamic diagonal toward front-left
+        |> place(on: yaw_frame(v3(-0.08, rbr_runway_top_y + 0.03, 2.02), 0.0, 1.12))
+}
+
+fn main() -> Surface {
+    combine([
+        build_brutalist_plinth(),
+        build_monolith(),
+        build_winged_statue(),
+        build_drum_ensemble(),
+        build_runner(),
+    ])
+}

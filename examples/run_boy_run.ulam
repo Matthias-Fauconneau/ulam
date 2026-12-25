@@ -1,0 +1,16 @@
+#!/usr/bin/env -S ulam common.ulam run_boy_run_monolith.ulam run_boy_run_drums.ulam run_boy_run_runner.ulam run_boy_run.ulam
+// Complete "Run Boy Run" diorama scene combining:
+// - Stepped brutalist concrete plinth & central causeway
+// - Split brutalist monolith with faceted pale-limestone winged statue
+// - Symmetrical tribal / marching drum arc (brass hoops, rope lacing, drumsticks)
+// - Dynamic matte-obsidian mid-stride runner silhouette with coat tails & scarf
+
+fn main() -> Surface {
+    combine([
+        build_brutalist_plinth(),
+        build_monolith(),
+        build_winged_statue(),
+        build_drum_ensemble(),
+        build_runner(),
+    ])
+}

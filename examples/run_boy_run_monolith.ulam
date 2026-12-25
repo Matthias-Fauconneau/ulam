@@ -1,0 +1,470 @@
+#!/usr/bin/env -S ulam common.ulam run_boy_run_monolith.ulam
+// Stepped brutalist concrete plinth, split monolith, and faceted winged statue
+// for the "Run Boy Run" diorama scene.
+
+// --- Shared Scene Palette (Linear RGB PBR Albedo) ---
+let rbr_concrete_dark: Color   = (r: 0.055, g: 0.055, b: 0.052);
+let rbr_concrete_mid: Color    = (r: 0.105, g: 0.104, b: 0.098);
+let rbr_concrete_light: Color  = (r: 0.165, g: 0.162, b: 0.150);
+let rbr_limestone: Color       = (r: 0.72,  g: 0.68,  b: 0.59);
+let rbr_limestone_shade: Color = (r: 0.50,  g: 0.47,  b: 0.40);
+let rbr_limestone_edge: Color  = (r: 0.84,  g: 0.80,  b: 0.71);
+
+// --- Shared Scene Anchor Constants ---
+let rbr_runway_top_y: float = 0.92;
+let rbr_deck_top_y: float   = 0.86;
+let rbr_monolith_z: float   = -2.15;
+
+// --- Faceted Solid Geometry Helpers ---
+
+/// Builds a closed 8-corner tapered frustum/hexahedron from 4 bottom corners
+/// (b00, b10, b11, b01 in CCW order looking from +Y) and 4 top corners (t00, t10, t11, t01).
+fn tapered_box(
+    b00: Vec3, b10: Vec3, b11: Vec3, b01: Vec3,
+    t00: Vec3, t10: Vec3, t11: Vec3, t01: Vec3,
+    color_side: Color,
+    color_top: Color,
+    color_bottom: Color
+) -> Surface {
+    combine([
+        quad_face(b01, b11, t11, t01, color_side), // +Z front
+        quad_face(b10, b00, t00, t10, color_side), // -Z back
+        quad_face(b11, b10, t10, t11, color_side), // +X right
+        quad_face(b00, b01, t01, t00, color_side), // -X left
+        quad_face(t01, t11, t10, t00, color_top),  // +Y top
+        quad_face(b00, b10, b11, b01, color_bottom), // -Y bottom
+    ])
+}
+
+/// Convenience helper for an axis-symmetric tapered concrete pier centered at (cx, cz).
+fn tapered_pier(
+    cx: float,
+    cz: float,
+    y0: float,
+    y1: float,
+    bx: float,
+    bz: float,
+    tx: float,
+    tz: float,
+    color_side: Color,
+    color_top: Color
+) -> Surface {
+    tapered_box(
+        v3(cx - bx, y0, cz - bz),
+        v3(cx + bx, y0, cz - bz),
+        v3(cx + bx, y0, cz + bz),
+        v3(cx - bx, y0, cz + bz),
+        v3(cx - tx, y1, cz - tz),
+        v3(cx + tx, y1, cz - tz),
+        v3(cx + tx, y1, cz + tz),
+        v3(cx - tx, y1, cz + tz),
+        color_side,
+        color_top,
+        rbr_concrete_dark
+    )
+}
+
+/// Faceted stone segment between two cross-sections centered at p0 and p1,
+/// with local half-widths (rx, rz) and diamond/hexagonal profile for crisp sculpted planes.
+fn faceted_limb(
+    p0: Vec3,
+    p1: Vec3,
+    rx0: float,
+    rz0: float,
+    rx1: float,
+    rz1: float,
+    sides: int,
+    color: Color
+) -> Surface {
+    axis = sub3(p1, p0);
+    length = len3(axis);
+    dir = if length > 0.0001 { scale3(axis, 1.0 / length) } else { v3(0.0, 1.0, 0.0) };
+    ref_vec = if abs(dir.z) < 0.85 { v3(0.0, 0.0, 1.0) } else { v3(1.0, 0.0, 0.0) };
+    right_vec = norm3(cross3(dir, ref_vec));
+    fwd_vec = norm3(cross3(right_vec, dir));
+
+    ring_pt = fn(center: Vec3, angle: float, rx: float, rz: float) -> Vec3 {
+        add3(center, add3(scale3(right_vec, cos(angle) * rx), scale3(fwd_vec, sin(angle) * rz)))
+    };
+
+    faces = range(0, sides) |>> fn(i: int) -> Surface {
+        a0 = (i / sides) * 2.0 * pi;
+        a1 = ((i + 1) / sides) * 2.0 * pi;
+        q0 = ring_pt(p0, a0, rx0, rz0);
+        q1 = ring_pt(p0, a1, rx0, rz0);
+        q2 = ring_pt(p1, a1, rx1, rz1);
+        q3 = ring_pt(p1, a0, rx1, rz1);
+        shade = if (i % 2) == 0 { color } else { lerp_color(color, rbr_limestone_shade, 0.35) };
+        quad_face(q0, q1, q2, q3, shade)
+    };
+    cap0 = range(0, sides) |>> fn(i: int) -> Surface {
+        a0 = (i / sides) * 2.0 * pi;
+        a1 = ((i + 1) / sides) * 2.0 * pi;
+        q0 = ring_pt(p0, a1, rx0, rz0);
+        q1 = ring_pt(p0, a0, rx0, rz0);
+        quad_face(p0, q0, q1, p0, rbr_limestone_shade)
+    };
+    cap1 = range(0, sides) |>> fn(i: int) -> Surface {
+        a0 = (i / sides) * 2.0 * pi;
+        a1 = ((i + 1) / sides) * 2.0 * pi;
+        q0 = ring_pt(p1, a0, rx1, rz1);
+        q1 = ring_pt(p1, a1, rx1, rz1);
+        quad_face(p1, q0, q1, p1, rbr_limestone_edge)
+    };
+    combine([combine(faces), combine(cap0), combine(cap1)])
+}
+
+/// Sculpted angular stone feather blade spanning from `root` to `tip`,
+/// with a raised front ridge and bevelled edges so light catches each rib sharply.
+fn stone_feather(
+    root: Vec3,
+    tip: Vec3,
+    width_root: float,
+    width_mid: float,
+    thickness: float,
+    color_front: Color,
+    color_back: Color
+) -> Surface {
+    axis = sub3(tip, root);
+    length = len3(axis);
+    dir = norm3(axis);
+    // Perpendicular width axis roughly in XY plane.
+    up_perp = norm3(cross3(v3(0.0, 0.0, 1.0), dir));
+    thick_axis = norm3(cross3(dir, up_perp));
+
+    mid = lerp3(root, tip, 0.62);
+    t_half = thickness * 0.5;
+
+    // 4-point cross-section diamond (top, front ridge, bottom, back ridge)
+    r_top   = add3(root, scale3(up_perp, width_root * 0.5));
+    r_bot   = sub3(root, scale3(up_perp, width_root * 0.5));
+    r_front = add3(root, scale3(thick_axis, t_half));
+    r_back  = sub3(root, scale3(thick_axis, t_half));
+
+    m_top   = add3(mid, scale3(up_perp, width_mid * 0.5));
+    m_bot   = sub3(mid, scale3(up_perp, width_mid * 0.5));
+    m_front = add3(mid, scale3(thick_axis, t_half * 0.92));
+    m_back  = sub3(mid, scale3(thick_axis, t_half * 0.85));
+
+    combine([
+        // Root -> mid shaft
+        quad_face(r_top, r_front, m_front, m_top, color_front),
+        quad_face(r_front, r_bot, m_bot, m_front, lerp_color(color_front, color_back, 0.35)),
+        quad_face(r_bot, r_back, m_back, m_bot, color_back),
+        quad_face(r_back, r_top, m_top, m_back, lerp_color(color_back, rbr_limestone_shade, 0.45)),
+        // Mid -> sharp chisel tip
+        quad_face(m_top, m_front, tip, m_top, color_front),
+        quad_face(m_front, m_bot, tip, m_front, lerp_color(color_front, color_back, 0.35)),
+        quad_face(m_bot, m_back, tip, m_bot, color_back),
+        quad_face(m_back, m_top, tip, m_back, lerp_color(color_back, rbr_limestone_shade, 0.45)),
+        // Root cap
+        quad_face(r_top, r_back, r_bot, r_front, color_back),
+    ])
+}
+
+// --- 1. Stepped Brutalist Plinth & Runway ---
+
+fn build_brutalist_plinth() -> Surface {
+    base_slab = box_mesh(-5.35, 5.35, 0.0, 0.24, -3.15, 3.25, rbr_concrete_dark);
+
+    // Sub-step extending slightly forward/sideways for grounded diorama base
+    left_step1  = box_mesh(-4.95, -0.96, 0.24, 0.44, 1.38, 2.38, rbr_concrete_mid);
+    right_step1 = box_mesh( 0.96,  4.95, 0.24, 0.44, 1.38, 2.38, rbr_concrete_mid);
+
+    left_step2  = box_mesh(-4.95, -0.96, 0.44, 0.65, 0.80, 1.82, rbr_concrete_mid);
+    right_step2 = box_mesh( 0.96,  4.95, 0.44, 0.65, 0.80, 1.82, rbr_concrete_mid);
+
+    // Main drum terrace decks (left & right of the central runway)
+    left_deck  = box_mesh(-4.95, -0.96, 0.24, rbr_deck_top_y, -2.95, 1.18, rbr_concrete_mid);
+    right_deck = box_mesh( 0.96,  4.95, 0.24, rbr_deck_top_y, -2.95, 1.18, rbr_concrete_mid);
+
+    // Subtle crisp concrete edge curbs along the drum deck sides
+    left_curb  = box_mesh(-4.95, -4.75, rbr_deck_top_y, rbr_deck_top_y + 0.06, -2.95, 1.18, rbr_concrete_light);
+    right_curb = box_mesh( 4.75,  4.95, rbr_deck_top_y, rbr_deck_top_y + 0.06, -2.95, 1.18, rbr_concrete_light);
+
+    // Subtle expansion seam inset strips flanking the central runway
+    left_seam  = box_mesh(-0.98, -0.90, 0.24, 0.72, -2.95, 3.05, rbr_concrete_dark);
+    right_seam = box_mesh( 0.90,  0.98, 0.24, 0.72, -2.95, 3.05, rbr_concrete_dark);
+
+    // Monumental central raised causeway / runway block jutting boldly forward
+    runway = box_mesh(-0.90, 0.90, 0.0, rbr_runway_top_y, -2.95, 3.55, rbr_concrete_light);
+    runway_bevel = tapered_box(
+        v3(-0.90, rbr_runway_top_y, -2.95),
+        v3( 0.90, rbr_runway_top_y, -2.95),
+        v3( 0.90, rbr_runway_top_y,  3.55),
+        v3(-0.90, rbr_runway_top_y,  3.55),
+        v3(-0.87, rbr_runway_top_y + 0.03, -2.92),
+        v3( 0.87, rbr_runway_top_y + 0.03, -2.92),
+        v3( 0.87, rbr_runway_top_y + 0.03,  3.52),
+        v3(-0.87, rbr_runway_top_y + 0.03,  3.52),
+        rbr_concrete_mid,
+        rbr_concrete_light,
+        rbr_concrete_dark
+    );
+
+    // Broad stepped pedestal rising behind the runner up to the monolith base
+    rear_step1 = box_mesh(-2.45, 2.45, rbr_deck_top_y, 1.08, -2.95, -0.95, rbr_concrete_mid);
+    rear_step2 = box_mesh(-2.15, 2.15, 1.08, 1.28, -2.95, -1.25, rbr_concrete_mid);
+    rear_step3 = box_mesh(-1.85, 1.85, 1.28, 1.48, -2.95, -1.52, rbr_concrete_light);
+
+    plinth = combine([
+        base_slab,
+        left_step1, right_step1,
+        left_step2, right_step2,
+        left_deck, right_deck,
+        left_curb, right_curb,
+        left_seam, right_seam,
+        runway, runway_bevel,
+        rear_step1, rear_step2, rear_step3,
+    ]);
+    plinth
+        |> merge_submeshes(name: "plinth")
+        |> material(roughness: 0.88, metallic: 0.0)
+}
+
+// --- 2. Split Brutalist Monolith ---
+
+fn build_monolith() -> Surface {
+    z_back = rbr_monolith_z;
+
+    // Towering twin split piers separated by a deep vertical shadow slit
+    left_pier = tapered_box(
+        v3(-0.96, 1.45, z_back - 0.56),
+        v3(-0.14, 1.45, z_back - 0.56),
+        v3(-0.14, 1.45, z_back + 0.56),
+        v3(-0.96, 1.45, z_back + 0.56),
+        v3(-0.70, 6.75, z_back - 0.36),
+        v3(-0.13, 6.75, z_back - 0.36),
+        v3(-0.13, 6.75, z_back + 0.38),
+        v3(-0.70, 6.75, z_back + 0.38),
+        rbr_concrete_light,
+        rbr_concrete_light,
+        rbr_concrete_dark
+    );
+    right_pier = tapered_box(
+        v3( 0.14, 1.45, z_back - 0.56),
+        v3( 0.96, 1.45, z_back - 0.56),
+        v3( 0.96, 1.45, z_back + 0.56),
+        v3( 0.14, 1.45, z_back + 0.56),
+        v3( 0.13, 6.75, z_back - 0.36),
+        v3( 0.70, 6.75, z_back - 0.36),
+        v3( 0.70, 6.75, z_back + 0.38),
+        v3( 0.13, 6.75, z_back + 0.38),
+        rbr_concrete_light,
+        rbr_concrete_light,
+        rbr_concrete_dark
+    );
+
+    // Dark recessed core backing inside the slit so the vertical reveal reads razor-sharp
+    slit_core = box_mesh(-0.20, 0.20, 1.45, 6.45, z_back - 0.42, z_back - 0.05, rbr_concrete_dark);
+
+    // Stepped flanking brutalist buttresses stepping cleanly outward
+    buttress_pair = fn(x_in: float, x_out: float, y_top: float, z_front: float, shade: Color) -> Surface {
+        l = tapered_box(
+            v3(-x_out, 1.45, z_back - 0.52),
+            v3(-x_in,  1.45, z_back - 0.52),
+            v3(-x_in,  1.45, z_front),
+            v3(-x_out, 1.45, z_front),
+            v3(-(x_out - 0.12), y_top, z_back - 0.40),
+            v3(-(x_in  - 0.05), y_top, z_back - 0.40),
+            v3(-(x_in  - 0.05), y_top, z_front - 0.14),
+            v3(-(x_out - 0.12), y_top, z_front - 0.14),
+            shade,
+            rbr_concrete_light,
+            rbr_concrete_dark
+        );
+        r = tapered_box(
+            v3(x_in,  1.45, z_back - 0.52),
+            v3(x_out, 1.45, z_back - 0.52),
+            v3(x_out, 1.45, z_front),
+            v3(x_in,  1.45, z_front),
+            v3(x_in  - 0.05, y_top, z_back - 0.40),
+            v3(x_out - 0.12, y_top, z_back - 0.40),
+            v3(x_out - 0.12, y_top, z_front - 0.14),
+            v3(x_in  - 0.05, y_top, z_front - 0.14),
+            shade,
+            rbr_concrete_light,
+            rbr_concrete_dark
+        );
+        combine([l, r])
+    };
+
+    b1 = buttress_pair(0.90, 1.42, 4.72, z_back + 0.46, rbr_concrete_mid);
+    b2 = buttress_pair(1.34, 1.84, 3.68, z_back + 0.36, rbr_concrete_mid);
+    b3 = buttress_pair(1.76, 2.26, 2.68, z_back + 0.24, rbr_concrete_dark);
+
+    // Monolithic rear plinth spine locking the buttresses together cleanly
+    rear_spine = tapered_pier(0.0, z_back - 0.34, 0.86, 5.15, 1.65, 0.30, 0.95, 0.20, rbr_concrete_dark, rbr_concrete_mid);
+
+    combine([left_pier, right_pier, slit_core, b1, b2, b3, rear_spine])
+        |> merge_submeshes(name: "monolith")
+        |> material(roughness: 0.84, metallic: 0.0)
+}
+
+// --- 3. Faceted Pale-Limestone Winged Statue ---
+
+fn build_wing(side: float) -> Surface {
+    z_wing = rbr_monolith_z + 0.56;
+
+    // Thick angular leading-edge wing arm rising dramatically from behind the statue's shoulder
+    shoulder = v3(side * 0.32, 4.58, z_wing - 0.06);
+    wrist    = v3(side * 1.46, 5.38, z_wing + 0.06);
+    tip_arch = v3(side * 3.85, 6.72, z_wing - 0.12);
+
+    bone_inner = faceted_limb(shoulder, wrist, 0.13, 0.12, 0.12, 0.11, 6, rbr_limestone_edge);
+    bone_outer = faceted_limb(wrist, tip_arch, 0.12, 0.11, 0.06, 0.07, 6, rbr_limestone_edge);
+
+    // Primary feathers: 13 broad, overlapping carved stone blades along the upper-outer span
+    primary_count = 13;
+    primaries = range(0, primary_count) |>> fn(i: int) -> Surface {
+        t = i / (primary_count - 1);
+        root = lerp3(wrist, tip_arch, t * 0.94);
+        // Fan cleanly outward and slightly upward, longest near the outer tip
+        fan_angle = lerp(-0.34, 0.48, t);
+        len = lerp(1.62, 2.02, sin(t * pi * 0.72 + 0.22));
+        tip = add3(
+            root,
+            v3(
+                side * cos(fan_angle) * len,
+                sin(fan_angle) * len - 0.16 * (1.0 - t),
+                -0.05 * (1.0 - t)
+            )
+        );
+        // Slight front/back alternation creates sharp shadow grooves between every feather
+        z_off = if (i % 2) == 0 { 0.035 } else { -0.035 };
+        stone_feather(
+            add3(root, v3(0.0, 0.0, z_off)),
+            add3(tip, v3(0.0, 0.0, z_off * 1.4)),
+            lerp(0.32, 0.25, t),
+            lerp(0.28, 0.18, t),
+            lerp(0.13, 0.095, t),
+            rbr_limestone,
+            rbr_limestone_shade
+        )
+    };
+
+    // Secondary feathers: 10 tighter lower stone blades filling the curve under the arm
+    secondary_count = 10;
+    secondaries = range(0, secondary_count) |>> fn(i: int) -> Surface {
+        t = i / (secondary_count - 1);
+        root = lerp3(add3(shoulder, v3(side * 0.16, -0.04, -0.08)), add3(wrist, v3(side * 0.56, 0.24, -0.04)), t);
+        len = lerp(1.02, 1.48, t);
+        angle = lerp(-1.22, -0.40, t);
+        tip = add3(
+            root,
+            v3(
+                side * cos(angle) * len,
+                sin(angle) * len,
+                -0.08
+            )
+        );
+        z_off = if (i % 2) == 0 { -0.025 } else { 0.025 };
+        stone_feather(
+            add3(root, v3(0.0, 0.0, z_off)),
+            add3(tip, v3(0.0, 0.0, z_off)),
+            0.30,
+            0.22,
+            0.12,
+            rbr_limestone_shade,
+            rbr_concrete_light
+        )
+    };
+
+    // Inner covert row overlapping the root seam for brutalist layered depth
+    covert_count = 8;
+    coverts = range(0, covert_count) |>> fn(i: int) -> Surface {
+        t = i / (covert_count - 1);
+        root = lerp3(add3(shoulder, v3(side * 0.10, 0.04, 0.07)), add3(tip_arch, v3(-side * 0.85, -0.46, 0.05)), t);
+        angle = lerp(-0.88, 0.14, t);
+        len = lerp(0.72, 1.02, t);
+        tip = add3(root, v3(side * cos(angle) * len, sin(angle) * len, 0.05));
+        stone_feather(root, tip, 0.26, 0.18, 0.11, rbr_limestone_edge, rbr_limestone_shade)
+    };
+
+    combine([bone_inner, bone_outer, combine(primaries), combine(secondaries), combine(coverts)])
+}
+
+fn build_winged_statue() -> Surface {
+    cz = rbr_monolith_z + 0.66;
+
+    // Faceted monolithic body emerging slightly forward from the monolith piers
+    pelvis = faceted_limb(v3(0.0, 3.38, cz - 0.04), v3(0.0, 3.74, cz + 0.02), 0.22, 0.17, 0.26, 0.19, 6, rbr_limestone);
+    waist  = faceted_limb(v3(0.0, 3.70, cz + 0.02), v3(0.0, 4.18, cz + 0.05), 0.25, 0.18, 0.31, 0.22, 6, rbr_limestone);
+    chest  = faceted_limb(v3(0.0, 4.12, cz + 0.04), v3(0.0, 4.66, cz + 0.02), 0.30, 0.22, 0.42, 0.26, 6, rbr_limestone_edge);
+    neck   = faceted_limb(v3(0.0, 4.64, cz + 0.01), v3(0.0, 4.86, cz + 0.02), 0.13, 0.12, 0.11, 0.11, 6, rbr_limestone);
+
+    // Sculpted angular featureless head tilted slightly downward toward the runner
+    head = faceted_limb(v3(0.0, 4.82, cz + 0.07), v3(0.0, 5.26, cz + 0.02), 0.12, 0.15, 0.14, 0.16, 6, rbr_limestone_edge);
+    crown = faceted_limb(v3(0.0, 5.22, cz + 0.02), v3(0.0, 5.38, cz - 0.01), 0.14, 0.16, 0.08, 0.10, 6, rbr_limestone_edge);
+
+    // Subtle proud chest ridge
+    sternum = tapered_box(
+        v3(-0.08, 4.14, cz + 0.18),
+        v3( 0.08, 4.14, cz + 0.18),
+        v3( 0.06, 4.14, cz + 0.27),
+        v3(-0.06, 4.14, cz + 0.27),
+        v3(-0.14, 4.56, cz + 0.18),
+        v3( 0.14, 4.56, cz + 0.18),
+        v3( 0.10, 4.56, cz + 0.29),
+        v3(-0.10, 4.56, cz + 0.29),
+        rbr_limestone_edge,
+        rbr_limestone_edge,
+        rbr_limestone_shade
+    );
+
+    // Levitating tapered legs pressed heroically together with pointed feet
+    build_leg = fn(side: float) -> Surface {
+        thigh = faceted_limb(
+            v3(side * 0.15, 3.52, cz + 0.00),
+            v3(side * 0.13, 2.86, cz + 0.04),
+            0.16, 0.16, 0.12, 0.13, 6, rbr_limestone
+        );
+        calf = faceted_limb(
+            v3(side * 0.13, 2.90, cz + 0.04),
+            v3(side * 0.09, 2.24, cz - 0.02),
+            0.12, 0.13, 0.075, 0.085, 6, rbr_limestone
+        );
+        foot = faceted_limb(
+            v3(side * 0.09, 2.26, cz - 0.02),
+            v3(side * 0.07, 1.98, cz + 0.06),
+            0.075, 0.085, 0.035, 0.055, 6, rbr_limestone_shade
+        );
+        combine([thigh, calf, foot])
+    };
+
+    // Arms lifted outward in a dramatic V to fuse into the wing arches
+    build_arm = fn(side: float) -> Surface {
+        upper = faceted_limb(
+            v3(side * 0.36, 4.52, cz + 0.02),
+            v3(side * 0.88, 4.86, cz + 0.06),
+            0.13, 0.13, 0.10, 0.10, 6, rbr_limestone_edge
+        );
+        fore = faceted_limb(
+            v3(side * 0.86, 4.84, cz + 0.06),
+            v3(side * 1.38, 5.36, cz + 0.04),
+            0.10, 0.10, 0.08, 0.08, 6, rbr_limestone_edge
+        );
+        combine([upper, fore])
+    };
+
+    // Mounting stone gusset anchoring the statue cleanly back into the monolith face
+    anchor_back = tapered_pier(0.0, rbr_monolith_z + 0.34, 2.85, 4.65, 0.32, 0.36, 0.24, 0.26, rbr_limestone_shade, rbr_limestone_shade);
+
+    combine([
+        pelvis, waist, chest, neck, head, crown, sternum,
+        build_leg(-1.0), build_leg(1.0),
+        build_arm(-1.0), build_arm(1.0),
+        build_wing(-1.0), build_wing(1.0),
+        anchor_back,
+    ])
+        |> merge_submeshes(name: "winged_statue")
+        |> material(roughness: 0.78, metallic: 0.0)
+}
+
+fn main() -> Surface {
+    combine([
+        build_brutalist_plinth(),
+        build_monolith(),
+        build_winged_statue(),
+    ])
+}

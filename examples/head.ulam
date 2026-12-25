@@ -228,7 +228,7 @@ fn build_ear(
 
 fn eye_socket_center(side: float, _target: Surface, z_override: float = -1000.0) -> Vec3 {
     p = head_cage_proportions();
-    cx = side * 0.027;
+    cx = side * 0.032;
     cy = p.y_eye_eff;
     // Deterministic anatomical anchor: hard-clamp globe center strictly behind brow ridge line
     // (`sclera_r = 0.0105`, outer lid = `0.0130`), never raycasted onto displaced facial geometry.
@@ -395,7 +395,7 @@ fn build_eyebrow(side: float, target: Surface) -> Surface {
     c = h.hair_color;
     spine = range(0, 11) |>> fn(i: int) -> Vec3 {
         t = i / 10.0;
-        x = side * (0.012 + 0.045 * t);
+        x = side * (0.016 + 0.045 * t);
         arch = 0.0044 * sin(t * pi * 0.85) + 0.0014 * t - 0.0048 * t * t;
         y_center = p.y_brow_eff - 0.0034 + arch;
         hit = raycast(target, v3(x, y_center, p.z_brow + 0.04), v3(0.0, 0.0, -1.0), max_dist: 0.10);
