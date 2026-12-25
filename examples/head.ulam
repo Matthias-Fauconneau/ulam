@@ -54,20 +54,6 @@ let head_lateral_params = (
     philtrum_depth: -0.0016,
 );
 
-/// Evaluates decoupled additive sagittal midline feature lobes at height `y` (meters).
-/// Because each feature is a compact localized bump, adjusting one never disturbs neighbor tangents.
-fn eval_head_midline_features(y: float) -> float {
-    h = human_landmarks;
-    p = head_profile_params;
-    chin = p.chin_projection * bump(y, h.y_chin + 0.012, 0.016);
-    lower_lip = p.lip_lower_projection * bump(y, 1.6150, 0.008);
-    upper_lip = p.lip_upper_projection * bump(y, 1.6283, 0.008);
-    nose_tip = p.nose_tip_projection * bump(y, 1.6565, 0.012);
-    nose_bridge = p.nose_bridge_projection * bump(y, h.y_cheek + 0.008, 0.014);
-    brow = p.brow_projection * bump(y, h.y_brow, 0.018);
-    chin + lower_lip + upper_lip + nose_tip + nose_bridge + brow
-}
-
 /// Evaluates a single cross-section ring of the feature-curve head loft.
 /// Uses the exact sagittal front/back bounds from `scripts/extract-profile.py` plus a
 /// focused midline protrusion (`nose_protrusion`) so the nose/lips/chin silhouette is built
@@ -148,43 +134,6 @@ fn hermite_val(
     m1 = if has_prev && (d_prev * d_curr <= 0.0) { 0.0 } else { clamp(m1_raw, -3.0 * abs(d_curr), 3.0 * abs(d_curr)) };
     m2 = if has_next && (d_curr * d_next <= 0.0) { 0.0 } else { clamp(m2_raw, -3.0 * abs(d_curr), 3.0 * abs(d_curr)) };
     h00 * v1 + h10 * m1 + h01 * v2 + h11 * m2
-}
-
-/// Straight vertical neck cylinder blended cleanly under the mandible via `smooth_union`.
-/// Keeping the neck cylinder decoupled from the chin loft eliminates the horizontal submental shading strip.
-fn build_neck_cylinder() -> Surface {
-    h = human_landmarks;
-    cr = head_cranium_params;
-    c = h.clay_color;
-    y0 = h.y_neck_mid;
-    y1 = h.y_jaw + 0.036;
-    z_center = -0.032 + 0.5 * (cr.nape_tuck + cr.throat_tuck);
-    rx = (h.x_neck_mid + cr.width_neck_offset + 0.002) * cr.scale_width;
-    rz_back = 0.052 - cr.nape_tuck;
-    rz_front = 0.044 + cr.throat_tuck;
-    band = (
-        field: fn(u: float, t: float) -> Vertex {
-            y = lerp(y0, y1, t);
-            // Smoothly taper the top inside the skull so the open rim never creates a flat SDF seam across the cheek.
-            top_cap = 1.0 - smoothstep(0.80, 1.0, t);
-            taper = (1.0 - 0.06 * t) * max_f(0.05, sqrt(max_f(0.0, top_cap)));
-            theta = u * 2.0 * pi;
-            ct = cos(theta);
-            st = sin(theta);
-            rz = if st < 0.0 { rz_back } else { rz_front };
-            (
-                position: v3(-ct * rx * taper, y, z_center + st * rz * taper),
-                color: c,
-            )
-        },
-        res_v: 18,
-        v0: 0.0,
-        v1: 1.0,
-        crease: false,
-        u_closed: true,
-        zone: "",
-    );
-    ([band] |> bandmesh(res_u: 64)).surface
 }
 
 /// Layer 1: Compact-support C2 Wendland anatomical feature kernels applied in (x, y) space.
@@ -336,7 +285,7 @@ fn head_base_loop(res_u: int = 72) -> Loop {
     hw = (h.x_neck_mid + cr.width_neck_offset) * cr.scale_width;
     zb = -0.0830 + cr.nape_tuck;
     zf = 0.0290;
-    zm = 0.0078 + cr.throat_tuck;
+    zm = 0.0200 + cr.throat_tuck;
     z_center = 0.5 * (zb + zf);
     half_depth = 0.5 * (zf - zb);
     pts = range(0, res_u) |>> fn(i: int) -> (position: Vec3, normal: Vec3, uv: uv) {
@@ -377,31 +326,37 @@ fn build_ear(side: float) -> Surface {
         v3(x_root + side * lx * s, cy + ry * s, cz + rz * s)
     };
 
-    // 1. Broad, smooth tilted ear backing shell (thicker than concha carve so back face stays clean)
+    // 1. Broad, smooth tilted ear backing shell — medial edge tucked into the skull (`-0.0055`..`-0.0038`)
+    // and thicker than the concha carve so the back face stays clean.
     plate_keys = [
-        section_key(-0.026, 0.0010, 0.0042, -0.010,  0.005, 1.0),
-        section_key(-0.018, 0.0022, 0.0048, -0.014,  0.009, 0.90),
-        section_key(-0.008, 0.0030, 0.0052, -0.016,  0.012, 0.84),
-        section_key( 0.004, 0.0034, 0.0054, -0.017,  0.013, 0.82),
-        section_key( 0.016, 0.0032, 0.0052, -0.016,  0.012, 0.84),
-        section_key( 0.025, 0.0024, 0.0046, -0.012,  0.009, 0.92),
-        section_key( 0.030, 0.0014, 0.0038, -0.006,  0.005, 1.0),
+        section_key(-0.026, -0.0012, 0.0058, -0.010,  0.005, 1.0),
+        section_key(-0.018, -0.0002, 0.0064, -0.014,  0.009, 0.90),
+        section_key(-0.008,  0.0006, 0.0068, -0.016,  0.012, 0.84),
+        section_key( 0.004,  0.0010, 0.0070, -0.017,  0.013, 0.82),
+        section_key( 0.016,  0.0008, 0.0068, -0.016,  0.012, 0.84),
+        section_key( 0.025,  0.0000, 0.0062, -0.012,  0.009, 0.92),
+        section_key( 0.030, -0.0010, 0.0054, -0.006,  0.005, 1.0),
     ];
     plate_raw = loft_vertical_rail(plate_keys, res_u: 44, steps: 6)
         |> map_vertices(recompute_normals: true, field: fn(pos: Vec3, norm: Vec3, uv: uv, color: Color) -> Vertex {
             // Note: loft_vertical_rail uses (x, y, z); here y is local ly, x is local lx, z is local lz.
             (position: ear_pt(pos.x, pos.y, pos.z), normal: norm, uv: uv, color: color)
-        });
-    // Single soft concave concha depression on the outer face only (cannot poke through back face)
+        })
+        |> orient_outward();
+    // Single soft concave concha & fossa depression on the outer face only, undoing the ~12 deg `ear_pt` tilt.
     plate = displace(plate_raw, recompute_normals: true, field: fn(pos: Vec3, normal: Vec3, _uv: uv) -> Vec3 {
         out_w = smoothstep(0.20, 0.78, normal.x * side);
-        ly = (pos.y - cy) / s;
-        lz = (pos.z - cz) / s;
+        ry = (pos.y - cy) / s;
+        rz = (pos.z - cz) / s;
+        cos_t = 0.978;
+        sin_t = 0.208;
+        ly = ry * cos_t + rz * sin_t;
+        lz = -ry * sin_t + rz * cos_t;
         concha = kernel_ellipse_2d(lz, ly, 0.001, -0.003, 0.0095, 0.0125);
         fossa = kernel_ellipse_2d(lz, ly, 0.000, 0.014, 0.0065, 0.0055);
         carve = -(0.0036 * concha + 0.0018 * fossa) * s * out_w;
         v3(side * carve, 0.0, 0.0)
-    });
+    }) |> orient_outward();
 
     // 2. Smooth continuous rolled C-helix rim wrapping cleanly into the rounded earlobe
     helix_path = catmull_rom([
@@ -454,9 +409,9 @@ fn build_ear(side: float) -> Surface {
 
     // 4. Inferior crus branching cleanly from the upper antihelix stem to merge flush into the shell
     inferior_crus_path = catmull_rom([
-        ear_pt(0.0062, 0.0095, -0.0068),
-        ear_pt(0.0056, 0.0112,  0.0005),
-        ear_pt(0.0034, 0.0102,  0.0072),
+        ear_pt(0.0068, 0.0095, -0.0068),
+        ear_pt(0.0074, 0.0112,  0.0005),
+        ear_pt(0.0052, 0.0102,  0.0072),
     ]);
     inferior_crus = sweep_profile(
         curve: inferior_crus_path,
@@ -490,10 +445,36 @@ fn build_ear(side: float) -> Surface {
         resolution_v: 12,
         color: fn(_u: float, _t: float) -> Color { h.clay_color },
         cap_ends: true,
-    );
+    ) |> orient_outward();
 
-    combine([plate, helix, antihelix, inferior_crus, tragus])
-        |> orient_outward()
+    // 6. Soft rounded antitragus across the intertragic notch from the tragus
+    antitragus_path = catmull_rom([
+        ear_pt(0.0046, -0.0145,  0.0032),
+        ear_pt(0.0074, -0.0132, -0.0002),
+        ear_pt(0.0054, -0.0108, -0.0036),
+    ]);
+    antitragus = sweep_profile(
+        curve: antitragus_path,
+        profile: fn(u: float, t: float) -> (x: float, y: float) {
+            taper = smoothstep(0.0, 0.28, t) * (1.0 - smoothstep(0.72, 1.0, t));
+            r = lerp(0.0006, 0.0023, taper) * s;
+            theta = u * 2.0 * pi;
+            (x: cos(theta) * r * 0.85, y: sin(theta) * r)
+        },
+        resolution_u: 10,
+        resolution_v: 12,
+        color: fn(_u: float, _t: float) -> Color { h.clay_color },
+        cap_ends: true,
+    ) |> orient_outward();
+
+    combine([
+        plate,
+        helix |> orient_outward(),
+        antihelix |> orient_outward(),
+        inferior_crus |> orient_outward(),
+        tragus,
+        antitragus,
+    ])
 }
 
 fn eye_socket_center(side: float, target: Surface) -> Vec3 {
@@ -526,16 +507,18 @@ fn build_eyelids(side: float, target: Surface) -> Surface {
         max_fold = if is_upper { 0.62 } else { 0.52 };
         lid_band = (
             field: fn(u: float, t: float) -> Vertex {
-                // u in [0, 1] runs from inner canthus -> apex -> outer canthus
-                s_u = u * 2.0 - 1.0; // -1 (inner) -> +1 (outer)
+                // u in [0, 1] always runs monotonically from left (-X) to right (+X) so winding never flips on side=-1.0.
+                s_x = u * 2.0 - 1.0;
+                // Medial-to-lateral coordinate s_u (-1 inner canthus -> +1 outer canthus)
+                s_u = side * s_x;
                 arch = max_f(0.0, 1.0 - s_u * s_u);
                 // Slightly asymmetric almond curve: upper lid peaks slightly medially, lower slightly laterally
                 skew = if is_upper { 0.08 * (1.0 - s_u) } else { 0.06 * (1.0 + s_u) };
                 phi_margin = sign_y * (0.03 + max_open * pow(arch, 0.72) + skew * arch * 0.30);
                 phi_root = sign_y * (0.14 + max_fold * pow(arch, 0.48));
 
-                // t in [0, 1] wraps closed around cross-section: inner ocular face -> lid margin -> outer skin dome -> root
-                ang = t * 2.0 * pi;
+                // Flip cross-section angle sign for the lower lid so dP/du x dP/dt always points outward.
+                ang = (if is_upper { 1.0 } else { -1.0 }) * t * 2.0 * pi;
                 v_blend = 0.5 - 0.5 * cos(ang);
                 thickness = sin(ang);
                 phi = lerp(phi_margin, phi_root, v_blend);
@@ -551,7 +534,7 @@ fn build_eyelids(side: float, target: Surface) -> Surface {
                     - socket_tuck;
 
                 // Slight inward curvature along azimuth for crisp spherical wrap around the cornea
-                az = side * s_u * 1.24 * (0.94 + 0.06 * v_blend);
+                az = s_x * 1.24 * (0.94 + 0.06 * v_blend);
                 cos_phi = cos(phi);
                 sin_phi = sin(phi);
                 px = cx + sin(az) * cos_phi * rad;
@@ -699,7 +682,7 @@ fn build_eyebrow(side: float, target: Surface) -> Surface {
         resolution_v: 18,
         color: fn(_u: float, _t: float) -> Color { c },
         cap_ends: true,
-    )
+    ) |> orient_outward()
 }
 
 /// Subtle secondary facial sculpting layered onto the feature-curve head loft.
