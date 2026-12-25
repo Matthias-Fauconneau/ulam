@@ -170,6 +170,11 @@ fn sample_texture(texture: Texture, u: float, v: float) -> (r: float, g: float, 
 /// Writes a channel (`"rgba"`, `"rgb"`, `"color"`, `"alpha"`, `"normal"`, `"roughness"`,
 /// `"metallic"`, or `"occlusion"`) of a procedural `Texture` to a PNG file and returns `path`.
 fn save_texture(texture: Texture, path: string, channel: string = "rgba") -> string
+/// Projects a list of 3D `CubicPath` strokes onto `surface` via BVH closest-point snapping
+/// and sculpts creases (`depth < 0`) or ridges (`depth > 0`) along each projected polyline.
+/// Each stroke record accepts `(curve, width, depth[, samples, max_dist, mirror_x, end_taper])`.
+/// Normal-facing gating prevents strokes on thin limbs or torsos from bleeding to opposing faces.
+fn sculpt_curves(surface: Surface, curves: [(curve: CubicPath, width: float, depth: float)], recompute_normals: bool = true) -> Surface
 /// Evaluates `eval(p)` only when the sphere distance `length(p - center) - radius`
 /// is at most `margin`; otherwise returns that conservative lower-bound distance directly.
 /// Useful for skipping heavy SDF subtrees (limbs, paws, facial details) far from `p`.

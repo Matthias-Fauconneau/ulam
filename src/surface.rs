@@ -6943,7 +6943,7 @@ impl MeshSdf {
 	}
 
 	#[inline]
-	fn point_tri_dist_sq(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> f32 {
+	fn point_tri_closest(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> (f32, [f32; 3]) {
 		let sub = |u: [f32; 3], v: [f32; 3]| [u[0] - v[0], u[1] - v[1], u[2] - v[2]];
 		let dot = |u: [f32; 3], v: [f32; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
 		let ab = sub(b, a);
@@ -6991,10 +6991,77 @@ impl MeshSdf {
 				}
 			}
 		};
-		let qx = a[0] * b0 + b[0] * b1 + c[0] * b2 - p[0];
-		let qy = a[1] * b0 + b[1] * b1 + c[1] * b2 - p[1];
-		let qz = a[2] * b0 + b[2] * b1 + c[2] * b2 - p[2];
-		qx * qx + qy * qy + qz * qz
+		let q = [
+			a[0] * b0 + b[0] * b1 + c[0] * b2,
+			a[1] * b0 + b[1] * b1 + c[1] * b2,
+			a[2] * b0 + b[2] * b1 + c[2] * b2,
+		];
+		let dx = q[0] - p[0];
+		let dy = q[1] - p[1];
+		let dz = q[2] - p[2];
+		(dx * dx + dy * dy + dz * dz, q)
+	}
+
+	#[inline]
+	fn point_tri_dist_sq(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> f32 {
+		Self::point_tri_closest(p, a, b, c).0
+	}
+
+	/// Finds the closest point `(position, face_normal, distance)` on any triangle of the mesh.
+	pub fn closest_point(&self, p: [f32; 3]) -> ([f32; 3], [f32; 3], f32) {
+		let mut best_sq = f32::INFINITY;
+		let mut best_pt = p;
+		let mut best_n = [0.0f32, 1.0, 0.0];
+		let mut stack = [0usize; 64];
+		let mut sp = 1usize;
+		while sp > 0 {
+			sp -= 1;
+			let node = &self.nodes[stack[sp]];
+			if Self::aabb_dist_sq(p, node.min, node.max) >= best_sq {
+				continue;
+			}
+			if node.left == 0 && node.right == 0 {
+				for tri in &self.tris[node.tri_start..node.tri_end] {
+					let (d_sq, q) = Self::point_tri_closest(p, tri[0], tri[1], tri[2]);
+					if d_sq < best_sq {
+						best_sq = d_sq;
+						best_pt = q;
+						let e1 = [tri[1][0] - tri[0][0], tri[1][1] - tri[0][1], tri[1][2] - tri[0][2]];
+						let e2 = [tri[2][0] - tri[0][0], tri[2][1] - tri[0][1], tri[2][2] - tri[0][2]];
+						let nx = e1[1] * e2[2] - e1[2] * e2[1];
+						let ny = e1[2] * e2[0] - e1[0] * e2[2];
+						let nz = e1[0] * e2[1] - e1[1] * e2[0];
+						let len = (nx * nx + ny * ny + nz * nz).sqrt();
+						if len > 1e-8 {
+							best_n = [nx / len, ny / len, nz / len];
+						}
+					}
+				}
+			} else {
+				let dl = Self::aabb_dist_sq(p, self.nodes[node.left].min, self.nodes[node.left].max);
+				let dr = Self::aabb_dist_sq(p, self.nodes[node.right].min, self.nodes[node.right].max);
+				if dl < dr {
+					if dr < best_sq && sp < stack.len() {
+						stack[sp] = node.right;
+						sp += 1;
+					}
+					if dl < best_sq && sp < stack.len() {
+						stack[sp] = node.left;
+						sp += 1;
+					}
+				} else {
+					if dl < best_sq && sp < stack.len() {
+						stack[sp] = node.left;
+						sp += 1;
+					}
+					if dr < best_sq && sp < stack.len() {
+						stack[sp] = node.right;
+						sp += 1;
+					}
+				}
+			}
+		}
+		(best_pt, best_n, best_sq.sqrt())
 	}
 
 	/// Computes exact unsigned Euclidean distance from `p` to the closest triangle.
@@ -7175,6 +7242,13 @@ mod mesh_sdf_tests {
 		assert!((sdf.signed_distance([1.5, 0.0, 0.0]) - 0.5).abs() < 1e-4);
 		assert!(sdf.signed_distance([1.0, 0.0, 0.0]).abs() < 1e-4);
 		assert!(sdf.signed_distance([0.2, -0.3, 0.4]) < 0.0);
+
+		let (pt, n, dist) = sdf.closest_point([1.5, 0.1, -0.2]);
+		assert!((dist - 0.5).abs() < 1e-4);
+		assert!((pt[0] - 1.0).abs() < 1e-4);
+		assert!((pt[1] - 0.1).abs() < 1e-4);
+		assert!((pt[2] + 0.2).abs() < 1e-4);
+		assert!(n[0] > 0.99);
 	}
 }
 

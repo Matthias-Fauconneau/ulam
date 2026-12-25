@@ -514,23 +514,54 @@ fn bounded_plane_cut(p: Vec3, origin: Vec3, normal: Vec3, rx: float, ry: float, 
     }
 }
 
-/// Unsigned distance in the 2D XY plane from point `(px, py)` to segment `(ax, ay)-(bx, by)`.
-fn seg_dist_xy(px: float, py: float, ax: float, ay: float, bx: float, by: float) -> float {
-    abx = bx - ax;
-    aby = by - ay;
-    apx = px - ax;
-    apy = py - ay;
-    denom = max_f(abx * abx + aby * aby, 0.000001);
-    t = clamp((apx * abx + apy * aby) / denom, 0.0, 1.0);
-    dx = apx - abx * t;
-    dy = apy - aby * t;
-    sqrt(dx * dx + dy * dy)
-}
+/// Projects 3D anatomical crease and ridge curves directly onto the blended manifold via `sculpt_curves`.
+fn apply_anatomical_curves(surface: Surface) -> Surface {
+    h = human_landmarks;
+    sculpt_curves(surface, recompute_normals: true, curves: [
+        // --- Anterior torso ---
+        // Sternum / linea alba midline furrow
+        (curve: catmull_rom([v3(0.0, h.y_chest_upper - 0.010, h.z_chest_upper_front + 0.02), v3(0.0, h.y_chest_peak, h.z_chest_peak_front + 0.02), v3(0.0, h.y_waist, h.z_waist_front + 0.02), v3(0.0, h.y_glute_peak + 0.030, h.z_glute_front + 0.02)]), width: 0.016, depth: -0.0060, samples: 24, max_dist: 0.12, mirror_x: false, end_taper: 0.12),
+        // Clavicle ridges sloping from suprasternal notch outward to acromions
+        (curve: catmull_rom([v3(0.016, h.y_shoulder + 0.008, h.z_shoulder_front + 0.03), v3(0.088, h.y_shoulder + 0.014, h.z_shoulder_front + 0.02), v3(h.x_acromion - 0.010, h.y_acromion - 0.012, h.z_acromion_front + 0.03)]), width: 0.013, depth: 0.0055, samples: 18, max_dist: 0.12, mirror_x: true, end_taper: 0.18),
+        // Pectoral lower border crease
+        (curve: catmull_rom([v3(0.014, h.y_chest_low - 0.010, h.z_chest_low_front + 0.03), v3(0.086, h.y_chest_low - 0.004, h.z_chest_low_front + 0.03), v3(h.x_chest_low - 0.026, h.y_chest_low + 0.018, h.z_chest_low_front)]), width: 0.015, depth: -0.0058, samples: 18, max_dist: 0.12, mirror_x: true, end_taper: 0.15),
+        // Rectus abdominis tendinous intersections & lateral border
+        (curve: catmull_rom([v3(0.006, h.y_ribs_mid + 0.004, h.z_ribs_mid_front + 0.03), v3(0.072, h.y_ribs_mid + 0.012, h.z_ribs_mid_front + 0.02)]), width: 0.012, depth: -0.0038, samples: 12, max_dist: 0.12, mirror_x: true, end_taper: 0.22),
+        (curve: catmull_rom([v3(0.006, h.y_waist + 0.040, h.z_waist_front + 0.03), v3(0.070, h.y_waist + 0.046, h.z_waist_front + 0.02)]), width: 0.012, depth: -0.0036, samples: 12, max_dist: 0.12, mirror_x: true, end_taper: 0.22),
+        (curve: catmull_rom([v3(0.076, h.y_ribs_mid + 0.012, h.z_ribs_mid_front + 0.02), v3(0.072, h.y_waist + 0.010, h.z_waist_front + 0.02), v3(0.060, h.y_glute_peak + 0.048, h.z_glute_front + 0.02)]), width: 0.015, depth: -0.0042, samples: 18, max_dist: 0.12, mirror_x: true, end_taper: 0.18),
+        // Inguinal V-grooves sweeping from iliac crest down to pubis
+        (curve: catmull_rom([v3(h.x_hip_crest - 0.024, h.y_hip_crest + 0.004, h.z_hip_crest_front + 0.01), v3(0.095, h.y_glute_peak + 0.018, h.z_glute_front + 0.03), v3(0.024, h.y_crotch + 0.046, h.z_pelvis_low_front + 0.02)]), width: 0.017, depth: -0.0070, samples: 18, max_dist: 0.12, mirror_x: true, end_taper: 0.15),
+        // Ribcage costal arch
+        (curve: catmull_rom([v3(0.020, h.y_ribs_mid - 0.006, h.z_ribs_mid_front + 0.03), v3(h.x_ribs_low - 0.026, h.y_ribs_low - 0.018, h.z_ribs_low_front + 0.01)]), width: 0.016, depth: -0.0036, samples: 14, max_dist: 0.12, mirror_x: true, end_taper: 0.20),
 
-/// Gaussian crease (negative depth) or ridge (positive height) along a 2D XY segment.
-fn xy_stroke(px: float, py: float, ax: float, ay: float, bx: float, by: float, width: float, amplitude: float) -> float {
-    d = seg_dist_xy(px, py, ax, ay, bx, by) / width;
-    amplitude * exp(-d * d)
+        // --- Posterior torso ---
+        // Spinal midline furrow flanked by erector spinae ridges
+        (curve: catmull_rom([v3(0.0, h.y_neck_base - 0.010, h.z_neck_base_back - 0.03), v3(0.0, h.y_chest_peak, h.z_chest_peak_back - 0.03), v3(0.0, h.y_waist, h.z_waist_back - 0.03), v3(0.0, h.y_hip_crest - 0.020, h.z_hip_crest_back - 0.03)]), width: 0.017, depth: -0.0085, samples: 26, max_dist: 0.12, mirror_x: false, end_taper: 0.12),
+        (curve: catmull_rom([v3(0.036, h.y_chest_peak + 0.020, h.z_chest_peak_back - 0.03), v3(0.034, h.y_waist, h.z_waist_back - 0.03), v3(0.032, h.y_hip_crest - 0.015, h.z_hip_crest_back - 0.03)]), width: 0.024, depth: 0.0068, samples: 22, max_dist: 0.12, mirror_x: true, end_taper: 0.18),
+        // Scapular spine & medial/inferior borders
+        (curve: catmull_rom([v3(0.044, h.y_chest_upper - 0.008, h.z_chest_upper_back - 0.03), v3(0.148, h.y_shoulder - 0.008, h.z_shoulder_back - 0.02)]), width: 0.014, depth: 0.0052, samples: 16, max_dist: 0.12, mirror_x: true, end_taper: 0.20),
+        (curve: catmull_rom([v3(0.042, h.y_chest_upper - 0.012, h.z_chest_upper_back - 0.03), v3(0.068, h.y_ribs_mid + 0.040, h.z_ribs_mid_back - 0.03)]), width: 0.014, depth: 0.0044, samples: 14, max_dist: 0.12, mirror_x: true, end_taper: 0.20),
+        (curve: catmull_rom([v3(0.068, h.y_ribs_mid + 0.040, h.z_ribs_mid_back - 0.03), v3(0.148, h.y_chest_low + 0.010, h.z_chest_low_back - 0.02)]), width: 0.015, depth: -0.0042, samples: 14, max_dist: 0.12, mirror_x: true, end_taper: 0.20),
+        // Intergluteal cleft & lower gluteal crease
+        (curve: catmull_rom([v3(0.0, h.y_hip_crest - 0.032, h.z_hip_crest_back - 0.03), v3(0.0, h.y_glute_peak, h.z_glute_back - 0.03), v3(0.0, h.y_crotch + 0.014, h.z_pelvis_low_back - 0.03)]), width: 0.015, depth: -0.0125, samples: 18, max_dist: 0.12, mirror_x: false, end_taper: 0.12),
+        (curve: catmull_rom([v3(0.022, h.y_pelvis_low - 0.004, h.z_pelvis_low_back - 0.03), v3(0.078, h.y_pelvis_low + 0.000, h.z_pelvis_low_back - 0.03), v3(0.132, h.y_pelvis_low + 0.014, h.z_pelvis_low_back - 0.02)]), width: 0.016, depth: -0.0080, samples: 16, max_dist: 0.12, mirror_x: true, end_taper: 0.16),
+
+        // --- Head & neck landmarks ---
+        (curve: catmull_rom([v3(0.0, h.y_brow - 0.010, h.z_brow_front + 0.03), v3(0.056, h.y_brow - 0.014, h.z_brow_front + 0.01)]), width: 0.010, depth: 0.0042, samples: 12, max_dist: 0.08, mirror_x: true, end_taper: 0.18),
+        (curve: catmull_rom([v3(0.016, h.y_chin + 0.006, h.z_chin_front + 0.02), v3(h.x_jaw - 0.004, h.y_jaw + 0.014, h.z_jaw_front - 0.03)]), width: 0.010, depth: 0.0038, samples: 14, max_dist: 0.08, mirror_x: true, end_taper: 0.18),
+        (curve: catmull_rom([v3(0.012, h.y_neck_base + 0.010, h.z_neck_base_front + 0.03), v3(0.052, h.y_jaw - 0.010, h.z_jaw_front - 0.06)]), width: 0.011, depth: 0.0036, samples: 12, max_dist: 0.08, mirror_x: true, end_taper: 0.20),
+
+        // --- Legs (bilateral via mirror_x) ---
+        (curve: catmull_rom([v3(h.x_leg_ankle + 0.004, h.y_ankle + 0.020, h.z_ankle_front + 0.03), v3(h.x_leg_knee + 0.004, h.y_knee - 0.030, h.z_knee_front + 0.03)]), width: 0.012, depth: 0.0042, samples: 16, max_dist: 0.10, mirror_x: true, end_taper: 0.16),
+        (curve: catmull_rom([v3(h.x_leg_calf + 0.006, h.y_calf_low + 0.020, h.z_calf_low_back - 0.03), v3(h.x_leg_calf + 0.006, h.y_calf_high + 0.010, h.z_calf_high_back - 0.03)]), width: 0.014, depth: -0.0052, samples: 14, max_dist: 0.10, mirror_x: true, end_taper: 0.18),
+        (curve: catmull_rom([v3(h.x_leg_ankle + 0.004, h.y_ankle - 0.020, h.z_ankle_back - 0.03), v3(h.x_leg_calf + 0.006, h.y_calf_low - 0.010, h.z_calf_low_back - 0.03)]), width: 0.013, depth: 0.0055, samples: 12, max_dist: 0.10, mirror_x: true, end_taper: 0.18),
+        (curve: catmull_rom([v3(h.x_leg_knee - 0.038, h.y_knee - 0.004, h.z_knee_back - 0.03), v3(h.x_leg_knee + 0.038, h.y_knee - 0.004, h.z_knee_back - 0.03)]), width: 0.018, depth: -0.0048, samples: 12, max_dist: 0.10, mirror_x: true, end_taper: 0.22),
+
+        // --- Arms (bilateral via mirror_x) ---
+        (curve: catmull_rom([v3(h.x_deltoid + 0.024, h.y_bicep_mid + 0.044, h.z_bicep), v3(h.x_bicep + 0.038, h.y_bicep_mid + 0.005, h.z_bicep)]), width: 0.014, depth: -0.0046, samples: 12, max_dist: 0.10, mirror_x: true, end_taper: 0.18),
+        (curve: catmull_rom([v3(h.x_elbow - 0.034, h.y_elbow + 0.006, h.z_elbow + 0.06), v3(h.x_elbow + 0.034, h.y_elbow - 0.002, h.z_elbow + 0.06)]), width: 0.014, depth: -0.0045, samples: 12, max_dist: 0.10, mirror_x: true, end_taper: 0.20),
+        (curve: catmull_rom([v3(h.x_bicep + 0.052, h.y_bicep_mid + 0.052, h.z_bicep), v3(h.x_elbow + 0.050, h.y_elbow + 0.012, h.z_elbow)]), width: 0.013, depth: -0.0038, samples: 12, max_dist: 0.10, mirror_x: true, end_taper: 0.20),
+    ])
 }
 
 fn sculpt_torso(surface: Surface) -> Surface {
@@ -543,33 +574,27 @@ fn sculpt_torso(surface: Surface) -> Surface {
         back_mask = smoothstep(-0.02, 0.45, -normal.z);
         side_mask = smoothstep(0.15, 0.72, abs(normal.x));
 
-        // --- Bounded directional plane cuts ---
-        // Anterior pectoral / sternum bevel plane
+        // Bounded directional plane cuts
         pec_plane = bounded_plane_cut(pos, v3(0.0, h.y_chest_peak + 0.015, h.z_chest_peak_front - 0.006), v3(0.0, 0.14, 0.99), 0.19, 0.12, 0.10, 0.55) * front_mask;
-        // Lower abdominal anterior taper plane
         abs_plane = bounded_plane_cut(pos, v3(0.0, h.y_waist + 0.010, h.z_waist_front - 0.008), v3(0.0, -0.06, 0.998), 0.14, 0.14, 0.08, 0.40) * front_mask;
-        // Lateral oblique / ribcage plane cuts (sharpen heroic torso cross-section)
         oblique_plane = bounded_plane_cut(
             v3(ax, y, z),
             v3(h.x_waist - 0.004, h.y_waist + 0.055, 0.005),
             v3(0.96, -0.22, 0.16),
             0.09, 0.15, 0.13, 0.45
         ) * side_mask;
-        // Posterior upper-back scapular planes
         scapula_plane = bounded_plane_cut(
             v3(ax, y, z),
             v3(0.088, h.y_chest_peak + 0.040, h.z_chest_peak_back + 0.008),
             v3(0.28, 0.12, -0.95),
             0.13, 0.13, 0.09, 0.52
         ) * back_mask;
-        // Sacral flat plane above glutes
         sacrum_plane = bounded_plane_cut(
             pos,
             v3(0.0, h.y_hip_crest - 0.010, h.z_hip_crest_back + 0.010),
             v3(0.0, 0.25, -0.97),
             0.09, 0.08, 0.08, 0.48
         ) * back_mask;
-        // Head temporal side planes & crisp angled jaw plane
         temple_plane = bounded_plane_cut(
             v3(ax, y, z),
             v3(h.x_brow - 0.008, h.y_brow - 0.010, 0.012),
@@ -589,48 +614,13 @@ fn sculpt_torso(surface: Surface) -> Surface {
             0.085, 0.055, 0.060, 0.45
         ) * front_mask;
 
-        // --- Anterior surface-projected creases & ridges ---
-        // Sternum / linea alba midline furrow
-        sternum_groove = xy_stroke(ax, y, 0.0, h.y_chest_upper - 0.010, 0.0, h.y_glute_peak + 0.030, 0.018, -0.0065) * front_mask;
-        // Clavicle ridges sloping from suprasternal notch outward to acromions
-        clavicle_ridge = xy_stroke(ax, y, 0.018, h.y_shoulder + 0.010, h.x_acromion - 0.010, h.y_acromion - 0.010, 0.013, 0.0055) * front_mask;
-        // Pectoral lower border crease & subtle pectoral fullness
-        pec_crease = xy_stroke(ax, y, 0.014, h.y_chest_low - 0.008, h.x_chest_low - 0.036, h.y_chest_low + 0.014, 0.016, -0.0060) * front_mask;
+        // Broad secondary masses (pecs & orbital eye sockets)
         pec_fullness = bump(y, h.y_chest_peak - 0.004, 0.055) * bump(ax, 0.086, 0.062) * 0.0085 * front_mask;
-        // Rectus abdominis tendinous intersections & lateral borders
-        ab_mid_line = xy_stroke(ax, y, 0.0, h.y_ribs_mid + 0.005, 0.072, h.y_ribs_mid + 0.012, 0.013, -0.0038) * front_mask;
-        ab_low_line = xy_stroke(ax, y, 0.0, h.y_waist + 0.042, 0.070, h.y_waist + 0.048, 0.013, -0.0036) * front_mask;
-        ab_outer_groove = xy_stroke(ax, y, 0.076, h.y_ribs_mid + 0.010, 0.062, h.y_glute_peak + 0.050, 0.017, -0.0045) * front_mask;
-        // Inguinal V-grooves sweeping from iliac crest down to pubis
-        inguinal_v = xy_stroke(ax, y, h.x_hip_crest - 0.022, h.y_hip_crest + 0.006, 0.024, h.y_crotch + 0.048, 0.019, -0.0072) * front_mask;
-        // Subtle ribcage costal arch
-        costal_arch = xy_stroke(ax, y, 0.020, h.y_ribs_mid - 0.008, h.x_ribs_low - 0.028, h.y_ribs_low - 0.018, 0.018, -0.0036) * front_mask;
-
-        // --- Posterior surface-projected creases & ridges ---
-        // Spinal midline furrow flanked by erector spinae ridges
-        spine_furrow = xy_stroke(ax, y, 0.0, h.y_neck_base - 0.010, 0.0, h.y_hip_crest - 0.020, 0.018, -0.0085) * back_mask;
-        erector_ridge = xy_stroke(ax, y, 0.036, h.y_chest_peak + 0.020, 0.032, h.y_hip_crest - 0.015, 0.026, 0.0068) * back_mask;
-        // Scapular spine & medial border ridges matching `human_back_ref.png`
-        scapula_spine = xy_stroke(ax, y, 0.042, h.y_chest_upper - 0.008, 0.148, h.y_shoulder - 0.006, 0.015, 0.0050) * back_mask;
-        scapula_medial = xy_stroke(ax, y, 0.042, h.y_chest_upper - 0.012, 0.068, h.y_ribs_mid + 0.040, 0.015, 0.0042) * back_mask;
-        scapula_lower = xy_stroke(ax, y, 0.068, h.y_ribs_mid + 0.040, 0.148, h.y_chest_low + 0.010, 0.016, -0.0040) * back_mask;
-        // Intergluteal cleft & lower gluteal crease
-        glute_cleft = xy_stroke(ax, y, 0.0, h.y_hip_crest - 0.035, 0.0, h.y_crotch + 0.010, 0.015, -0.0125) * back_mask;
-        glute_fold = xy_stroke(ax, y, 0.022, h.y_pelvis_low + 0.002, 0.128, h.y_pelvis_low + 0.012, 0.018, -0.0075) * back_mask;
-
-        // --- Head facial plane landmarks (brow ridge, eye sockets, jawline ridge) ---
-        brow_ridge = xy_stroke(ax, y, 0.0, h.y_brow - 0.010, 0.056, h.y_brow - 0.014, 0.011, 0.0042) * front_mask;
         eye_socket = bump(y, h.y_cheek + 0.010, 0.016) * bump(ax, 0.030, 0.020) * -0.0070 * front_mask;
-        jaw_ridge = xy_stroke(ax, y, 0.018, h.y_chin + 0.006, h.x_jaw - 0.006, h.y_jaw + 0.018, 0.011, 0.0038) * smoothstep(-0.1, 0.5, normal.z);
-        scm_ridge = xy_stroke(ax, y, 0.012, h.y_neck_base + 0.012, 0.052, h.y_jaw - 0.010, 0.012, 0.0036) * front_mask;
 
         pec_plane + abs_plane + oblique_plane + scapula_plane + sacrum_plane
             + temple_plane + jaw_plane + forehead_plane
-            + sternum_groove + clavicle_ridge + pec_crease + pec_fullness
-            + ab_mid_line + ab_low_line + ab_outer_groove + inguinal_v + costal_arch
-            + spine_furrow + erector_ridge + scapula_spine + scapula_medial + scapula_lower
-            + glute_cleft + glute_fold
-            + brow_ridge + eye_socket + jaw_ridge + scm_ridge
+            + pec_fullness + eye_socket
     })
 }
 
@@ -640,30 +630,18 @@ fn sculpt_leg(surface: Surface, side: float) -> Surface {
         y = pos.y;
         local_x = pos.x - side * h.x_leg_knee;
         front_mask = smoothstep(-0.02, 0.45, normal.z);
-        back_mask = smoothstep(-0.02, 0.45, -normal.z);
         outer_mask = smoothstep(0.10, 0.65, normal.x * side);
 
-        // Directional plane cut along outer thigh (IT band plane)
         it_plane = bounded_plane_cut(
             pos,
             v3(side * (h.x_leg_thigh_mid + h.rx_thigh_mid - 0.012), h.y_thigh_mid - 0.020, -0.008),
             v3(side * 0.96, 0.0, 0.28),
             0.055, 0.16, 0.095, 0.36
         ) * outer_mask;
-        // Subtle anterior shin bevel flanking tibial crest
-        tibial_ridge = xy_stroke(local_x, y, 0.022 * side, h.y_ankle + 0.020, 0.004 * side, h.y_knee - 0.030, 0.013, 0.0042) * front_mask;
-        // Patella (kneecap) ridge & flanking hollows
         patella = bump(y, h.y_knee + 0.006, 0.030) * bump(local_x, 0.0, 0.026) * 0.0072 * front_mask;
         knee_hollow = bump(y, h.y_knee - 0.004, 0.026) * bump(abs(local_x), 0.042, 0.018) * -0.0045 * front_mask;
-        // Quadriceps central fullness
-        quad_ridge = xy_stroke(local_x, y, -0.006 * side, h.y_knee + 0.040, -0.004 * side, h.y_thigh_high - 0.020, 0.042, 0.0062) * front_mask;
-        // Gastrocnemius twin-belly crease & Achilles tendon ridge
-        calf_groove = xy_stroke(local_x, y, 0.014 * side, h.y_calf_low + 0.020, 0.010 * side, h.y_calf_high + 0.010, 0.016, -0.0052) * back_mask;
-        achilles_ridge = xy_stroke(local_x, y, 0.024 * side, h.y_ankle - 0.020, 0.018 * side, h.y_calf_low - 0.010, 0.014, 0.0055) * back_mask;
-        // Popliteal (back of knee) subtle crease
-        knee_back_crease = xy_stroke(local_x, y, -0.040, h.y_knee - 0.004, 0.040, h.y_knee - 0.004, 0.020, -0.0048) * back_mask;
 
-        it_plane + tibial_ridge + patella + knee_hollow + quad_ridge + calf_groove + achilles_ridge + knee_back_crease
+        it_plane + patella + knee_hollow
     })
 }
 
@@ -675,30 +653,24 @@ fn sculpt_arm(surface: Surface, side: float) -> Surface {
         front_mask = smoothstep(-0.02, 0.50, normal.z);
         back_mask = smoothstep(-0.02, 0.50, -normal.z);
 
-        // Lateral deltoid flatten plane
         deltoid_plane = bounded_plane_cut(
             pos,
             v3(side * (h.x_deltoid + h.rx_deltoid - 0.010), h.y_deltoid_peak - 0.010, h.z_deltoid),
             v3(side * 0.96, -0.22, 0.14),
             0.050, 0.085, 0.068, 0.34
         ) * outer_mask;
-        // Deltoid V-insertion crease
-        deltoid_groove = xy_stroke(pos.x, y, side * (h.x_deltoid + 0.018), h.y_bicep_mid + 0.040, side * (h.x_bicep + 0.032), h.y_bicep_mid + 0.005, 0.015, -0.0045) * outer_mask;
-        // Antecubital (inner elbow) crease & olecranon (rear elbow) ridge
-        elbow_crease = xy_stroke(pos.x, y, side * (h.x_elbow - 0.038), h.y_elbow + 0.006, side * (h.x_elbow + 0.038), h.y_elbow - 0.002, 0.016, -0.0045) * front_mask;
         elbow_point = bump(y, h.y_elbow - 0.006, 0.024) * bump(pos.z, h.z_elbow - h.rz_elbow + 0.006, 0.024) * 0.0055 * back_mask;
-        // Subtle bicep fullness & lateral brachial groove
         bicep_bulge = bump(y, h.y_bicep_mid - 0.010, 0.050) * bump(pos.z, h.z_bicep + h.rz_bicep - 0.010, 0.035) * 0.0055 * front_mask;
-        brachial_groove = xy_stroke(pos.x, y, side * (h.x_bicep + 0.040), h.y_bicep_mid + 0.055, side * (h.x_elbow + 0.042), h.y_elbow + 0.012, 0.014, -0.0038) * outer_mask;
 
-        deltoid_plane + deltoid_groove + elbow_crease + elbow_point + bicep_bulge + brachial_groove
+        deltoid_plane + elbow_point + bicep_bulge
     })
 }
 
 fn main() -> Surface = {
     h = human_landmarks;
-    // Pass 2 sculpts planes, creases, and ridges onto the Pass 1 lofts before smooth_union
-    // extracts a single watertight, smin-blended manifold across all joint intersections.
+    // Pass 2 layers bounded directional plane cuts onto the Pass 1 lofts, extracts one
+    // watertight smin-blended manifold with smooth_union, and projects 3D anatomical
+    // crease/ridge curves directly onto the blended surface via sculpt_curves.
     torso = build_torso_neck_head() |> sculpt_torso();
     leg_r = build_leg(1.0) |> sculpt_leg(1.0);
     leg_l = build_leg(-1.0) |> sculpt_leg(-1.0);
@@ -707,7 +679,7 @@ fn main() -> Surface = {
     hand_r = build_hand(1.0);
     hand_l = build_hand(-1.0);
 
-    smooth_union(
+    blended = smooth_union(
         surfaces: [
             torso,
             leg_r,
@@ -731,7 +703,9 @@ fn main() -> Surface = {
         ],
         color: h.clay_color,
         name: "clay",
-    ) |> material(
+    );
+
+    blended |> apply_anatomical_curves() |> material(
         name: "clay",
         roughness: 0.78,
         metallic: 0.0,
