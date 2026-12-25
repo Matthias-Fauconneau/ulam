@@ -9,20 +9,20 @@
 let head_cranium_params = (
     scale_width: 1.0000,
     depth_back_offset: -0.00169,
-    depth_front_offset: 0.00468,
+    depth_front_offset: 0.00173,
     crown_lift: 0.00323,
     nape_tuck: 0.00237,
-    throat_tuck: -0.00071,
+    throat_tuck: -0.00108,
 );
 
 /// Set 2: Decoupled sagittal midline feature primitives (localized C^2 lobes on top of the envelope).
 let head_profile_params = (
-    chin_projection: -0.00384,
-    lip_upper_projection: -0.00583,
-    lip_lower_projection: -0.00603,
-    nose_tip_projection: -0.00422,
-    nose_bridge_projection: -0.00391,
-    brow_projection: -0.00332,
+    chin_projection: 0.00143,
+    lip_upper_projection: -0.00412,
+    lip_lower_projection: -0.00716,
+    nose_tip_projection: -0.00088,
+    nose_bridge_projection: -0.00396,
+    brow_projection: -0.00383,
 );
 
 /// Set 3: Decoupled lateral/anterior sculpting primitives (front & 3/4 views only).
@@ -80,8 +80,35 @@ fn head_key(
     squareness: squareness,
 );
 
-/// Feature-curve pure-lofted head mesh (analytic Catmull-Rom rings, zero voxel banding).
-/// Profile keys come directly from `scripts/extract-profile.py examples/head_right_ref.jpeg`.
+/// Evaluates a monotone C1 cubic Hermite segment weighted by physical spacing `dy`
+/// (Fritsch-Carlson slope limiting eliminates overshoot creases on tight feature transitions).
+fn hermite_val(
+    v0: float,
+    v1: float,
+    v2: float,
+    v3: float,
+    h00: float,
+    h10: float,
+    h01: float,
+    h11: float,
+    dy: float,
+    dy0: float,
+    dy1: float,
+    has_prev: bool,
+    has_next: bool,
+) -> float {
+    d_curr = (v2 - v1) / dy;
+    m1_raw = if has_prev { (v2 - v0) / dy0 } else { d_curr };
+    m2_raw = if has_next { (v3 - v1) / dy1 } else { d_curr };
+    d_prev = if has_prev { (v1 - v0) / max_f(0.00001, dy0 - dy) } else { d_curr };
+    d_next = if has_next { (v3 - v2) / max_f(0.00001, dy1 - dy) } else { d_curr };
+    m1 = if has_prev && (d_prev * d_curr <= 0.0) { 0.0 } else { clamp(m1_raw, -3.0 * abs(d_curr), 3.0 * abs(d_curr)) };
+    m2 = if has_next && (d_curr * d_next <= 0.0) { 0.0 } else { clamp(m2_raw, -3.0 * abs(d_curr), 3.0 * abs(d_curr)) };
+    h00 * v1 + h10 * m1 + h01 * v2 + h11 * m2
+}
+
+/// Feature-curve pure-lofted head mesh (analytic C1 cubic Hermite single-band loft, zero banding or seams).
+/// Uses `dy`-weighted tangents so non-uniform key spacing (tight lips/nose, wide cranium) never overshoots.
 fn build_head() -> Surface {
     h = human_landmarks;
     cr = head_cranium_params;
@@ -89,21 +116,18 @@ fn build_head() -> Surface {
     keys = [
         // Base ring bridged cleanly down onto `clay_body` via `bridge_loops()`
         head_key(h.y_neck_mid,         h.x_neck_mid,         -0.0830 + cr.nape_tuck,  0.0290,  0.0078 + cr.throat_tuck,  4.0, 0.96),
-        // Crisp cervicomental (throat-to-chin) corner eliminating diagonal submental webbing
-        head_key(1.5680,               h.x_neck_mid + 0.002, -0.0785,  0.0260,  0.0250,  4.0, 0.94),
-        head_key(1.5735,               h.x_chin - 0.006,     -0.0755,  0.0560,  0.0640,  4.5, 0.90),
+        head_key(1.5640,               h.x_neck_mid + 0.003, -0.0785,  0.0360,  0.0210 + cr.throat_tuck * 0.6,  4.0, 0.94),
         // Chin bottom (menton) -> chin peak -> mentolabial -> lower lip -> mouth -> upper lip
-        head_key(h.y_chin,             h.x_chin,             -0.0733,  0.0770,  0.0900,  5.0, 0.88),
-        head_key(1.5964,               h.x_chin + 0.014,     -0.0674,  0.0885,  0.0962,  6.0, 0.90),
-        head_key(1.6080,               h.x_jaw - 0.004,      -0.0665,  0.0895,  0.0980, 10.0, 0.91),
-        head_key(1.6150,               h.x_jaw - 0.002,      -0.0661,  0.0915,  0.1064, 14.0, 0.92),
+        head_key(h.y_chin,             h.x_chin,             -0.0733,  0.0560,  0.0760,  4.2, 0.89),
+        head_key(1.5880,               h.x_chin + 0.008,     -0.0700,  0.0720,  0.0885,  5.0, 0.89),
+        head_key(1.5990,               h.x_chin + 0.014,     -0.0674,  0.0840,  0.0950,  6.5, 0.90),
+        head_key(1.6085,               h.x_jaw - 0.004,      -0.0665,  0.0885,  0.0975, 10.0, 0.91),
+        head_key(1.6160,               h.x_jaw - 0.002,      -0.0661,  0.0910,  0.1035, 14.0, 0.92),
         head_key(h.y_jaw,              h.x_jaw,              -0.0659,  0.0920,  0.1015, 14.0, 0.92),
-        head_key(1.6283,               h.x_jaw + 0.003,      -0.0671,  0.0930,  0.1071, 14.0, 0.92),
-        // Crisp subnasale recess eliminating diagonal under-nose webbing
-        head_key(1.6380,               h.x_nose - 0.002,     -0.0695,  0.0932,  0.0985, 16.0, 0.92),
-        // Nose base (subnasale) -> nose tip -> mid-bridge -> eye line -> brow -> cranium -> hairline -> crown
-        head_key(h.y_nose,             h.x_nose,             -0.0711,  0.0935,  0.1015, 20.0, 0.92),
-        head_key(1.6565,               h.x_nose + 0.003,     -0.0795,  0.0945,  0.1235, 26.0, 0.93),
+        head_key(1.6285,               h.x_jaw + 0.003,      -0.0671,  0.0930,  0.1050, 14.0, 0.92),
+        // Nose base (subnasale) -> nose tip -> mid-bridge -> eye line -> brow -> cranium -> crown
+        head_key(h.y_nose,             h.x_nose,             -0.0711,  0.0935,  0.1005, 18.0, 0.92),
+        head_key(1.6555,               h.x_nose + 0.003,     -0.0795,  0.0945,  0.1190, 24.0, 0.93),
         head_key(h.y_cheek,            h.x_cheek,            -0.0860,  0.0950,  0.1125, 26.0, 0.94),
         head_key(h.y_eye,              h.x_brow,             -0.0939,  0.0955,  0.0990, 18.0, 0.95),
         head_key(h.y_brow,             h.x_brow,             -0.0958,  0.0960,  0.1010,  6.0, 0.95),
@@ -114,51 +138,59 @@ fn build_head() -> Surface {
         head_key(h.y_crown,            0.004,                -0.0040,  0.0040,  0.0040,  4.0, 1.00),
     ];
     n = len(keys) - 1;
-    bands = range(0, n) |>> fn(i: int) -> Band {
-        k0 = keys[if i > 0 { i - 1 } else { 0 }];
-        k1 = keys[i];
-        k2 = keys[i + 1];
-        k3 = keys[if i + 2 <= n { i + 2 } else { n }];
-        (
-            field: fn(u: float, t: float) -> Vertex {
-                t2 = t * t;
-                t3 = t2 * t;
-                w0 = 0.5 * (-t + 2.0 * t2 - t3);
-                w1 = 0.5 * (2.0 - 5.0 * t2 + 3.0 * t3);
-                w2 = 0.5 * (t + 4.0 * t2 - 3.0 * t3);
-                w3 = 0.5 * (-t2 + t3);
-                y_raw = k0.y * w0 + k1.y * w1 + k2.y * w2 + k3.y * w3;
-                crown_w = smoothstep(h.y_brow, h.y_crown, y_raw);
-                y = y_raw + cr.crown_lift * crown_w;
-                hw = max_f(0.002, (k0.half_width * w0 + k1.half_width * w1 + k2.half_width * w2 + k3.half_width * w3) * cr.scale_width);
-                back_shift = cr.depth_back_offset * smoothstep(h.y_jaw, h.y_cranium, y_raw) + cr.nape_tuck * (1.0 - smoothstep(h.y_neck_mid, h.y_jaw, y_raw));
-                zb = k0.z_back * w0 + k1.z_back * w1 + k2.z_back * w2 + k3.z_back * w3 + back_shift;
-                front_shift = cr.depth_front_offset * smoothstep(h.y_neck_mid, h.y_chin, y_raw);
-                zf = k0.z_front_cheek * w0 + k1.z_front_cheek * w1 + k2.z_front_cheek * w2 + k3.z_front_cheek * w3 + front_shift;
-                zm = k0.z_front_midline * w0 + k1.z_front_midline * w1 + k2.z_front_midline * w2 + k3.z_front_midline * w3 + front_shift;
-                mp = max_f(1.5, k0.midline_power * w0 + k1.midline_power * w1 + k2.midline_power * w2 + k3.midline_power * w3);
-                sq = clamp(k0.squareness * w0 + k1.squareness * w1 + k2.squareness * w2 + k3.squareness * w3, 0.55, 1.15);
-                theta = u * 2.0 * pi;
-                ct = cos(theta);
-                st = sin(theta);
-                sx = if ct < 0.0 { pow(-ct, sq) } else { -pow(ct, sq) };
-                sz = if st < 0.0 { -pow(-st, sq) } else { pow(st, sq) };
-                z_center = 0.5 * (zb + zf);
-                half_depth = max_f(0.002, 0.5 * (zf - zb));
-                front_w = max_f(0.0, st);
-                midline_bump = (zm - zf) * pow(front_w, mp);
-                feature_bump = eval_head_midline_features(y_raw) * pow(front_w, 10.0);
-                (position: v3(sx * hw, y, z_center + sz * half_depth + midline_bump + feature_bump), color: c)
-            },
-            res_v: 6,
-            v0: i / n,
-            v1: (i + 1) / n,
-            crease: false,
-            u_closed: true,
-            zone: "",
-        )
-    };
-    (bands |> bandmesh(res_u: 120)).surface
+    // Use a single continuous band so `bandmesh` welds all vertical rings into one smooth normal field.
+    single_band = (
+        field: fn(u: float, t: float) -> Vertex {
+            scaled = clamp(t, 0.0, 1.0) * n;
+            idx = int(floor(scaled));
+            i = if idx >= n { n - 1 } else { idx };
+            lt = scaled - i;
+            k0 = keys[if i > 0 { i - 1 } else { 0 }];
+            k1 = keys[i];
+            k2 = keys[i + 1];
+            k3 = keys[if i + 2 <= n { i + 2 } else { n }];
+            has_prev = i > 0;
+            has_next = i + 2 <= n;
+            dy = max_f(0.00001, k2.y - k1.y);
+            dy0 = max_f(0.00001, k2.y - k0.y);
+            dy1 = max_f(0.00001, k3.y - k1.y);
+            t2 = lt * lt;
+            t3 = t2 * lt;
+            h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+            h10 = (t3 - 2.0 * t2 + lt) * dy;
+            h01 = -2.0 * t3 + 3.0 * t2;
+            h11 = (t3 - t2) * dy;
+            y_raw = k1.y + lt * dy;
+            crown_w = smoothstep(h.y_brow, h.y_crown, y_raw);
+            y = y_raw + cr.crown_lift * crown_w;
+            hw = max_f(0.002, hermite_val(k0.half_width, k1.half_width, k2.half_width, k3.half_width, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) * cr.scale_width);
+            back_shift = cr.depth_back_offset * smoothstep(h.y_jaw, h.y_cranium, y_raw) + cr.nape_tuck * (1.0 - smoothstep(h.y_neck_mid, h.y_jaw, y_raw));
+            zb = hermite_val(k0.z_back, k1.z_back, k2.z_back, k3.z_back, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) + back_shift;
+            front_shift = cr.depth_front_offset * smoothstep(h.y_neck_mid, h.y_jaw, y_raw);
+            zf = hermite_val(k0.z_front_cheek, k1.z_front_cheek, k2.z_front_cheek, k3.z_front_cheek, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) + front_shift;
+            zm = hermite_val(k0.z_front_midline, k1.z_front_midline, k2.z_front_midline, k3.z_front_midline, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next) + front_shift;
+            mp = max_f(1.5, hermite_val(k0.midline_power, k1.midline_power, k2.midline_power, k3.midline_power, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next));
+            sq = clamp(hermite_val(k0.squareness, k1.squareness, k2.squareness, k3.squareness, h00, h10, h01, h11, dy, dy0, dy1, has_prev, has_next), 0.55, 1.15);
+            theta = u * 2.0 * pi;
+            ct = cos(theta);
+            st = sin(theta);
+            sx = if ct < 0.0 { pow(-ct, sq) } else { -pow(ct, sq) };
+            sz = if st < 0.0 { -pow(-st, sq) } else { pow(st, sq) };
+            z_center = 0.5 * (zb + zf);
+            half_depth = max_f(0.002, 0.5 * (zf - zb));
+            front_w = max_f(0.0, st);
+            midline_bump = (zm - zf) * pow(front_w, mp);
+            feature_bump = eval_head_midline_features(y_raw) * pow(front_w, 10.0);
+            (position: v3(sx * hw, y, z_center + sz * half_depth + midline_bump + feature_bump), color: c)
+        },
+        res_v: 108,
+        v0: 0.0,
+        v1: 1.0,
+        crease: false,
+        u_closed: true,
+        zone: "",
+    );
+    ([single_band] |> bandmesh(res_u: 120)).surface
 }
 
 /// Samples a closed 360-degree radial ring on `target` at height `y` by raycasting inward toward `(0, y, center_z)`.
