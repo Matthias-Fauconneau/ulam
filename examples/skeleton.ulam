@@ -1,0 +1,748 @@
+#!/usr/bin/env -S ulam common.ulam skull.ulam skeleton.ulam
+// Anatomically Detailed Full Human Skeleton
+// Reuses examples/skull.ulam for the cranium, mandible, teeth, and bone shading.
+// Canonical object-space coordinates (meters): +Y up, +Z forward, +X skeleton-left.
+// Total height ~1.73 m, feet grounded cleanly at y = 0.0.
+
+// --- Shared Bone Material & Helpers ---
+
+fn bone_color_at(point: Vec3, tint: float = 0.0) -> Color {
+    ivory_light = rgb(0.75, 0.67, 0.52);
+    ivory_base = rgb(0.64, 0.55, 0.41);
+    bone_aged = rgb(0.46, 0.37, 0.26);
+    macro_n = noise(7, point.x * 16.0, point.y * 16.0, point.z * 16.0);
+    fine_n = noise(31, point.x * 64.0, point.y * 64.0, point.z * 64.0);
+    t = clamp(0.45 + macro_n * 0.28 + fine_n * 0.14 + tint, 0.0, 1.0);
+    color = lerp_color(bone_aged, ivory_base, smoothstep(0.0, 0.55, t));
+    lerp_color(color, ivory_light, smoothstep(0.45, 1.0, t))
+}
+
+fn bone_material(surface: Surface, name: string, roughness: float = 0.62) -> Surface {
+    surface |> material(roughness: roughness, metallic: 0.0, name: name)
+}
+
+fn frame_between(start: Vec3, end: Vec3, hint_fwd: Vec3) -> (frame: Frame, length: float) {
+    delta = sub3(end, start);
+    length = len3(delta);
+    up = if length > 0.00001 { scale3(delta, 1.0 / length) } else { v3(0.0, 1.0, 0.0) };
+    right_raw = cross3(up, hint_fwd);
+    right = if len3(right_raw) > 0.0001 { norm3(right_raw) } else { v3(1.0, 0.0, 0.0) };
+    forward = norm3(cross3(right, up));
+    frame = (
+        position: start,
+        up: up,
+        right: right,
+        forward: forward,
+        scale: v3(1.0, 1.0, 1.0),
+    );
+    (frame: frame, length: length)
+}
+
+// Generic anatomical long bone aligned from `start` (t=0) to `end` (t=1)
+// with flared epiphyses, slightly tapered diaphysis, and optional bow/ridge.
+fn make_long_bone(
+    start: Vec3,
+    end: Vec3,
+    r_start: float,
+    r_mid: float,
+    r_end: float,
+    scale_x: float = 1.0,
+    scale_z: float = 1.0,
+    bow_fwd: float = 0.0,
+    hint_fwd: Vec3 = (x: 0.0, y: 0.0, z: 1.0),
+    res_u: int = 12,
+    res_v: int = 12,
+    dark_ends: float = 0.14,
+) -> Surface {
+    bf = frame_between(start, end, hint_fwd);
+    length = bf.length;
+    ivory_light = rgb(0.75, 0.67, 0.52);
+    ivory_base = rgb(0.64, 0.55, 0.41);
+    bone_aged = rgb(0.45, 0.36, 0.25);
+
+    field = fn(u: float, t: float) -> Vertex {
+        angle = u * 2.0 * pi;
+        // Close caps smoothly at both ends
+        cap_s = smoothstep(0.0, 0.07, t);
+        cap_e = smoothstep(1.0, 0.93, t);
+        cap = min_f(cap_s, cap_e);
+
+        // Smooth hourglass epiphysis profile
+        end_flare_s = pow(1.0 - t, 3.2);
+        end_flare_e = pow(t, 3.2);
+        rad_base = r_mid + (r_start - r_mid) * end_flare_s + (r_end - r_mid) * end_flare_e;
+        // Slight articular knob swell near ends
+        knob_s = bump(t, 0.09, 0.09) * r_start * 0.24;
+        knob_e = bump(t, 0.91, 0.09) * r_end * 0.24;
+        radius = max_f(0.0, (rad_base + knob_s + knob_e) * cap);
+
+        // Subtle anatomical triangular/flared cross-section along ends
+        end_blend = max_f(end_flare_s, end_flare_e);
+        sx = lerp(1.0, scale_x, end_blend);
+        sz = lerp(1.0, scale_z, end_blend);
+        bow = sin(t * pi) * bow_fwd;
+
+        px = cos(angle) * radius * sx;
+        py = t * length;
+        pz = sin(angle) * radius * sz + bow;
+
+        // Aged sepia darkening near joints & epiphyses
+        n = noise(13, px * 80.0 + start.x * 20.0, py * 28.0 + start.y * 20.0, pz * 80.0);
+        shade_t = clamp(0.55 + n * 0.22 - end_blend * dark_ends * 2.2, 0.0, 1.0);
+        color = lerp_color(bone_aged, ivory_base, smoothstep(0.0, 0.6, shade_t));
+        color = lerp_color(color, ivory_light, smoothstep(0.55, 1.0, shade_t));
+        (position: v3(px, py, pz), color: color)
+    };
+
+    place(gridmesh(field, res_u, res_v), on: bf.frame)
+}
+
+fn make_sphere_bone(center: Vec3, rx: float, ry: float, rz: float, res_u: int = 12, res_v: int = 8, tint: float = 0.0) -> Surface {
+    field = fn(u: float, t: float) -> Vertex {
+        theta = u * 2.0 * pi;
+        phi = t * pi;
+        sp = sin(phi);
+        px = cos(theta) * sp * rx;
+        py = -cos(phi) * ry;
+        pz = sin(theta) * sp * rz;
+        pos = v3(center.x + px, center.y + py, center.z + pz);
+        (position: pos, color: bone_color_at(pos, tint))
+    };
+    gridmesh(field, res_u, res_v)
+}
+
+// --- Vertebral Column (C1-C7, T1-T12, L1-L5) ---
+
+fn spine_z_at(y: float) -> float {
+    // Classic adult S-curve: cervical lordosis (+), thoracic kyphosis (-), lumbar lordosis (+), sacral tilt (-)
+    if y >= 1.445 {
+        // Cervical (C7 at 1.445 to C1 at 1.560)
+        t = clamp((y - 1.445) / 0.115, 0.0, 1.0);
+        lerp(-0.048, -0.022, t) + sin(t * pi) * 0.012
+    } else if y >= 1.210 {
+        // Thoracic (T12 at 1.210 to T1 at 1.445)
+        t = clamp((y - 1.210) / 0.235, 0.0, 1.0);
+        lerp(-0.036, -0.048, t) - sin(t * pi) * 0.032
+    } else {
+        // Lumbar (L5 at 1.045 to L1 at 1.210)
+        t = clamp((y - 1.045) / 0.165, 0.0, 1.0);
+        lerp(-0.022, -0.036, t) + sin(t * pi) * 0.018
+    }
+}
+
+fn make_vertebra(
+    center: Vec3,
+    body_rx: float,
+    body_rz: float,
+    height: float,
+    spinous_len: float,
+    spinous_drop: float,
+    transverse_len: float,
+    pitch: float,
+) -> Surface {
+    // Kidney-shaped vertebral body
+    body_field = fn(u: float, t: float) -> Vertex {
+        angle = u * 2.0 * pi;
+        cap = min_f(smoothstep(0.0, 0.14, t), smoothstep(1.0, 0.86, t));
+        waist = 0.88 + 0.12 * cos((t - 0.5) * 2.0 * pi);
+        // Subtle posterior concavity for spinal canal
+        rear_indent = 1.0 - 0.18 * smoothstep(-0.2, -1.0, sin(angle));
+        px = cos(angle) * body_rx * cap * waist;
+        py = (t - 0.5) * height;
+        pz = sin(angle) * body_rz * cap * waist * rear_indent;
+        color = bone_color_at(v3(center.x + px, center.y + py, center.z + pz), 0.04 - 0.12 * (1.0 - cap));
+        (position: v3(px, py, pz), color: color)
+    };
+    body = gridmesh(body_field, 14, 7);
+
+    // Subtle dark intervertebral disc pad below each vertebra
+    disc_field = fn(u: float, t: float) -> Vertex {
+        angle = u * 2.0 * pi;
+        cap = min_f(smoothstep(0.0, 0.25, t), smoothstep(1.0, 0.75, t));
+        px = cos(angle) * body_rx * 0.92 * cap;
+        py = -height * 0.52 + (t - 0.5) * height * 0.34;
+        pz = sin(angle) * body_rz * 0.90 * cap;
+        (position: v3(px, py, pz), color: rgb(0.32, 0.27, 0.21))
+    };
+    disc = gridmesh(disc_field, 12, 4);
+
+    // Spinous process sweeping backward and downward
+    spinous = make_long_bone(
+        v3(0.0, 0.0, -body_rz * 0.85),
+        v3(0.0, -spinous_drop, -body_rz * 0.85 - spinous_len),
+        height * 0.34,
+        height * 0.26,
+        height * 0.20,
+        0.55,
+        1.15,
+        0.0,
+        v3(0.0, 1.0, 0.0),
+        8,
+        5,
+        0.10,
+    );
+
+    // Bilateral transverse processes
+    tr_l = make_long_bone(
+        v3(body_rx * 0.72, 0.0, -body_rz * 0.70),
+        v3(transverse_len, -spinous_drop * 0.15, -body_rz * 1.15),
+        height * 0.30,
+        height * 0.24,
+        height * 0.22,
+        1.0,
+        0.85,
+        0.0,
+        v3(0.0, 1.0, 0.0),
+        7,
+        5,
+        0.10,
+    );
+    tr_r = make_long_bone(
+        v3(-body_rx * 0.72, 0.0, -body_rz * 0.70),
+        v3(-transverse_len, -spinous_drop * 0.15, -body_rz * 1.15),
+        height * 0.30,
+        height * 0.24,
+        height * 0.22,
+        1.0,
+        0.85,
+        0.0,
+        v3(0.0, 1.0, 0.0),
+        7,
+        5,
+        0.10,
+    );
+
+    // Neural arch ring connecting body to spinous/transverse processes
+    arch_l = make_long_bone(
+        v3(body_rx * 0.65, 0.0, -body_rz * 0.45),
+        v3(0.002, 0.0, -body_rz * 0.95),
+        height * 0.26,
+        height * 0.22,
+        height * 0.22,
+        1.0,
+        1.0,
+        0.0,
+        v3(0.0, 1.0, 0.0),
+        6,
+        4,
+        0.08,
+    );
+    arch_r = make_long_bone(
+        v3(-body_rx * 0.65, 0.0, -body_rz * 0.45),
+        v3(-0.002, 0.0, -body_rz * 0.95),
+        height * 0.26,
+        height * 0.22,
+        height * 0.22,
+        1.0,
+        1.0,
+        0.0,
+        v3(0.0, 1.0, 0.0),
+        6,
+        4,
+        0.08,
+    );
+
+    vert = combine([body, disc, spinous, tr_l, tr_r, arch_l, arch_r]) |> rotate_x(pitch);
+    translate_surface(vert, center)
+}
+
+fn build_spine() -> Surface {
+    // 5 Lumbar (L5 -> L1), 12 Thoracic (T12 -> T1), 7 Cervical (C7 -> C1) = 24 vertebrae
+    lumbar = range(0, 5) |>> fn(i: int) -> Surface {
+        t = i / 4.0;
+        y = lerp(1.055, 1.195, t);
+        z = spine_z_at(y);
+        pitch = lerp(0.16, 0.04, t);
+        make_vertebra(v3(0.0, y, z), lerp(0.024, 0.021, t), lerp(0.017, 0.015, t), 0.024, 0.024, 0.008, 0.036, pitch)
+    };
+
+    thoracic = range(0, 12) |>> fn(i: int) -> Surface {
+        t = i / 11.0;
+        y = lerp(1.218, 1.438, t);
+        z = spine_z_at(y);
+        pitch = lerp(-0.05, -0.10, t) + (0.5 - abs(t - 0.5)) * 0.06;
+        rx = lerp(0.020, 0.014, t);
+        rz = lerp(0.015, 0.011, t);
+        make_vertebra(v3(0.0, y, z), rx, rz, lerp(0.018, 0.014, t), lerp(0.022, 0.018, t), lerp(0.018, 0.014, t), lerp(0.030, 0.024, t), pitch)
+    };
+
+    cervical = range(0, 7) |>> fn(i: int) -> Surface {
+        t = i / 6.0;
+        y = lerp(1.456, 1.556, t);
+        z = spine_z_at(y);
+        pitch = lerp(0.04, -0.06, t);
+        is_atlas = i == 6;
+        rx = if is_atlas { 0.021 } else { lerp(0.013, 0.011, t) };
+        rz = if is_atlas { 0.013 } else { lerp(0.010, 0.009, t) };
+        sp_len = if is_atlas { 0.008 } else if i == 0 { 0.022 } else { 0.013 };
+        make_vertebra(v3(0.0, y, z), rx, rz, lerp(0.012, 0.0095, t), sp_len, 0.004, if is_atlas { 0.032 } else { 0.021 }, pitch)
+    };
+
+    combine([combine(lumbar), combine(thoracic), combine(cervical)])
+        |> merge_submeshes(name: "spine")
+        |> bone_material("spine")
+}
+
+// --- Ribcage & Sternum ---
+
+fn build_sternum() -> Surface {
+    // Manubrium (upper shield-shaped bone)
+    manubrium = make_long_bone(
+        v3(0.0, 1.404, 0.114),
+        v3(0.0, 1.448, 0.102),
+        0.022,
+        0.029,
+        0.032,
+        1.15,
+        0.42,
+        0.0,
+        v3(0.0, 0.0, 1.0),
+        12,
+        8,
+        0.08,
+    );
+    // Sternal body (flat vertical blade)
+    body = make_long_bone(
+        v3(0.0, 1.278, 0.128),
+        v3(0.0, 1.404, 0.114),
+        0.018,
+        0.022,
+        0.019,
+        1.08,
+        0.36,
+        0.0,
+        v3(0.0, 0.0, 1.0),
+        12,
+        10,
+        0.08,
+    );
+    // Xiphoid process (tapered tip)
+    xiphoid = make_long_bone(
+        v3(0.0, 1.246, 0.124),
+        v3(0.0, 1.278, 0.128),
+        0.005,
+        0.010,
+        0.013,
+        0.95,
+        0.42,
+        0.0,
+        v3(0.0, 0.0, 1.0),
+        8,
+        5,
+        0.22,
+    );
+
+    combine([manubrium, body, xiphoid])
+        |> orient_outward()
+        |> merge_submeshes(name: "sternum")
+        |> bone_material("sternum")
+}
+
+fn make_rib_pair(index: int) -> Surface {
+    // index: 0 (top rib 1) .. 11 (bottom floating rib 12)
+    t = index / 11.0;
+    y_back = lerp(1.434, 1.216, t);
+    z_back = spine_z_at(y_back) - 0.008;
+
+    // Anatomical bell-shaped barrel chest widths and depths
+    chest_w = lerp(0.068, 0.140, smoothstep(0.0, 0.58, t)) * lerp(1.0, 0.87, smoothstep(0.62, 1.0, t));
+    chest_d = lerp(0.112, 0.194, smoothstep(0.0, 0.55, t)) * lerp(1.0, 0.86, smoothstep(0.68, 1.0, t));
+    drop = lerp(0.036, 0.098, smoothstep(0.0, 0.72, t));
+
+    // Span around chest: true ribs 1-7 reach sternum, false ribs 8-10 curve to costal arch, 11-12 float
+    span_u = if index <= 6 {
+        0.94
+    } else if index == 7 {
+        0.84
+    } else if index == 8 {
+        0.74
+    } else if index == 9 {
+        0.64
+    } else if index == 10 {
+        0.52
+    } else {
+        0.39
+    };
+
+    rib_color_bone = rgb(0.68, 0.59, 0.45);
+    rib_color_cart = rgb(0.46, 0.39, 0.30);
+
+    build_side = fn(sign: float) -> Surface {
+        y_stern = lerp(1.436, 1.268, min_f(1.0, index / 6.0));
+        z_stern = lerp(0.104, 0.128, min_f(1.0, index / 6.0));
+        stern_x = if index == 0 { 0.022 } else if index <= 6 { 0.016 } else { 0.048 + (index - 7) * 0.022 };
+
+        field = fn(u: float, s: float) -> Vertex {
+            // s in [0, 1] from spine back around side to sternum / costal tip
+            theta = s * pi * span_u;
+            ang = u * 2.0 * pi;
+            // Rib ellipse sweeping out & forward
+            px_raw = sign * sin(theta) * chest_w;
+            pz_raw = z_back + (1.0 - cos(theta)) * chest_d * 0.52;
+            py_raw = y_back - drop * (0.5 - 0.5 * cos(theta)) + (if index >= 7 && index <= 9 { smoothstep(0.68, 1.0, s) * 0.038 } else { 0.0 });
+
+            // Blend true ribs' front ends right into the sternum margin
+            st_blend = if index <= 6 { smoothstep(0.76, 1.0, s) } else { 0.0 };
+            px = lerp(px_raw, sign * stern_x, st_blend);
+            pz = lerp(pz_raw, z_stern, st_blend);
+            py = lerp(py_raw, y_stern, st_blend);
+
+            // Flat ribbon cross-section oriented roughly vertical
+            cap = min_f(smoothstep(0.0, 0.04, s), smoothstep(1.0, 0.96, s));
+            thick_r = 0.0040 * cap;
+            height_r = lerp(0.0085, 0.0068, t) * cap;
+            nx = sin(theta) * sign;
+            nz = -cos(theta);
+            rx = cos(ang) * thick_r * nx;
+            rz = cos(ang) * thick_r * nz;
+            ry = sin(ang) * height_r;
+
+            cart_t = if index <= 9 { smoothstep(0.70, 0.80, s) } else { 0.0 };
+            pos = v3(px + rx, py + ry, pz + rz);
+            n_val = noise(23 + index, pos.x * 30.0, pos.y * 30.0, pos.z * 30.0);
+            base_c = lerp_color(rib_color_bone, rgb(0.76, 0.68, 0.54), clamp(0.4 + n_val * 0.3, 0.0, 1.0));
+            color = lerp_color(base_c, rib_color_cart, cart_t * 0.78);
+            (position: pos, color: color)
+        };
+        gridmesh(field, 8, 24)
+    };
+
+    combine([build_side(1.0), build_side(-1.0)])
+}
+
+fn build_ribcage() -> Surface {
+    ribs = range(0, 12) |>> fn(i: int) -> Surface { make_rib_pair(i) };
+    combine(ribs)
+        |> merge_submeshes(name: "ribcage")
+        |> bone_material("ribcage")
+}
+
+// --- Shoulder Girdle (Clavicles & Scapulae) ---
+
+fn build_clavicles() -> Surface {
+    build_side = fn(sign: float) -> Surface {
+        field = fn(u: float, s: float) -> Vertex {
+            // Classic S-curve sweeping laterally & slightly backward to acromion
+            px = sign * lerp(0.014, 0.194, s);
+            py = lerp(1.444, 1.454, s) + sin(s * pi) * 0.008;
+            pz = lerp(0.104, 0.008, s) + sin(s * 2.0 * pi) * 0.018;
+            cap = min_f(smoothstep(0.0, 0.08, s), smoothstep(1.0, 0.92, s));
+            rad = lerp(0.010, 0.0072, sin(s * pi) * 0.55) * cap;
+            ang = u * 2.0 * pi;
+            pos = v3(px, py + sin(ang) * rad * 0.78, pz + cos(ang) * rad * 1.15);
+            (position: pos, color: bone_color_at(pos, 0.05))
+        };
+        gridmesh(field, 10, 16)
+    };
+    combine([build_side(1.0), build_side(-1.0)])
+        |> merge_submeshes(name: "clavicles")
+        |> bone_material("clavicles")
+}
+
+fn build_scapulae() -> Surface {
+    build_side = fn(sign: float) -> Surface {
+        // Triangular scapular blade hugging upper posterior ribcage
+        top_med = v3(sign * 0.068, 1.436, -0.098);
+        top_lat = v3(sign * 0.178, 1.422, -0.016);
+        bot_tip = v3(sign * 0.086, 1.280, -0.106);
+
+        blade = fn(u: float, s: float) -> Vertex {
+            // s=0 at inferior tip, s=1 along superior edge
+            left_p = lerp3(bot_tip, top_med, s);
+            right_p = lerp3(bot_tip, top_lat, s);
+            ang = u * 2.0 * pi;
+            across = 0.5 + 0.5 * cos(ang);
+            p_base = lerp3(left_p, right_p, across);
+            cap = min_f(smoothstep(0.0, 0.08, s), smoothstep(1.0, 0.92, s));
+            thick = (0.0055 + 0.003 * smoothstep(0.65, 1.0, across)) * cap;
+            // Gentle forward wrap hugging the ribcage curve
+            wrap_z = -0.012 * sin(across * pi) * s;
+            pos = v3(p_base.x, p_base.y, p_base.z + wrap_z + sin(ang) * thick);
+            (position: pos, color: bone_color_at(pos, -0.04))
+        };
+
+        // Scapular spine ridge rising across upper back to acromion
+        spine = make_long_bone(
+            v3(sign * 0.066, 1.412, -0.106),
+            v3(sign * 0.194, 1.448, -0.002),
+            0.007,
+            0.011,
+            0.014,
+            0.55,
+            1.45,
+            0.0,
+            v3(0.0, 0.0, -1.0),
+            8,
+            10,
+            0.08,
+        );
+
+        // Glenoid fossa socket cup for humeral head
+        glenoid = make_sphere_bone(v3(sign * 0.188, 1.422, -0.004), 0.018, 0.022, 0.018, 10, 8, -0.10);
+
+        combine([gridmesh(blade, 12, 12), spine, glenoid])
+    };
+    combine([build_side(1.0), build_side(-1.0)])
+        |> merge_submeshes(name: "scapulae")
+        |> bone_material("scapulae")
+}
+
+// --- Pelvis + Sacrum (Sculpted SDF Mesh for true iliac crests, obturator foramina & acetabula) ---
+
+fn pelvis_sdf(point: Vec3) -> float {
+    ax = abs(point.x);
+    p = v3(ax, point.y, point.z);
+
+    // Iliac wings (broad flaring hip blades)
+    ilium_main = sd_ellipsoid(p, v3(0.104, 0.985, -0.016), v3(0.056, 0.086, 0.080));
+    // Sculpt inner/outer scoop of iliac blade
+    ilium_scoop_in = sd_ellipsoid(p, v3(0.066, 1.006, 0.010), v3(0.038, 0.074, 0.072));
+    ilium_scoop_out = sd_ellipsoid(p, v3(0.158, 0.992, -0.024), v3(0.040, 0.068, 0.062));
+    ilium = smax(ilium_main, -ilium_scoop_in, 0.012);
+    ilium = smax(ilium, -ilium_scoop_out, 0.012);
+
+    // Thickened iliac crest rim & ASIS (front hip point)
+    crest_1 = sd_tapered_capsule(p, v3(0.054, 1.032, -0.076), v3(0.138, 1.044, -0.012), 0.013, 0.015);
+    crest_2 = sd_tapered_capsule(p, v3(0.138, 1.044, -0.012), v3(0.132, 0.994, 0.058), 0.015, 0.014);
+    ilium = smin(ilium, smin(crest_1, crest_2, 0.010), 0.012);
+
+    // Ischium (lower rear sit-bones)
+    ischium = sd_tapered_capsule(p, v3(0.084, 0.895, -0.008), v3(0.064, 0.812, -0.022), 0.021, 0.020);
+    // Pubic rami wrapping around front to pubic symphysis
+    pubis_top = sd_tapered_capsule(p, v3(0.082, 0.894, 0.026), v3(0.012, 0.864, 0.074), 0.016, 0.015);
+    pubis_bot = sd_tapered_capsule(p, v3(0.058, 0.816, -0.008), v3(0.014, 0.848, 0.068), 0.015, 0.015);
+    pubis_bridge = sd_ellipsoid(p, v3(0.0, 0.858, 0.074), v3(0.022, 0.024, 0.015));
+
+    hip = smin(ilium, ischium, 0.014);
+    hip = smin(hip, smin(pubis_top, pubis_bot, 0.010), 0.012);
+    hip = smin(hip, pubis_bridge, 0.012);
+
+    // Sacrum & coccyx wedge nestled cleanly between rear iliac blades
+    sacrum = sd_tapered_capsule(p, v3(0.0, 1.032, -0.038), v3(0.0, 0.896, -0.076), 0.042, 0.014);
+    sacrum_wing = sd_ellipsoid(p, v3(0.044, 1.006, -0.052), v3(0.036, 0.036, 0.022));
+    coccyx = sd_tapered_capsule(p, v3(0.0, 0.898, -0.076), v3(0.0, 0.868, -0.066), 0.011, 0.006);
+    pelvis = smin(hip, smin(sacrum, smin(sacrum_wing, coccyx, 0.008), 0.014), 0.012);
+
+    // Carve central pelvic inlet (birth canal opening)
+    inlet = sd_ellipsoid(p, v3(0.0, 0.945, 0.004), v3(0.058, 0.095, 0.056));
+    pelvis = smax(pelvis, -inlet, 0.008);
+
+    // Carve bilateral obturator foramina (lower front holes)
+    obturator = sd_ellipsoid(p, v3(0.044, 0.848, 0.032), v3(0.020, 0.024, 0.042));
+    pelvis = smax(pelvis, -obturator, 0.005);
+
+    // Carve bilateral acetabulum hip sockets (receive femoral heads)
+    acetabulum = sd_sphere(p, v3(0.104, 0.895, 0.004), 0.026);
+    pelvis = smax(pelvis, -acetabulum, 0.005);
+
+    // Carve subpubic arch gap beneath symphysis
+    subpubic = sd_ellipsoid(p, v3(0.0, 0.805, 0.042), v3(0.036, 0.038, 0.068));
+    pelvis = smax(pelvis, -subpubic, 0.008);
+
+    pelvis
+}
+
+fn build_pelvis() -> Surface {
+    sdf_mesh(
+        min: v3(-0.176, 0.782, -0.108),
+        max: v3(0.176, 1.072, 0.102),
+        res_x: 72,
+        res_y: 64,
+        res_z: 48,
+        eval_sdf: pelvis_sdf,
+        shade: fn(p: Vec3, n: Vec3) -> Color {
+            bone_color_at(p, smoothstep(-0.2, 0.8, n.y) * 0.14 - 0.06)
+        },
+        ao_steps: 14,
+        ao_radius: 0.055,
+        ao_strength: 0.72,
+    )
+        |> bone_material("pelvis")
+}
+
+// --- Upper Limbs (Humerus, Radius, Ulna, Hands) ---
+
+fn build_arms() -> Surface {
+    build_side = fn(sign: float) -> Surface {
+        shoulder = v3(sign * 0.204, 1.422, -0.002);
+        elbow = v3(sign * 0.268, 1.118, 0.008);
+        wrist = v3(sign * 0.306, 0.858, 0.048);
+
+        // Humeral head + shaft + distal condyles
+        h_head = make_sphere_bone(v3(sign * 0.194, 1.424, -0.003), 0.022, 0.021, 0.021, 12, 8, -0.08);
+        humerus = make_long_bone(shoulder, elbow, 0.018, 0.0115, 0.020, 1.48, 0.68, -0.004, v3(0.0, 0.0, 1.0), 12, 14);
+
+        // Forearm axis vectors for clean radius/ulna offset
+        fore_dir = norm3(sub3(wrist, elbow));
+        fore_lat = v3(sign, 0.0, 0.0);
+        ulna_s = add3(elbow, scale3(fore_lat, -0.009));
+        ulna_e = add3(wrist, scale3(fore_lat, -0.010));
+        rad_s = add3(elbow, scale3(fore_lat, 0.011));
+        rad_e = add3(wrist, scale3(fore_lat, 0.012));
+
+        ulna = make_long_bone(add3(ulna_s, v3(0.0, 0.016, -0.010)), ulna_e, 0.0125, 0.0068, 0.0072, 1.1, 1.2, 0.0, v3(0.0, 0.0, 1.0), 10, 12);
+        radius = make_long_bone(rad_s, rad_e, 0.0085, 0.0070, 0.0115, 1.25, 0.82, 0.003, v3(0.0, 0.0, 1.0), 10, 12);
+
+        // Hand: carpal cluster + 5 metacarpals + curled phalanges
+        carpals = make_sphere_bone(add3(wrist, scale3(fore_dir, 0.016)), 0.022, 0.014, 0.012, 10, 7, -0.10);
+
+        finger_specs = [
+            (lat: -0.019, fwd:  0.002, meta: 0.056, p1: 0.028, p2: 0.020, p3: 0.014, r: 0.0040), // pinky
+            (lat: -0.007, fwd:  0.004, meta: 0.062, p1: 0.036, p2: 0.024, p3: 0.016, r: 0.0045), // ring
+            (lat:  0.006, fwd:  0.005, meta: 0.066, p1: 0.041, p2: 0.027, p3: 0.017, r: 0.0048), // middle
+            (lat:  0.018, fwd:  0.004, meta: 0.063, p1: 0.036, p2: 0.024, p3: 0.016, r: 0.0046), // index
+        ];
+
+        fingers = finger_specs |>> fn(spec: (lat: float, fwd: float, meta: float, p1: float, p2: float, p3: float, r: float)) -> Surface {
+            base = add3(wrist, v3(sign * spec.lat * 0.72, -0.024, spec.fwd + 0.004));
+            knuckle = add3(wrist, v3(sign * spec.lat, -0.024 - spec.meta, spec.fwd + 0.014));
+            tip1 = add3(knuckle, v3(-sign * 0.005, -spec.p1 * 0.94, spec.p1 * 0.34));
+            tip2 = add3(tip1, v3(-sign * 0.007, -spec.p2 * 0.80, spec.p2 * 0.60));
+            tip3 = add3(tip2, v3(-sign * 0.006, -spec.p3 * 0.62, spec.p3 * 0.78));
+            combine([
+                make_long_bone(base, knuckle, spec.r * 1.15, spec.r * 0.86, spec.r * 1.12, 1.0, 1.0, 0.0, v3(0.0, 0.0, 1.0), 7, 5, 0.14),
+                make_long_bone(knuckle, tip1, spec.r * 0.96, spec.r * 0.78, spec.r * 0.88, 1.0, 1.0, 0.0, v3(0.0, 0.0, 1.0), 6, 4, 0.14),
+                make_long_bone(tip1, tip2, spec.r * 0.82, spec.r * 0.68, spec.r * 0.76, 1.0, 1.0, 0.0, v3(0.0, 0.0, 1.0), 6, 4, 0.14),
+                make_long_bone(tip2, tip3, spec.r * 0.68, spec.r * 0.56, spec.r * 0.45, 1.0, 1.0, 0.0, v3(0.0, 0.0, 1.0), 6, 4, 0.14),
+            ])
+        };
+
+        // Thumb angled naturally forward-inward
+        t_base = add3(wrist, v3(sign * 0.018, -0.018, 0.012));
+        t_mid = add3(t_base, v3(-sign * 0.002, -0.036, 0.022));
+        t_j1 = add3(t_mid, v3(-sign * 0.008, -0.026, 0.018));
+        t_tip = add3(t_j1, v3(-sign * 0.010, -0.018, 0.012));
+        thumb = combine([
+            make_long_bone(t_base, t_mid, 0.0065, 0.0050, 0.0060, 1.0, 1.0, 0.0, v3(0.0, 0.0, 1.0), 7, 5, 0.14),
+            make_long_bone(t_mid, t_j1, 0.0055, 0.0044, 0.0050, 1.0, 1.0, 0.0, v3(0.0, 0.0, 1.0), 6, 4, 0.14),
+            make_long_bone(t_j1, t_tip, 0.0046, 0.0038, 0.0032, 1.0, 1.0, 0.0, v3(0.0, 0.0, 1.0), 6, 4, 0.14),
+        ]);
+
+        combine([h_head, humerus, ulna, radius, carpals, combine(fingers), thumb])
+    };
+
+    combine([build_side(1.0), build_side(-1.0)])
+        |> merge_submeshes(name: "arms")
+        |> bone_material("arms")
+}
+
+// --- Lower Limbs (Femur, Patella, Tibia, Fibula, Feet grounded at y = 0.0) ---
+
+fn build_legs() -> Surface {
+    build_side = fn(sign: float) -> Surface {
+        hip_head = v3(sign * 0.094, 0.895, 0.004);
+        troch = v3(sign * 0.130, 0.868, 0.000);
+        knee = v3(sign * 0.072, 0.474, 0.006);
+        ankle = v3(sign * 0.070, 0.072, -0.008);
+
+        // Femoral head, neck, greater trochanter, bowed shaft, and dual condyles
+        f_head = make_sphere_bone(hip_head, 0.0235, 0.0235, 0.0235, 12, 8, -0.08);
+        f_neck = make_long_bone(hip_head, troch, 0.015, 0.014, 0.021, 1.0, 1.1, 0.0, v3(0.0, 0.0, 1.0), 10, 6);
+        f_troch = make_sphere_bone(v3(sign * 0.134, 0.878, -0.006), 0.018, 0.022, 0.018, 10, 7, 0.04);
+        femur = make_long_bone(troch, knee, 0.022, 0.0145, 0.030, 1.28, 0.88, 0.010, v3(0.0, 0.0, 1.0), 14, 16);
+
+        // Knee condyles & Patella (kneecap)
+        cond_l = make_sphere_bone(v3(sign * 0.090, 0.474, -0.002), 0.019, 0.022, 0.026, 10, 7, -0.06);
+        cond_m = make_sphere_bone(v3(sign * 0.054, 0.474, -0.002), 0.019, 0.022, 0.026, 10, 7, -0.06);
+        patella = make_sphere_bone(v3(sign * 0.072, 0.488, 0.040), 0.019, 0.022, 0.011, 10, 7, 0.08);
+
+        // Tibia (thick shinbone) & Fibula (slender lateral bone)
+        tibia = make_long_bone(v3(sign * 0.072, 0.456, 0.002), v3(sign * 0.066, 0.068, -0.006), 0.028, 0.0138, 0.019, 1.25, 0.90, 0.003, v3(0.0, 0.0, 1.0), 14, 16);
+        fibula = make_long_bone(v3(sign * 0.104, 0.440, -0.010), v3(sign * 0.090, 0.056, -0.014), 0.011, 0.0058, 0.0095, 1.0, 1.15, 0.0, v3(0.0, 0.0, 1.0), 9, 12);
+
+        // Foot grounded cleanly at y = 0.0 (with midfoot tarsal arch bridge)
+        talus = make_sphere_bone(v3(sign * 0.070, 0.054, -0.006), 0.020, 0.018, 0.022, 10, 7, -0.08);
+        calcaneus = make_sphere_bone(v3(sign * 0.070, 0.026, -0.036), 0.022, 0.026, 0.036, 12, 8, -0.06);
+        tarsals = make_sphere_bone(v3(sign * 0.072, 0.036, 0.018), 0.028, 0.020, 0.032, 10, 7, -0.04);
+
+        // 5 metatarsals fanning forward down to y = 0.009 (bottom touches y = 0.0!)
+        toe_specs = [
+            (lat: -0.020, len_m: 0.118, len_t1: 0.032, len_t2: 0.024, r: 0.0085), // big toe (medial)
+            (lat: -0.004, len_m: 0.122, len_t1: 0.026, len_t2: 0.020, r: 0.0056),
+            (lat:  0.011, len_m: 0.118, len_t1: 0.024, len_t2: 0.018, r: 0.0052),
+            (lat:  0.024, len_m: 0.110, len_t1: 0.021, len_t2: 0.016, r: 0.0049),
+            (lat:  0.036, len_m: 0.100, len_t1: 0.018, len_t2: 0.014, r: 0.0046), // pinky toe (lateral)
+        ];
+
+        toes = toe_specs |>> fn(spec: (lat: float, len_m: float, len_t1: float, len_t2: float, r: float)) -> Surface {
+            t_start = v3(sign * (0.070 + spec.lat * 0.55), 0.038, 0.004);
+            m_head = v3(sign * (0.070 + spec.lat * 1.15), spec.r + 0.001, 0.004 + spec.len_m);
+            p1_end = v3(m_head.x + sign * spec.lat * 0.10, spec.r * 0.85, m_head.z + spec.len_t1);
+            p2_end = v3(p1_end.x + sign * spec.lat * 0.08, spec.r * 0.72, p1_end.z + spec.len_t2);
+            combine([
+                make_long_bone(t_start, m_head, spec.r * 1.18, spec.r * 0.78, spec.r * 1.15, 1.0, 1.0, 0.0, v3(0.0, 1.0, 0.0), 8, 6, 0.14),
+                make_long_bone(m_head, p1_end, spec.r * 0.92, spec.r * 0.74, spec.r * 0.82, 1.0, 1.0, 0.0, v3(0.0, 1.0, 0.0), 7, 4, 0.14),
+                make_long_bone(p1_end, p2_end, spec.r * 0.76, spec.r * 0.62, spec.r * 0.48, 1.0, 1.0, 0.0, v3(0.0, 1.0, 0.0), 6, 4, 0.14),
+            ])
+        };
+
+        combine([f_head, f_neck, f_troch, femur, cond_l, cond_m, patella, tibia, fibula, talus, calcaneus, tarsals, combine(toes)])
+    };
+
+    combine([build_side(1.0), build_side(-1.0)])
+        |> merge_submeshes(name: "legs")
+        |> bone_material("legs")
+}
+
+// --- Skull placement (reuses skull.ulam verbatim!) ---
+
+fn build_placed_skull(cranium_res: int, mandible_res: int, ao_steps: int) -> Surface {
+    cranium = sdf_mesh(
+        min: v3(-0.088, -0.072, -0.124),
+        max: v3(0.088, 0.122, 0.106),
+        res_x: cranium_res,
+        res_y: int(cranium_res * 1.12),
+        res_z: int(cranium_res * 1.32),
+        eval_sdf: cranium_sdf,
+        shade: shade_bone,
+        ao_steps: ao_steps,
+        ao_radius: 0.048,
+        ao_strength: 0.85,
+    )
+        |> material(roughness: 0.62, metallic: 0.0, name: "cranium")
+        |> allow_contact("upper_teeth", max_depth: -1.0, reason: "alveolar sockets hold upper teeth")
+        |> allow_contact("mandible", max_depth: -1.0, reason: "temporomandibular joint articulation");
+
+    mandible = sdf_mesh(
+        min: v3(-0.074, -0.118, -0.022),
+        max: v3(0.074, 0.002, 0.092),
+        res_x: mandible_res,
+        res_y: int(mandible_res * 0.82),
+        res_z: int(mandible_res * 0.80),
+        eval_sdf: mandible_sdf,
+        shade: shade_bone,
+        ao_steps: ao_steps,
+        ao_radius: 0.045,
+        ao_strength: 0.82,
+    )
+        |> material(roughness: 0.62, metallic: 0.0, name: "mandible")
+        |> allow_contact("lower_teeth", max_depth: -1.0, reason: "alveolar sockets hold lower teeth")
+        |> allow_contact("cranium", max_depth: -1.0, reason: "temporomandibular joint articulation");
+
+    upper_teeth = build_dental_arch(true);
+    lower_teeth = build_dental_arch(false);
+
+    // Seat occipital condyles (local y = -0.049, z = -0.034) squarely on C1 atlas (y = 1.560, z = -0.022)
+    combine([cranium, mandible, upper_teeth, lower_teeth])
+        |> translate_surface(v3(0.0, 1.610, 0.012))
+}
+
+// --- Main Entry (shadows skull.ulam's main) ---
+
+fn main(
+    cranium_res: int = 76,
+    mandible_res: int = 56,
+    ao_steps: int = 16,
+) -> Surface {
+    skull = build_placed_skull(cranium_res, mandible_res, ao_steps);
+    spine = build_spine();
+    sternum = build_sternum();
+    ribcage = build_ribcage();
+    clavicles = build_clavicles();
+    scapulae = build_scapulae();
+    pelvis = build_pelvis();
+    arms = build_arms();
+    legs = build_legs();
+
+    combine([skull, spine, sternum, ribcage, clavicles, scapulae, pelvis, arms, legs])
+}
