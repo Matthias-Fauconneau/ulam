@@ -160,7 +160,7 @@ def _measure_front_eye_gate(albedo_path: Path, ar: Any) -> dict[str, Any]:
     eye_band[ey0:ey1, :] = True
     # Bright sclera or dark iris pixels inside face band
     sclera = fg & eye_band & (luma > 0.68) & (sat < 0.18)
-    iris = fg & eye_band & (luma < 0.30) & (sat < 0.18) & (rgb[:, :, 2] >= rgb[:, :, 0] - 0.02)
+    iris = fg & eye_band & (luma < 0.48) & (sat < 0.18) & (rgb[:, :, 2] >= rgb[:, :, 0] - 0.02)
     eye_mask = sclera | iris
 
     left_mask = eye_mask.copy()
@@ -225,10 +225,24 @@ def main() -> int:
     parser.add_argument("--work-dir", type=Path, default=Path("/tmp/head_score_work"))
     parser.add_argument("--ignore-y", type=float, default=0.80, help="Ignore rows below this fraction when solving scale")
     parser.add_argument("--compare", type=Path, default=None, help="Optional previous scorecard JSON for deltas")
+    parser.add_argument("--gate-json", action="store_true", help="Fast mode: render front albedo only and print {\"penalty\": float} JSON for fit-views.py --gate-cmd")
     args = parser.parse_args()
 
     ar = _load_align_renders()
     args.work_dir.mkdir(parents=True, exist_ok=True)
+    if args.gate_json:
+        _, alb_paths = _render_modes(args.model, ["front"], args.work_dir)
+        gate_res = _measure_front_eye_gate(alb_paths["front"], ar)
+        penalty = 0.0
+        if not gate_res.get("detected"):
+            penalty = 2.0
+        else:
+            for m in gate_res.get("metrics", {}).values():
+                excess = max(0.0, abs(float(m["delta"])) - float(m["tol"]))
+                if excess > 0.0:
+                    penalty += (excess / max(0.01, float(m["tol"]))) ** 2
+        print(json.dumps({"penalty": round(float(penalty), 5), "gate": gate_res["gate"], "metrics": gate_res["metrics"]}))
+        return 0
     specs = [
         ("front", Path("/tmp/bust_front_ref_cut.png"), Path("/tmp/bust_front_ref_normals.png")),
         ("right", Path("/tmp/bust_right_ref_cut.png"), Path("/tmp/bust_right_ref_normals.png")),

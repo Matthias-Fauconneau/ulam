@@ -228,12 +228,11 @@ fn build_ear(
 
 fn eye_socket_center(side: float, _target: Surface, z_override: float = -1000.0) -> Vec3 {
     p = head_cage_proportions();
-    cx = side * 0.032;
+    cp = head_cage_params;
+    cx = side * cp.eye_x;
     cy = p.y_eye_eff;
-    // Deterministic anatomical anchor: hard-clamp globe center strictly behind lateral brow rim
-    // (`cx = ±0.032`, `sclera_r = 0.0132` sized to measured ref eye opening `0.190 * brow_w`).
-    socket_clearance = 0.0225;
-    max_center_z = p.z_brow - socket_clearance;
+    // Deterministic anatomical anchor: hard-clamp globe center strictly behind lateral brow rim.
+    max_center_z = p.z_brow - cp.socket_clearance;
     cz = if z_override > -999.0 {
         min_f(z_override, max_center_z)
     } else {
@@ -248,13 +247,14 @@ fn build_eyelids(side: float, target: Surface, z_override: float = -1000.0) -> S
     cx = center.x;
     cy = center.y;
     cz = center.z;
-    sclera_r = 0.0132;
+    cp = head_cage_params;
+    sclera_r = cp.eye_sclera_r;
     r_inner = sclera_r + 0.0003;
     r_outer = sclera_r + 0.0024;
 
     make_lid_shell = fn(is_upper: bool) -> Surface {
         sign_y = if is_upper { 1.0 } else { -1.0 };
-        max_open = if is_upper { 0.25 } else { 0.19 };
+        max_open = (if is_upper { 0.25 } else { 0.19 }) * cp.eye_open_scale;
         max_fold = if is_upper { 0.78 } else { 0.66 };
         lid_band = (
             field: fn(u: float, t: float) -> Vertex {
@@ -277,7 +277,7 @@ fn build_eyelids(side: float, target: Surface, z_override: float = -1000.0) -> S
                     + collar_flare
                     - socket_tuck;
                 rad = max_f(sclera_r + 0.0005, raw_rad);
-                az = s_x * 1.48 * (0.94 + 0.06 * v_blend);
+                az = s_x * cp.eye_az_span * (0.94 + 0.06 * v_blend);
                 cos_phi = cos(phi);
                 sin_phi = sin(phi);
                 px = cx + sin(az) * cos_phi * rad;
@@ -307,14 +307,14 @@ fn build_eyelids(side: float, target: Surface, z_override: float = -1000.0) -> S
     liner_band = (
         field: fn(u: float, t: float) -> Vertex {
             s_x = u * 2.0 - 1.0;
-            az = s_x * 1.52;
+            az = s_x * 1.30;
             phi = (t - 0.5) * 1.75;
             r_liner = sclera_r + 0.00015;
             cos_phi = cos(phi);
             sin_phi = sin(phi);
-            px = cx + sin(az) * cos_phi * r_liner * 1.18;
+            px = cx + sin(az) * cos_phi * r_liner;
             py = cy + sin_phi * r_liner * 0.92;
-            pz = cz + cos(az) * cos_phi * r_liner - 0.0022;
+            pz = cz + cos(az) * cos_phi * r_liner - 0.0035;
             (position: v3(px, py, pz), color: h.clay_color)
         },
         res_v: 10,
@@ -334,7 +334,9 @@ fn build_eye(side: float, target: Surface, z_override: float = -1000.0) -> Surfa
     cx = center.x;
     cy = center.y;
     cz = center.z;
-    sclera_r = 0.0132;
+    cp = head_cage_params;
+    sclera_r = cp.eye_sclera_r;
+    eye_s = sclera_r / 0.0105;
     sclera_band = (
         field: fn(u: float, t: float) -> Vertex {
             theta = u * 2.0 * pi;
@@ -354,13 +356,14 @@ fn build_eye(side: float, target: Surface, z_override: float = -1000.0) -> Surfa
     sclera = ([sclera_band] |> bandmesh(res_u: 16)).surface
         |> material(name: "eye_sclera", roughness: 0.14, metallic: 0.0, clearcoat: 0.85, clearcoat_roughness: 0.06, ior: 1.38);
 
-    iris_r = 0.0064;
-    iris_z = cz + sclera_r - 0.0005;
+    iris_r = 0.0046 * eye_s;
     iris_band = (
         field: fn(u: float, t: float) -> Vertex {
             theta = u * 2.0 * pi;
             r = iris_r * (1.0 - t);
-            z = iris_z + 0.0012 * sin((1.0 - t) * pi * 0.5);
+            z_sphere = cz + sqrt(max_f(0.0, sclera_r * sclera_r - r * r));
+            // Ride conformally just proud of the sclera (inside eyelid r_inner = sclera_r + 0.0003)
+            z = z_sphere + 0.00022;
             (position: v3(cx + cos(theta) * r, cy + sin(theta) * r, z), color: rgb(0.11, 0.13, 0.16))
         },
         res_v: 4,
@@ -374,11 +377,11 @@ fn build_eye(side: float, target: Surface, z_override: float = -1000.0) -> Surfa
         |> material(name: "eye_iris", roughness: 0.05, metallic: 0.0, clearcoat: 1.0, clearcoat_roughness: 0.03, ior: 1.38);
 
     tear_path = catmull_rom([
-        v3(cx - side * 0.0115, cy - 0.0012, cz + 0.0065),
-        v3(cx - side * 0.0060, cy - 0.0038, cz + sclera_r * 0.85),
-        v3(cx,                 cy - 0.0042, cz + sclera_r * 0.88),
-        v3(cx + side * 0.0060, cy - 0.0036, cz + sclera_r * 0.84),
-        v3(cx + side * 0.0115, cy - 0.0010, cz + 0.0060),
+        v3(cx - side * 0.0092 * eye_s, cy - 0.0010 * eye_s, cz + 0.0052 * eye_s),
+        v3(cx - side * 0.0048 * eye_s, cy - 0.0030 * eye_s, cz + sclera_r * 0.85),
+        v3(cx,                         cy - 0.0034 * eye_s, cz + sclera_r * 0.88),
+        v3(cx + side * 0.0048 * eye_s, cy - 0.0029 * eye_s, cz + sclera_r * 0.84),
+        v3(cx + side * 0.0092 * eye_s, cy - 0.0008 * eye_s, cz + 0.0048 * eye_s),
     ]);
     tear_line = sweep_profile(
         curve: tear_path,

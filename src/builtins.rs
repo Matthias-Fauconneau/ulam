@@ -4407,8 +4407,10 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 	/// `(center, radii, rings, scale)`, optional topological cutouts `open_loops`
 	/// `(center, radii, rings, scale, depth, crease)` that inset concentric rings, recess
 	/// them along `-patch_normal`, crease the outer rim, and remove the innermost patch to
-	/// form pure-quad openings, optional Catmull-Clark subdivision (`subdivide`), optional
-	/// OpenSubdiv semi-sharp edge creases (`creases`: `(a, b, sharpness)` where each
+	/// form pure-quad openings, optional `open_loops_subdivide` rounds of Catmull-Clark
+	/// subdivision applied *before* `open_loops` (for finer cutout placement without
+	/// increasing the base cage resolution), optional Catmull-Clark subdivision (`subdivide`),
+	/// optional OpenSubdiv semi-sharp edge creases (`creases`: `(a, b, sharpness)` where each
 	/// subdivision level decrements `sharpness` by `1.0`), and area-weighted smooth vertex normals.
 	register(
 		env,
@@ -4487,6 +4489,11 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				))))),
 				default: Some(nospan(crate::ast::Expr::List(Vec::new()))),
 			},
+			Parameter {
+				name: nospan("open_loops_subdivide"),
+				ty: nospan(i64::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(0))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_, args: &mut Args| {
@@ -4498,6 +4505,9 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 			let name = args.get_or::<String>("name", String::new())?;
 			let creases_val = args.get_or::<Vec<Value>>("creases", Vec::new())?;
 			let open_loops_val = args.get_or::<Vec<Value>>("open_loops", Vec::new())?;
+			let open_loops_subdivide = args
+				.get_or::<i64>("open_loops_subdivide", 0)?
+				.clamp(0, subdivide_steps as i64) as usize;
 			let call_span = args.call_span;
 
 			let mut positions: Vec<[f32; 3]> = vertices_raw.iter().map(|v| v.0).collect();
@@ -4678,6 +4688,216 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 				}
 			}
 
+			let subdivide_once = |positions: &mut Vec<[f32; 3]>,
+			                      quads: &mut Vec<[usize; 4]>,
+			                      edge_sharpness: &mut std::collections::HashMap<(usize, usize), f32>| {
+				let nv = positions.len();
+				let nf = quads.len();
+				let mut face_points = Vec::with_capacity(nf);
+				let mut edge_map: std::collections::HashMap<(usize, usize), Vec<usize>> =
+					std::collections::HashMap::with_capacity(nf * 2);
+				let mut vertex_faces: Vec<Vec<usize>> = vec![Vec::new(); nv];
+				for (fi, q) in quads.iter().enumerate() {
+					let mut fp = [0.0f32; 3];
+					for &vi in q {
+						fp[0] += positions[vi][0];
+						fp[1] += positions[vi][1];
+						fp[2] += positions[vi][2];
+						vertex_faces[vi].push(fi);
+					}
+					face_points.push([fp[0] * 0.25, fp[1] * 0.25, fp[2] * 0.25]);
+					for corner in 0..4 {
+						let u = q[corner];
+						let v = q[(corner + 1) % 4];
+						if u == v {
+							continue;
+						}
+						let key = if u < v { (u, v) } else { (v, u) };
+						edge_map.entry(key).or_default().push(fi);
+					}
+				}
+
+				let mut edge_index: std::collections::HashMap<(usize, usize), usize> =
+					std::collections::HashMap::with_capacity(edge_map.len());
+				let mut edge_points = Vec::with_capacity(edge_map.len());
+				let mut vertex_edges: Vec<Vec<(usize, bool, f32)>> = vec![Vec::new(); nv];
+				for (&(u, v), adj_faces) in &edge_map {
+					let ei = edge_points.len();
+					edge_index.insert((u, v), ei);
+					let is_boundary = adj_faces.len() == 1;
+					let sharp = edge_sharpness.get(&(u, v)).copied().unwrap_or(0.0);
+					let sharp_ep = [
+						(positions[u][0] + positions[v][0]) * 0.5,
+						(positions[u][1] + positions[v][1]) * 0.5,
+						(positions[u][2] + positions[v][2]) * 0.5,
+					];
+					let ep = if adj_faces.len() == 2 {
+						let f0 = face_points[adj_faces[0]];
+						let f1 = face_points[adj_faces[1]];
+						let smooth_ep = [
+							(positions[u][0] + positions[v][0] + f0[0] + f1[0]) * 0.25,
+							(positions[u][1] + positions[v][1] + f0[1] + f1[1]) * 0.25,
+							(positions[u][2] + positions[v][2] + f0[2] + f1[2]) * 0.25,
+						];
+						if sharp > 0.0 {
+							let w = sharp.min(1.0);
+							[
+								smooth_ep[0] + (sharp_ep[0] - smooth_ep[0]) * w,
+								smooth_ep[1] + (sharp_ep[1] - smooth_ep[1]) * w,
+								smooth_ep[2] + (sharp_ep[2] - smooth_ep[2]) * w,
+							]
+						} else {
+							smooth_ep
+						}
+					} else {
+						sharp_ep
+					};
+					edge_points.push(ep);
+					vertex_edges[u].push((v, is_boundary, sharp));
+					vertex_edges[v].push((u, is_boundary, sharp));
+				}
+
+				let mut new_positions = vec![[0.0f32; 3]; nv + nf + edge_points.len()];
+				for vi in 0..nv {
+					let boundary_neighbors: Vec<usize> = vertex_edges[vi]
+						.iter()
+						.filter_map(|&(other, is_b, _)| if is_b { Some(other) } else { None })
+						.collect();
+					if boundary_neighbors.len() >= 2 {
+						let p = positions[vi];
+						let n0 = positions[boundary_neighbors[0]];
+						let n1 = positions[boundary_neighbors[1]];
+						new_positions[vi] = [
+							(6.0 * p[0] + n0[0] + n1[0]) * 0.125,
+							(6.0 * p[1] + n0[1] + n1[1]) * 0.125,
+							(6.0 * p[2] + n0[2] + n1[2]) * 0.125,
+						];
+					} else if !vertex_faces[vi].is_empty() && !vertex_edges[vi].is_empty() {
+						let n_f = vertex_faces[vi].len() as f32;
+						let n_e = vertex_edges[vi].len() as f32;
+						let mut f_avg = [0.0f32; 3];
+						for &fi in &vertex_faces[vi] {
+							f_avg[0] += face_points[fi][0];
+							f_avg[1] += face_points[fi][1];
+							f_avg[2] += face_points[fi][2];
+						}
+						let mut r_avg = [0.0f32; 3];
+						for &(other, _, _) in &vertex_edges[vi] {
+							r_avg[0] += (positions[vi][0] + positions[other][0]) * 0.5;
+							r_avg[1] += (positions[vi][1] + positions[other][1]) * 0.5;
+							r_avg[2] += (positions[vi][2] + positions[other][2]) * 0.5;
+						}
+						let p = positions[vi];
+						let smooth_pos = [
+							(f_avg[0] / n_f + 2.0 * (r_avg[0] / n_e) + (n_e - 3.0) * p[0]) / n_e,
+							(f_avg[1] / n_f + 2.0 * (r_avg[1] / n_e) + (n_e - 3.0) * p[1]) / n_e,
+							(f_avg[2] / n_f + 2.0 * (r_avg[2] / n_e) + (n_e - 3.0) * p[2]) / n_e,
+						];
+						let sharp_neighbors: Vec<(usize, f32)> = vertex_edges[vi]
+							.iter()
+							.filter_map(|&(other, _, s)| if s > 0.0 { Some((other, s)) } else { None })
+							.collect();
+						if sharp_neighbors.len() == 2 {
+							let (n0_i, s0) = sharp_neighbors[0];
+							let (n1_i, s1) = sharp_neighbors[1];
+							let n0 = positions[n0_i];
+							let n1 = positions[n1_i];
+							let crease_pos = [
+								(6.0 * p[0] + n0[0] + n1[0]) * 0.125,
+								(6.0 * p[1] + n0[1] + n1[1]) * 0.125,
+								(6.0 * p[2] + n0[2] + n1[2]) * 0.125,
+							];
+							let w = (0.5 * (s0 + s1)).min(1.0);
+							new_positions[vi] = [
+								smooth_pos[0] + (crease_pos[0] - smooth_pos[0]) * w,
+								smooth_pos[1] + (crease_pos[1] - smooth_pos[1]) * w,
+								smooth_pos[2] + (crease_pos[2] - smooth_pos[2]) * w,
+							];
+						} else if sharp_neighbors.len() >= 3 {
+							let avg_s = sharp_neighbors.iter().map(|&(_, s)| s).sum::<f32>()
+								/ sharp_neighbors.len() as f32;
+							let w = avg_s.min(1.0);
+							new_positions[vi] = [
+								smooth_pos[0] + (p[0] - smooth_pos[0]) * w,
+								smooth_pos[1] + (p[1] - smooth_pos[1]) * w,
+								smooth_pos[2] + (p[2] - smooth_pos[2]) * w,
+							];
+						} else {
+							new_positions[vi] = smooth_pos;
+						}
+					} else {
+						new_positions[vi] = positions[vi];
+					}
+				}
+				let face_base = nv;
+				let edge_base = nv + nf;
+				for (fi, fp) in face_points.iter().enumerate() {
+					new_positions[face_base + fi] = *fp;
+				}
+				for (ei, ep) in edge_points.iter().enumerate() {
+					new_positions[edge_base + ei] = *ep;
+				}
+
+				// Propagate decremented OpenSubdiv semi-sharp crease weights onto child edges.
+				let mut next_edge_sharpness: std::collections::HashMap<(usize, usize), f32> =
+					std::collections::HashMap::with_capacity(edge_sharpness.len() * 2);
+				for (&(u, v), &s) in edge_sharpness.iter() {
+					let child_s = (s - 1.0).max(0.0);
+					if child_s > 0.0 {
+						if let Some(&e_idx) = edge_index.get(&(u, v)) {
+							let ei = edge_base + e_idx;
+							let k0 = if u < ei { (u, ei) } else { (ei, u) };
+							let k1 = if v < ei { (v, ei) } else { (ei, v) };
+							next_edge_sharpness.insert(k0, child_s);
+							next_edge_sharpness.insert(k1, child_s);
+						}
+					}
+				}
+				*edge_sharpness = next_edge_sharpness;
+
+				let mut new_quads = Vec::with_capacity(nf * 4);
+				let lookup = |u: usize, v: usize| -> usize {
+					let key = if u < v { (u, v) } else { (v, u) };
+					edge_base + edge_index[&key]
+				};
+				for (fi, q) in quads.iter().enumerate() {
+					let fp = face_base + fi;
+					let [a, b, c, d] = *q;
+					if a == d {
+						// Preserve pole triangles cleanly without zero-area duplicates.
+						let eab = lookup(a, b);
+						let ebc = lookup(b, c);
+						let eca = lookup(c, a);
+						new_quads.push([a, eab, fp, eca]);
+						new_quads.push([eab, b, ebc, fp]);
+						new_quads.push([fp, ebc, c, eca]);
+					} else if c == d {
+						let eab = lookup(a, b);
+						let ebc = lookup(b, c);
+						let eca = lookup(c, a);
+						new_quads.push([a, eab, fp, eca]);
+						new_quads.push([eab, b, ebc, fp]);
+						new_quads.push([fp, ebc, c, eca]);
+					} else {
+						let eab = lookup(a, b);
+						let ebc = lookup(b, c);
+						let ecd = lookup(c, d);
+						let eda = lookup(d, a);
+						new_quads.push([a, eab, fp, eda]);
+						new_quads.push([eab, b, ebc, fp]);
+						new_quads.push([fp, ebc, c, ecd]);
+						new_quads.push([eda, fp, ecd, d]);
+					}
+				}
+				*positions = new_positions;
+				*quads = new_quads;
+			};
+
+			// Optionally subdivide before cutting `open_loops` so cutouts snap to a finer grid.
+			for _ in 0..open_loops_subdivide {
+				subdivide_once(&mut positions, &mut quads, &mut edge_sharpness);
+			}
+
 			// Pure-quad topological openings (`open_loops`): inset concentric O-rings, push them
 			// inward along `-patch_normal`, crease the outer rim edges, and drop the innermost patch
 			// so openings subdivide cleanly with zero `cut_by_field` slivers.
@@ -4832,209 +5052,10 @@ pub fn register_std_builtins<'t>(env: &mut Environment<'t>) {
 					.collect();
 			}
 
-			// Exact O(N) Catmull-Clark subdivision (handles interior, boundary, extraordinary vertices,
-			// and OpenSubdiv semi-sharp edge creases).
-			for _ in 0..subdivide_steps {
-				let nv = positions.len();
-				let nf = quads.len();
-				let mut face_points = Vec::with_capacity(nf);
-				let mut edge_map: std::collections::HashMap<(usize, usize), Vec<usize>> =
-					std::collections::HashMap::with_capacity(nf * 2);
-				let mut vertex_faces: Vec<Vec<usize>> = vec![Vec::new(); nv];
-				for (fi, q) in quads.iter().enumerate() {
-					let mut fp = [0.0f32; 3];
-					for &vi in q {
-						fp[0] += positions[vi][0];
-						fp[1] += positions[vi][1];
-						fp[2] += positions[vi][2];
-						vertex_faces[vi].push(fi);
-					}
-					face_points.push([fp[0] * 0.25, fp[1] * 0.25, fp[2] * 0.25]);
-					for corner in 0..4 {
-						let u = q[corner];
-						let v = q[(corner + 1) % 4];
-						if u == v {
-							continue;
-						}
-						let key = if u < v { (u, v) } else { (v, u) };
-						edge_map.entry(key).or_default().push(fi);
-					}
-				}
-
-				let mut edge_index: std::collections::HashMap<(usize, usize), usize> =
-					std::collections::HashMap::with_capacity(edge_map.len());
-				let mut edge_points = Vec::with_capacity(edge_map.len());
-				let mut vertex_edges: Vec<Vec<(usize, bool, f32)>> = vec![Vec::new(); nv];
-				for (&(u, v), adj_faces) in &edge_map {
-					let ei = edge_points.len();
-					edge_index.insert((u, v), ei);
-					let is_boundary = adj_faces.len() == 1;
-					let sharp = edge_sharpness.get(&(u, v)).copied().unwrap_or(0.0);
-					let sharp_ep = [
-						(positions[u][0] + positions[v][0]) * 0.5,
-						(positions[u][1] + positions[v][1]) * 0.5,
-						(positions[u][2] + positions[v][2]) * 0.5,
-					];
-					let ep = if adj_faces.len() == 2 {
-						let f0 = face_points[adj_faces[0]];
-						let f1 = face_points[adj_faces[1]];
-						let smooth_ep = [
-							(positions[u][0] + positions[v][0] + f0[0] + f1[0]) * 0.25,
-							(positions[u][1] + positions[v][1] + f0[1] + f1[1]) * 0.25,
-							(positions[u][2] + positions[v][2] + f0[2] + f1[2]) * 0.25,
-						];
-						if sharp > 0.0 {
-							let w = sharp.min(1.0);
-							[
-								smooth_ep[0] + (sharp_ep[0] - smooth_ep[0]) * w,
-								smooth_ep[1] + (sharp_ep[1] - smooth_ep[1]) * w,
-								smooth_ep[2] + (sharp_ep[2] - smooth_ep[2]) * w,
-							]
-						} else {
-							smooth_ep
-						}
-					} else {
-						sharp_ep
-					};
-					edge_points.push(ep);
-					vertex_edges[u].push((v, is_boundary, sharp));
-					vertex_edges[v].push((u, is_boundary, sharp));
-				}
-
-				let mut new_positions = vec![[0.0f32; 3]; nv + nf + edge_points.len()];
-				for vi in 0..nv {
-					let boundary_neighbors: Vec<usize> = vertex_edges[vi]
-						.iter()
-						.filter_map(|&(other, is_b, _)| if is_b { Some(other) } else { None })
-						.collect();
-					if boundary_neighbors.len() >= 2 {
-						let p = positions[vi];
-						let n0 = positions[boundary_neighbors[0]];
-						let n1 = positions[boundary_neighbors[1]];
-						new_positions[vi] = [
-							(6.0 * p[0] + n0[0] + n1[0]) * 0.125,
-							(6.0 * p[1] + n0[1] + n1[1]) * 0.125,
-							(6.0 * p[2] + n0[2] + n1[2]) * 0.125,
-						];
-					} else if !vertex_faces[vi].is_empty() && !vertex_edges[vi].is_empty() {
-						let n_f = vertex_faces[vi].len() as f32;
-						let n_e = vertex_edges[vi].len() as f32;
-						let mut f_avg = [0.0f32; 3];
-						for &fi in &vertex_faces[vi] {
-							f_avg[0] += face_points[fi][0];
-							f_avg[1] += face_points[fi][1];
-							f_avg[2] += face_points[fi][2];
-						}
-						let mut r_avg = [0.0f32; 3];
-						for &(other, _, _) in &vertex_edges[vi] {
-							r_avg[0] += (positions[vi][0] + positions[other][0]) * 0.5;
-							r_avg[1] += (positions[vi][1] + positions[other][1]) * 0.5;
-							r_avg[2] += (positions[vi][2] + positions[other][2]) * 0.5;
-						}
-						let p = positions[vi];
-						let smooth_pos = [
-							(f_avg[0] / n_f + 2.0 * (r_avg[0] / n_e) + (n_e - 3.0) * p[0]) / n_e,
-							(f_avg[1] / n_f + 2.0 * (r_avg[1] / n_e) + (n_e - 3.0) * p[1]) / n_e,
-							(f_avg[2] / n_f + 2.0 * (r_avg[2] / n_e) + (n_e - 3.0) * p[2]) / n_e,
-						];
-						let sharp_neighbors: Vec<(usize, f32)> = vertex_edges[vi]
-							.iter()
-							.filter_map(|&(other, _, s)| if s > 0.0 { Some((other, s)) } else { None })
-							.collect();
-						if sharp_neighbors.len() == 2 {
-							let (n0_i, s0) = sharp_neighbors[0];
-							let (n1_i, s1) = sharp_neighbors[1];
-							let n0 = positions[n0_i];
-							let n1 = positions[n1_i];
-							let crease_pos = [
-								(6.0 * p[0] + n0[0] + n1[0]) * 0.125,
-								(6.0 * p[1] + n0[1] + n1[1]) * 0.125,
-								(6.0 * p[2] + n0[2] + n1[2]) * 0.125,
-							];
-							let w = (0.5 * (s0 + s1)).min(1.0);
-							new_positions[vi] = [
-								smooth_pos[0] + (crease_pos[0] - smooth_pos[0]) * w,
-								smooth_pos[1] + (crease_pos[1] - smooth_pos[1]) * w,
-								smooth_pos[2] + (crease_pos[2] - smooth_pos[2]) * w,
-							];
-						} else if sharp_neighbors.len() >= 3 {
-							let avg_s = sharp_neighbors.iter().map(|&(_, s)| s).sum::<f32>()
-								/ sharp_neighbors.len() as f32;
-							let w = avg_s.min(1.0);
-							new_positions[vi] = [
-								smooth_pos[0] + (p[0] - smooth_pos[0]) * w,
-								smooth_pos[1] + (p[1] - smooth_pos[1]) * w,
-								smooth_pos[2] + (p[2] - smooth_pos[2]) * w,
-							];
-						} else {
-							new_positions[vi] = smooth_pos;
-						}
-					} else {
-						new_positions[vi] = positions[vi];
-					}
-				}
-				let face_base = nv;
-				let edge_base = nv + nf;
-				for (fi, fp) in face_points.iter().enumerate() {
-					new_positions[face_base + fi] = *fp;
-				}
-				for (ei, ep) in edge_points.iter().enumerate() {
-					new_positions[edge_base + ei] = *ep;
-				}
-
-				// Propagate decremented OpenSubdiv semi-sharp crease weights onto child edges.
-				let mut next_edge_sharpness: std::collections::HashMap<(usize, usize), f32> =
-					std::collections::HashMap::with_capacity(edge_sharpness.len() * 2);
-				for (&(u, v), &s) in &edge_sharpness {
-					let child_s = (s - 1.0).max(0.0);
-					if child_s > 0.0 {
-						if let Some(&e_idx) = edge_index.get(&(u, v)) {
-							let ei = edge_base + e_idx;
-							let k0 = if u < ei { (u, ei) } else { (ei, u) };
-							let k1 = if v < ei { (v, ei) } else { (ei, v) };
-							next_edge_sharpness.insert(k0, child_s);
-							next_edge_sharpness.insert(k1, child_s);
-						}
-					}
-				}
-				edge_sharpness = next_edge_sharpness;
-
-				let mut new_quads = Vec::with_capacity(nf * 4);
-				let lookup = |u: usize, v: usize| -> usize {
-					let key = if u < v { (u, v) } else { (v, u) };
-					edge_base + edge_index[&key]
-				};
-				for (fi, q) in quads.iter().enumerate() {
-					let fp = face_base + fi;
-					let [a, b, c, d] = *q;
-					if a == d {
-						// Preserve pole triangles cleanly without zero-area duplicates.
-						let eab = lookup(a, b);
-						let ebc = lookup(b, c);
-						let eca = lookup(c, a);
-						new_quads.push([a, eab, fp, eca]);
-						new_quads.push([eab, b, ebc, fp]);
-						new_quads.push([fp, ebc, c, eca]);
-					} else if c == d {
-						let eab = lookup(a, b);
-						let ebc = lookup(b, c);
-						let eca = lookup(c, a);
-						new_quads.push([a, eab, fp, eca]);
-						new_quads.push([eab, b, ebc, fp]);
-						new_quads.push([fp, ebc, c, eca]);
-					} else {
-						let eab = lookup(a, b);
-						let ebc = lookup(b, c);
-						let ecd = lookup(c, d);
-						let eda = lookup(d, a);
-						new_quads.push([a, eab, fp, eda]);
-						new_quads.push([eab, b, ebc, fp]);
-						new_quads.push([fp, ebc, c, ecd]);
-						new_quads.push([eda, fp, ecd, d]);
-					}
-				}
-				positions = new_positions;
-				quads = new_quads;
+			// Remaining exact O(N) Catmull-Clark subdivision rounds (handles interior, boundary,
+			// extraordinary vertices, and OpenSubdiv semi-sharp edge creases).
+			for _ in open_loops_subdivide..subdivide_steps {
+				subdivide_once(&mut positions, &mut quads, &mut edge_sharpness);
 			}
 
 			let vertex_count = positions.len();

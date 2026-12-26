@@ -948,6 +948,8 @@ class SilhouetteFitter:
         normal_map_weight: float = 0.0,
         depth_map_weight: float = 0.0,
         normal_seam_weight: float = 0.0,
+        gate_cmd: str | None = None,
+        gate_weight: float = 1.0,
     ) -> None:
         self.entry_file = entry_file
         self.modules = modules
@@ -967,6 +969,8 @@ class SilhouetteFitter:
         self.normal_map_weight = normal_map_weight
         self.depth_map_weight = depth_map_weight
         self.normal_seam_weight = normal_seam_weight
+        self.gate_cmd = gate_cmd
+        self.gate_weight = gate_weight
         self.worst_view_weight = worst_view_weight
         self.regularization = regularization
         self.smoothness_weight = smoothness_weight
@@ -1523,7 +1527,33 @@ class SilhouetteFitter:
         silhouette_loss = mean_silhouette_loss + self.worst_view_weight * (
             worst_view_loss - mean_silhouette_loss
         )
-        loss = silhouette_loss + reg_penalty + smooth_penalty
+        gate_penalty = 0.0
+        if self.gate_cmd:
+            cmd_text = self.gate_cmd.format(glb=glb_path, eval_dir=eval_dir)
+            gate_proc = subprocess.run(
+                cmd_text,
+                shell=True,
+                capture_output=True,
+                text=True,
+                timeout=self.timeout_seconds,
+                check=False,
+            )
+            parsed_penalty: float | None = None
+            for line in reversed(gate_proc.stdout.splitlines()):
+                line = line.strip()
+                if line.startswith("{") and line.endswith("}"):
+                    try:
+                        payload = json.loads(line)
+                        if "penalty" in payload:
+                            parsed_penalty = max(0.0, float(payload["penalty"]))
+                            break
+                    except ValueError:
+                        pass
+            if parsed_penalty is not None:
+                gate_penalty = self.gate_weight * parsed_penalty
+            elif gate_proc.returncode != 0:
+                gate_penalty = self.gate_weight
+        loss = silhouette_loss + reg_penalty + smooth_penalty + gate_penalty
 
         result = EvaluationResult(
             loss=float(loss),
@@ -1997,6 +2027,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Relative positive loss weight for VIEW when optimizing multiple views (default: 1.0 per view, repeatable).",
     )
     parser.add_argument(
+        "--gate-cmd",
+        default=None,
+        help="Optional external validator command template ({glb}, {eval_dir}). Reads JSON {\"penalty\": float} from stdout or applies --gate-weight on non-zero exit.",
+    )
+    parser.add_argument(
+        "--gate-weight",
+        type=float,
+        default=1.0,
+        help="Multiplier applied to --gate-cmd penalty (default: 1.0).",
+    )
+    parser.add_argument(
         "--worst-view-weight",
         type=float,
         default=0.0,
@@ -2263,6 +2304,8 @@ def main() -> int:
             normal_map_weight=args.normal_map_weight,
             depth_map_weight=args.depth_map_weight,
             normal_seam_weight=args.normal_seam_weight,
+            gate_cmd=args.gate_cmd,
+            gate_weight=args.gate_weight,
         )
 
         max_evals = 1 if args.dry_run else args.max_evals

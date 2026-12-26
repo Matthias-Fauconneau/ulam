@@ -54,6 +54,11 @@ let head_cage_params = (
     nasolabial_amp: 0.00236,
     scm_amp: 0.00150,
     eye_plane_z: 0.07200,
+    eye_x: 0.03343,
+    eye_sclera_r: 0.01473,
+    eye_az_span: 1.51395,
+    eye_open_scale: 1.19420,
+    socket_clearance: 0.02429,
     ear_z_offset: 0.00000,
 );
 
@@ -509,8 +514,8 @@ fn build_head_cage_surface(
             (center: v3(0.000, lerp(p.y_nose_eff, p.y_eye_eff, 0.30), p.z_face + 0.010), radii: v3(0.024, 0.020, 0.036), rings: 3, scale: 0.76),
         ];
         orbital_open_loops = [
-            (center: v3( 0.032, p.y_eye_eff - 0.001, p.z_brow - 0.006), radii: v3(0.0175, 0.0115, 0.028), rings: 2, scale: 0.80, depth: 0.0055, crease: 0.35),
-            (center: v3(-0.032, p.y_eye_eff - 0.001, p.z_brow - 0.006), radii: v3(0.0175, 0.0115, 0.028), rings: 2, scale: 0.80, depth: 0.0055, crease: 0.35),
+            (center: v3( cp.eye_x, p.y_eye_eff - 0.001, p.z_brow - 0.006), radii: v3(0.0175, 0.0110, 0.028), rings: 2, scale: 0.80, depth: 0.0045, crease: 0.35),
+            (center: v3(-cp.eye_x, p.y_eye_eff - 0.001, p.z_brow - 0.006), radii: v3(0.0175, 0.0110, 0.028), rings: 2, scale: 0.80, depth: 0.0045, crease: 0.35),
         ];
         // Semi-sharp Catmull-Clark crease along the r=3 mandibular border (menton -> gonion)
         // so subdivision preserves a crisp jawline over the neck instead of softening it into a pillow.
@@ -531,6 +536,7 @@ fn build_head_cage_surface(
             name: "clay",
             creases: jaw_creases,
             open_loops: orbital_open_loops,
+            open_loops_subdivide: 1,
         )
     }
 }
