@@ -493,6 +493,165 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
+	/// Remeshes each submesh of `surface` using Botsch-Kobbelt isotropic remeshing
+	/// (edge split, collapse, valence flip, tangential relaxation, and BVH re-projection)
+	/// toward `target_edge`. Setting `adaptivity > 0.0` shrinks edges in high-curvature areas
+	/// (such as hands, face, and sharp creases) while keeping flat regions coarser.
+	register(
+		env,
+		"remesh_isotropic",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("target_edge"),
+				ty: nospan(f32::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("iterations"),
+				ty: nospan(i64::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(3))),
+			},
+			Parameter {
+				name: nospan("adaptivity"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.0))),
+			},
+			Parameter {
+				name: nospan("preserve_bounds"),
+				ty: nospan(bool::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Bool(true))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let target_edge = args.get::<f32>("target_edge")?;
+			let iterations = args.get_or::<i64>("iterations", 3)?.clamp(0, 16) as usize;
+			let adaptivity = args.get_or("adaptivity", 0.0f32)?;
+			let preserve_bounds = args.get_or("preserve_bounds", true)?;
+			let out = crate::remesh::remesh_isotropic_surface(
+				&surface,
+				target_edge,
+				iterations,
+				adaptivity,
+				preserve_bounds,
+			);
+			Ok(Value::Surface(Rc::new(out)))
+		},
+	);
+
+	/// Runs a sparse cotangent-weighted Bi-Laplacian ARAP surface tension and gravity pass
+	/// on each submesh of `surface`, pinning vertices according to `pin(pos) -> float` (`0..1`).
+	/// Pulls free tissue taut between pinned bony anchors while preserving smooth curvature via `bi_laplacian`.
+	register(
+		env,
+		"arap_tension",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("pin"),
+				ty: nospan(Type::anonymous(TypeKind::Function {
+					parameter_types: vec![nospan(vec3::expected_type())],
+					return_type: Box::new(nospan(f32::expected_type())),
+				})),
+				default: None,
+			},
+			Parameter {
+				name: nospan("iterations"),
+				ty: nospan(i64::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(4))),
+			},
+			Parameter {
+				name: nospan("tension"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.15))),
+			},
+			Parameter {
+				name: nospan("gravity"),
+				ty: nospan(vec3::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Record(vec![
+					("x", nospan(crate::ast::Expr::Float(0.0))),
+					("y", nospan(crate::ast::Expr::Float(0.0))),
+					("z", nospan(crate::ast::Expr::Float(0.0))),
+				]))),
+			},
+			Parameter {
+				name: nospan("bi_laplacian"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.25))),
+			},
+			Parameter {
+				name: nospan("floor_y"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(-1000000.0))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|env, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let pin_fn = args.get::<Value>("pin")?;
+			let iterations = args.get_or::<i64>("iterations", 4)?.clamp(0, 24) as usize;
+			let tension = args.get_or("tension", 0.15f32)?;
+			let gravity = args.get_or("gravity", vec3([0.0, 0.0, 0.0]))?.0;
+			let bi_laplacian = args.get_or("bi_laplacian", 0.25f32)?;
+			let floor_y_val = args.get_or("floor_y", -1_000_000.0f32)?;
+			let floor_y = if floor_y_val > -999_999.0 {
+				Some(floor_y_val)
+			} else {
+				None
+			};
+			let span = args.call_span;
+
+			let make_vec3 = |v: [f32; 3]| {
+				Value::Record(Rc::new(vec![
+					("x", Value::Float(v[0])),
+					("y", Value::Float(v[1])),
+					("z", Value::Float(v[2])),
+				]))
+			};
+
+			let mut out = (*surface).clone();
+			for sm in &mut out.submeshes {
+				if sm.positions.is_empty() || sm.indices.is_empty() {
+					continue;
+				}
+				let mut pins = Vec::with_capacity(sm.positions.len());
+				for &p in &sm.positions {
+					let eval_args = [crate::eval::EvaluatedArg {
+						name: None,
+						value: Spanned::new(make_vec3(p), span),
+						span,
+					}];
+					let res = env.invoke_callable(
+						Spanned::new(pin_fn.clone(), span),
+						&eval_args,
+						span,
+					)?;
+					pins.push(f32::from_value(&res, span)?.clamp(0.0, 1.0));
+				}
+				crate::arap::arap_tension_submesh(
+					sm,
+					&pins,
+					iterations,
+					tension,
+					gravity,
+					bi_laplacian,
+					floor_y,
+				);
+			}
+			Ok(Value::Surface(Rc::new(out)))
+		},
+	);
+
 	/// Ensures each closed submesh in `surface` has outward-facing triangle winding
 	/// by flipping indices and negating vertex normals/tangent handedness when its
 	/// signed volume is negative.

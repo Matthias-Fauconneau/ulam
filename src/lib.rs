@@ -6,6 +6,8 @@ pub mod builtins;
 pub mod cubic_path;
 pub mod surface;
 pub mod subdivide;
+pub mod remesh;
+pub mod arap;
 pub mod sculpt;
 #[cfg(feature = "full")]
 pub mod sdf;

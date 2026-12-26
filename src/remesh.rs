@@ -1,0 +1,598 @@
+//! Botsch-Kobbelt isotropic (and optional curvature-adaptive) triangle remeshing.
+
+use std::collections::{HashMap, HashSet};
+use crate::{
+	sculpt::SurfaceQuery,
+	surface::{SubMesh, Surface},
+};
+
+#[inline]
+fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+	[a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+#[inline]
+fn add3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+	[a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+#[inline]
+fn scale3(a: [f32; 3], s: f32) -> [f32; 3] {
+	[a[0] * s, a[1] * s, a[2] * s]
+}
+
+#[inline]
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+	a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+#[inline]
+fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+	[
+		a[1] * b[2] - a[2] * b[1],
+		a[2] * b[0] - a[0] * b[2],
+		a[0] * b[1] - a[1] * b[0],
+	]
+}
+
+#[inline]
+fn len3(a: [f32; 3]) -> f32 {
+	dot3(a, a).sqrt()
+}
+
+#[inline]
+fn norm3(a: [f32; 3]) -> [f32; 3] {
+	let l = len3(a);
+	if l > 1e-12 {
+		[a[0] / l, a[1] / l, a[2] / l]
+	} else {
+		[0.0, 1.0, 0.0]
+	}
+}
+
+#[inline]
+fn edge_key(a: u32, b: u32) -> (u32, u32) {
+	if a < b { (a, b) } else { (b, a) }
+}
+
+fn build_edge_map(indices: &[[u32; 3]]) -> HashMap<(u32, u32), Vec<(usize, u32)>> {
+	let mut map: HashMap<(u32, u32), Vec<(usize, u32)>> = HashMap::with_capacity(indices.len() * 2);
+	for (ti, tri) in indices.iter().enumerate() {
+		let edges = [(tri[0], tri[1], tri[2]), (tri[1], tri[2], tri[0]), (tri[2], tri[0], tri[1])];
+		for (u, v, opp) in edges {
+			if u != v {
+				map.entry(edge_key(u, v)).or_default().push((ti, opp));
+			}
+		}
+	}
+	map
+}
+
+fn build_boundary_vertices(indices: &[[u32; 3]]) -> HashSet<u32> {
+	let edge_map = build_edge_map(indices);
+	let mut boundary = HashSet::new();
+	for ((u, v), tris) in edge_map {
+		if tris.len() == 1 {
+			boundary.insert(u);
+			boundary.insert(v);
+		}
+	}
+	boundary
+}
+
+fn compute_local_target_edges(
+	positions: &[[f32; 3]],
+	indices: &[[u32; 3]],
+	target_edge: f32,
+	adaptivity: f32,
+) -> Vec<f32> {
+	let n = positions.len();
+	if adaptivity <= 1e-5 || n == 0 || indices.is_empty() {
+		return vec![target_edge; n];
+	}
+
+	let mut neighbor_sum = vec![[0.0f32; 3]; n];
+	let mut neighbor_count = vec![0u32; n];
+	for tri in indices {
+		for k in 0..3 {
+			let a = tri[k] as usize;
+			let b = tri[(k + 1) % 3] as usize;
+			if a < n && b < n && a != b {
+				neighbor_sum[a] = add3(neighbor_sum[a], positions[b]);
+				neighbor_count[a] += 1;
+				neighbor_sum[b] = add3(neighbor_sum[b], positions[a]);
+				neighbor_count[b] += 1;
+			}
+		}
+	}
+
+	let mut curv = vec![0.0f32; n];
+	for i in 0..n {
+		if neighbor_count[i] > 0 {
+			let avg = scale3(neighbor_sum[i], 1.0 / neighbor_count[i] as f32);
+			curv[i] = len3(sub3(avg, positions[i])) / target_edge.max(1e-6);
+		}
+	}
+
+	let mut sorted = curv.clone();
+	sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+	let ref_curv = sorted[(n * 9 / 10).min(n - 1)].max(0.05);
+
+	let min_edge = target_edge * 0.45;
+	let max_edge = target_edge * 1.75;
+	curv.into_iter()
+		.map(|c| {
+			let norm_c = (c / ref_curv).clamp(0.0, 2.5);
+			let h = target_edge / (1.0 + adaptivity * norm_c);
+			h.clamp(min_edge, max_edge)
+		})
+		.collect()
+}
+
+fn split_long_edges(sm: &mut SubMesh, target_edges: &mut Vec<f32>, preserve_bounds: bool) {
+	let edge_map = build_edge_map(&sm.indices);
+	let mut split_map: HashMap<(u32, u32), u32> = HashMap::new();
+	let has_uvs = sm.uvs.len() == sm.positions.len();
+	let has_colors = sm.colors.len() == sm.positions.len();
+	let has_normals = sm.normals.len() == sm.positions.len();
+
+	for ((u, v), tris) in &edge_map {
+		if preserve_bounds && tris.len() == 1 {
+			continue;
+		}
+		let pu = sm.positions[*u as usize];
+		let pv = sm.positions[*v as usize];
+		let local_h = 0.5 * (target_edges[*u as usize] + target_edges[*v as usize]);
+		let len = len3(sub3(pv, pu));
+		if len > (4.0 / 3.0) * local_h {
+			let mid_idx = sm.positions.len() as u32;
+			sm.positions.push(scale3(add3(pu, pv), 0.5));
+			target_edges.push(local_h);
+			if has_normals {
+				sm.normals.push(norm3(add3(sm.normals[*u as usize], sm.normals[*v as usize])));
+			}
+			if has_uvs {
+				let uu = sm.uvs[*u as usize];
+				let uv = sm.uvs[*v as usize];
+				sm.uvs.push([0.5 * (uu[0] + uv[0]), 0.5 * (uu[1] + uv[1])]);
+			}
+			if has_colors {
+				let cu = sm.colors[*u as usize];
+				let cv = sm.colors[*v as usize];
+				sm.colors.push([
+					0.5 * (cu[0] + cv[0]),
+					0.5 * (cu[1] + cv[1]),
+					0.5 * (cu[2] + cv[2]),
+				]);
+			}
+			split_map.insert((*u, *v), mid_idx);
+		}
+	}
+
+	if split_map.is_empty() {
+		return;
+	}
+
+	let old_indices = std::mem::take(&mut sm.indices);
+	let mut new_indices = Vec::with_capacity(old_indices.len() + split_map.len() * 2);
+
+	for tri in old_indices {
+		let [v0, v1, v2] = tri;
+		let m01 = split_map.get(&edge_key(v0, v1)).copied();
+		let m12 = split_map.get(&edge_key(v1, v2)).copied();
+		let m20 = split_map.get(&edge_key(v2, v0)).copied();
+
+		match (m01, m12, m20) {
+			(None, None, None) => new_indices.push([v0, v1, v2]),
+			(Some(a), None, None) => {
+				new_indices.push([v0, a, v2]);
+				new_indices.push([a, v1, v2]);
+			}
+			(None, Some(b), None) => {
+				new_indices.push([v0, v1, b]);
+				new_indices.push([v0, b, v2]);
+			}
+			(None, None, Some(c)) => {
+				new_indices.push([v0, v1, c]);
+				new_indices.push([c, v1, v2]);
+			}
+			(Some(a), Some(b), None) => {
+				new_indices.push([a, v1, b]);
+				new_indices.push([v0, a, b]);
+				new_indices.push([v0, b, v2]);
+			}
+			(None, Some(b), Some(c)) => {
+				new_indices.push([c, b, v2]);
+				new_indices.push([v0, v1, b]);
+				new_indices.push([v0, b, c]);
+			}
+			(Some(a), None, Some(c)) => {
+				new_indices.push([v0, a, c]);
+				new_indices.push([a, v1, v2]);
+				new_indices.push([a, v2, c]);
+			}
+			(Some(a), Some(b), Some(c)) => {
+				new_indices.push([v0, a, c]);
+				new_indices.push([a, v1, b]);
+				new_indices.push([c, b, v2]);
+				new_indices.push([a, b, c]);
+			}
+		}
+	}
+
+	sm.indices = new_indices;
+}
+
+fn collapse_short_edges(sm: &mut SubMesh, target_edges: &[f32], preserve_bounds: bool) {
+	let n = sm.positions.len();
+	let boundary = if preserve_bounds {
+		build_boundary_vertices(&sm.indices)
+	} else {
+		HashSet::new()
+	};
+
+	let edge_map = build_edge_map(&sm.indices);
+	let mut candidates: Vec<(u32, u32, f32)> = Vec::new();
+	for ((u, v), tris) in &edge_map {
+		if tris.len() != 2 {
+			continue;
+		}
+		if boundary.contains(u) || boundary.contains(v) {
+			continue;
+		}
+		let local_h = 0.5 * (target_edges[*u as usize] + target_edges[*v as usize]);
+		let len = len3(sub3(sm.positions[*v as usize], sm.positions[*u as usize]));
+		if len < (4.0 / 5.0) * local_h {
+			candidates.push((*u, *v, len));
+		}
+	}
+	candidates.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
+
+	// Build vertex-to-triangle adjacency
+	let mut vert_tris: Vec<Vec<usize>> = vec![Vec::new(); n];
+	for (ti, tri) in sm.indices.iter().enumerate() {
+		vert_tris[tri[0] as usize].push(ti);
+		vert_tris[tri[1] as usize].push(ti);
+		vert_tris[tri[2] as usize].push(ti);
+	}
+
+	let mut remap: Vec<u32> = (0..n as u32).collect();
+	let mut touched = vec![false; n];
+	let mut dead_tri = vec![false; sm.indices.len()];
+
+	for (u, v, _) in candidates {
+		let ui = u as usize;
+		let vi = v as usize;
+		if touched[ui] || touched[vi] {
+			continue;
+		}
+		let pu = sm.positions[ui];
+		let pv = sm.positions[vi];
+		let mid = scale3(add3(pu, pv), 0.5);
+
+		// Check that collapsing u and v to midpoint does not flip any incident non-degenerate triangle
+		let mut flips = false;
+		let mut shared_count = 0usize;
+		for &ti in vert_tris[ui].iter().chain(vert_tris[vi].iter()) {
+			if dead_tri[ti] {
+				continue;
+			}
+			let tri = sm.indices[ti];
+			let has_u = tri.contains(&u);
+			let has_v = tri.contains(&v);
+			if has_u && has_v {
+				shared_count += 1;
+				continue;
+			}
+			let a = sm.positions[tri[0] as usize];
+			let b = sm.positions[tri[1] as usize];
+			let c = sm.positions[tri[2] as usize];
+			let old_n = cross3(sub3(b, a), sub3(c, a));
+			let old_len = len3(old_n);
+			if old_len < 1e-12 {
+				continue;
+			}
+			let na = if tri[0] == u || tri[0] == v { mid } else { a };
+			let nb = if tri[1] == u || tri[1] == v { mid } else { b };
+			let nc = if tri[2] == u || tri[2] == v { mid } else { c };
+			let new_n = cross3(sub3(nb, na), sub3(nc, na));
+			if dot3(old_n, new_n) <= 0.1 * old_len * old_len.max(1e-12) {
+				flips = true;
+				break;
+			}
+		}
+		if flips || shared_count == 0 {
+			continue;
+		}
+
+		// Perform collapse: move u to midpoint, remap v -> u, mark affected triangles
+		sm.positions[ui] = mid;
+		if sm.normals.len() == n {
+			sm.normals[ui] = norm3(add3(sm.normals[ui], sm.normals[vi]));
+		}
+		if sm.uvs.len() == n {
+			sm.uvs[ui] = [
+				0.5 * (sm.uvs[ui][0] + sm.uvs[vi][0]),
+				0.5 * (sm.uvs[ui][1] + sm.uvs[vi][1]),
+			];
+		}
+		if sm.colors.len() == n {
+			sm.colors[ui] = [
+				0.5 * (sm.colors[ui][0] + sm.colors[vi][0]),
+				0.5 * (sm.colors[ui][1] + sm.colors[vi][1]),
+				0.5 * (sm.colors[ui][2] + sm.colors[vi][2]),
+			];
+		}
+		remap[vi] = u;
+		touched[ui] = true;
+		touched[vi] = true;
+		for &ti in &vert_tris[vi] {
+			if dead_tri[ti] {
+				continue;
+			}
+			let tri = &mut sm.indices[ti];
+			if tri.contains(&u) {
+				dead_tri[ti] = true;
+			} else {
+				for idx in tri.iter_mut() {
+					if *idx == v {
+						*idx = u;
+					}
+				}
+			}
+		}
+		for &ti in &vert_tris[ui] {
+			let tri = sm.indices[ti];
+			if tri[0] == tri[1] || tri[1] == tri[2] || tri[2] == tri[0] {
+				dead_tri[ti] = true;
+			}
+		}
+	}
+
+	sm.indices = sm
+		.indices
+		.iter()
+		.enumerate()
+		.filter(|(ti, tri)| !dead_tri[*ti] && tri[0] != tri[1] && tri[1] != tri[2] && tri[2] != tri[0])
+		.map(|(_, tri)| [remap[tri[0] as usize], remap[tri[1] as usize], remap[tri[2] as usize]])
+		.filter(|tri| tri[0] != tri[1] && tri[1] != tri[2] && tri[2] != tri[0])
+		.collect();
+}
+
+fn flip_edges_for_valence(sm: &mut SubMesh, preserve_bounds: bool) {
+	let n = sm.positions.len();
+	let boundary = if preserve_bounds {
+		build_boundary_vertices(&sm.indices)
+	} else {
+		HashSet::new()
+	};
+
+	let mut valence = vec![0i32; n];
+	let edge_map = build_edge_map(&sm.indices);
+	for ((u, v), _) in &edge_map {
+		valence[*u as usize] += 1;
+		valence[*v as usize] += 1;
+	}
+
+	let mut existing_edges: HashSet<(u32, u32)> = edge_map.keys().copied().collect();
+	let mut touched_tri = vec![false; sm.indices.len()];
+
+	for ((u, v), tris) in edge_map {
+		if tris.len() != 2 {
+			continue;
+		}
+		let (t0, opp0) = tris[0];
+		let (t1, opp1) = tris[1];
+		if touched_tri[t0] || touched_tri[t1] || opp0 == opp1 {
+			continue;
+		}
+		if existing_edges.contains(&edge_key(opp0, opp1)) {
+			continue;
+		}
+
+		let target = |idx: u32| if boundary.contains(&idx) { 4 } else { 6 };
+		let dev_before = (valence[u as usize] - target(u)).pow(2)
+			+ (valence[v as usize] - target(v)).pow(2)
+			+ (valence[opp0 as usize] - target(opp0)).pow(2)
+			+ (valence[opp1 as usize] - target(opp1)).pow(2);
+		let dev_after = (valence[u as usize] - 1 - target(u)).pow(2)
+			+ (valence[v as usize] - 1 - target(v)).pow(2)
+			+ (valence[opp0 as usize] + 1 - target(opp0)).pow(2)
+			+ (valence[opp1 as usize] + 1 - target(opp1)).pow(2);
+
+		if dev_after >= dev_before {
+			continue;
+		}
+
+		// Preserve triangle winding orientation
+		let tri0 = sm.indices[t0];
+		let (a, b) = if (tri0[0] == u && tri0[1] == v)
+			|| (tri0[1] == u && tri0[2] == v)
+			|| (tri0[2] == u && tri0[0] == v)
+		{
+			(u, v)
+		} else {
+			(v, u)
+		};
+
+		let pa = sm.positions[a as usize];
+		let pb = sm.positions[b as usize];
+		let pc = sm.positions[opp0 as usize];
+		let pd = sm.positions[opp1 as usize];
+		let n0_old = cross3(sub3(pb, pa), sub3(pc, pa));
+		let n1_old = cross3(sub3(pa, pb), sub3(pd, pb));
+		let n0_new = cross3(sub3(pd, pc), sub3(pb, pc));
+		let n1_new = cross3(sub3(pc, pd), sub3(pa, pd));
+		if dot3(n0_new, add3(n0_old, n1_old)) <= 0.0 || dot3(n1_new, add3(n0_old, n1_old)) <= 0.0 {
+			continue;
+		}
+
+		sm.indices[t0] = [a, pd_idx(opp1), opp0];
+		sm.indices[t1] = [b, opp0, pd_idx(opp1)];
+		existing_edges.remove(&edge_key(u, v));
+		existing_edges.insert(edge_key(opp0, opp1));
+		valence[u as usize] -= 1;
+		valence[v as usize] -= 1;
+		valence[opp0 as usize] += 1;
+		valence[opp1 as usize] += 1;
+		touched_tri[t0] = true;
+		touched_tri[t1] = true;
+	}
+}
+
+#[inline]
+fn pd_idx(v: u32) -> u32 {
+	v
+}
+
+fn tangential_smooth_and_project(
+	sm: &mut SubMesh,
+	query: Option<&SurfaceQuery>,
+	preserve_bounds: bool,
+) {
+	let n = sm.positions.len();
+	if n == 0 || sm.indices.is_empty() {
+		return;
+	}
+	let normals = Surface::compute_smooth_normals(&sm.positions, &sm.indices);
+	let boundary = if preserve_bounds {
+		build_boundary_vertices(&sm.indices)
+	} else {
+		HashSet::new()
+	};
+
+	let mut neighbor_sum = vec![[0.0f32; 3]; n];
+	let mut neighbor_count = vec![0u32; n];
+	for tri in &sm.indices {
+		for k in 0..3 {
+			let a = tri[k] as usize;
+			let b = tri[(k + 1) % 3] as usize;
+			if a < n && b < n && a != b {
+				neighbor_sum[a] = add3(neighbor_sum[a], sm.positions[b]);
+				neighbor_count[a] += 1;
+				neighbor_sum[b] = add3(neighbor_sum[b], sm.positions[a]);
+				neighbor_count[b] += 1;
+			}
+		}
+	}
+
+	let strength = 0.5f32;
+	let mut updated = sm.positions.clone();
+	for i in 0..n {
+		if boundary.contains(&(i as u32)) || neighbor_count[i] == 0 {
+			continue;
+		}
+		let p = sm.positions[i];
+		let avg = scale3(neighbor_sum[i], 1.0 / neighbor_count[i] as f32);
+		let delta = sub3(avg, p);
+		let norm = normals[i];
+		let tang = sub3(delta, scale3(norm, dot3(delta, norm)));
+		let moved = add3(p, scale3(tang, strength));
+		updated[i] = if let Some(q) = query {
+			q.closest_point(moved).point
+		} else {
+			moved
+		};
+	}
+	sm.positions = updated;
+}
+
+fn compact_unused_vertices(sm: &mut SubMesh) {
+	let n = sm.positions.len();
+	let mut used = vec![false; n];
+	for tri in &sm.indices {
+		for &v in tri {
+			if (v as usize) < n {
+				used[v as usize] = true;
+			}
+		}
+	}
+	let mut remap = vec![0u32; n];
+	let mut new_positions = Vec::with_capacity(n);
+	let has_normals = sm.normals.len() == n;
+	let has_uvs = sm.uvs.len() == n;
+	let has_colors = sm.colors.len() == n;
+	let mut new_normals = if has_normals { Vec::with_capacity(n) } else { Vec::new() };
+	let mut new_uvs = if has_uvs { Vec::with_capacity(n) } else { Vec::new() };
+	let mut new_colors = if has_colors { Vec::with_capacity(n) } else { Vec::new() };
+
+	for i in 0..n {
+		if used[i] {
+			remap[i] = new_positions.len() as u32;
+			new_positions.push(sm.positions[i]);
+			if has_normals {
+				new_normals.push(sm.normals[i]);
+			}
+			if has_uvs {
+				new_uvs.push(sm.uvs[i]);
+			}
+			if has_colors {
+				new_colors.push(sm.colors[i]);
+			}
+		}
+	}
+
+	sm.positions = new_positions;
+	if has_normals {
+		sm.normals = new_normals;
+	}
+	if has_uvs {
+		sm.uvs = new_uvs;
+	}
+	if has_colors {
+		sm.colors = new_colors;
+	}
+	for tri in &mut sm.indices {
+		tri[0] = remap[tri[0] as usize];
+		tri[1] = remap[tri[1] as usize];
+		tri[2] = remap[tri[2] as usize];
+	}
+}
+
+/// Applies Botsch-Kobbelt isotropic (or curvature-adaptive when `adaptivity > 0.0`)
+/// remeshing to every submesh of `surface`, re-projecting smoothed vertices back onto
+/// the original surface via BVH closest-point queries.
+pub fn remesh_isotropic_surface(
+	surface: &Surface,
+	target_edge: f32,
+	iterations: usize,
+	adaptivity: f32,
+	preserve_bounds: bool,
+) -> Surface {
+	let target_edge = target_edge.max(0.0005);
+	let adaptivity = adaptivity.clamp(0.0, 4.0);
+	let mut out = surface.clone();
+	if iterations == 0 {
+		return out;
+	}
+
+	for sm in &mut out.submeshes {
+		if sm.positions.is_empty() || sm.indices.is_empty() {
+			continue;
+		}
+		let ref_surface = Surface {
+			submeshes: vec![sm.clone()],
+			placements: Vec::new(),
+			joints: Vec::new(),
+			skins: Vec::new(),
+		};
+		let query = SurfaceQuery::from_surface(&ref_surface);
+
+		for _ in 0..iterations {
+			let mut target_edges = compute_local_target_edges(
+				&sm.positions,
+				&sm.indices,
+				target_edge,
+				adaptivity,
+			);
+			split_long_edges(sm, &mut target_edges, preserve_bounds);
+			collapse_short_edges(sm, &target_edges, preserve_bounds);
+			compact_unused_vertices(sm);
+			flip_edges_for_valence(sm, preserve_bounds);
+			tangential_smooth_and_project(sm, query.as_ref(), preserve_bounds);
+		}
+		sm.normals = Surface::compute_smooth_normals(&sm.positions, &sm.indices);
+	}
+
+	out
+}

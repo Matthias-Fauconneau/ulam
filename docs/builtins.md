@@ -21,6 +21,10 @@ fn advect_curve(origin: vec3, direction: vec3, field: fn(vec3, float) -> vec3, s
 /// exceeded; a negative `max_depth` (the default) allows any depth. Optional `reason`
 /// documents why the overlap is intentional.
 fn allow_contact(surface: Surface, partner: string, max_depth: float = -1.0, reason: string = "") -> Surface
+/// Runs a sparse cotangent-weighted Bi-Laplacian ARAP surface tension and gravity pass
+/// on each submesh of `surface`, pinning vertices according to `pin(pos) -> float` (`0..1`).
+/// Pulls free tissue taut between pinned bony anchors while preserving smooth curvature via `bi_laplacian`.
+fn arap_tension(surface: Surface, pin: fn(vec3) -> float, iterations: int = 4, tension: float = 0.15, gravity: vec3 = (x: 0.0, y: 0.0, z: 0.0), bi_laplacian: float = 0.25, floor_y: float = -1000000.0) -> Surface
 fn asin(x: float) -> float
 fn atan2(y: float, x: float) -> float
 /// Bakes ambient occlusion, curvature, and optional procedural `shade(pos, norm[, uv[, color[, zone[, border_distance[, texel_world_size]]]]])`
@@ -190,6 +194,11 @@ fn raycast(surface: Surface, origin: vec3, dir: vec3, max_dist: float = 1000000.
 fn raycast_all(surface: Surface, origin: vec3, dir: vec3, max_dist: float = 1000000.0, part: string = "") -> [(hit: bool, position: vec3, normal: vec3, uv: uv, distance: float, part: string)]
 /// Parses a JSON file into ulam records, lists, numbers, strings, and booleans (`null` becomes `false`).
 fn read_json(path: string) -> any
+/// Remeshes each submesh of `surface` using Botsch-Kobbelt isotropic remeshing
+/// (edge split, collapse, valence flip, tangential relaxation, and BVH re-projection)
+/// toward `target_edge`. Setting `adaptivity > 0.0` shrinks edges in high-curvature areas
+/// (such as hands, face, and sharp creases) while keeping flat regions coarser.
+fn remesh_isotropic(surface: Surface, target_edge: float, iterations: int = 3, adaptivity: float = 0.0, preserve_bounds: bool = true) -> Surface
 fn round(x: float) -> float
 /// Area-weighted Poisson surface sampling returning enriched `surface_sample` frames.
 /// `up` (`+Y`) = outward surface normal, `right` (`+X`) = projected `flow` direction, `forward` (`+Z`) = `up x right`.
