@@ -449,10 +449,10 @@ fn make_anatomical_head_cage() -> QuadCage {
     z_rad_top = 0.5 * (z_front_top - z_back_top);
     // Bust bottom ring dimensions (bi == 1) for matching interior 4x4 cap mapping
     h_bust = human_landmarks;
-    y_bust_bot = h_bust.y_neck_base - 0.022;
-    hw_bust_bot = p.hw_neck * 1.48;
-    zf_bust_bot = p.z_throat + 0.022;
-    zb_bust_bot = p.z_nape - 0.016;
+    y_bust_bot = h_bust.y_neck_base - 0.017;
+    hw_bust_bot = p.hw_neck * 1.66;
+    zf_bust_bot = p.z_throat + 0.008;
+    zb_bust_bot = p.z_nape - 0.012;
     z_mid_bust_bot = 0.5 * (zb_bust_bot + zf_bust_bot);
     z_rad_bust_bot = 0.5 * (zf_bust_bot - zb_bust_bot);
 
@@ -464,15 +464,15 @@ fn make_anatomical_head_cage() -> QuadCage {
         sin_t = sin(theta);
         cos_t = cos(theta);
         h_ref = human_landmarks;
-        // bi=0: mid-neck/upper-trap transition; bi=1: lower clavicle/shoulder bust base
+        // bi=0: slimmer mid-neck transition; bi=1: wider, balanced clavicle/shoulder bust base
         y_b = if bi == 0 {
             lerp(p.y_neck_base, h_ref.y_neck_base, 0.72)
         } else {
-            h_ref.y_neck_base - 0.022
+            h_ref.y_neck_base - 0.017
         };
-        hw_b = if bi == 0 { p.hw_neck * 1.12 } else { p.hw_neck * 1.48 };
-        zf_b = if bi == 0 { p.z_throat + 0.008 } else { p.z_throat + 0.022 };
-        zb_b = if bi == 0 { p.z_nape - 0.006 } else { p.z_nape - 0.016 };
+        hw_b = if bi == 0 { p.hw_neck * 0.98 } else { p.hw_neck * 1.66 };
+        zf_b = if bi == 0 { p.z_throat + 0.002 } else { p.z_throat + 0.008 };
+        zb_b = if bi == 0 { p.z_nape - 0.004 } else { p.z_nape - 0.012 };
         z_mid_b = 0.5 * (zb_b + zf_b);
         z_rad_b = 0.5 * (zf_b - zb_b);
         sternum_dip = if bi == 0 { -0.002 * max_f(0.0, cos_t) } else { -0.010 * max_f(0.0, cos_t) };

@@ -9,12 +9,18 @@
 //   - Ear / eye / eyelid / brow / hair sub-assemblies.
 //   - Stage 2 local sculpting, socket extrusion, and procedural material/bake wiring.
 
-/// Ear placement & scale tweaks applied on top of deterministic `head_cage_proportions()`.
+/// Ear placement, flare, helix-top, and earlobe shape parameters (driven by `scripts/fit-views.py`).
 let head_ear_params = (
-    ear_x_offset: 0.00000,
-    ear_y_offset: -0.00445,
-    ear_z_offset: -0.00444,
-    ear_scale_mul: 1.08943,
+    ear_x_offset: -0.00238,
+    ear_y_offset: -0.014,
+    ear_z_offset: -0.00568,
+    ear_scale_mul: 1.09145,
+    ear_flare_max: 0.01066,
+    ear_top_flare: 0.07594,
+    ear_lobe_tuck: 0.00713,
+    ear_lobe_damp: 1.0,
+    ear_top_lift_amp: 0.00354,
+    ear_lobe_drop: 0.0007,
 );
 
 /// Eyelid shape & seating parameters (optimized via eye-ROI `view-normals` vs cached `ref-normals`).
@@ -134,7 +140,7 @@ fn build_ear(side: float) -> Surface {
         ant_waist = ang_lobe(theta, 0.12, 0.48);
 
         outer_rz = 0.0160 + 0.0046 * back_bulge + 0.0020 * top_lift - 0.0022 * ant_waist + 0.0024 * lobe_drop;
-        outer_ry = 0.0246 + 0.0052 * top_lift + 0.0030 * lobe_drop - 0.0012 * ant_waist;
+        outer_ry = 0.0246 + head_ear_params.ear_top_lift_amp * top_lift + head_ear_params.ear_lobe_drop * lobe_drop - 0.0012 * ant_waist;
 
         center_y = 0.0008;
         center_z = -0.0018;
@@ -164,12 +170,11 @@ fn build_ear(side: float) -> Surface {
         helix_root_w = ang_lobe(theta, 0.82, 0.26);
         ant_waist = ang_lobe(theta, 0.12, 0.48);
 
-        // Outward lateral flare: anterior edge sits nearly flush with the cheek, superior-posterior rim flares
-        // gracefully, and the lower lobule drops downward and tucks inward toward the jaw.
-        lobe_flare_damp = 1.0 - 0.86 * lobe_w;
+        // Outward lateral flare: controlled cleanly by `head_ear_params` (no hardcoded top flare / lobe crush).
+        lobe_flare_damp = max_f(0.0, 1.0 - head_ear_params.ear_lobe_damp * lobe_w);
         top_lift = ang_lobe(theta, 1.78, 0.90);
-        top_flare_round = 1.0 + 0.25 * top_lift;
-        flare_max = 0.0054 * post_w * lobe_flare_damp * top_flare_round;
+        top_flare_round = max_f(0.15, 1.0 + head_ear_params.ear_top_flare * top_lift);
+        flare_max = head_ear_params.ear_flare_max * post_w * lobe_flare_damp * top_flare_round;
 
         bowl_rim = eval_bowl_yz(3, theta);
         helix_pt = helix_c_yz(theta);
@@ -212,7 +217,7 @@ fn build_ear(side: float) -> Surface {
         // Smoothly blend the entire lower half / earlobe inward toward the jaw wall so it never
         // flares out past the cheek/jaw silhouette in front view.
         lobe_blend_w = smoothstep(0.05, -0.95, st);
-        lobe_tuck_in = 0.0068 * lobe_blend_w;
+        lobe_tuck_in = head_ear_params.ear_lobe_tuck * lobe_blend_w;
 
         lx_local = if ri == 0 {
             // Polar inner canal throat
@@ -812,26 +817,36 @@ fn sculpt_head_cage_features(base_surf: Surface) -> Surface {
         philtral_cols = 0.0010 * kernel_capsule_2d(ax, y, 0.0036, 1.6290, 0.0056, 1.6228, 0.0030) * philtrum_mask;
         cupids_bow_dip = -0.0004 * kernel_ellipsoid_3d(p_sym, v3(0.0, 1.6228, 0.0990), v3(0.0032, 0.0028, 0.0065)) * philtrum_mask;
 
-        // --- Fine mouth & lip detailing ---
+        // --- Sculpted mouth & lip cushions (post-smooth, zero blurring) ---
         lw = clamp(cp.lip_half_width, 0.022, 0.036);
         dy_m = cp.mouth_y_offset;
         y_stom_c = 1.6142 + dy_m;
         u_m = clamp(ax / max_f(0.010, lw), 0.0, 1.2);
-        y_stom_arc = y_stom_c - 0.0005 * (1.0 - smoothstep(0.0, 0.24, u_m)) - 0.0005 * (u_m * u_m);
-        mouth_mask = smoothstep(lw + 0.010, lw - 0.002, ax) * smoothstep(1.592 + dy_m, 1.598 + dy_m, y) * (1.0 - smoothstep(1.623 + dy_m, 1.628 + dy_m, y)) * smoothstep(0.072, 0.088, z) * smoothstep(-0.10, 0.45, normal.z);
+        y_stom_arc = y_stom_c - 0.0006 * (1.0 - smoothstep(0.0, 0.24, u_m)) - 0.0006 * (u_m * u_m);
+        mouth_mask = smoothstep(lw + 0.012, lw - 0.002, ax) * smoothstep(1.588 + dy_m, 1.595 + dy_m, y) * (1.0 - smoothstep(1.624 + dy_m, 1.630 + dy_m, y)) * smoothstep(0.070, 0.088, z) * smoothstep(-0.10, 0.45, normal.z);
+
+        // Full upper-lip cushion (with gentle M-shaped Cupid's bow arc) & lower-lip pillow
+        lat_lip_w = 1.0 - smoothstep(lw * 0.62, lw * 1.02, ax);
+        y_up_body = (1.6188 + dy_m) + 0.0009 * sin(clamp(ax / max_f(0.004, lw * 0.26), 0.0, 1.0) * 1.5708) * (1.0 - smoothstep(lw * 0.26, lw * 0.90, ax)) - 0.0028 * (u_m * u_m);
+        upper_lip_body = 0.0010 * wendland_c2(abs(y - y_up_body) / 0.0052) * lat_lip_w * mouth_mask;
+        y_low_body = (1.6078 + dy_m) + 0.0026 * (u_m * u_m);
+        lower_lip_body = 0.0013 * wendland_c2(abs(y - y_low_body) / 0.0062) * (1.0 - smoothstep(lw * 0.54, lw * 0.96, ax)) * mouth_mask;
+        // Soft labiomental sulcus tuck separating lower lip pillow cleanly from the chin
+        sulcus_tuck = 0.0010 * wendland_c2(abs(y - (1.5965 + dy_m)) / 0.0050) * (1.0 - smoothstep(lw * 0.45, lw * 0.88, ax)) * mouth_mask;
 
         stom_dist = abs(y - y_stom_arc);
         stom_lat_fade = 1.0 - smoothstep(lw * 0.72, lw * 1.00, ax);
-        stomion_carve = 0.0007 * wendland_c2(stom_dist / 0.0024) * stom_lat_fade * mouth_mask;
-        commissure_carve = 0.0007 * kernel_ellipsoid_3d(p_sym, v3(lw * 0.94, y_stom_c - 0.0005, 0.0880), v3(0.0066, 0.0054, 0.0150)) * mouth_mask;
-        upper_tubercle = 0.0009 * kernel_ellipsoid_3d(p_sym, v3(0.0, 1.6172 + dy_m, 0.1000), v3(0.0055, 0.0032, 0.0100)) * mouth_mask;
-        lower_lobes = 0.0011 * kernel_ellipsoid_3d(p_sym, v3(0.0066, 1.6088 + dy_m, 0.0985), v3(0.0090, 0.0048, 0.0120)) * mouth_mask;
-        lower_cleft = -0.0003 * kernel_ellipsoid_3d(p_sym, v3(0.0, 1.6092 + dy_m, 0.0988), v3(0.0030, 0.0036, 0.0100)) * mouth_mask;
+        stomion_carve = 0.0014 * wendland_c2(stom_dist / 0.0024) * stom_lat_fade * mouth_mask;
+        commissure_carve = 0.0008 * kernel_ellipsoid_3d(p_sym, v3(lw * 0.94, y_stom_c - 0.0005, 0.0880), v3(0.0066, 0.0054, 0.0150)) * mouth_mask;
+        upper_tubercle = 0.0011 * kernel_ellipsoid_3d(p_sym, v3(0.0, 1.6172 + dy_m, 0.1000), v3(0.0055, 0.0034, 0.0100)) * mouth_mask;
+        lower_lobes = 0.0012 * kernel_ellipsoid_3d(p_sym, v3(0.0066, 1.6088 + dy_m, 0.0985), v3(0.0090, 0.0048, 0.0120)) * mouth_mask;
+        lower_cleft = -0.0004 * kernel_ellipsoid_3d(p_sym, v3(0.0, 1.6092 + dy_m, 0.0988), v3(0.0030, 0.0036, 0.0100)) * mouth_mask;
 
         v3(
             0.0,
             nostril_carve * 0.65,
             -nostril_carve - sulcus_carve + philtral_dimple + philtral_cols + cupids_bow_dip
+            + upper_lip_body + lower_lip_body - sulcus_tuck
             - stomion_carve - commissure_carve + upper_tubercle + lower_lobes + lower_cleft,
         )
     }) |> material(name: "clay", roughness: 0.78, metallic: 0.0)
