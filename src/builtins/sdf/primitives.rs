@@ -89,6 +89,11 @@ pub(super) fn register_primitives<'t>(env: &mut Environment<'t>) {
 				ty: nospan(String::expected_type()),
 				default: Some(nospan(crate::ast::Expr::String(String::new()))),
 			},
+			Parameter {
+				name: nospan("mode"),
+				ty: nospan(String::expected_type()),
+				default: Some(nospan(crate::ast::Expr::String("dc".to_string()))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|env, args: &mut Args| {
@@ -103,9 +108,27 @@ pub(super) fn register_primitives<'t>(env: &mut Environment<'t>) {
 			let refine_vals = args.get_or("refine", Vec::<Value>::new())?;
 			let ao_steps = args.get_or("ao_steps", 0usize)?;
 			let ao_radius = args.get_or("ao_radius", 0.08f32)?;
+			let mode_str = args.get_or("mode", "dc".to_string())?;
 			let ao_strength = args.get_or("ao_strength", 1.0f32)?;
 			let unwrap_mode = args.get_or("unwrap", String::new())?;
 			let span = args.call_span;
+
+			let extract_mode = match mode_str.as_str() {
+				"dc" | "dual_contouring" => crate::sdf::SdfExtractMode::DualContouring,
+				"surface_nets" | "sn" => crate::sdf::SdfExtractMode::SurfaceNets,
+				_ => {
+					return Err(TypeError::Mismatch {
+						expected: Spanned::new(
+							Type {
+								kind: TypeKind::String,
+								alias: Some("sdf_mesh mode (\"dc\" | \"surface_nets\")"),
+							},
+							span,
+						),
+						actual: Spanned::new(Type::anonymous(TypeKind::String), span),
+					});
+				}
+			};
 
 			#[derive(Clone, Copy, PartialEq, Eq)]
 			enum UnwrapMode {
@@ -213,11 +236,12 @@ pub(super) fn register_primitives<'t>(env: &mut Environment<'t>) {
 			};
 			let mut eval_error: Option<TypeError<'t>> = None;
 
-			let mesh = crate::sdf::extract_dual_contouring_refined(
+			let mesh = crate::sdf::extract_sdf_mesh_refined(
 				min,
 				max,
 				res_counts,
 				&refine_boxes,
+				extract_mode,
 				jit_sdf.as_ref(),
 				|p| {
 				if eval_error.is_some() {

@@ -192,6 +192,27 @@ fn bisect_edge<F: FnMut([f32; 3]) -> f32>(
 	]
 }
 
+/// Vertex placement mode for SDF isosurface extraction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SdfExtractMode {
+	/// Dual Contouring: solves a regularized QEF from crossing positions and Hermite normals.
+	#[default]
+	DualContouring,
+	/// Naive Surface Nets: places each cell vertex directly at the edge-crossing centroid.
+	SurfaceNets,
+}
+
+fn solve_cell_surface_nets(crossings: &[([f32; 3], [f32; 3])]) -> ([f32; 3], [f32; 3]) {
+	let mut mass = [0.0f32; 3];
+	let mut normal_sum = [0.0f32; 3];
+	for &(p, n) in crossings {
+		mass = add3(mass, p);
+		normal_sum = add3(normal_sum, n);
+	}
+	let count = crossings.len() as f32;
+	([mass[0] / count, mass[1] / count, mass[2] / count], normalize3(normal_sum))
+}
+
 fn solve_cell_qef_from_crossings(
 	cell_min: [f32; 3],
 	cell_max: [f32; 3],
@@ -304,12 +325,38 @@ where
 	extract_dual_contouring_refined(min, max, res, &[], jit, fallback_eval)
 }
 
-/// Extracts a watertight triangle mesh with optional axis-aligned local refinement boxes.
+/// Extracts a watertight triangle mesh with optional axis-aligned local refinement boxes
+/// using Dual Contouring (QEF vertex placement).
 pub fn extract_dual_contouring_refined<F>(
 	min: [f32; 3],
 	max: [f32; 3],
 	res: [usize; 3],
 	refine: &[SdfRefineBox],
+	jit: Option<&SdfJit<'_>>,
+	fallback_eval: F,
+) -> SdfMeshData
+where
+	F: FnMut([f32; 3]) -> f32,
+{
+	extract_sdf_mesh_refined(
+		min,
+		max,
+		res,
+		refine,
+		SdfExtractMode::DualContouring,
+		jit,
+		fallback_eval,
+	)
+}
+
+/// Extracts a watertight triangle mesh with optional axis-aligned local refinement boxes
+/// using either Dual Contouring or Naive Surface Nets vertex placement.
+pub fn extract_sdf_mesh_refined<F>(
+	min: [f32; 3],
+	max: [f32; 3],
+	res: [usize; 3],
+	refine: &[SdfRefineBox],
+	mode: SdfExtractMode,
 	jit: Option<&SdfJit<'_>>,
 	mut fallback_eval: F,
 ) -> SdfMeshData
@@ -553,7 +600,12 @@ where
 			}
 			let cmin = [xs[ix], ys[iy], zs[iz]];
 			let cmax = [xs[ix + 1], ys[iy + 1], zs[iz + 1]];
-			solve_cell_qef_from_crossings(cmin, cmax, &crossings)
+			match mode {
+				SdfExtractMode::DualContouring => {
+					solve_cell_qef_from_crossings(cmin, cmax, &crossings)
+				}
+				SdfExtractMode::SurfaceNets => solve_cell_surface_nets(&crossings),
+			}
 		})
 		.collect();
 

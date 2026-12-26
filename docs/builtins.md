@@ -223,7 +223,7 @@ fn sdf_bounded(p: vec3, center: vec3, radius: float, eval: fn(vec3) -> float, ma
 /// `[min_corner, max_corner]` is at most `margin`; otherwise returns that conservative
 /// lower-bound distance directly.
 fn sdf_bounded_box(p: vec3, min_corner: vec3, max_corner: vec3, eval: fn(vec3) -> float, margin: float = 0.08) -> float
-fn sdf_mesh(min: vec3, max: vec3, res: int | (x, y, z) = 64, eval_sdf: fn(vec3) -> float, shade: fn(vec3, vec3) -> rgb3, res_x: int = 0, res_y: int = 0, res_z: int = 0, refine: [(min: vec3, max: vec3, scale: int)] = [], ao_steps: int = 0, ao_radius: float = 0.08, ao_strength: float = 1.0, unwrap: string = "") -> Surface
+fn sdf_mesh(min: vec3, max: vec3, res: int | (x, y, z) = 64, eval_sdf: fn(vec3) -> float, shade: fn(vec3, vec3) -> rgb3, res_x: int = 0, res_y: int = 0, res_z: int = 0, refine: [(min: vec3, max: vec3, scale: int)] = [], ao_steps: int = 0, ao_radius: float = 0.08, ao_strength: float = 1.0, unwrap: string = "", mode: string = "dc") -> Surface
 /// Evaluates `eval_sdf` on a `res × res` 2D cross-section plane (`"yz"` at `x = offset`,
 /// `"xz"` at `y = offset`, or `"xy"` at `z = offset`), saves a color-coded PNG with iso-distance
 /// contours and a crisp zero-isosurface highlight, and returns the written file path.

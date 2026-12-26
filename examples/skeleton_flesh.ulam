@@ -849,6 +849,7 @@ fn build_translucent_skin(skin_res: int, skin_transmission: float) -> Surface {
         res_x: int(skin_res * 0.85),
         res_y: int(skin_res * 1.95),
         res_z: int(skin_res * 0.50),
+        mode: "surface_nets",
         eval_sdf: skin_body_sdf,
         shade: fn(p: Vec3, n: Vec3) -> Color {
             rgb(0.92, 0.74, 0.64)
