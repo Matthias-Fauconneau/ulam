@@ -11,6 +11,8 @@ pub mod arap;
 pub mod sculpt;
 #[cfg(feature = "full")]
 pub mod sdf;
+#[cfg(feature = "full")]
+pub mod morph_wrap;
 pub mod mat4;
 pub mod frame;
 #[cfg(feature = "full")]

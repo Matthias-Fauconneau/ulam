@@ -586,7 +586,7 @@ fn compact_unused_vertices(sm: &mut SubMesh) {
 /// Splits any non-manifold edge (> 2 incident triangles) by cloning its endpoints for the
 /// excess triangles and nudging them slightly along the excess fan's average normal so the
 /// separated sheets remain manifold even after position-based vertex welding.
-fn resolve_non_manifold_edges(sm: &mut SubMesh) {
+pub(crate) fn resolve_non_manifold_edges(sm: &mut SubMesh) {
 	let eps = 1.5e-4f32;
 	for _pass in 0..4 {
 		let edge_map = build_edge_map(&sm.indices);

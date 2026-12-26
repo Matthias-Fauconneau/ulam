@@ -545,6 +545,100 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
+	/// Wraps any triangle mesh (watertight or not) with a morphological closing on a 3D grid:
+	/// dilates by `r_bridge`, erodes back by `r_bridge - thickness` using an exact separable 3D EDT,
+	/// guarantees `sd <= d_mesh - thickness` inside the narrow band, and extracts a clean mesh
+	/// via Naive Surface Nets with topological non-manifold edge repair.
+	register(
+		env,
+		"morph_wrap_mesh",
+		vec![
+			Parameter {
+				name: nospan("surface"),
+				ty: nospan(Rc::<Surface>::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("min"),
+				ty: nospan(vec3::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("max"),
+				ty: nospan(vec3::expected_type()),
+				default: None,
+			},
+			Parameter {
+				name: nospan("res_x"),
+				ty: nospan(i64::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(96))),
+			},
+			Parameter {
+				name: nospan("res_y"),
+				ty: nospan(i64::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(210))),
+			},
+			Parameter {
+				name: nospan("res_z"),
+				ty: nospan(i64::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Integer(56))),
+			},
+			Parameter {
+				name: nospan("r_bridge"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.018))),
+			},
+			Parameter {
+				name: nospan("thickness"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.004))),
+			},
+			Parameter {
+				name: nospan("floor_y"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(-1000000.0))),
+			},
+			Parameter {
+				name: nospan("color"),
+				ty: nospan(rgb3::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Record(vec![
+					("r", nospan(crate::ast::Expr::Float(0.92))),
+					("g", nospan(crate::ast::Expr::Float(0.74))),
+					("b", nospan(crate::ast::Expr::Float(0.64))),
+				]))),
+			},
+		],
+		Rc::<Surface>::expected_type(),
+		|_, args: &mut Args| {
+			let surface = args.get::<Rc<Surface>>("surface")?;
+			let vec3(min) = args.get::<vec3>("min")?;
+			let vec3(max) = args.get::<vec3>("max")?;
+			let res_x = args.get_or::<i64>("res_x", 96)?.clamp(8, 320) as usize;
+			let res_y = args.get_or::<i64>("res_y", 210)?.clamp(8, 480) as usize;
+			let res_z = args.get_or::<i64>("res_z", 56)?.clamp(8, 256) as usize;
+			let r_bridge = args.get_or("r_bridge", 0.018f32)?;
+			let thickness = args.get_or("thickness", 0.004f32)?;
+			let floor_y_val = args.get_or("floor_y", -1_000_000.0f32)?;
+			let floor_y = if floor_y_val > -999_999.0 {
+				Some(floor_y_val)
+			} else {
+				None
+			};
+			let rgb3(color) = args.get_or("color", rgb3([0.92, 0.74, 0.64]))?;
+			let out = crate::morph_wrap::morph_wrap_surface(
+				&surface,
+				min,
+				max,
+				[res_x, res_y, res_z],
+				r_bridge,
+				thickness,
+				floor_y,
+				color,
+			);
+			Ok(Value::Surface(Rc::new(out)))
+		},
+	);
+
 	/// Runs a sparse cotangent-weighted Bi-Laplacian ARAP surface tension and gravity pass
 	/// on each submesh of `surface`, pinning vertices according to `pin(pos) -> float` (`0..1`).
 	/// Pulls free tissue taut between pinned bony anchors while preserving smooth curvature via `bi_laplacian`.
