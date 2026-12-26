@@ -302,111 +302,176 @@ fn build_muscles() -> Surface {
         |> material(roughness: 0.42, metallic: 0.0, clearcoat: 0.24, clearcoat_roughness: 0.36, name: "muscles")
 }
 
-// --- Translucent Skin Shell (Analytical Cauchy Convolution Surface over the Skeleton) ---
-// Follows Sherstyuk (1999) closed-form line-segment convolution with K(r) = 1 / (1 + s^2 * r^2)^2.
-// Summed over the actual anatomical skeleton & muscle centerlines, yielding smooth,
-// organic, bulge-free blending across joints, neck, armpits, groin, and ribcage.
+// --- Translucent Skin Shell (SCALIS: Scale-Invariant Integral Surfaces, Zanni et al. 2013) ---
+// Uses compact-support C2 polynomial kernel K(q) = (1 - (q / R)^2)^3 for q < R, exact 0 outside.
+// Every point/tapered-segment primitive is normalized so its iso-surface at T = 1.0 lies at
+// EXACT prescribed radius r(t) across all scales (from 12 cm chest down to 6 mm fingers & toes),
+// with zero infinite tail and zero unwanted webbing across armpits or thighs.
 
-fn conv_point(point: Vec3, center: Vec3, weight: float, width: float) -> float {
+let scalis_support: float = 1.65;
+// Exact normalization constants for R = 1.65:
+//   h^2 = R^2 - 1 = 1.7225, K(1) = (h^2 / R^2)^3 = 0.253304
+//   I_cyl(1) = (32 / 35) * h^7 / R^6 = 0.304178
+let scalis_inv_k1: float = 3.94783;
+let scalis_inv_cyl: float = 3.28755;
+
+fn scalis_kernel(q: float) -> float {
+    if q >= scalis_support {
+        0.0
+    } else {
+        u = q / scalis_support;
+        t = 1.0 - u * u;
+        t * t * t
+    }
+}
+
+fn scalis_point(point: Vec3, center: Vec3, radius: float) -> float {
     dx = point.x - center.x;
     dy = point.y - center.y;
     dz = point.z - center.z;
-    inv_w = 1.0 / max_f(0.005, width);
-    u2 = (dx * dx + dy * dy + dz * dz) * inv_w * inv_w;
-    denom = 1.0 + u2;
-    weight / (denom * denom)
+    r = max_f(0.002, radius);
+    max_d = scalis_support * r;
+    d2 = dx * dx + dy * dy + dz * dz;
+    if d2 >= max_d * max_d {
+        0.0
+    } else {
+        scalis_kernel(sqrt(d2) / r) * scalis_inv_k1
+    }
 }
 
-fn conv_segment(point: Vec3, a: Vec3, b: Vec3, weight: float, width: float) -> float {
+fn scalis_node(
+    px: float, py: float, pz: float,
+    vx: float, vy: float, vz: float,
+    r_a: float, r_b: float,
+    t: float, w: float,
+) -> float {
+    r = max_f(0.002, lerp(r_a, r_b, t));
+    dx = px - vx * t;
+    dy = py - vy * t;
+    dz = pz - vz * t;
+    q = sqrt(dx * dx + dy * dy + dz * dz) / r;
+    if q >= scalis_support {
+        0.0
+    } else {
+        (w / r) * scalis_kernel(q)
+    }
+}
+
+fn scalis_gl8(
+    px: float, py: float, pz: float,
+    vx: float, vy: float, vz: float,
+    r_a: float, r_b: float,
+    t0: float, t1: float,
+) -> float {
+    span = t1 - t0;
+    (scalis_node(px, py, pz, vx, vy, vz, r_a, r_b, t0 + span * 0.019855, 0.050614)
+        + scalis_node(px, py, pz, vx, vy, vz, r_a, r_b, t0 + span * 0.101667, 0.111191)
+        + scalis_node(px, py, pz, vx, vy, vz, r_a, r_b, t0 + span * 0.237234, 0.156853)
+        + scalis_node(px, py, pz, vx, vy, vz, r_a, r_b, t0 + span * 0.408283, 0.181342)
+        + scalis_node(px, py, pz, vx, vy, vz, r_a, r_b, t0 + span * 0.591717, 0.181342)
+        + scalis_node(px, py, pz, vx, vy, vz, r_a, r_b, t0 + span * 0.762766, 0.156853)
+        + scalis_node(px, py, pz, vx, vy, vz, r_a, r_b, t0 + span * 0.898333, 0.111191)
+        + scalis_node(px, py, pz, vx, vy, vz, r_a, r_b, t0 + span * 0.980145, 0.050614)) * span
+}
+
+// Adaptive composite Gauss-Legendre SCALIS integral along tapered segment a(r_a) -> b(r_b).
+// Splits long slender segments (length > 2.2 * r_min) into 3 sub-intervals (24 nodes) so
+// narrow limbs like calves and forearms never bead/scallop from quadrature undersampling.
+fn scalis_segment(point: Vec3, a: Vec3, b: Vec3, r_a: float, r_b: float) -> float {
     vx = b.x - a.x;
     vy = b.y - a.y;
     vz = b.z - a.z;
     len_sq = vx * vx + vy * vy + vz * vz;
     if len_sq < 0.0000001 {
-        conv_point(point, a, weight, width)
+        scalis_point(point, a, 0.5 * (r_a + r_b))
     } else {
-        length = sqrt(len_sq);
-        inv_len = 1.0 / length;
-        ux = vx * inv_len;
-        uy = vy * inv_len;
-        uz = vz * inv_len;
-
+        r_max = max_f(0.002, max_f(r_a, r_b));
+        bound = scalis_support * r_max;
         px = point.x - a.x;
         py = point.y - a.y;
         pz = point.z - a.z;
-        d_par = px * ux + py * uy + pz * uz;
-        d_perp_sq = max_f(0.0, px * px + py * py + pz * pz - d_par * d_par);
-
-        // Quick distance-scaled Cauchy parameter s = 1 / width
-        s = 1.0 / max_f(0.005, width);
-        s2 = s * s;
-        p2 = 1.0 + s2 * d_perp_sq;
-        p_val = sqrt(p2);
-        q = s * d_par;
-        r = s * (length - d_par);
-
-        // Exact closed-form integral of 1 / (1 + s^2 * r^2)^2 along segment [0, length]
-        term_q = q / (p2 + q * q);
-        term_r = r / (p2 + r * r);
-        term_atan = (atan2(q, p_val) + atan2(r, p_val)) / p_val;
-        // Multiply by weight / width so `weight` stays roughly scale-consistent across segment lengths
-        (weight / (2.0 * p2)) * (term_q + term_r + term_atan)
+        t_proj = clamp((px * vx + py * vy + pz * vz) / len_sq, 0.0, 1.0);
+        cx = px - vx * t_proj;
+        cy = py - vy * t_proj;
+        cz = pz - vz * t_proj;
+        // Fast exact bounding-capsule reject for compact support
+        if cx * cx + cy * cy + cz * cz >= bound * bound {
+            0.0
+        } else {
+            length = sqrt(len_sq);
+            r_min = max_f(0.002, min_f(r_a, r_b));
+            sum = if length > 2.2 * r_min {
+                scalis_gl8(px, py, pz, vx, vy, vz, r_a, r_b, 0.0, 0.333333)
+                    + scalis_gl8(px, py, pz, vx, vy, vz, r_a, r_b, 0.333333, 0.666667)
+                    + scalis_gl8(px, py, pz, vx, vy, vz, r_a, r_b, 0.666667, 1.0)
+            } else {
+                scalis_gl8(px, py, pz, vx, vy, vz, r_a, r_b, 0.0, 1.0)
+            };
+            sum * length * scalis_inv_cyl
+        }
     }
 }
 
-fn skin_convolution_field(point: Vec3) -> float {
-    // Bilateral symmetry across X = 0 using tighter Cauchy widths so limbs stay crisply separated
-    // while shoulders, hips, neck, and joints blend organically with zero pinching.
+fn skin_scalis_field(point: Vec3) -> float {
     ax = abs(point.x);
     p = v3(ax, point.y, point.z);
 
-    // 1. Head & neck (full cranial vault, jaw, slim cervical neck)
-    head = conv_point(p, v3(0.0, 1.662, -0.008), 2.10, 0.066)
-        + conv_point(p, v3(0.0, 1.592, 0.022), 1.35, 0.058)
-        + conv_segment(p, v3(0.0, 1.530, 0.024), v3(0.0, 1.592, 0.016), 0.72, 0.046)
-        + conv_segment(p, v3(0.0, 1.452, -0.006), v3(0.0, 1.568, -0.004), 0.68, 0.042);
+    // 1. Head & neck (exact radii from skull + brow/nose soft-tissue profile)
+    head = scalis_point(p, v3(0.0, 1.654, -0.006), 0.091)
+        + scalis_segment(p, v3(0.0, 1.540, 0.022), v3(0.0, 1.618, 0.014), 0.060, 0.074)
+        + scalis_segment(p, v3(0.0, 1.622, 0.072), v3(0.0, 1.592, 0.098), 0.018, 0.013)
+        + scalis_point(p, v3(0.024, 1.632, 0.068), 0.022)
+        + scalis_segment(p, v3(0.0, 1.448, -0.008), v3(0.0, 1.564, -0.004), 0.062, 0.050);
 
-    // 2. Torso core (chest, ribcage, lean waist, hips, clavicles, glutes)
-    spine = conv_segment(p, v3(0.0, 0.910, -0.036), v3(0.0, 1.440, -0.028), 0.72, 0.056);
-    chest = conv_segment(p, v3(0.0, 1.300, 0.026), v3(0.0, 1.412, 0.018), 1.32, 0.072);
-    rib_side = conv_segment(p, v3(0.088, 1.255, 0.008), v3(0.098, 1.396, 0.008), 0.86, 0.056);
-    abdomen = conv_segment(p, v3(0.0, 1.052, 0.022), v3(0.0, 1.252, 0.024), 0.94, 0.064);
-    pelvis = conv_segment(p, v3(0.0, 0.952, -0.004), v3(0.112, 0.962, -0.004), 0.96, 0.058);
-    clavicle = conv_segment(p, v3(0.020, 1.434, 0.044), v3(0.194, 1.426, -0.002), 0.72, 0.042);
-    glute = conv_point(p, v3(0.072, 0.924, -0.058), 1.18, 0.054);
+    // 2. Torso core (chest, ribcage flanks, waist, pelvis, clavicles, glutes)
+    chest = scalis_segment(p, v3(0.0, 1.280, 0.012), v3(0.0, 1.416, 0.006), 0.118, 0.122);
+    rib_side = scalis_segment(p, v3(0.078, 1.258, 0.008), v3(0.098, 1.396, 0.006), 0.074, 0.080);
+    waist = scalis_segment(p, v3(0.0, 1.045, 0.014), v3(0.0, 1.248, 0.016), 0.098, 0.106);
+    pelvis = scalis_segment(p, v3(0.0, 0.948, -0.006), v3(0.112, 0.962, -0.006), 0.092, 0.082);
+    clavicle = scalis_segment(p, v3(0.022, 1.434, 0.036), v3(0.194, 1.428, -0.002), 0.042, 0.048);
+    glute = scalis_point(p, v3(0.072, 0.916, -0.052), 0.078);
 
-    // 3. Upper limbs (shoulder cap, humerus, forearm, hand enclosing fingertips)
-    shoulder = conv_point(p, v3(0.194, 1.416, -0.002), 1.22, 0.048);
-    upper_arm = conv_segment(p, v3(0.198, 1.404, -0.002), v3(0.268, 1.118, 0.008), 0.96, 0.036);
-    forearm = conv_segment(p, v3(0.268, 1.118, 0.008), v3(0.306, 0.858, 0.048), 0.86, 0.030);
-    hand = conv_segment(p, v3(0.306, 0.848, 0.050), v3(0.306, 0.718, 0.068), 0.98, 0.034);
+    // 3. Upper limbs (shoulder, humerus, forearm, palm, and individual fingers!)
+    shoulder = scalis_point(p, v3(0.194, 1.418, -0.002), 0.062);
+    upper_arm = scalis_segment(p, v3(0.198, 1.404, -0.002), v3(0.268, 1.118, 0.008), 0.052, 0.040);
+    forearm = scalis_segment(p, v3(0.268, 1.118, 0.008), v3(0.306, 0.858, 0.048), 0.041, 0.026);
+    palm = scalis_segment(p, v3(0.306, 0.848, 0.050), v3(0.306, 0.788, 0.060), 0.026, 0.024);
+    fingers = scalis_segment(p, v3(0.289, 0.786, 0.060), v3(0.278, 0.732, 0.078), 0.0085, 0.0062)
+        + scalis_segment(p, v3(0.300, 0.782, 0.062), v3(0.290, 0.718, 0.084), 0.0090, 0.0066)
+        + scalis_segment(p, v3(0.312, 0.780, 0.063), v3(0.304, 0.712, 0.086), 0.0092, 0.0068)
+        + scalis_segment(p, v3(0.324, 0.784, 0.062), v3(0.316, 0.722, 0.082), 0.0088, 0.0065)
+        + scalis_segment(p, v3(0.322, 0.822, 0.064), v3(0.306, 0.778, 0.094), 0.0105, 0.0075);
 
-    // 4. Lower limbs (thigh, knee, prominent calf belly, heel/achilles, foot enclosing toes)
-    thigh = conv_segment(p, v3(0.102, 0.908, 0.010), v3(0.072, 0.474, 0.010), 1.18, 0.050);
-    calf_belly = conv_point(p, v3(0.072, 0.348, -0.030), 1.12, 0.048);
-    calf = conv_segment(p, v3(0.072, 0.474, -0.002), v3(0.072, 0.056, -0.016), 1.00, 0.036);
-    heel = conv_point(p, v3(0.070, 0.036, -0.042), 0.96, 0.036);
-    foot = conv_segment(p, v3(0.070, 0.040, -0.034), v3(0.078, 0.024, 0.172), 1.10, 0.034);
+    // 4. Lower limbs (thigh, knee, calf, Achilles, heel, arch, and individual toes!)
+    thigh = scalis_segment(p, v3(0.104, 0.908, 0.008), v3(0.072, 0.474, 0.008), 0.078, 0.050);
+    calf = scalis_segment(p, v3(0.072, 0.474, 0.000), v3(0.072, 0.068, -0.012), 0.048, 0.032);
+    calf_belly = scalis_point(p, v3(0.072, 0.342, -0.026), 0.056);
+    foot_arch = scalis_segment(p, v3(0.070, 0.036, -0.044), v3(0.074, 0.026, 0.118), 0.036, 0.038);
+    toes = scalis_segment(p, v3(0.050, 0.016, 0.118), v3(0.048, 0.011, 0.176), 0.0130, 0.0105)
+        + scalis_segment(p, v3(0.066, 0.014, 0.122), v3(0.065, 0.010, 0.170), 0.0100, 0.0080)
+        + scalis_segment(p, v3(0.081, 0.013, 0.118), v3(0.081, 0.009, 0.162), 0.0095, 0.0076)
+        + scalis_segment(p, v3(0.095, 0.012, 0.112), v3(0.096, 0.009, 0.152), 0.0090, 0.0072)
+        + scalis_segment(p, v3(0.108, 0.011, 0.102), v3(0.110, 0.008, 0.136), 0.0085, 0.0068);
 
-    // Mirror nearby cross-midline segments so chest/hips/glutes stay smooth across x = 0
+    // Cross-midline mirror only for torso/hip segments that reach across x = 0
     pm = v3(-ax, point.y, point.z);
-    mirror_rib = conv_segment(pm, v3(0.088, 1.255, 0.008), v3(0.098, 1.396, 0.008), 0.86, 0.056);
-    mirror_pelvis = conv_segment(pm, v3(0.0, 0.952, -0.004), v3(0.112, 0.962, -0.004), 0.96, 0.058);
-    mirror_glute = conv_point(pm, v3(0.072, 0.924, -0.058), 1.18, 0.054);
+    mirror_rib = scalis_segment(pm, v3(0.078, 1.258, 0.008), v3(0.098, 1.396, 0.006), 0.074, 0.080);
+    mirror_pelvis = scalis_segment(pm, v3(0.0, 0.948, -0.006), v3(0.112, 0.962, -0.006), 0.092, 0.082);
+    mirror_glute = scalis_point(pm, v3(0.072, 0.916, -0.052), 0.078);
 
-    head + spine + chest + rib_side + abdomen + pelvis + clavicle + glute
-        + shoulder + upper_arm + forearm + hand
-        + thigh + calf_belly + calf + heel + foot
+    head + chest + rib_side + waist + pelvis + clavicle + glute
+        + shoulder + upper_arm + forearm + palm + fingers
+        + thigh + calf + calf_belly + foot_arch + toes
         + mirror_rib + mirror_pelvis + mirror_glute
 }
 
 fn skin_body_sdf(point: Vec3) -> float {
-    iso_threshold = 0.62;
-    field = skin_convolution_field(point);
-    // Convert scalar potential F(p) to smooth approximate signed distance (< 0 inside, > 0 outside)
-    d = (iso_threshold - field) * 0.068;
-    // Clean flat sole plane at y = -0.004
-    smax(d, -(point.y + 0.004), 0.010)
+    // Exact unit iso-threshold thanks to SCALIS normalization!
+    iso_threshold = 1.0;
+    field = skin_scalis_field(point);
+    d = (iso_threshold - field) * 0.042;
+    // Clean flat sole plane at y = -0.002
+    smax(d, -(point.y + 0.002), 0.008)
 }
 
 fn build_translucent_skin(skin_res: int, skin_transmission: float) -> Surface {
@@ -415,17 +480,18 @@ fn build_translucent_skin(skin_res: int, skin_transmission: float) -> Surface {
         (color: rgb(0.92, 0.74, 0.64), alpha: alpha_val)
     });
     sdf_mesh(
-        min: v3(-0.420, -0.020, -0.200),
-        max: v3(0.420, 1.810, 0.270),
-        res_x: int(skin_res * 0.80),
-        res_y: int(skin_res * 1.85),
-        res_z: int(skin_res * 0.48),
+        min: v3(-0.390, -0.016, -0.175),
+        max: v3(0.390, 1.790, 0.240),
+        res_x: int(skin_res * 0.85),
+        res_y: int(skin_res * 1.95),
+        res_z: int(skin_res * 0.50),
         eval_sdf: skin_body_sdf,
         shade: fn(p: Vec3, n: Vec3) -> Color {
             rgb(0.92, 0.74, 0.64)
         },
-        unwrap: "box",
     )
+        |> smooth_mesh(iterations: 2, strength: 0.45)
+        |> unwrap_box_uvs(gutter: 0.02)
         |> material(
             roughness: 0.30,
             metallic: 0.0,
@@ -442,7 +508,7 @@ fn main(
     include_muscles: bool = true,
     include_skin: bool = true,
     skin_transmission: float = 0.72,
-    skin_res: int = 72,
+    skin_res: int = 96,
     cranium_res: int = 72,
     mandible_res: int = 52,
     ao_steps: int = 14,
