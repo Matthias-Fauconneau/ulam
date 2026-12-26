@@ -455,13 +455,13 @@ fn build_eye(side: float, target: Surface, z_override: float = -1000.0) -> Surfa
 fn build_hair() -> Surface {
     h = human_landmarks;
     keys = [
-        section_key(h.y_nose - 0.004, 0.0, 0.044, -0.073, -0.053, 0.76),
-        section_key(h.y_brow - 0.002, 0.0, h.x_brow + 0.001, -0.097, -0.002, 0.90),
-        section_key(h.y_cranium + 0.004, 0.0, h.x_cranium + 0.002, -0.093, 0.084, 0.94),
-        section_key(1.7642, 0.0, h.x_cranium * 0.88, -0.0815, 0.0825, 0.95),
-        section_key(h.y_crown_shoulder, 0.0, h.x_crown_shoulder + 0.006, -0.068, 0.068, 0.96),
-        section_key(h.y_crown - 0.005, 0.0, 0.043, -0.046, 0.044, 0.98),
-        section_key(h.y_crown + 0.001, 0.0, 0.003, -0.003, 0.003, 1.0),
+        section_key(h.y_nose - 0.004, 0.0, 0.048, -0.092, -0.056, 0.78),
+        section_key(h.y_brow - 0.002, 0.0, h.x_brow + 0.005, -0.106, -0.002, 0.90),
+        section_key(h.y_cranium + 0.004, 0.0, h.x_cranium + 0.006, -0.104, 0.088, 0.94),
+        section_key(1.7642, 0.0, h.x_cranium * 0.93, -0.092, 0.086, 0.95),
+        section_key(h.y_crown_shoulder, 0.0, h.x_crown_shoulder + 0.011, -0.078, 0.072, 0.96),
+        section_key(h.y_crown - 0.002, 0.0, 0.046, -0.052, 0.048, 0.98),
+        section_key(h.y_crown + 0.005, 0.0, 0.003, -0.003, 0.003, 1.0),
     ];
     cap = loft_vertical_rail(keys, res_u: 44, steps: 4, color: h.hair_color)
         |> displace(recompute_normals: true, field: fn(pos: Vec3, _normal: Vec3, _uv: uv) -> Vec3 {

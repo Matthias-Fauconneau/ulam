@@ -1,0 +1,893 @@
+#!/usr/bin/env -S ulam common.ulam cage.ulam body_cage.ulam
+
+// All-quad branching human body control cage (`16` torso/neck -> `8` arms/legs -> palm/foot blocks).
+// Meters, +Y up, +Z front, y = 0 sole.
+// Driven by ratio-based `BodyParams` -> `eval_body_landmarks(params)` -> `make_body_cage(landmarks)`.
+//
+// Manifold seam guarantees (zero triangles, zero n-gons, zero non-manifold edges):
+//   - Torso/neck rings: 16 vertices (`c = 0` front +Z, `c = 4` right +X, `c = 8` back -Z, `c = 12` left -X),
+//     matching `head_cage.ulam` (`cols = 9`, `ring_len = 16`) 1:1 for direct neck welds.
+//   - Arm sockets (mirrored): 2x2 quad hole on `c = 3..5` (right) / `c = 11..13` (left) across
+//     `r_axilla..r_acromion` -> exact 8-edge boundary welding 1:1 to an 8-vertex arm ring.
+//   - Pelvis split: 2 centerline bridge quads + 1 shared perineum vertex `P` -> two exact 8-vertex leg rings.
+//   - Foot & hand terminations: 8-vertex rings swept cleanly into heel/arch/ball/toe and palm/finger blocks,
+//     closed with watertight 3-quad end caps (ready for Stage 2 4-vertex digit tubes).
+
+type BodyParams = (
+    // Global height (meters)
+    height: float,
+    clay_color: Color,
+
+    // Vertical proportions (fractions of `height`, y = 0 at sole)
+    crotch_ratio: float,
+    glute_peak_ratio: float,
+    hip_crest_ratio: float,
+    waist_ratio: float,
+    ribs_low_ratio: float,
+    chest_peak_ratio: float,
+    axilla_ratio: float,
+    mid_shoulder_ratio: float,
+    acromion_ratio: float,
+    trap_slope_ratio: float,
+    neck_base_ratio: float,
+    neck_weld_ratio: float,
+
+    // Leg vertical ratios (fractions of `crotch_height`)
+    ankle_ratio: float,
+    calf_low_ratio: float,
+    calf_peak_ratio: float,
+    calf_high_ratio: float,
+    knee_low_ratio: float,
+    knee_ratio: float,
+    knee_high_ratio: float,
+    thigh_low_ratio: float,
+    thigh_mid_ratio: float,
+    thigh_high_ratio: float,
+
+    // Arm vertical ratios (fractions of `height`)
+    deltoid_peak_ratio: float,
+    bicep_mid_ratio: float,
+    elbow_high_ratio: float,
+    elbow_ratio: float,
+    elbow_low_ratio: float,
+    forearm_peak_ratio: float,
+    forearm_mid_ratio: float,
+    wrist_ratio: float,
+    palm_mid_ratio: float,
+    knuckle_ratio: float,
+    finger_tip_ratio: float,
+
+    // Lateral half-widths (fractions of `height`)
+    pelvis_width_ratio: float,
+    glute_width_ratio: float,
+    hip_width_ratio: float,
+    waist_width_ratio: float,
+    ribs_width_ratio: float,
+    chest_width_ratio: float,
+    shoulder_width_ratio: float,
+    acromion_width_ratio: float,
+    trap_width_ratio: float,
+    neck_base_width_ratio: float,
+    neck_weld_width_ratio: float,
+
+    // Torso spine S-curve depths (fractions of `height`; +Z front, -Z back)
+    pelvis_back_ratio: float,
+    pelvis_front_ratio: float,
+    glute_back_ratio: float,
+    glute_front_ratio: float,
+    hip_back_ratio: float,
+    hip_front_ratio: float,
+    waist_back_ratio: float,
+    waist_front_ratio: float,
+    ribs_back_ratio: float,
+    ribs_front_ratio: float,
+    chest_back_ratio: float,
+    chest_front_ratio: float,
+    shoulder_back_ratio: float,
+    shoulder_front_ratio: float,
+    acromion_back_ratio: float,
+    acromion_front_ratio: float,
+    trap_back_ratio: float,
+    trap_front_ratio: float,
+    neck_base_back_ratio: float,
+    neck_base_front_ratio: float,
+    neck_weld_back_ratio: float,
+    neck_weld_front_ratio: float,
+
+    // Leg stance & radii (fractions of `height`)
+    leg_stance_hip_ratio: float,
+    leg_stance_knee_ratio: float,
+    leg_stance_ankle_ratio: float,
+    thigh_rx_ratio: float,
+    knee_rx_ratio: float,
+    calf_rx_ratio: float,
+    ankle_rx_ratio: float,
+    foot_length_ratio: float,
+    foot_heel_offset_ratio: float,
+    foot_width_ratio: float,
+    foot_height_ratio: float,
+    foot_toe_out_deg: float,
+
+    // Arm stance & radii (fractions of `height`)
+    arm_deltoid_x_ratio: float,
+    arm_elbow_x_ratio: float,
+    arm_wrist_x_ratio: float,
+    arm_deltoid_z_ratio: float,
+    arm_elbow_z_ratio: float,
+    arm_wrist_z_ratio: float,
+    arm_deltoid_r_ratio: float,
+    arm_bicep_r_ratio: float,
+    arm_elbow_r_ratio: float,
+    arm_forearm_r_ratio: float,
+    arm_wrist_r_ratio: float,
+    palm_half_width_ratio: float,
+    palm_half_thick_ratio: float,
+);
+
+let default_body_params: BodyParams = (
+    height: 1.800,
+    clay_color: rgb(0.35, 0.27, 0.20),
+
+    crotch_ratio: 0.443,
+    glute_peak_ratio: 0.503,
+    hip_crest_ratio: 0.542,
+    waist_ratio: 0.582,
+    ribs_low_ratio: 0.622,
+    chest_peak_ratio: 0.722,
+    axilla_ratio: 0.742,
+    mid_shoulder_ratio: 0.782,
+    acromion_ratio: 0.806,
+    trap_slope_ratio: 0.822,
+    neck_base_ratio: 0.836,
+    neck_weld_ratio: 0.862,
+
+    ankle_ratio: 0.119,
+    calf_low_ratio: 0.320,
+    calf_peak_ratio: 0.451,
+    calf_high_ratio: 0.545,
+    knee_low_ratio: 0.620,
+    knee_ratio: 0.677,
+    knee_high_ratio: 0.725,
+    thigh_low_ratio: 0.780,
+    thigh_mid_ratio: 0.895,
+    thigh_high_ratio: 0.975,
+
+    deltoid_peak_ratio: 0.77651,
+    bicep_mid_ratio: 0.693,
+    elbow_high_ratio: 0.635,
+    elbow_ratio: 0.614,
+    elbow_low_ratio: 0.592,
+    forearm_peak_ratio: 0.561,
+    forearm_mid_ratio: 0.527,
+    wrist_ratio: 0.491,
+    palm_mid_ratio: 0.459,
+    knuckle_ratio: 0.436,
+    finger_tip_ratio: 0.392,
+
+    pelvis_width_ratio: 0.098,
+    glute_width_ratio: 0.09934,
+    hip_width_ratio: 0.09889,
+    waist_width_ratio: 0.084,
+    ribs_width_ratio: 0.082,
+    chest_width_ratio: 0.116,
+    shoulder_width_ratio: 0.11663,
+    acromion_width_ratio: 0.120,
+    trap_width_ratio: 0.058,
+    neck_base_width_ratio: 0.0408,
+    neck_weld_width_ratio: 0.0405,
+
+    pelvis_back_ratio: -0.088,
+    pelvis_front_ratio: 0.056,
+    glute_back_ratio: -0.0928,
+    glute_front_ratio: 0.058,
+    hip_back_ratio: -0.073,
+    hip_front_ratio: 0.061,
+    waist_back_ratio: -0.0495,
+    waist_front_ratio: 0.077,
+    ribs_back_ratio: -0.060,
+    ribs_front_ratio: 0.04951,
+    chest_back_ratio: -0.09347,
+    chest_front_ratio: 0.06053,
+    shoulder_back_ratio: -0.0955,
+    shoulder_front_ratio: 0.040,
+    acromion_back_ratio: -0.076,
+    acromion_front_ratio: 0.027,
+    trap_back_ratio: -0.060,
+    trap_front_ratio: 0.018,
+    neck_base_back_ratio: -0.0545,
+    neck_base_front_ratio: 0.009,
+    neck_weld_back_ratio: -0.047,
+    neck_weld_front_ratio: 0.017,
+
+    leg_stance_hip_ratio: 0.05504,
+    leg_stance_knee_ratio: 0.0526,
+    leg_stance_ankle_ratio: 0.07302,
+    thigh_rx_ratio: 0.04842,
+    knee_rx_ratio: 0.04522,
+    calf_rx_ratio: 0.0416,
+    ankle_rx_ratio: 0.022,
+    foot_length_ratio: 0.148,
+    foot_heel_offset_ratio: 0.060,
+    foot_width_ratio: 0.030,
+    foot_height_ratio: 0.048,
+    foot_toe_out_deg: 13.7,
+
+    arm_deltoid_x_ratio: 0.1155,
+    arm_elbow_x_ratio: 0.148,
+    arm_wrist_x_ratio: 0.158,
+    arm_deltoid_z_ratio: -0.014,
+    arm_elbow_z_ratio: -0.02,
+    arm_wrist_z_ratio: -0.043,
+    arm_deltoid_r_ratio: 0.03302,
+    arm_bicep_r_ratio: 0.03661,
+    arm_elbow_r_ratio: 0.029,
+    arm_forearm_r_ratio: 0.02954,
+    arm_wrist_r_ratio: 0.018,
+    palm_half_width_ratio: 0.028,
+    palm_half_thick_ratio: 0.012,
+);
+
+type BodyTorsoRingSpec = (
+    y: float,
+    half_width: float,
+    z_back: float,
+    z_front: float,
+    squareness: float,
+    back_groove: float,
+);
+
+type BodyLimbRingSpec = (
+    center: Vec3,
+    radius_x: float,
+    radius_z: float,
+    squareness: float,
+);
+
+type BodyLandmarks = (
+    height: float,
+    clay_color: Color,
+    perineum: Vec3,
+    torso_rings: [BodyTorsoRingSpec],
+    axilla_ring_index: int,
+    // Right-side limb centers & radii (mirrored for left)
+    leg_rings: [BodyLimbRingSpec],
+    foot_rings: [[Vec3]],
+    arm_rings: [BodyLimbRingSpec],
+    hand_rings: [[Vec3]],
+    // Skeleton joint frames (shared single source of truth for skinning)
+    pelvis_pos: Vec3,
+    spine_pos: Vec3,
+    chest_pos: Vec3,
+    neck_base_pos: Vec3,
+    head_pos: Vec3,
+    r_shoulder_pos: Vec3,
+    r_elbow_pos: Vec3,
+    r_wrist_pos: Vec3,
+    r_hip_pos: Vec3,
+    r_knee_pos: Vec3,
+    r_ankle_pos: Vec3,
+);
+
+/// Evaluates an ellipse-like superellipse point in `[x, z]` for normalized angle `theta`.
+fn body_section_xz(
+    theta: float,
+    half_width: float,
+    z_back: float,
+    z_front: float,
+    squareness: float,
+    back_groove: float,
+) -> (x: float, z: float) {
+    ct = cos(theta);
+    st = sin(theta);
+    sx = if st < 0.0 { -pow(-st, squareness) } else { pow(st, squareness) };
+    sz = if ct < 0.0 { -pow(-ct, squareness) } else { pow(ct, squareness) };
+    z_mid = 0.5 * (z_back + z_front);
+    half_depth = 0.5 * (z_front - z_back);
+    back_weight = max_f(0.0, -ct);
+    groove = back_groove * pow(back_weight, 4.0) * (1.0 - min_f(1.0, st * st * 4.0));
+    (x: sx * half_width, z: z_mid + sz * half_depth + groove)
+}
+
+/// Evaluates a single 16-vertex torso ring (`c = 0` front +Z, `c = 4` right +X, `c = 8` back -Z).
+fn eval_body_torso_ring(spec: BodyTorsoRingSpec) -> [Vec3] {
+    range(0, 16) |>> fn(c: int) -> Vec3 {
+        theta = (c / 16.0) * 2.0 * pi;
+        xz = body_section_xz(theta, spec.half_width, spec.z_back, spec.z_front, spec.squareness, spec.back_groove);
+        x_val = if c == 0 || c == 8 { 0.0 } else { xz.x };
+        v3(x_val, spec.y, xz.z)
+    }
+}
+
+/// Builds an 8-vertex closed horizontal ring matching the right leg ring order `[1,2,3,4,5,6,7,P]`.
+fn eval_body_leg_ring(spec: BodyLimbRingSpec) -> [Vec3] {
+    // Angle sweep from front-inner (+Z) around outer (+X) to back-inner (-Z), then inner (-X).
+    angles = [0.18 * pi, 0.34 * pi, 0.48 * pi, 0.62 * pi, 0.78 * pi, 0.96 * pi, 1.25 * pi, 1.72 * pi];
+    angles |>> fn(theta: float) -> Vec3 {
+        st = sin(theta);
+        ct = cos(theta);
+        sx = if st < 0.0 { -pow(-st, spec.squareness) } else { pow(st, spec.squareness) };
+        sz = if ct < 0.0 { -pow(-ct, spec.squareness) } else { pow(ct, squareness_safe(spec.squareness)) };
+        v3(spec.center.x + sx * spec.radius_x, spec.center.y, spec.center.z + sz * spec.radius_z)
+    }
+}
+
+fn squareness_safe(value: float) -> float = clamp(value, 0.60, 1.15);
+
+/// Builds a horizontal cross-section ring oriented along the arm axis (downward -Y, slight curve).
+fn eval_body_arm_tube_ring(spec: BodyLimbRingSpec) -> [Vec3] {
+    cx = spec.center.x;
+    cy = spec.center.y;
+    cz = spec.center.z;
+    rx = spec.radius_x;
+    rz = spec.radius_z;
+    diag = 0.74;
+    [
+        v3(cx - rx * diag, cy, cz + rz * diag), // 0: front-inner
+        v3(cx - rx,        cy, cz),             // 1: inner (-X)
+        v3(cx - rx * diag, cy, cz - rz * diag), // 2: back-inner
+        v3(cx,             cy, cz - rz),        // 3: back (-Z)
+        v3(cx + rx * diag, cy, cz - rz * diag), // 4: back-outer
+        v3(cx + rx,        cy, cz),             // 5: outer (+X)
+        v3(cx + rx * diag, cy, cz + rz * diag), // 6: front-outer
+        v3(cx,             cy, cz + rz),        // 7: front (+Z)
+    ]
+}
+
+/// Derives all anatomical ring dimensions, foot/hand blocks, and skeleton joints from `BodyParams`.
+fn eval_body_landmarks(p: BodyParams) -> BodyLandmarks {
+    ht = p.height;
+    y_crotch = ht * p.crotch_ratio;
+
+    // Couple torso shoulder half-widths strictly inside the deltoid attachment X so
+    // the torso wall never overhangs the upper arm like a wing.
+    shoulder_hw = min_f(ht * p.shoulder_width_ratio, ht * p.arm_deltoid_x_ratio * 0.90);
+    acromion_hw = min_f(ht * p.acromion_width_ratio, shoulder_hw * 0.90);
+    torso_rings = [
+        (y: y_crotch + 0.012 * ht,         half_width: ht * p.pelvis_width_ratio,   z_back: ht * p.pelvis_back_ratio,   z_front: ht * p.pelvis_front_ratio,   squareness: 0.90, back_groove: 0.006 * ht),
+        (y: ht * p.glute_peak_ratio,       half_width: ht * p.glute_width_ratio,    z_back: ht * p.glute_back_ratio,    z_front: ht * p.glute_front_ratio,    squareness: 0.85, back_groove: 0.010 * ht),
+        (y: ht * p.hip_crest_ratio,        half_width: ht * p.hip_width_ratio,      z_back: ht * p.hip_back_ratio,      z_front: ht * p.hip_front_ratio,      squareness: 0.87, back_groove: 0.006 * ht),
+        (y: ht * p.waist_ratio,            half_width: ht * p.waist_width_ratio,    z_back: ht * p.waist_back_ratio,    z_front: ht * p.waist_front_ratio,    squareness: 0.86, back_groove: 0.005 * ht),
+        (y: ht * p.ribs_low_ratio,         half_width: ht * p.ribs_width_ratio,     z_back: ht * p.ribs_back_ratio,     z_front: ht * p.ribs_front_ratio,     squareness: 0.84, back_groove: 0.005 * ht),
+        (y: ht * p.chest_peak_ratio,       half_width: ht * p.chest_width_ratio,    z_back: ht * p.chest_back_ratio,    z_front: ht * p.chest_front_ratio,    squareness: 0.80, back_groove: 0.005 * ht),
+        (y: ht * p.axilla_ratio,           half_width: shoulder_hw,                 z_back: ht * p.shoulder_back_ratio, z_front: ht * p.chest_front_ratio * 0.90, squareness: 0.82, back_groove: 0.004 * ht),
+        (y: ht * p.mid_shoulder_ratio,     half_width: shoulder_hw * 0.97,          z_back: ht * p.shoulder_back_ratio, z_front: ht * p.shoulder_front_ratio, squareness: 0.88, back_groove: 0.003 * ht),
+        (y: ht * p.acromion_ratio,         half_width: acromion_hw,                 z_back: ht * p.acromion_back_ratio, z_front: ht * p.acromion_front_ratio, squareness: 0.92, back_groove: 0.0),
+        (y: ht * p.trap_slope_ratio,       half_width: ht * p.trap_width_ratio,     z_back: ht * p.trap_back_ratio,     z_front: ht * p.trap_front_ratio,     squareness: 0.95, back_groove: 0.0),
+        (y: ht * p.neck_base_ratio,        half_width: ht * p.neck_base_width_ratio, z_back: ht * p.neck_base_back_ratio, z_front: ht * p.neck_base_front_ratio, squareness: 0.96, back_groove: 0.0),
+        (y: ht * p.neck_weld_ratio,        half_width: ht * p.neck_weld_width_ratio, z_back: ht * p.neck_weld_back_ratio, z_front: ht * p.neck_weld_front_ratio, squareness: 0.96, back_groove: 0.0),
+    ];
+
+    x_hip = ht * p.leg_stance_hip_ratio;
+    x_knee = ht * p.leg_stance_knee_ratio;
+    x_ankle = ht * p.leg_stance_ankle_ratio;
+
+    leg_rings = [
+        (center: v3(x_hip,   y_crotch * p.thigh_high_ratio, -0.005 * ht), radius_x: ht * p.thigh_rx_ratio,         radius_z: ht * 0.056, squareness: 0.90),
+        (center: v3(x_hip + 0.003 * ht, y_crotch * p.thigh_mid_ratio, -0.002 * ht), radius_x: ht * p.thigh_rx_ratio * 0.98, radius_z: ht * 0.055, squareness: 0.90),
+        (center: v3(x_knee + 0.001 * ht, y_crotch * p.thigh_low_ratio, -0.006 * ht), radius_x: ht * p.thigh_rx_ratio * 0.84, radius_z: ht * 0.047, squareness: 0.92),
+        (center: v3(x_knee,  y_crotch * p.knee_high_ratio,  -0.010 * ht), radius_x: ht * p.knee_rx_ratio * 1.06,   radius_z: ht * 0.041, squareness: 0.91),
+        (center: v3(x_knee,  y_crotch * p.knee_ratio,       -0.012 * ht), radius_x: ht * p.knee_rx_ratio,          radius_z: ht * 0.040, squareness: 0.90),
+        (center: v3(x_knee,  y_crotch * p.knee_low_ratio,   -0.018 * ht), radius_x: ht * p.knee_rx_ratio * 0.92,   radius_z: ht * 0.040, squareness: 0.92),
+        (center: v3(x_ankle - 0.004 * ht, y_crotch * p.calf_high_ratio, -0.032 * ht), radius_x: ht * p.calf_rx_ratio * 0.92, radius_z: ht * 0.040, squareness: 0.92),
+        (center: v3(x_ankle - 0.004 * ht, y_crotch * p.calf_peak_ratio, -0.040 * ht), radius_x: ht * p.calf_rx_ratio, radius_z: ht * 0.039, squareness: 0.90),
+        (center: v3(x_ankle - 0.004 * ht, y_crotch * p.calf_low_ratio, -0.041 * ht), radius_x: ht * p.calf_rx_ratio * 0.74, radius_z: ht * 0.032, squareness: 0.92),
+        (center: v3(x_ankle, y_crotch * p.ankle_ratio,      -0.032 * ht), radius_x: ht * p.ankle_rx_ratio,         radius_z: ht * 0.025, squareness: 0.92),
+    ];
+
+    // Right foot rings (ordered identically to leg rings so they sweep smoothly downward & forward)
+    toe_rad = p.foot_toe_out_deg * pi / 180.0;
+    cos_t = cos(toe_rad);
+    sin_t = sin(toe_rad);
+    foot_point = fn(lx: float, ly: float, lz: float) -> Vec3 {
+        v3(
+            x_ankle + lx * cos_t + lz * sin_t,
+            max_f(0.0, ly),
+            -0.012 * ht - lx * sin_t + lz * cos_t,
+        )
+    };
+    fw = ht * p.foot_width_ratio;
+    fh = ht * p.foot_height_ratio;
+    fl = ht * p.foot_length_ratio;
+    heel_z = -ht * p.foot_heel_offset_ratio;
+    foot_ring_build = fn(z_off: float, width_scale: float, top_y: float, bot_y: float) -> [Vec3] {
+        w = fw * width_scale;
+        mid_y = 0.5 * (top_y + bot_y);
+        [
+            foot_point(-w * 0.55, top_y, z_off + 0.018 * ht),
+            foot_point(0.0,       top_y, z_off + 0.022 * ht),
+            foot_point(w * 0.55,  top_y, z_off + 0.018 * ht),
+            foot_point(w,         mid_y, z_off),
+            foot_point(w * 0.55,  bot_y, z_off - 0.010 * ht),
+            foot_point(0.0,       bot_y, z_off - 0.012 * ht),
+            foot_point(-w * 0.55, bot_y, z_off - 0.010 * ht),
+            foot_point(-w,        mid_y, z_off),
+        ]
+    };
+    foot_rings = [
+        foot_ring_build(heel_z * 0.45,        0.72, fh * 0.92, 0.0),
+        foot_ring_build(0.010 * ht,           0.82, fh * 0.78, 0.002 * ht),
+        foot_ring_build(fl * 0.36,            1.00, fh * 0.46, 0.0),
+        foot_ring_build(fl * 0.68,            0.88, fh * 0.24, 0.0),
+    ];
+
+    arm_rings = [
+        (center: v3(ht * p.arm_deltoid_x_ratio, ht * p.deltoid_peak_ratio, ht * p.arm_deltoid_z_ratio), radius_x: ht * p.arm_deltoid_r_ratio, radius_z: ht * p.arm_deltoid_r_ratio * 1.10, squareness: 0.92),
+        (center: v3(ht * lerp(p.arm_deltoid_x_ratio, p.arm_elbow_x_ratio, 0.48), ht * p.bicep_mid_ratio, ht * lerp(p.arm_deltoid_z_ratio, p.arm_elbow_z_ratio, 0.35)), radius_x: ht * p.arm_bicep_r_ratio, radius_z: ht * p.arm_bicep_r_ratio * 1.14, squareness: 0.92),
+        (center: v3(ht * lerp(p.arm_deltoid_x_ratio, p.arm_elbow_x_ratio, 0.86), ht * p.elbow_high_ratio, ht * lerp(p.arm_deltoid_z_ratio, p.arm_elbow_z_ratio, 0.82)), radius_x: ht * p.arm_elbow_r_ratio * 1.02, radius_z: ht * p.arm_elbow_r_ratio * 1.06, squareness: 0.92),
+        (center: v3(ht * p.arm_elbow_x_ratio, ht * p.elbow_ratio, ht * p.arm_elbow_z_ratio), radius_x: ht * p.arm_elbow_r_ratio, radius_z: ht * p.arm_elbow_r_ratio * 1.08, squareness: 0.90),
+        (center: v3(ht * lerp(p.arm_elbow_x_ratio, p.arm_wrist_x_ratio, 0.20), ht * p.elbow_low_ratio, ht * lerp(p.arm_elbow_z_ratio, p.arm_wrist_z_ratio, 0.20)), radius_x: ht * p.arm_forearm_r_ratio * 0.98, radius_z: ht * p.arm_forearm_r_ratio * 1.02, squareness: 0.90),
+        (center: v3(ht * lerp(p.arm_elbow_x_ratio, p.arm_wrist_x_ratio, 0.48), ht * p.forearm_peak_ratio, ht * lerp(p.arm_elbow_z_ratio, p.arm_wrist_z_ratio, 0.38)), radius_x: ht * p.arm_forearm_r_ratio, radius_z: ht * p.arm_forearm_r_ratio * 1.04, squareness: 0.90),
+        (center: v3(ht * lerp(p.arm_elbow_x_ratio, p.arm_wrist_x_ratio, 0.78), ht * p.forearm_mid_ratio, ht * lerp(p.arm_elbow_z_ratio, p.arm_wrist_z_ratio, 0.70)), radius_x: ht * p.arm_forearm_r_ratio * 0.82, radius_z: ht * p.arm_forearm_r_ratio * 0.86, squareness: 0.92),
+        (center: v3(ht * p.arm_wrist_x_ratio, ht * p.wrist_ratio, ht * p.arm_wrist_z_ratio), radius_x: ht * p.arm_wrist_r_ratio, radius_z: ht * p.arm_wrist_r_ratio * 1.08, squareness: 0.92),
+    ];
+
+    // Right hand cuff rings (8-vertex flattened palm tapering cleanly to fingertips)
+    pw = ht * p.palm_half_width_ratio;
+    pt = ht * p.palm_half_thick_ratio;
+    hand_ring_build = fn(cx: float, cy: float, cz: float, w_scale: float, t_scale: float) -> [Vec3] {
+        w = pw * w_scale;
+        th = pt * t_scale;
+        [
+            v3(cx - th * 0.82, cy, cz + w * 0.72),
+            v3(cx - th,        cy, cz),
+            v3(cx - th * 0.82, cy, cz - w * 0.72),
+            v3(cx,             cy, cz - w),
+            v3(cx + th * 0.82, cy, cz - w * 0.72),
+            v3(cx + th,        cy, cz),
+            v3(cx + th * 0.82, cy, cz + w * 0.72),
+            v3(cx,             cy, cz + w),
+        ]
+    };
+    hx = ht * p.arm_wrist_x_ratio;
+    hz = ht * p.arm_wrist_z_ratio;
+    hand_rings = [
+        hand_ring_build(hx + 0.001 * ht, ht * p.palm_mid_ratio,   hz + 0.005 * ht, 1.08, 1.02),
+        hand_ring_build(hx - 0.001 * ht, ht * p.knuckle_ratio,    hz + 0.011 * ht, 1.06, 0.88),
+    ];
+
+    (
+        height: ht,
+        clay_color: p.clay_color,
+        perineum: v3(0.0, y_crotch, -0.008 * ht),
+        torso_rings: torso_rings,
+        axilla_ring_index: 6,
+        leg_rings: leg_rings,
+        foot_rings: foot_rings,
+        arm_rings: arm_rings,
+        hand_rings: hand_rings,
+        pelvis_pos: v3(0.0, ht * p.glute_peak_ratio, -0.006 * ht),
+        spine_pos: v3(0.0, ht * p.waist_ratio, -0.003 * ht),
+        chest_pos: v3(0.0, ht * p.chest_peak_ratio, -0.011 * ht),
+        neck_base_pos: v3(0.0, ht * p.neck_base_ratio, -0.017 * ht),
+        head_pos: v3(0.0, ht * (p.neck_weld_ratio + 0.042), 0.003 * ht),
+        r_shoulder_pos: v3(ht * p.arm_deltoid_x_ratio, ht * p.deltoid_peak_ratio, ht * p.arm_deltoid_z_ratio),
+        r_elbow_pos: v3(ht * p.arm_elbow_x_ratio, ht * p.elbow_ratio, ht * p.arm_elbow_z_ratio),
+        r_wrist_pos: v3(ht * p.arm_wrist_x_ratio, ht * p.wrist_ratio, ht * p.arm_wrist_z_ratio),
+        r_hip_pos: v3(x_hip, ht * p.glute_peak_ratio, -0.008 * ht),
+        r_knee_pos: v3(x_knee, y_crotch * p.knee_ratio, -0.012 * ht),
+        r_ankle_pos: v3(x_ankle, y_crotch * p.ankle_ratio, -0.032 * ht),
+    )
+}
+
+/// Builds a watertight 3-quad cap over any 8-vertex loop `[v0..v7]` with outward orientation.
+fn cap_ring_8(ring: [int], flip: bool) -> [Quad] {
+    if flip {
+        [
+            quad(ring[7], ring[6], ring[1], ring[0]),
+            quad(ring[6], ring[5], ring[2], ring[1]),
+            quad(ring[5], ring[4], ring[3], ring[2]),
+        ]
+    } else {
+        [
+            quad(ring[0], ring[1], ring[6], ring[7]),
+            quad(ring[1], ring[2], ring[5], ring[6]),
+            quad(ring[2], ring[3], ring[4], ring[5]),
+        ]
+    }
+}
+
+/// Mirrors a `[Vec3]` ring across the `x = 0` plane.
+fn mirror_ring_x(ring: [Vec3]) -> [Vec3] {
+    ring |>> fn(pt: Vec3) -> Vec3 { v3(-pt.x, pt.y, pt.z) }
+}
+
+/// Builds a 100% quad, manifold branching human body control cage (`16` torso/neck -> `8` arms/legs).
+/// Set `cap_neck: false` when welding the top 16-vertex neck ring directly onto `head_cage.ulam`.
+fn make_body_cage(lm: BodyLandmarks, cap_neck: bool = true) -> QuadCage {
+    n_torso = len(lm.torso_rings);
+    n_leg = len(lm.leg_rings) + len(lm.foot_rings);
+    n_arm = len(lm.arm_rings) + len(lm.hand_rings);
+
+    // Flatten vertex tables in deterministic index blocks:
+    //   [0 .. n_torso*16)         : torso/neck rings (16 verts each)
+    //   perineum_idx              : 1 shared centerline vertex at crotch
+    //   r_leg_base + [0..n_leg*8) : right leg + foot rings (8 verts each)
+    //   l_leg_base + [0..n_leg*8) : left leg + foot rings (8 verts each)
+    //   r_arm_base + [0..n_arm*8) : right arm + hand rings (8 verts each)
+    //   l_arm_base + [0..n_arm*8) : left arm + hand rings (8 verts each)
+    //   neck_cap_base + [0..9)    : optional 3x3 interior grid for 4x4 neck cap
+    torso_verts = range(0, n_torso * 16) |>> fn(i: int) -> Vec3 {
+        ri = int(floor(i / 16));
+        ci = i - ri * 16;
+        ring = eval_body_torso_ring(lm.torso_rings[ri]);
+        ring[ci]
+    };
+    r_leg_only_count = len(lm.leg_rings) * 8;
+    r_leg_verts = range(0, n_leg * 8) |>> fn(i: int) -> Vec3 {
+        if i < r_leg_only_count {
+            ri = int(floor(i / 8));
+            ci = i - ri * 8;
+            ring = eval_body_leg_ring(lm.leg_rings[ri]);
+            ring[ci]
+        } else {
+            fi = i - r_leg_only_count;
+            ri = int(floor(fi / 8));
+            ci = fi - ri * 8;
+            lm.foot_rings[ri][ci]
+        }
+    };
+    l_leg_verts = mirror_ring_x(r_leg_verts);
+    r_arm_only_count = len(lm.arm_rings) * 8;
+    r_arm_verts = range(0, n_arm * 8) |>> fn(i: int) -> Vec3 {
+        if i < r_arm_only_count {
+            ri = int(floor(i / 8));
+            ci = i - ri * 8;
+            ring = eval_body_arm_tube_ring(lm.arm_rings[ri]);
+            ring[ci]
+        } else {
+            fi = i - r_arm_only_count;
+            ri = int(floor(fi / 8));
+            ci = fi - ri * 8;
+            lm.hand_rings[ri][ci]
+        }
+    };
+    l_arm_verts = mirror_ring_x(r_arm_verts);
+
+    perineum_idx = len(torso_verts);
+    r_leg_base = perineum_idx + 1;
+    l_leg_base = r_leg_base + len(r_leg_verts);
+    r_arm_base = l_leg_base + len(l_leg_verts);
+    l_arm_base = r_arm_base + len(r_arm_verts);
+    neck_cap_base = l_arm_base + len(l_arm_verts);
+
+    top_spec = lm.torso_rings[n_torso - 1];
+    top_z_mid = 0.5 * (top_spec.z_back + top_spec.z_front);
+    top_z_rad = 0.5 * (top_spec.z_front - top_spec.z_back);
+    neck_cap_count = if cap_neck { 9 } else { 0 };
+    total_verts = neck_cap_base + neck_cap_count;
+
+    vertices = range(0, total_verts) |>> fn(vi: int) -> Vec3 {
+        if vi < perineum_idx {
+            torso_verts[vi]
+        } else if vi == perineum_idx {
+            lm.perineum
+        } else if vi < l_leg_base {
+            r_leg_verts[vi - r_leg_base]
+        } else if vi < r_arm_base {
+            l_leg_verts[vi - l_leg_base]
+        } else if vi < l_arm_base {
+            r_arm_verts[vi - r_arm_base]
+        } else if vi < neck_cap_base {
+            l_arm_verts[vi - l_arm_base]
+        } else {
+            cap_i = vi - neck_cap_base;
+            ix = (cap_i % 3) + 1;
+            iz = int(floor(cap_i / 3)) + 1;
+            sx = (ix - 2) / 2.0;
+            sz = (iz - 2) / 2.0;
+            v3(sx * top_spec.half_width, top_spec.y, top_z_mid + sz * top_z_rad)
+        }
+    };
+
+    tv = fn(r: int, c: int) -> int { r * 16 + (c % 16) };
+    r_ax = lm.axilla_ring_index;
+
+    // 1. Torso bands (skipping 2x2 arm socket holes on c=3..5 and c=11..13 across r_ax..r_ax+2)
+    torso_band_count = (n_torso - 1) * 16;
+    torso_quad_count = torso_band_count - 8;
+    torso_quads = range(0, torso_quad_count) |>> fn(qi: int) -> Quad {
+        // Map compact quad index to (r, c) skipping the 8 removed arm-socket quads.
+        skip_slots = [
+            r_ax * 16 + 3, r_ax * 16 + 4, r_ax * 16 + 11, r_ax * 16 + 12,
+            (r_ax + 1) * 16 + 3, (r_ax + 1) * 16 + 4, (r_ax + 1) * 16 + 11, (r_ax + 1) * 16 + 12,
+        ];
+        slot = fold(skip_slots, qi, fn(cur: int, s: int) -> int {
+            if cur >= s { cur + 1 } else { cur }
+        });
+        r = int(floor(slot / 16));
+        c = slot - r * 16;
+        quad(tv(r, c), tv(r, c + 1), tv(r + 1, c + 1), tv(r + 1, c))
+    };
+
+    // 2. Pelvis split: 2 centerline bridge quads + two exact 8-vertex leg loops
+    pelvis_bridge_quads = [
+        quad(perineum_idx, tv(0, 1), tv(0, 0), tv(0, 15)),
+        quad(perineum_idx, tv(0, 9), tv(0, 8), tv(0, 7)),
+    ];
+    r_leg_root = [tv(0, 1), tv(0, 2), tv(0, 3), tv(0, 4), tv(0, 5), tv(0, 6), tv(0, 7), perineum_idx];
+    // Mirror of right leg order: front-left -> outer-left -> back-left -> perineum
+    l_leg_root = [tv(0, 15), tv(0, 14), tv(0, 13), tv(0, 12), tv(0, 11), tv(0, 10), tv(0, 9), perineum_idx];
+
+    leg_ring_idx = fn(base: int, ri: int) -> [int] {
+        range(0, 8) |>> fn(k: int) -> int { base + ri * 8 + k }
+    };
+    arm_ring_idx = fn(base: int, ri: int) -> [int] {
+        range(0, 8) |>> fn(k: int) -> int { base + ri * 8 + k }
+    };
+    bridge_quad_at = fn(a: [int], b: [int], k: int, flip: bool) -> Quad {
+        kn = (k + 1) % 8;
+        if flip {
+            quad(a[k], a[kn], b[kn], b[k])
+        } else {
+            quad(a[kn], a[k], b[k], b[kn])
+        }
+    };
+
+    // 3. Arm sockets (2x2 hole boundary = 8 edges) -> exact 1:1 weld to 8-vertex arm rings
+    r_arm_root = [
+        tv(r_ax, 3), tv(r_ax, 4), tv(r_ax, 5), tv(r_ax + 1, 5),
+        tv(r_ax + 2, 5), tv(r_ax + 2, 4), tv(r_ax + 2, 3), tv(r_ax + 1, 3),
+    ];
+    l_arm_root = [
+        tv(r_ax, 13), tv(r_ax, 12), tv(r_ax, 11), tv(r_ax + 1, 11),
+        tv(r_ax + 2, 11), tv(r_ax + 2, 12), tv(r_ax + 2, 13), tv(r_ax + 1, 13),
+    ];
+
+    // 4. Optional 4x4 all-quad neck cap (same perimeter mapping as `head_cage.ulam`)
+    top_ring_base = (n_torso - 1) * 16;
+    grid_cap_vert = fn(ix: int, iz: int) -> int {
+        if iz == 4 {
+            top_ring_base + ((14 + ix) % 16)
+        } else if ix == 4 {
+            top_ring_base + (6 - iz)
+        } else if iz == 0 {
+            top_ring_base + (10 - ix)
+        } else if ix == 0 {
+            top_ring_base + (10 + iz)
+        } else {
+            neck_cap_base + (iz - 1) * 3 + (ix - 1)
+        }
+    };
+
+    // Flatten all quad groups deterministically in O(N)
+    bridge_count = 2;
+    leg_tube_count = n_leg * 8 + 3; // socket bridge (8) + (n_leg-1) bands (8 each) + 3-quad cap
+    arm_tube_count = n_arm * 8 + 3;
+    neck_cap_quad_count = if cap_neck { 16 } else { 0 };
+
+    off_bridge = torso_quad_count;
+    off_r_leg = off_bridge + bridge_count;
+    off_l_leg = off_r_leg + leg_tube_count;
+    off_r_arm = off_l_leg + leg_tube_count;
+    off_l_arm = off_r_arm + arm_tube_count;
+    off_neck_cap = off_l_arm + arm_tube_count;
+    total_quads = off_neck_cap + neck_cap_quad_count;
+
+    eval_tube_quad = fn(root: [int], base: int, count: int, qi: int, flip: bool) -> Quad {
+        band_quads = count * 8;
+        if qi < 8 {
+            bridge_quad_at(root, leg_ring_idx(base, 0), qi, flip)
+        } else if qi < band_quads {
+            bi = qi - 8;
+            ri = int(floor(bi / 8));
+            k = bi - ri * 8;
+            bridge_quad_at(arm_ring_idx(base, ri), arm_ring_idx(base, ri + 1), k, flip)
+        } else {
+            cap_q = cap_ring_8(arm_ring_idx(base, count - 1), !flip);
+            cap_q[qi - band_quads]
+        }
+    };
+
+    quads = range(0, total_quads) |>> fn(qi: int) -> Quad {
+        if qi < off_bridge {
+            torso_quads[qi]
+        } else if qi < off_r_leg {
+            pelvis_bridge_quads[qi - off_bridge]
+        } else if qi < off_l_leg {
+            eval_tube_quad(r_leg_root, r_leg_base, n_leg, qi - off_r_leg, false)
+        } else if qi < off_r_arm {
+            eval_tube_quad(l_leg_root, l_leg_base, n_leg, qi - off_l_leg, true)
+        } else if qi < off_l_arm {
+            eval_tube_quad(r_arm_root, r_arm_base, n_arm, qi - off_r_arm, true)
+        } else if qi < off_neck_cap {
+            eval_tube_quad(l_arm_root, l_arm_base, n_arm, qi - off_l_arm, false)
+        } else {
+            ni = qi - off_neck_cap;
+            iz = int(floor(ni / 4));
+            ix = ni - iz * 4;
+            quad(
+                grid_cap_vert(ix, iz + 1),
+                grid_cap_vert(ix + 1, iz + 1),
+                grid_cap_vert(ix + 1, iz),
+                grid_cap_vert(ix, iz),
+            )
+        }
+    };
+
+    (vertices: vertices, quads: quads)
+}
+
+/// Derives the canonical 17-joint humanoid skeleton directly from `BodyLandmarks`.
+fn body_skeleton_joints(lm: BodyLandmarks) -> [(name: string, parent: int, position: Vec3, radius: float)] {
+    ht = lm.height;
+    [
+        (name: "pelvis",     parent: -1, position: lm.pelvis_pos,    radius: ht * 0.089),
+        (name: "spine",      parent:  0, position: lm.spine_pos,     radius: ht * 0.078),
+        (name: "chest",      parent:  1, position: lm.chest_pos,     radius: ht * 0.094),
+        (name: "neck",       parent:  2, position: lm.neck_base_pos, radius: ht * 0.044),
+        (name: "head",       parent:  3, position: lm.head_pos,      radius: ht * 0.061),
+        (name: "r_shoulder", parent:  2, position: lm.r_shoulder_pos, radius: ht * 0.078),
+        (name: "r_elbow",    parent:  5, position: lm.r_elbow_pos,    radius: ht * 0.078),
+        (name: "r_wrist",    parent:  6, position: lm.r_wrist_pos,    radius: ht * 0.105),
+        (name: "l_shoulder", parent:  2, position: v3(-lm.r_shoulder_pos.x, lm.r_shoulder_pos.y, lm.r_shoulder_pos.z), radius: ht * 0.078),
+        (name: "l_elbow",    parent:  8, position: v3(-lm.r_elbow_pos.x, lm.r_elbow_pos.y, lm.r_elbow_pos.z),          radius: ht * 0.078),
+        (name: "l_wrist",    parent:  9, position: v3(-lm.r_wrist_pos.x, lm.r_wrist_pos.y, lm.r_wrist_pos.z),          radius: ht * 0.105),
+        (name: "r_hip",      parent:  0, position: lm.r_hip_pos,     radius: ht * 0.083),
+        (name: "r_knee",     parent: 11, position: lm.r_knee_pos,    radius: ht * 0.083),
+        (name: "r_ankle",    parent: 12, position: lm.r_ankle_pos,   radius: ht * 0.133),
+        (name: "l_hip",      parent:  0, position: v3(-lm.r_hip_pos.x, lm.r_hip_pos.y, lm.r_hip_pos.z),       radius: ht * 0.083),
+        (name: "l_knee",     parent: 14, position: v3(-lm.r_knee_pos.x, lm.r_knee_pos.y, lm.r_knee_pos.z),    radius: ht * 0.083),
+        (name: "l_ankle",    parent: 15, position: v3(-lm.r_ankle_pos.x, lm.r_ankle_pos.y, lm.r_ankle_pos.z), radius: ht * 0.133),
+    ]
+}
+
+/// Builds a closed 4-vertex-ring Catmull-Clark digit tube through 4 station centers `(c0..c3)`
+/// and radii `(r0..r3)`, subdividing directly into a smooth organic cylinder with zero triangles.
+fn make_quad_digit_cage(
+    c0: Vec3, c1: Vec3, c2: Vec3, c3: Vec3,
+    r0: float, r1: float, r2: float, r3: float,
+) -> QuadCage {
+    centers = [c0, c1, c2, c3];
+    radii = [r0, r1, r2, r3];
+    // 4 rings x 4 verts = 16 verts, ordered CCW around -Y (downward) -> outward normals
+    vertices = range(0, 16) |>> fn(vi: int) -> Vec3 {
+        ri = int(floor(vi / 4));
+        ci = vi - ri * 4;
+        c = centers[ri];
+        r = radii[ri];
+        if ci == 0 {
+            v3(c.x - r, c.y, c.z)
+        } else if ci == 1 {
+            v3(c.x, c.y, c.z - r)
+        } else if ci == 2 {
+            v3(c.x + r, c.y, c.z)
+        } else {
+            v3(c.x, c.y, c.z + r)
+        }
+    };
+    // 3 side bands (12 quads) + top cap (1 quad) + tip cap (1 quad) = 14 quads
+    quads = range(0, 14) |>> fn(qi: int) -> Quad {
+        if qi < 12 {
+            ri = int(floor(qi / 4));
+            ci = qi - ri * 4;
+            cn = (ci + 1) % 4;
+            b0 = ri * 4;
+            b1 = (ri + 1) * 4;
+            quad(b0 + ci, b0 + cn, b1 + cn, b1 + ci)
+        } else if qi == 12 {
+            quad(3, 2, 1, 0)
+        } else {
+            quad(12, 13, 14, 15)
+        }
+    };
+    (vertices: vertices, quads: quads)
+}
+
+/// Builds 5 anatomically spread, gently curled Catmull-Clark digit tubes (thumb + 4 fingers)
+/// seated cleanly into the palm cuff for `side` (`+1.0` right, `-1.0` left).
+fn build_hand_digits(lm: BodyLandmarks, side: float, subdivide: int = 2, color: Color = rgb(0.35, 0.27, 0.20)) -> Surface {
+    ht = lm.height;
+    wrist = lm.r_wrist_pos;
+    // Reference palm center derived directly from the fitted wrist & hand_rings
+    knuckle_ring = lm.hand_rings[1];
+    ky = knuckle_ring[0].y;
+    kx = wrist.x;
+    kz = wrist.z + 0.011 * ht;
+    tip_y = ht * 0.392;
+
+    build_digit = fn(dz: float, len_scale: float, r_base: float, spread_z: float, curl_x: float) -> Surface {
+        y0 = ky + 0.008 * ht;
+        y3 = lerp(y0, tip_y, len_scale);
+        y1 = lerp(y0, y3, 0.36);
+        y2 = lerp(y0, y3, 0.72);
+        // Gently flare fingertips slightly outward (+X) so digits separate cleanly from the thigh
+        cage = make_quad_digit_cage(
+            v3(side * (kx + 0.002 * ht), y0, kz + dz),
+            v3(side * (kx + 0.003 * ht - curl_x * 0.18), y1, kz + dz + spread_z * 0.35),
+            v3(side * (kx + 0.004 * ht - curl_x * 0.45), y2, kz + dz + spread_z * 0.75),
+            v3(side * (kx + 0.004 * ht - curl_x * 0.72), y3, kz + dz + spread_z),
+            r_base * 1.12, r_base * 1.00, r_base * 0.88, r_base * 0.62,
+        );
+        cage_to_surface(cage, subdivide: subdivide, color: color, name: "clay")
+    };
+
+    // Index, middle, ring, pinky (front +Z to back -Z)
+    index  = build_digit( 0.020 * ht, 0.95, 0.0064 * ht,  0.006 * ht, 0.012 * ht);
+    middle = build_digit( 0.007 * ht, 1.03, 0.0066 * ht,  0.001 * ht, 0.014 * ht);
+    ring   = build_digit(-0.007 * ht, 0.94, 0.0062 * ht, -0.004 * ht, 0.013 * ht);
+    pinky  = build_digit(-0.019 * ht, 0.78, 0.0054 * ht, -0.008 * ht, 0.011 * ht);
+
+    // Opposable thumb fanning forward (+Z) and slightly outward to match reference silhouette
+    palm_y = lm.hand_rings[0][0].y;
+    thumb_cage = make_quad_digit_cage(
+        v3(side * (kx - 0.001 * ht), palm_y + 0.014 * ht, kz + 0.016 * ht),
+        v3(side * (kx - 0.006 * ht), palm_y - 0.004 * ht, kz + 0.029 * ht),
+        v3(side * (kx - 0.012 * ht), ky - 0.006 * ht,     kz + 0.036 * ht),
+        v3(side * (kx - 0.016 * ht), ky - 0.022 * ht,     kz + 0.038 * ht),
+        0.0088 * ht, 0.0076 * ht, 0.0066 * ht, 0.0048 * ht,
+    );
+    thumb = cage_to_surface(thumb_cage, subdivide: subdivide, color: color, name: "clay");
+
+    combine([thumb, index, middle, ring, pinky])
+}
+
+/// Explicit per-vertex skin-weight assignment preventing bleed across inner thighs, armpits, and hands.
+fn assign_human_skin_weights(surface: Surface, lm: BodyLandmarks) -> Surface {
+    joints = body_skeleton_joints(lm);
+    ht = lm.height;
+    y_crotch = lm.perineum.y;
+    y_knee = lm.r_knee_pos.y;
+    y_ankle = lm.r_ankle_pos.y;
+    y_shoulder = lm.r_shoulder_pos.y;
+    y_elbow = lm.r_elbow_pos.y;
+    y_wrist = lm.r_wrist_pos.y;
+    y_waist = lm.spine_pos.y;
+    y_chest = lm.chest_pos.y;
+    y_neck = lm.neck_base_pos.y;
+    y_head = lm.head_pos.y;
+    arm_split_x = lm.r_shoulder_pos.x * 0.88;
+
+    skin_weights(surface, joints, sharpness: 4.5, field: fn(pos: Vec3, _part: string, _zone: string) -> [(joint: string, weight: float)] {
+        ax = abs(pos.x);
+        y = pos.y;
+        side = if pos.x >= 0.0 { "r" } else { "l" };
+        if y >= y_head - 0.025 * ht {
+            [(joint: "head", weight: 1.0)]
+        } else if y >= y_neck - 0.025 * ht {
+            w_head = smoothstep(y_neck + 0.015 * ht, y_head - 0.020 * ht, y);
+            w_neck = smoothstep(y_neck - 0.025 * ht, y_neck + 0.010 * ht, y) * (1.0 - w_head);
+            w_chest = max_f(0.0, 1.0 - w_head - w_neck);
+            [(joint: "head", weight: w_head), (joint: "neck", weight: w_neck), (joint: "chest", weight: w_chest)]
+        } else if ax >= arm_split_x && y <= y_shoulder + 0.05 * ht && y >= y_wrist - 0.12 * ht {
+            if y <= y_wrist + 0.015 * ht {
+                w = smoothstep(y_wrist + 0.03 * ht, y_wrist - 0.01 * ht, y);
+                [(joint: if side == "r" { "r_wrist" } else { "l_wrist" }, weight: w), (joint: if side == "r" { "r_elbow" } else { "l_elbow" }, weight: 1.0 - w)]
+            } else if y <= y_elbow + 0.02 * ht {
+                w = smoothstep(y_elbow + 0.04 * ht, y_elbow - 0.03 * ht, y);
+                [(joint: if side == "r" { "r_elbow" } else { "l_elbow" }, weight: w), (joint: if side == "r" { "r_shoulder" } else { "l_shoulder" }, weight: 1.0 - w)]
+            } else {
+                w = smoothstep(arm_split_x - 0.015 * ht, arm_split_x + 0.02 * ht, ax);
+                [(joint: if side == "r" { "r_shoulder" } else { "l_shoulder" }, weight: w), (joint: "chest", weight: 1.0 - w)]
+            }
+        } else if y < y_crotch + 0.04 * ht {
+            if y <= y_ankle + 0.03 * ht {
+                w = smoothstep(y_ankle + 0.05 * ht, y_ankle, y);
+                [(joint: if side == "r" { "r_ankle" } else { "l_ankle" }, weight: w), (joint: if side == "r" { "r_knee" } else { "l_knee" }, weight: 1.0 - w)]
+            } else if y <= y_knee + 0.03 * ht {
+                w = smoothstep(y_knee + 0.05 * ht, y_knee - 0.03 * ht, y);
+                [(joint: if side == "r" { "r_knee" } else { "l_knee" }, weight: w), (joint: if side == "r" { "r_hip" } else { "l_hip" }, weight: 1.0 - w)]
+            } else {
+                w = smoothstep(y_crotch + 0.05 * ht, y_crotch - 0.02 * ht, y);
+                [(joint: if side == "r" { "r_hip" } else { "l_hip" }, weight: w), (joint: "pelvis", weight: 1.0 - w)]
+            }
+        } else if y < y_waist {
+            w = smoothstep(lm.pelvis_pos.y, y_waist, y);
+            [(joint: "spine", weight: w), (joint: "pelvis", weight: 1.0 - w)]
+        } else {
+            w = smoothstep(y_waist, y_chest, y);
+            [(joint: "chest", weight: w), (joint: "spine", weight: 1.0 - w)]
+        }
+    })
+}
+
+fn main(subdivide: int = 2) -> Surface = {
+    lm = eval_body_landmarks(default_body_params);
+    cage = make_body_cage(lm, cap_neck: true);
+    cage_to_surface(
+        cage,
+        subdivide: subdivide,
+        color: lm.clay_color,
+        name: "body_cage",
+    )
+    |> material(name: "body_cage", roughness: 0.78, metallic: 0.0)
+};

@@ -1,0 +1,308 @@
+#!/usr/bin/env -S ulam common.ulam cage.ulam loft.ulam human.ulam head_cage.ulam head.ulam body_cage.ulam human_cage.ulam
+
+// Unified all-quad human model welding `body_cage.ulam` and `head_cage.ulam`
+// 1:1 across their shared 16-vertex neck ring (zero bridging hacks, zero voxelization).
+//
+// Stage 1: Watertight all-quad manifold (`make_welded_human_cage`).
+// Stage 2: Compact-support `C²` local-frame lobes (`sculpt_body_lobes`), anatomical crease/ridge
+//          curves (`apply_body_curves`), 5-digit Catmull-Clark hands (`build_hand_digits`),
+//          `head.ulam` ears + facial sculpting, and explicit `skin_weights`.
+
+/// Welds `body_cage` (`cap_neck: false`) and `head_cage` (with its bust flare & cap removed)
+/// 1:1 across their shared 16-vertex neck ring into a single watertight all-quad manifold.
+fn make_welded_human_cage(
+    body_params: BodyParams = default_body_params,
+    include_face_mask: bool = true,
+) -> QuadCage {
+    lm = eval_body_landmarks(body_params);
+    body = make_body_cage(lm, cap_neck: false);
+
+    // Body neck seam uses ring index 10 (`r_neck_base`, indices 160..175); drop ring 11 (`r_neck_weld`, 176..191)
+    // so there is zero collision with `head_cage`'s `bi == 0` neck ring (y ≈ 1.520).
+    body_neck_ring_base = 10 * 16; // 160
+    body_drop_min = 11 * 16;       // 176
+    body_drop_max = 12 * 16;       // 192
+
+    // Head cage from `head_cage.ulam`:
+    //   `bust_vert_base` = 12 * 16 + 9 = 201 (`bi == 0` 16-vert neck ring, indices 201..216)
+    //   `bust_bottom_ring_base` = 217 (`bi == 1` flare ring + 4x4 cap, indices 217..241)
+    base_head = make_anatomical_head_cage();
+    head = if include_face_mask { replace_face_mask_with_quad_patch(base_head) } else { base_head };
+    head_neck_ring_base = 12 * 16 + 9;        // 201
+    head_drop_min = head_neck_ring_base + 16; // 217
+    head_drop_max = head_drop_min + 25;       // 242 (16 flare verts + 9 cap verts)
+
+    body_vert_count = len(body.vertices);
+    total_verts = body_vert_count + len(head.vertices);
+    vertices = range(0, total_verts) |>> fn(vi: int) -> Vec3 {
+        if vi < body_vert_count {
+            body.vertices[vi]
+        } else {
+            head.vertices[vi - body_vert_count]
+        }
+    };
+
+    body_keep_flags = body.quads |>> fn(q: Quad) -> int {
+        drop = ((q.a >= body_drop_min) && (q.a < body_drop_max))
+            || ((q.b >= body_drop_min) && (q.b < body_drop_max))
+            || ((q.c >= body_drop_min) && (q.c < body_drop_max))
+            || ((q.d >= body_drop_min) && (q.d < body_drop_max));
+        if drop { 0 } else { 1 }
+    };
+    body_skip_count = fold(body_keep_flags, 0, fn(acc: int, flag: int) -> int { acc + (1 - flag) });
+    body_kept_count = len(body.quads) - body_skip_count;
+
+    head_keep_flags = head.quads |>> fn(q: Quad) -> int {
+        drop = ((q.a >= head_drop_min) && (q.a < head_drop_max))
+            || ((q.b >= head_drop_min) && (q.b < head_drop_max))
+            || ((q.c >= head_drop_min) && (q.c < head_drop_max))
+            || ((q.d >= head_drop_min) && (q.d < head_drop_max));
+        if drop { 0 } else { 1 }
+    };
+    head_skip_count = fold(head_keep_flags, 0, fn(acc: int, flag: int) -> int { acc + (1 - flag) });
+    head_kept_count = len(head.quads) - head_skip_count;
+
+    body_torso_quad_count = 11 * 16 - 8;          // 168
+    body_drop_start = body_torso_quad_count - 16; // 152
+
+    head_band_kept_base = 11 * 16 - (if include_face_mask { 20 } else { 0 });
+    head_bust_b1_start = head_band_kept_base + 16 + 16;
+
+    off_head = body_kept_count;
+    off_weld = off_head + head_kept_count;
+    total_quads = off_weld + 16;
+
+    shift_head = fn(q: Quad) -> Quad {
+        quad(
+            q.a + body_vert_count,
+            q.b + body_vert_count,
+            q.c + body_vert_count,
+            q.d + body_vert_count,
+        )
+    };
+
+    quads = range(0, total_quads) |>> fn(qi: int) -> Quad {
+        if qi < off_head {
+            src_i = if qi < body_drop_start { qi } else { qi + 16 };
+            body.quads[src_i]
+        } else if qi < off_weld {
+            hi = qi - off_head;
+            src_i = if hi < head_bust_b1_start { hi } else { hi + 32 };
+            shift_head(head.quads[src_i])
+        } else {
+            ri = qi - off_weld;
+            ri_next = (ri + 1) % 16;
+            quad(
+                body_neck_ring_base + ri,
+                body_neck_ring_base + ri_next,
+                body_vert_count + head_neck_ring_base + ri_next,
+                body_vert_count + head_neck_ring_base + ri,
+            )
+        }
+    };
+
+    (vertices: vertices, quads: quads)
+}
+
+/// Stage-2 post-subdivision local-frame sculpting using compact-support `C²` Wendland lobes
+/// (zero overlap leakage, zero voxel blurring).
+fn sculpt_body_lobes(surface: Surface, lm: BodyLandmarks) -> Surface {
+    ht = lm.height;
+    y_chest = lm.chest_pos.y;
+    y_waist = lm.spine_pos.y;
+    y_glute = lm.pelvis_pos.y;
+    y_hip = ht * default_body_params.hip_crest_ratio;
+    y_shoulder = ht * default_body_params.acromion_ratio;
+    y_ribs = ht * default_body_params.ribs_low_ratio;
+    y_knee = lm.r_knee_pos.y;
+    y_ankle = lm.r_ankle_pos.y;
+    y_thigh_mid = ht * default_body_params.crotch_ratio * default_body_params.thigh_mid_ratio;
+    y_thigh_low = ht * default_body_params.crotch_ratio * default_body_params.thigh_low_ratio;
+    y_calf = ht * default_body_params.crotch_ratio * default_body_params.calf_peak_ratio;
+    y_bicep = ht * default_body_params.bicep_mid_ratio;
+    y_elbow = lm.r_elbow_pos.y;
+    y_forearm = ht * default_body_params.forearm_peak_ratio;
+    x_knee = lm.r_knee_pos.x;
+    x_ankle = lm.r_ankle_pos.x;
+    x_hip = lm.r_hip_pos.x;
+    x_deltoid = lm.r_shoulder_pos.x;
+    y_deltoid = lm.r_shoulder_pos.y;
+    x_elbow = lm.r_elbow_pos.x;
+
+    displace(surface, recompute_normals: true, field: fn(pos: Vec3, normal: Vec3, _uv: uv) -> float {
+        // Leave head/neck above y_neck_base untouched for `head.ulam` sculpting
+        if pos.y > y_shoulder + 0.045 * ht {
+            0.0
+        } else {
+            ax = abs(pos.x);
+            y = pos.y;
+            side = if pos.x >= 0.0 { 1.0 } else { -1.0 };
+            front_w = smoothstep(0.05, 0.55, normal.z);
+            back_w = smoothstep(0.05, 0.55, -normal.z);
+            outer_w = smoothstep(0.10, 0.65, abs(normal.x));
+
+            // Anterior torso: broad pectoral plates, nipples, 3-tier rectus abdominis, obliques, notch, navel
+            pec = kernel_ellipse_2d(ax, y, 0.050 * ht, y_chest + 0.004 * ht, 0.048 * ht, 0.036 * ht) * 0.0155 * front_w;
+            nipple = kernel_ellipse_2d(ax, y, 0.058 * ht, y_chest - 0.012 * ht, 0.006 * ht, 0.006 * ht) * 0.0028 * front_w;
+            suprasternal = kernel_ellipse_2d(ax, y, 0.0, y_shoulder - 0.002 * ht, 0.016 * ht, 0.015 * ht) * -0.0070 * front_w;
+            ab_upper = kernel_ellipse_2d(ax, y, 0.021 * ht, lerp(y_ribs, y_chest, 0.34), 0.021 * ht, 0.024 * ht) * 0.0080 * front_w;
+            ab_mid = kernel_ellipse_2d(ax, y, 0.021 * ht, lerp(y_waist, y_ribs, 0.52), 0.021 * ht, 0.023 * ht) * 0.0076 * front_w;
+            ab_lower = kernel_ellipse_2d(ax, y, 0.020 * ht, lerp(y_hip, y_waist, 0.56), 0.020 * ht, 0.028 * ht) * 0.0062 * front_w;
+            oblique = kernel_ellipse_2d(ax, y, 0.068 * ht, lerp(y_hip, y_waist, 0.62), 0.022 * ht, 0.040 * ht) * 0.0062 * (front_w * 0.6 + outer_w * 0.6);
+            navel = kernel_ellipse_2d(ax, y, 0.0, y_waist + 0.002 * ht, 0.010 * ht, 0.010 * ht) * -0.0082 * front_w;
+
+            // Posterior torso: trapezius diamond, scapulae, lat wings, erectors, sacral dimples, glutes
+            trap = kernel_ellipse_2d(ax, y, 0.032 * ht, lerp(y_chest, y_shoulder, 0.58), 0.042 * ht, 0.048 * ht) * 0.0075 * back_w;
+            scapula = kernel_ellipse_2d(ax, y, 0.056 * ht, y_chest + 0.020 * ht, 0.044 * ht, 0.048 * ht) * 0.0110 * back_w;
+            lat_wing = kernel_ellipse_2d(ax, y, 0.088 * ht, lerp(y_ribs, y_chest, 0.55), 0.034 * ht, 0.068 * ht) * 0.0100 * (back_w + outer_w * 0.5);
+            erector = kernel_ellipse_2d(ax, y, 0.020 * ht, lerp(y_waist, y_ribs, 0.50), 0.018 * ht, 0.072 * ht) * 0.0088 * back_w;
+            sacral_dimple = kernel_ellipse_2d(ax, y, 0.024 * ht, y_hip - 0.012 * ht, 0.011 * ht, 0.011 * ht) * -0.0062 * back_w;
+            glute = kernel_ellipse_2d(ax, y, 0.048 * ht, y_glute - 0.006 * ht, 0.054 * ht, 0.076 * ht) * 0.0145 * back_w;
+            glute_lower = kernel_ellipse_2d(ax, y, 0.044 * ht, y_glute - 0.056 * ht, 0.046 * ht, 0.042 * ht) * 0.0105 * back_w;
+
+            // Arms: rounded deltoid cap, bicep belly, tricep, brachioradialis, elbow point
+            deltoid = kernel_ellipse_2d(ax, y, x_deltoid + 0.008 * ht, y_deltoid + 0.006 * ht, 0.040 * ht, 0.052 * ht) * 0.0115 * outer_w;
+            bicep = kernel_ellipse_2d(ax, y, x_elbow - 0.006 * ht, y_bicep - 0.008 * ht, 0.024 * ht, 0.046 * ht) * 0.0072 * front_w;
+            tricep = kernel_ellipse_2d(ax, y, x_elbow - 0.004 * ht, y_bicep + 0.006 * ht, 0.024 * ht, 0.048 * ht) * 0.0065 * back_w;
+            brachioradialis = kernel_ellipse_2d(ax, y, x_elbow + 0.006 * ht, y_forearm + 0.008 * ht, 0.020 * ht, 0.042 * ht) * 0.0058 * (front_w * 0.6 + outer_w * 0.6);
+            elbow_point = kernel_ellipse_2d(ax, y, x_elbow, y_elbow - 0.004 * ht, 0.014 * ht, 0.014 * ht) * 0.0052 * back_w;
+
+            // Legs: quads (rectus/vastus medialis), hamstring, patella, twin calf heads, asymmetric malleoli
+            local_leg_x = abs(pos.x - side * x_knee);
+            rectus_fem = kernel_ellipse_2d(local_leg_x, y, 0.0, y_thigh_mid - 0.010 * ht, 0.032 * ht, 0.072 * ht) * 0.0085 * front_w;
+            vastus_med = kernel_ellipse_2d(pos.x - side * x_knee, y, -side * 0.020 * ht, y_thigh_low - 0.012 * ht, 0.022 * ht, 0.034 * ht) * 0.0065 * front_w;
+            hamstring = kernel_ellipse_2d(local_leg_x, y, 0.0, y_thigh_mid - 0.018 * ht, 0.032 * ht, 0.074 * ht) * 0.0075 * back_w;
+            patella = kernel_ellipse_2d(local_leg_x, y, 0.0, y_knee + 0.004 * ht, 0.018 * ht, 0.022 * ht) * 0.0082 * front_w;
+            calf_head = kernel_ellipse_2d(abs(pos.x - side * x_ankle), y, 0.014 * ht, y_calf + 0.010 * ht, 0.020 * ht, 0.044 * ht) * 0.0082 * back_w;
+            inner_w = smoothstep(0.10, 0.65, -normal.x * side);
+            outer_leg_w = smoothstep(0.10, 0.65, normal.x * side);
+            medial_mal = kernel_ellipse_2d(pos.z, y, -0.032 * ht, y_ankle - 0.002 * ht, 0.016 * ht, 0.014 * ht) * 0.0056 * inner_w;
+            lateral_mal = kernel_ellipse_2d(pos.z, y, -0.036 * ht, y_ankle - 0.012 * ht, 0.015 * ht, 0.013 * ht) * 0.0052 * outer_leg_w;
+
+            pec + nipple + suprasternal + ab_upper + ab_mid + ab_lower + oblique + navel
+                + trap + scapula + lat_wing + erector + sacral_dimple + glute + glute_lower
+                + deltoid + bicep + tricep + brachioradialis + elbow_point
+                + rectus_fem + vastus_med + hamstring + patella + calf_head + medial_mal + lateral_mal
+        }
+    })
+}
+
+/// Stage-2 anatomical crease and ridge curves projected directly onto the subdivided quad manifold.
+fn apply_body_curves(surface: Surface, lm: BodyLandmarks) -> Surface {
+    ht = lm.height;
+    y_chest = lm.chest_pos.y;
+    y_waist = lm.spine_pos.y;
+    y_glute = lm.pelvis_pos.y;
+    y_crotch = lm.perineum.y;
+    y_hip = ht * default_body_params.hip_crest_ratio;
+    y_ribs = ht * default_body_params.ribs_low_ratio;
+    y_shoulder = ht * default_body_params.acromion_ratio;
+    y_neck = lm.neck_base_pos.y;
+    y_knee = lm.r_knee_pos.y;
+    y_ankle = lm.r_ankle_pos.y;
+    x_knee = lm.r_knee_pos.x;
+    x_ankle = lm.r_ankle_pos.x;
+    z_cf = ht * default_body_params.chest_front_ratio + 0.04;
+    z_cb = ht * default_body_params.chest_back_ratio - 0.04;
+    z_wb = ht * default_body_params.waist_back_ratio - 0.04;
+    z_gb = ht * default_body_params.glute_back_ratio - 0.04;
+    z_gf = ht * default_body_params.glute_front_ratio + 0.04;
+
+    sculpt_curves(surface, recompute_normals: true, curves: [
+        // Anterior midline: sternum / linea alba
+        (curve: catmull_rom([v3(0.0, y_shoulder - 0.01, z_cf), v3(0.0, y_chest, z_cf), v3(0.0, y_waist, z_cf), v3(0.0, y_glute + 0.03, z_gf)]), width: 0.014, depth: -0.0072, samples: 24, max_dist: 0.14, mirror_x: false, end_taper: 0.14),
+        // Clavicle ridges & sternocleidomastoid sweeps
+        (curve: catmull_rom([v3(0.018, y_shoulder - 0.008, z_cf - 0.02), v3(0.095, y_shoulder + 0.002, z_cf - 0.03), v3(0.180, y_shoulder - 0.010, z_cf - 0.05)]), width: 0.012, depth: 0.0068, samples: 16, max_dist: 0.14, mirror_x: true, end_taper: 0.18),
+        (curve: catmull_rom([v3(0.010, y_shoulder - 0.004, z_cf - 0.04), v3(0.044, y_neck + 0.035, -0.03)]), width: 0.010, depth: 0.0042, samples: 12, max_dist: 0.10, mirror_x: true, end_taper: 0.22),
+        // Pectoral lower border crease & abdominal tendinous lines + linea semilunaris
+        (curve: catmull_rom([v3(0.014, y_chest - 0.054, z_cf), v3(0.092, y_chest - 0.048, z_cf), v3(0.165, y_chest - 0.020, z_cf - 0.04)]), width: 0.015, depth: -0.0072, samples: 18, max_dist: 0.14, mirror_x: true, end_taper: 0.16),
+        (curve: catmull_rom([v3(0.008, y_ribs + 0.014, z_cf), v3(0.068, y_ribs + 0.018, z_cf)]), width: 0.012, depth: -0.0052, samples: 12, max_dist: 0.14, mirror_x: true, end_taper: 0.22),
+        (curve: catmull_rom([v3(0.008, y_waist + 0.042, z_cf), v3(0.066, y_waist + 0.046, z_cf)]), width: 0.012, depth: -0.0048, samples: 12, max_dist: 0.14, mirror_x: true, end_taper: 0.22),
+        (curve: catmull_rom([v3(0.072, y_ribs + 0.012, z_cf - 0.01), v3(0.068, y_waist + 0.008, z_cf - 0.01), v3(0.058, y_hip - 0.020, z_gf)]), width: 0.014, depth: -0.0052, samples: 16, max_dist: 0.14, mirror_x: true, end_taper: 0.18),
+        // Inguinal V-grooves
+        (curve: catmull_rom([v3(0.148, y_hip + 0.004, z_gf - 0.01), v3(0.092, y_glute + 0.018, z_gf), v3(0.022, y_crotch + 0.042, z_gf)]), width: 0.015, depth: -0.0078, samples: 16, max_dist: 0.14, mirror_x: true, end_taper: 0.15),
+        // Posterior midline: spinal furrow & scapular spines
+        (curve: catmull_rom([v3(0.0, y_neck - 0.01, z_cb), v3(0.0, y_chest, z_cb), v3(0.0, y_waist, z_wb), v3(0.0, y_hip - 0.02, z_gb)]), width: 0.016, depth: -0.0102, samples: 26, max_dist: 0.14, mirror_x: false, end_taper: 0.14),
+        (curve: catmull_rom([v3(0.042, y_chest + 0.046, z_cb), v3(0.146, y_shoulder - 0.010, z_cb + 0.02)]), width: 0.018, depth: 0.0048, samples: 14, max_dist: 0.14, mirror_x: true, end_taper: 0.22),
+        // Intergluteal cleft & softened crescent lower gluteal fold
+        (curve: catmull_rom([v3(0.0, y_hip - 0.032, z_gb), v3(0.0, y_glute, z_gb), v3(0.0, y_crotch + 0.022, z_gb)]), width: 0.017, depth: -0.0110, samples: 16, max_dist: 0.14, mirror_x: false, end_taper: 0.22),
+        (curve: catmull_rom([v3(0.022, y_crotch + 0.042, z_gb), v3(0.072, y_crotch + 0.040, z_gb), v3(0.122, y_crotch + 0.062, z_gb + 0.02)]), width: 0.024, depth: -0.0055, samples: 16, max_dist: 0.14, mirror_x: true, end_taper: 0.25),
+        // Popliteal fossa (back of knee), anterior shin crest & Achilles tendon
+        (curve: catmull_rom([v3(x_knee - 0.032, y_knee - 0.004, -0.14), v3(x_knee + 0.032, y_knee - 0.004, -0.14)]), width: 0.018, depth: -0.0058, samples: 12, max_dist: 0.14, mirror_x: true, end_taper: 0.22),
+        (curve: catmull_rom([v3(x_ankle, y_ankle + 0.025, 0.05), v3(x_knee, y_knee - 0.035, 0.08)]), width: 0.011, depth: 0.0056, samples: 14, max_dist: 0.14, mirror_x: true, end_taper: 0.18),
+        (curve: catmull_rom([v3(x_ankle, y_ankle - 0.015, -0.14), v3(x_ankle, y_ankle + 0.130, -0.16)]), width: 0.012, depth: 0.0062, samples: 12, max_dist: 0.14, mirror_x: true, end_taper: 0.18),
+    ])
+}
+
+fn main(
+    subdivide: int = 2,
+    include_face_mask: bool = true,
+    include_digits: bool = true,
+    include_head_features: bool = true,
+    include_sculpt: bool = true,
+    include_skin: bool = true,
+) -> Surface = {
+    lm = eval_body_landmarks(default_body_params);
+    cage = make_welded_human_cage(default_body_params, include_face_mask: include_face_mask);
+    base = cage_to_surface(
+        cage,
+        subdivide: subdivide,
+        color: lm.clay_color,
+        name: "clay",
+    );
+
+    head_sculpted = if include_head_features {
+        sculpt_head_cage_features(base)
+    } else {
+        base
+    };
+
+    body_surf = if include_sculpt {
+        head_sculpted |> sculpt_body_lobes(lm) |> apply_body_curves(lm)
+    } else {
+        head_sculpted
+    };
+    body_mat = body_surf |> material(name: "clay", roughness: 0.78, metallic: 0.0);
+
+    digit_parts = if include_digits {
+        [
+            build_hand_digits(lm, 1.0, subdivide: subdivide, color: lm.clay_color) |> material(name: "clay", roughness: 0.78, metallic: 0.0),
+            build_hand_digits(lm, -1.0, subdivide: subdivide, color: lm.clay_color) |> material(name: "clay", roughness: 0.78, metallic: 0.0),
+        ]
+    } else {
+        []
+    };
+
+    head_extra_parts = if include_head_features {
+        ears = combine([build_ear(1.0), build_ear(-1.0)]) |> material(name: "clay", roughness: 0.78, metallic: 0.0);
+        eyelids = combine([build_eyelids(1.0, body_surf), build_eyelids(-1.0, body_surf)]) |> material(name: "clay", roughness: 0.78, metallic: 0.0);
+        brows = combine([build_eyebrow(1.0, body_surf), build_eyebrow(-1.0, body_surf)]);
+        // Enforce outward clearance against the welded skull so the occiput never pokes through hair.
+        hair_clear = build_hair()
+            |> ensure_clearance(body_surf, clearance: 0.004, max_dist: 0.06);
+        hair_and_brows = combine([hair_clear, brows]) |> material(name: "hair", roughness: 0.62, metallic: 0.0);
+        mouth = build_mouth(body_surf) |> material(name: "clay", roughness: 0.78, metallic: 0.0);
+        nostrils = build_nostrils(body_surf);
+        eyes = combine([build_eye(1.0, body_surf), build_eye(-1.0, body_surf)]) |> orient_outward();
+        [ears, eyelids, mouth, nostrils, hair_and_brows, eyes]
+    } else {
+        []
+    };
+
+    parts_all = range(0, 1 + len(digit_parts) + len(head_extra_parts)) |>> fn(i: int) -> Surface {
+        if i == 0 {
+            body_mat
+        } else if i < 1 + len(digit_parts) {
+            digit_parts[i - 1]
+        } else {
+            head_extra_parts[i - 1 - len(digit_parts)]
+        }
+    };
+
+    assembled = combine(parts_all);
+    if include_skin {
+        assembled |> assign_human_skin_weights(lm)
+    } else {
+        assembled
+    }
+};

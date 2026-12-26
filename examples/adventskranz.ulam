@@ -1,0 +1,714 @@
+#!/usr/bin/env -S ulam common.ulam adventskranz.ulam
+// Traditional German Adventskranz (Advent Wreath)
+// Canonical object-space coordinates: table plane at y = 0.0, outer diameter ≈ 0.48 m.
+// Features:
+// - Low-profile hammered brushed-brass circular platter with rolled rim
+// - Wrapped evergreen straw core ring (`Strohroemer`) for solid opaque interior volume
+// - Lush clockwise-bound Nordmann fir / spruce foliage sprays (closed 3D tapered needles)
+// - 4 turned brushed-brass candle holders with drip saucers & central collars
+// - 4 lit crimson pillar candles (`Stumpenkerzen`) at stepped 4th-Advent burned heights
+//   with sunken melt pools, organic wax drips, curved wicks, and two-layer emissive flames
+// - 4 sculpted red velvet ribbon bows with puffy loops & draping notched tails
+// - Layered spiral-scale woody pine cones tucked into the boughs
+// - Glossy crimson winterberry clusters & miniature metallic-gold glass baubles
+// - Bundled tied cinnamon sticks resting among the greenery
+
+// --- Wreath Constants ---
+
+let WREATH_MAJOR_R: float = 0.145;
+let WREATH_CORE_R: float = 0.044;
+let WREATH_CENTER_Y: float = 0.056;
+
+// --- Local Helpers ---
+
+/// Orthonormal frame at `pos` whose local `+Z` points along `dir`, `+Y` stays as upright as possible.
+fn make_dir_frame(pos: Vec3, dir: Vec3, roll_angle: float, scl: Vec3) -> Frame {
+    fwd = norm3(dir);
+    ref_up = if abs(fwd.y) > 0.94 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) };
+    base_right = norm3(cross3(ref_up, fwd));
+    base_up = norm3(cross3(fwd, base_right));
+    c = cos(roll_angle);
+    s = sin(roll_angle);
+    right = add3(scale3(base_right, c), scale3(base_up, s));
+    up = add3(scale3(base_up, c), scale3(base_right, -s));
+    (
+        position: pos,
+        up: up,
+        right: right,
+        forward: fwd,
+        scale: scl,
+    )
+}
+
+/// Orthonormal upright frame at `pos` rotated around `Y` by `yaw`.
+fn make_yaw_frame(pos: Vec3, yaw: float, scl: float) -> Frame {
+    c = cos(yaw);
+    s = sin(yaw);
+    (
+        position: pos,
+        up: v3(0.0, 1.0, 0.0),
+        right: v3(c, 0.0, s),
+        forward: v3(-s, 0.0, c),
+        scale: v3(scl, scl, scl),
+    )
+}
+
+/// UV sphere centered at origin with outward CCW winding.
+fn sphere_mesh(radius: float, segs: int, rings: int, color: Color) -> Surface {
+    gridmesh(res_u: segs, res_v: rings, field: fn(u: float, t: float) -> Vertex {
+        theta = u * 2.0 * pi;
+        phi = t * pi;
+        sp = sin(phi);
+        (
+            position: v3(cos(theta) * sp * radius, cos(phi) * radius, sin(theta) * sp * radius),
+            color: color,
+        )
+    })
+}
+
+/// Ellipsoid centered at origin with half-axes `(rx, ry, rz)`.
+fn ellipsoid_mesh(rx: float, ry: float, rz: float, segs: int, rings: int, color: Color) -> Surface {
+    gridmesh(res_u: segs, res_v: rings, field: fn(u: float, t: float) -> Vertex {
+        theta = u * 2.0 * pi;
+        phi = t * pi;
+        sp = sin(phi);
+        (
+            position: v3(cos(theta) * sp * rx, cos(phi) * ry, sin(theta) * sp * rz),
+            color: color,
+        )
+    })
+}
+
+/// Tapered capped cylinder connecting `p0` (radius `r0`) to `p1` (radius `r1`).
+fn cyl_between(p0: Vec3, p1: Vec3, r0: float, r1: float, res_u: int, color: Color) -> Surface {
+    axis = norm3(sub3(p1, p0));
+    ref_up = if abs(axis.y) > 0.92 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) };
+    u_axis = norm3(cross3(ref_up, axis));
+    v_axis = norm3(cross3(axis, u_axis));
+    cyl(p0, p1, u_axis, v_axis, r0, r1, res_u, color)
+}
+
+/// Uniform-radius tube swept along a CubicPath.
+fn swept_tube(
+    curve: CubicPath,
+    radius: float,
+    res_u: int,
+    res_v: int,
+    col: Color,
+) -> Surface {
+    sweep_profile(
+        curve: curve,
+        resolution_u: res_v,
+        resolution_v: res_u,
+        cap_ends: true,
+        profile: fn(u: float, _v: float) -> (x: float, y: float) {
+            theta = u * 2.0 * pi;
+            (x: cos(theta) * radius, y: sin(theta) * radius)
+        },
+        color: fn(_u: float, _v: float) -> Color { col },
+    )
+}
+
+// --- 1. Circular Brushed-Brass Platter ---
+
+fn build_platter() -> Surface {
+    platter_r = 0.264;
+    brass_base = rgb(0.56, 0.39, 0.14);
+    brass_rim = rgb(0.76, 0.56, 0.21);
+
+    gridmesh(res_u: 24, res_v: 64, field: fn(u: float, t: float) -> Vertex {
+        theta = t * 2.0 * pi;
+        // Center flat well -> gentle curved cove -> raised rolled lip
+        r = u * platter_r;
+        well_rise = 0.017 * smoothstep(0.76, 0.93, u);
+        lip_roll = 0.004 * smoothstep(0.92, 0.97, u) - 0.005 * smoothstep(0.97, 1.0, u);
+        y = 0.0045 + well_rise + lip_roll;
+
+        // Subtle concentric hammered texture
+        hammer = noise(17, cos(theta) * 6.0, u * 12.0, sin(theta) * 6.0);
+        y_disp = y + hammer * 0.0007 * smoothstep(0.15, 0.90, u);
+
+        // Warm patina darkening near the center under the wreath
+        shade = 0.78 + 0.22 * smoothstep(0.25, 0.90, u) + 0.06 * hammer;
+        c = lerp_color(brass_base, brass_rim, smoothstep(0.80, 0.96, u));
+        (
+            position: v3(cos(theta) * r, y_disp, sin(theta) * r),
+            color: rgb(clamp(c.r * shade, 0.0, 1.0), clamp(c.g * shade, 0.0, 1.0), clamp(c.b * shade, 0.0, 1.0)),
+        )
+    }) |> solidify(thickness: 0.0045)
+       |> material(roughness: 0.28, metallic: 0.90, name: "BrassPlatter")
+}
+
+// --- 2. Dense Evergreen Core Ring (`Strohroemer`) ---
+
+fn build_wreath_core() -> Surface {
+    gridmesh(res_u: 48, res_v: 18, field: fn(u: float, t: float) -> Vertex {
+        theta = u * 2.0 * pi;
+        phi = t * 2.0 * pi;
+        // Slight organic lumpiness along the hand-bound ring
+        n = noise(101, cos(theta) * 3.0, sin(phi) * 2.0, sin(theta) * 3.0);
+        tube_r = WREATH_CORE_R * (1.0 + 0.09 * n);
+        // Slightly flattened bottom so the wreath settles heavily onto the platter
+        rx = WREATH_MAJOR_R + cos(phi) * tube_r * 1.12;
+        ry = WREATH_CENTER_Y + sin(phi) * tube_r * (if sin(phi) < 0.0 { 0.88 } else { 0.96 });
+        shade = 0.72 + 0.28 * smoothstep(-0.7, 0.9, sin(phi)) + 0.12 * n;
+        // Deep pine-shadow interior base so no gaps show between sprays
+        (
+            position: v3(cos(theta) * rx, max_f(0.008, ry), sin(theta) * rx),
+            color: rgb(0.010 * shade, 0.036 * shade, 0.014 * shade),
+        )
+    }) |> material(roughness: 0.92, metallic: 0.0, name: "WreathCore")
+}
+
+// --- 3. Feathery Fir / Spruce Needle Sprays ---
+
+/// Closed 3D tapered fir needle blade along local `+Z`.
+fn needle_blade(length: float, width: float, tilt: float, col_base: Color, col_tip: Color) -> Surface {
+    half_w = width * 0.5;
+    thick = width * 0.28;
+    gridmesh(res_u: 3, res_v: 2, field: fn(u: float, t: float) -> Vertex {
+        theta = u * 2.0 * pi;
+        taper = (1.0 - t * 0.88) * (1.0 - t * t * 0.12);
+        x = cos(theta) * half_w * taper;
+        y_local = sin(theta) * thick * taper;
+        z = t * length;
+        arch = (0.10 * length * t + 0.05 * length * t * t) * tilt;
+        (
+            position: v3(x, arch + y_local, z),
+            color: lerp_color(col_base, col_tip, smoothstep(0.12, 0.95, t)),
+        )
+    })
+}
+
+/// Lush Nordmann fir / spruce twig spray extending along local `+Z`.
+fn build_fir_spray_proto(seed: int, spray_len: float, needle_len: float, tint_shift: float) -> Surface {
+    twig_curve = catmull_rom([
+        v3(0.0, 0.0, 0.0),
+        v3(0.0, 0.006 * spray_len, spray_len * 0.48),
+        v3(0.0, 0.018 * spray_len, spray_len),
+    ]);
+    twig = sweep_profile(
+        curve: twig_curve,
+        resolution_u: 4,
+        resolution_v: 5,
+        cap_ends: true,
+        profile: fn(u: float, v: float) -> (x: float, y: float) {
+            theta = u * 2.0 * pi;
+            r = lerp(0.0028, 0.0011, v);
+            (x: cos(theta) * r, y: sin(theta) * r)
+        },
+        color: fn(_u: float, v: float) -> Color {
+            s = lerp(0.62, 0.92, v);
+            rgb(0.075 * s, 0.044 * s, 0.022 * s)
+        },
+    ) |> material(roughness: 0.86, metallic: 0.0, name: "FirTwig");
+
+    col_inner = rgb(
+        clamp(0.012 + tint_shift * 0.006, 0.006, 0.028),
+        clamp(0.055 + tint_shift * 0.018, 0.032, 0.11),
+        clamp(0.020 + tint_shift * 0.008, 0.010, 0.044),
+    );
+    col_outer = rgb(
+        clamp(0.030 + tint_shift * 0.012, 0.016, 0.065),
+        clamp(0.145 + tint_shift * 0.040, 0.095, 0.22),
+        clamp(0.038 + tint_shift * 0.014, 0.020, 0.078),
+    );
+
+    blade_proto = needle_blade(length: needle_len, width: 0.0088, tilt: 0.55, col_base: col_inner, col_tip: col_outer);
+
+    n_rings = 9;
+    n_per_ring = 5;
+    ring_needles = range(0, n_rings) |>> fn(r_i: int) -> Surface {
+        u = 0.06 + (r_i / (n_rings - 1.0)) * 0.89;
+        f = eval_frame(twig_curve, u);
+        len_scale = lerp(1.08, 0.62, smoothstep(0.55, 1.0, u));
+
+        blades = range(0, n_per_ring) |>> fn(k: int) -> Surface {
+            // Flattened plush fir-spray fan bias (wider laterally than vertically)
+            phi = (k / n_per_ring) * 2.0 * pi + r_i * 0.81 + rand(seed, r_i, k, 1) * 0.30;
+            radial = add3(
+                scale3(f.right, cos(phi) * 1.15),
+                scale3(f.up, sin(phi) * 0.58 + 0.18),
+            );
+            dir = norm3(add3(scale3(f.forward, 0.78), scale3(radial, 0.88)));
+            scl = len_scale * (0.86 + rand(seed, r_i, k, 2) * 0.26);
+            place(model: blade_proto, on: make_dir_frame(f.position, dir, phi * 0.2, v3(scl, scl, scl)))
+        };
+        combine(blades)
+    };
+
+    tip_f = eval_frame(twig_curve, 0.98);
+    tip_tuft = range(0, 4) |>> fn(k: int) -> Surface {
+        phi = (k / 4.0) * 2.0 * pi + 0.45;
+        radial = add3(scale3(tip_f.right, cos(phi)), scale3(tip_f.up, sin(phi) * 0.7));
+        dir = norm3(add3(scale3(tip_f.forward, 0.92), scale3(radial, 0.42)));
+        place(model: blade_proto, on: make_dir_frame(tip_f.position, dir, 0.0, v3(0.65, 0.65, 0.70)))
+    };
+
+    needles = merge_submeshes(combine([
+        combine(ring_needles),
+        combine(tip_tuft),
+    ]), name: "FirNeedles") |> material(roughness: 0.60, metallic: 0.0, name: "FirNeedles");
+
+    combine([twig, needles])
+}
+
+/// Binds overlapping fir sprays clockwise around the wreath torus.
+fn build_wreath_foliage(seed: int) -> Surface {
+    spray_dark = build_fir_spray_proto(seed: seed + 11, spray_len: 0.118, needle_len: 0.041, tint_shift: -0.25);
+    spray_mid  = build_fir_spray_proto(seed: seed + 22, spray_len: 0.108, needle_len: 0.038, tint_shift: 0.15);
+    spray_blue = build_fir_spray_proto(seed: seed + 33, spray_len: 0.098, needle_len: 0.035, tint_shift: 0.50);
+
+    // Build 32 staggered clockwise bundle stations around the ring
+    n_bundles = 32;
+    sprays = range(0, n_bundles) |>> fn(i: int) -> Surface {
+        theta = (i / n_bundles) * 2.0 * pi;
+        // Clockwise tangent direction around the ring
+        tangent = v3(-sin(theta), 0.0, cos(theta));
+        rad_out = v3(cos(theta), 0.0, sin(theta));
+
+        // 5 layered sprays per bundle fanning over the top, outer, and inner rim
+        sub_sprays = range(0, 5) |>> fn(k: int) -> Surface {
+            phi = if k == 0 { 0.25 }        // outer-lower
+                  else if k == 1 { 0.90 }   // outer-upper
+                  else if k == 2 { 1.57 }   // crown top
+                  else if k == 3 { 2.35 }   // inner-upper
+                  else { -0.25 };           // resting rim flare
+
+            // Anchor on the core surface
+            anchor_r = WREATH_MAJOR_R + cos(phi) * (WREATH_CORE_R * 0.90);
+            anchor_y = max_f(0.018, WREATH_CENTER_Y + sin(phi) * (WREATH_CORE_R * 0.85));
+            pos = v3(cos(theta) * anchor_r, anchor_y, sin(theta) * anchor_r);
+
+            // Slight outward & upward fan away from the tangent so the wreath looks plush
+            fan_out = cos(phi) * 0.42 + (rand(seed, i, k, 1) - 0.5) * 0.14;
+            fan_up = sin(phi) * 0.28 + 0.12 + (rand(seed, i, k, 2) - 0.5) * 0.10;
+            dir = norm3(add3(
+                scale3(tangent, 0.88),
+                add3(scale3(rad_out, fan_out), v3(0.0, fan_up, 0.0)),
+            ));
+
+            roll = (rand(seed, i, k, 3) - 0.5) * 0.55;
+            scl = 0.88 + rand(seed, i, k, 4) * 0.28;
+            sel = (i * 3 + k) % 3;
+            proto = if sel == 0 { spray_dark } else if sel == 1 { spray_mid } else { spray_blue };
+            place(model: proto, on: make_dir_frame(pos, dir, roll, v3(scl, scl, scl)))
+        };
+        combine(sub_sprays)
+    };
+
+    combine(sprays)
+}
+
+// --- 4. Brass Candle Holder + Lit Crimson Pillar Candle ---
+
+fn build_candle_assembly(base_pos: Vec3, candle_height: float, candle_idx: int) -> Surface {
+    brass_col = rgb(0.86, 0.66, 0.24);
+    candle_r = 0.0295;
+    holder_y = base_pos.y;
+
+    // Turned brushed-brass drip saucer (`Tropfteller`) with collar & raised lip
+    saucer = gridmesh(res_u: 18, res_v: 32, field: fn(u: float, t: float) -> Vertex {
+        theta = t * 2.0 * pi;
+        // Flat base -> flared curved saucer -> rolled outer lip
+        r = lerp(0.012, 0.045, smoothstep(0.0, 0.86, u)) + 0.002 * smoothstep(0.86, 0.96, u) - 0.003 * smoothstep(0.96, 1.0, u);
+        y_off = 0.006 * smoothstep(0.45, 0.88, u) + 0.004 * smoothstep(0.88, 0.97, u) - 0.002 * smoothstep(0.97, 1.0, u);
+        (
+            position: v3(base_pos.x + cos(theta) * r, holder_y + y_off, base_pos.z + sin(theta) * r),
+            color: brass_col,
+        )
+    }) |> solidify(thickness: 0.0032)
+       |> material(roughness: 0.22, metallic: 0.94, name: "CandleHolder");
+
+    // Inner brass collar ring cradling the base of the pillar candle
+    collar = gridmesh(res_u: 8, res_v: 28, field: fn(u: float, t: float) -> Vertex {
+        theta = t * 2.0 * pi;
+        r = lerp(candle_r + 0.001, candle_r + 0.0035, u);
+        y_off = 0.002 + u * 0.011;
+        (
+            position: v3(base_pos.x + cos(theta) * r, holder_y + y_off, base_pos.z + sin(theta) * r),
+            color: brass_col,
+        )
+    }) |> solidify(thickness: 0.0018)
+       |> material(roughness: 0.20, metallic: 0.95, name: "CandleHolderCollar");
+
+    // Small brass stem anchoring saucer solidly into the wreath foliage
+    pin = cyl_between(
+        v3(base_pos.x, holder_y - 0.042, base_pos.z),
+        v3(base_pos.x, holder_y + 0.003, base_pos.z),
+        0.0065, 0.0085, 10, brass_col,
+    ) |> material(roughness: 0.28, metallic: 0.90, name: "CandlePin");
+
+    // Crimson pillar candle body (`Stumpenkerze`) with sunken top melt pool
+    candle_base_y = holder_y + 0.0035;
+    wax_red = rgb(0.31, 0.007, 0.010);
+    wax_rim = rgb(0.46, 0.022, 0.018);
+    wax_pool = rgb(0.68, 0.14, 0.045);
+
+    candle_body = gridmesh(res_u: 32, res_v: 26, field: fn(u: float, t: float) -> Vertex {
+        theta = u * 2.0 * pi;
+        // t = 0.0..0.78 outer cylinder wall, t = 0.78..1.0 rounded rim dipping into sunken melt pool
+        if t <= 0.78 {
+            h_t = t / 0.78;
+            // Subtle organic uneven rim waviness around top edge
+            rim_wave = (sin(theta * 2.0 + candle_idx * 1.4) * 0.0040
+                      + sin(theta * 3.0 - candle_idx * 0.9) * 0.0024) * smoothstep(0.55, 1.0, h_t);
+            // Tiny molten wax surface variation
+            n = noise(300 + candle_idx, cos(theta) * 2.5, h_t * 4.0, sin(theta) * 2.5);
+            r = candle_r * (1.0 + 0.012 * n + 0.018 * smoothstep(0.86, 1.0, h_t));
+            y = candle_base_y + h_t * candle_height + rim_wave;
+            // Subtle warm translucent glow near the flame rim
+            glow_t = smoothstep(0.68, 1.0, h_t);
+            c = lerp_color(wax_red, wax_rim, glow_t * 0.65);
+            (
+                position: v3(base_pos.x + cos(theta) * r, y, base_pos.z + sin(theta) * r),
+                color: c,
+            )
+        } else {
+            p_t = (t - 0.78) / 0.22; // 0 = outer rim, 1 = center wick base
+            rim_wave = sin(theta * 2.0 + candle_idx * 1.4) * 0.0040
+                     + sin(theta * 3.0 - candle_idx * 0.9) * 0.0024;
+            r = lerp(candle_r * 1.018, 0.0005, p_t);
+            // Rounded lip dipping smoothly into a concave melt pool
+            crater = -0.012 * smoothstep(0.08, 0.82, p_t) + 0.0025 * sin(p_t * pi);
+            y = candle_base_y + candle_height + rim_wave * (1.0 - p_t * 0.85) + crater;
+            c = lerp_color(wax_rim, wax_pool, smoothstep(0.15, 0.90, p_t));
+            (
+                position: v3(base_pos.x + cos(theta) * r, y, base_pos.z + sin(theta) * r),
+                color: c,
+            )
+        }
+    }) |> material(
+        roughness: 0.34,
+        metallic: 0.0,
+        clearcoat: 0.35,
+        clearcoat_roughness: 0.28,
+        emissive: rgb(0.35, 0.025, 0.010),
+        emissive_strength: 0.08,
+        name: "CandleWax",
+    );
+
+    // Organic solidified wax drips running down the side of each candle
+    n_drips = 4;
+    drips = range(0, n_drips) |>> fn(d_i: int) -> Surface {
+        ang = candle_idx * 1.7 + d_i * 1.52 + rand(400 + candle_idx, d_i, 1, 0) * 0.55;
+        drip_len = candle_height * lerp(0.24, 0.56, rand(400 + candle_idx, d_i, 2, 0));
+        rim_y = candle_base_y + candle_height
+              + sin(ang * 2.0 + candle_idx * 1.4) * 0.0040
+              + sin(ang * 3.0 - candle_idx * 0.9) * 0.0024;
+        d_curve = catmull_rom([
+            v3(base_pos.x + cos(ang) * (candle_r * 0.96), rim_y - 0.001, base_pos.z + sin(ang) * (candle_r * 0.96)),
+            v3(base_pos.x + cos(ang + 0.03) * (candle_r + 0.0022), rim_y - drip_len * 0.35, base_pos.z + sin(ang + 0.03) * (candle_r + 0.0022)),
+            v3(base_pos.x + cos(ang - 0.02) * (candle_r + 0.0020), rim_y - drip_len * 0.78, base_pos.z + sin(ang - 0.02) * (candle_r + 0.0020)),
+            v3(base_pos.x + cos(ang) * (candle_r + 0.0028), rim_y - drip_len, base_pos.z + sin(ang) * (candle_r + 0.0028)),
+        ]);
+        sweep_profile(
+            curve: d_curve,
+            resolution_u: 6,
+            resolution_v: 10,
+            cap_ends: true,
+            profile: fn(u: float, v: float) -> (x: float, y: float) {
+                th = u * 2.0 * pi;
+                // Slightly bulbous teardrop bead at the bottom of the drip
+                bulge = 1.0 + 0.45 * smoothstep(0.72, 0.96, v);
+                rx = lerp(0.0038, 0.0030, v) * bulge;
+                ry = rx * 0.65;
+                (x: cos(th) * rx, y: sin(th) * ry)
+            },
+            color: fn(_u: float, _v: float) -> Color { wax_rim },
+        ) |> material(roughness: 0.24, metallic: 0.0, clearcoat: 0.55, clearcoat_roughness: 0.18, name: "CandleDrip")
+    };
+
+    // Dark curved cotton wick emerging from the center melt pool
+    pool_y = candle_base_y + candle_height - 0.012;
+    wick_curve = catmull_rom([
+        v3(base_pos.x, pool_y - 0.002, base_pos.z),
+        v3(base_pos.x + 0.001, pool_y + 0.008, base_pos.z + 0.0005),
+        v3(base_pos.x + 0.0025, pool_y + 0.016, base_pos.z + 0.001),
+    ]);
+    wick = swept_tube(wick_curve, 0.0014, 6, 6, rgb(0.04, 0.03, 0.025))
+        |> material(roughness: 0.95, metallic: 0.0, name: "CandleWick");
+
+    // Layered emissive teardrop flame (warm amber-gold outer + bright white-yellow inner core)
+    flame_base_y = pool_y + 0.014;
+    flame_outer = gridmesh(res_u: 14, res_v: 14, field: fn(u: float, t: float) -> Vertex {
+        theta = u * 2.0 * pi;
+        // t = 0 bottom, t = 1 sharp curved tip
+        r = sin(t * pi) * (1.0 - t * 0.60) * 0.0080;
+        bend_x = t * t * 0.0025 * (if candle_idx % 2 == 0 { 1.0 } else { -1.0 });
+        bend_z = t * t * 0.0014;
+        y = flame_base_y + t * 0.038;
+        c = lerp_color(rgb(1.0, 0.36, 0.04), rgb(1.0, 0.86, 0.32), smoothstep(0.08, 0.68, t));
+        (
+            position: v3(base_pos.x + cos(theta) * r + bend_x, y, base_pos.z + sin(theta) * r + bend_z),
+            color: c,
+        )
+    }) |> material(
+        roughness: 0.15,
+        metallic: 0.0,
+        emissive: rgb(1.0, 0.62, 0.14),
+        emissive_strength: 9.0,
+        name: "CandleFlame",
+    );
+
+    flame_core = gridmesh(res_u: 10, res_v: 10, field: fn(u: float, t: float) -> Vertex {
+        theta = u * 2.0 * pi;
+        r = sin(t * pi) * (1.0 - t * 0.48) * 0.0046;
+        y = flame_base_y + 0.003 + t * 0.019;
+        (
+            position: v3(base_pos.x + cos(theta) * r, y, base_pos.z + sin(theta) * r),
+            color: rgb(1.0, 0.96, 0.80),
+        )
+    }) |> material(
+        roughness: 0.10,
+        metallic: 0.0,
+        emissive: rgb(1.0, 0.95, 0.72),
+        emissive_strength: 12.0,
+        name: "CandleFlameCore",
+    );
+
+    combine([saucer, collar, pin, candle_body, combine(drips), wick, flame_outer, flame_core])
+}
+
+// --- 5. Red Velvet Ribbon Bow (`Schleife`) ---
+
+/// One sculpted red velvet bow facing local `+Z` (loops extend along `±X`, tails drape downward along `-Y/+Z`).
+fn build_velvet_bow_proto() -> Surface {
+    velvet = rgb(0.24, 0.005, 0.008);
+    gold_trim = rgb(0.84, 0.64, 0.22);
+
+    // Flat ribbon cross-section with gentle soft pillow fullness & gold-piped edges
+    ribbon_sweep = fn(curve: CubicPath, half_w: float, thickness: float) -> Surface {
+        sweep_profile(
+            curve: curve,
+            resolution_u: 16,
+            resolution_v: 20,
+            cap_ends: true,
+            profile: fn(u: float, v: float) -> (x: float, y: float) {
+                theta = u * 2.0 * pi;
+                edge_t = cos(theta);
+                taper = lerp(0.75, 1.0, sin(clamp(v, 0.08, 0.92) * pi));
+                (x: edge_t * half_w * taper, y: sin(theta) * thickness * (0.65 + 0.35 * (1.0 - edge_t * edge_t)))
+            },
+            color: fn(u: float, _v: float) -> Color {
+                edge = abs(cos(u * 2.0 * pi));
+                lerp_color(velvet, gold_trim, smoothstep(0.88, 0.97, edge))
+            },
+        ) |> material(
+            roughness: 0.80,
+            metallic: 0.0,
+            sheen_color: rgb(0.45, 0.025, 0.03),
+            sheen_roughness: 0.65,
+            name: "VelvetBow",
+        )
+    };
+
+    // Left & right puffy ribbon loops
+    loop_side = fn(sign: float) -> Surface {
+        l_curve = catmull_rom([
+            v3(0.0, 0.0, 0.0),
+            v3(sign * 0.024, 0.018, 0.012),
+            v3(sign * 0.048, 0.011, 0.016),
+            v3(sign * 0.050, -0.008, 0.011),
+            v3(sign * 0.022, -0.013, 0.005),
+            v3(0.0, 0.0, 0.0),
+        ]);
+        ribbon_sweep(l_curve, 0.016, 0.0036)
+    };
+
+    // Left & right draping tails curving forward gracefully inside the platter rim
+    tail_side = fn(sign: float) -> Surface {
+        t_curve = catmull_rom([
+            v3(sign * 0.004, -0.004, 0.004),
+            v3(sign * 0.016, -0.018, 0.014),
+            v3(sign * 0.026, -0.036, 0.020),
+            v3(sign * 0.034, -0.050, 0.022),
+        ]);
+        ribbon_sweep(t_curve, 0.0135, 0.0024)
+    };
+
+    // Center wrapped velvet knot
+    knot = ellipsoid_mesh(0.013, 0.012, 0.010, 12, 10, velvet)
+        |> material(
+            roughness: 0.82,
+            metallic: 0.0,
+            sheen_color: rgb(0.45, 0.025, 0.03),
+            sheen_roughness: 0.65,
+            name: "VelvetBowKnot",
+        );
+
+    combine([loop_side(-1.0), loop_side(1.0), tail_side(-1.0), tail_side(1.0), knot])
+}
+
+fn build_bows() -> Surface {
+    bow_proto = build_velvet_bow_proto();
+    placed = range(0, 4) |>> fn(i: int) -> Surface {
+        // Placed symmetrically between the 4 candles, seated cleanly in front of the greenery
+        theta = (i / 4.0) * 2.0 * pi;
+        r = WREATH_MAJOR_R + WREATH_CORE_R * 1.48;
+        pos = v3(cos(theta) * r, WREATH_CENTER_Y + 0.036, sin(theta) * r);
+        out_dir = norm3(v3(cos(theta), 0.38, sin(theta)));
+        place(model: bow_proto, on: make_dir_frame(pos, out_dir, 0.0, v3(1.12, 1.12, 1.12)))
+    };
+    combine(placed)
+}
+
+// --- 6. Woody Layered Pine Cones (`Tannenzapfen`) ---
+
+fn build_pinecone_proto() -> Surface {
+    cone_dark = rgb(0.11, 0.055, 0.026);
+    cone_tip = rgb(0.28, 0.16, 0.082);
+
+    // Core spindle
+    core = ellipsoid_mesh(0.011, 0.024, 0.011, 10, 8, cone_dark)
+        |> translate_surface(v3(0.0, 0.024, 0.0))
+        |> material(roughness: 0.90, metallic: 0.0, name: "PineCone");
+
+    // 34 phyllotaxis spiral woody scales fanning outward along local `+Z`
+    scale_proto = gridmesh(res_u: 5, res_v: 4, field: fn(u: float, t: float) -> Vertex {
+        // Rounded paddle scale tapering at base, thick lip at outer edge
+        width_t = sin(t * pi);
+        x = (u - 0.5) * 0.015 * (0.45 + 0.80 * width_t);
+        z = t * 0.018;
+        y = 0.004 * (t * t) - 0.0018 * (u - 0.5) * (u - 0.5) * 4.0;
+        (
+            position: v3(x, y, z),
+            color: lerp_color(cone_dark, cone_tip, smoothstep(0.32, 0.95, t)),
+        )
+    }) |> solidify(thickness: 0.0022)
+       |> material(roughness: 0.82, metallic: 0.0, name: "PineConeScale");
+
+    n_scales = 34;
+    scales = range(0, n_scales) |>> fn(i: int) -> Surface {
+        frac = i / (n_scales - 1.0);
+        ang = i * 2.3999632; // golden angle
+        y = lerp(0.007, 0.044, frac);
+        rad_base = sin(clamp(frac * 0.88 + 0.08, 0.0, 1.0) * pi) * 0.009;
+        scl = lerp(0.90, 0.58, frac * frac) * (0.72 + 0.45 * sin(frac * pi));
+        tilt = lerp(1.18, 0.46, frac);
+        dir = norm3(v3(cos(ang) * sin(tilt), cos(tilt), sin(ang) * sin(tilt)));
+        pos = v3(cos(ang) * rad_base, y, sin(ang) * rad_base);
+        place(model: scale_proto, on: make_dir_frame(pos, dir, 0.0, v3(scl, scl, scl)))
+    };
+
+    combine([core, combine(scales)])
+}
+
+fn build_pinecones() -> Surface {
+    cone_proto = build_pinecone_proto();
+    cone_angles = [0.30, 1.27, 1.87, 2.84, 3.44, 4.41, 5.01, 5.98];
+    placed = range(0, 8) |>> fn(i: int) -> Surface {
+        // Placed symmetrically between candles and bows for clean clearance
+        theta = cone_angles[i];
+        is_inner = (i % 2) == 1;
+        r = WREATH_MAJOR_R + (if is_inner { -0.022 } else { 0.030 });
+        y = WREATH_CENTER_Y + (if is_inner { 0.056 } else { 0.052 });
+        tilt_dir = norm3(v3(cos(theta) * (if is_inner { -0.38 } else { 0.65 }), 0.74, sin(theta) * (if is_inner { -0.38 } else { 0.65 })));
+        pos = v3(cos(theta) * r, y, sin(theta) * r);
+        scl = 1.05 + rand(501, i, 1, 0) * 0.22;
+        place(model: cone_proto, on: make_dir_frame(pos, tilt_dir, i * 0.7, v3(scl, scl, scl)))
+    };
+    combine(placed)
+}
+
+// --- 7. Winterberry Clusters, Cinnamon Sticks & Gold Baubles ---
+
+fn build_accents(seed: int) -> Surface {
+    // Bright glossy crimson winterberries
+    berry_proto = sphere_mesh(radius: 0.0068, segs: 8, rings: 6, color: rgb(0.56, 0.012, 0.014))
+        |> material(roughness: 0.14, metallic: 0.05, clearcoat: 1.0, clearcoat_roughness: 0.06, name: "WinterBerry");
+
+    // 8 berry clusters resting visibly atop the evergreen crown
+    berry_clusters = range(0, 8) |>> fn(c_i: int) -> Surface {
+        theta = (c_i / 8.0) * 2.0 * pi + 0.20;
+        base_r = WREATH_MAJOR_R + (if c_i % 2 == 0 { 0.038 } else { -0.030 });
+        base_p = v3(cos(theta) * base_r, WREATH_CENTER_Y + 0.056, sin(theta) * base_r);
+        berries = range(0, 6) |>> fn(b_i: int) -> Surface {
+            off = v3(
+                (rand(seed, c_i, b_i, 1) - 0.5) * 0.022,
+                rand(seed, c_i, b_i, 2) * 0.012,
+                (rand(seed, c_i, b_i, 3) - 0.5) * 0.022,
+            );
+            scl = 0.85 + rand(seed, c_i, b_i, 4) * 0.34;
+            place(model: berry_proto, on: make_yaw_frame(add3(base_p, off), 0.0, scl))
+        };
+        combine(berries)
+    };
+
+    // Miniature glossy metallic-gold baubles nestled prominently in the greenery
+    gold_bauble_proto = sphere_mesh(radius: 0.015, segs: 12, rings: 10, color: rgb(0.88, 0.66, 0.16))
+        |> material(roughness: 0.12, metallic: 0.96, clearcoat: 0.85, clearcoat_roughness: 0.05, name: "GoldBauble");
+
+    baubles = range(0, 12) |>> fn(i: int) -> Surface {
+        theta = (i / 12.0) * 2.0 * pi + 0.13;
+        ring_off = if (i % 2) == 0 { 0.034 } else { -0.026 };
+        r = WREATH_MAJOR_R + ring_off;
+        y = WREATH_CENTER_Y + 0.054 + (rand(seed + 7, i, 1, 0) - 0.5) * 0.008;
+        scl = 0.86 + rand(seed + 7, i, 2, 0) * 0.30;
+        place(model: gold_bauble_proto, on: make_yaw_frame(v3(cos(theta) * r, y, sin(theta) * r), theta, scl))
+    };
+
+    // Rolled cinnamon stick pairs tied with twine at 4 spots atop the wreath
+    cinnamon_col = rgb(0.24, 0.10, 0.040);
+    twine_col = rgb(0.46, 0.34, 0.19);
+    cinnamon_bundles = range(0, 4) |>> fn(i: int) -> Surface {
+        theta = (i / 4.0) * 2.0 * pi + 0.54;
+        r = WREATH_MAJOR_R + 0.026;
+        center = v3(cos(theta) * r, WREATH_CENTER_Y + 0.060, sin(theta) * r);
+        tang = norm3(v3(-sin(theta), 0.08, cos(theta)));
+        side = norm3(v3(cos(theta), 0.0, sin(theta)));
+
+        stick_a = cyl_between(
+            add3(sub3(center, scale3(tang, 0.026)), scale3(side, -0.0048)),
+            add3(add3(center, scale3(tang, 0.026)), scale3(side, -0.0048)),
+            0.0042, 0.0040, 8, cinnamon_col,
+        ) |> material(roughness: 0.88, metallic: 0.0, name: "CinnamonStick");
+
+        stick_b = cyl_between(
+            add3(sub3(center, scale3(tang, 0.025)), scale3(side, 0.0048)),
+            add3(add3(center, scale3(tang, 0.025)), scale3(side, 0.0048)),
+            0.0040, 0.0042, 8, cinnamon_col,
+        ) |> material(roughness: 0.88, metallic: 0.0, name: "CinnamonStick");
+
+        band = gridmesh(res_u: 10, res_v: 6, field: fn(u: float, t: float) -> Vertex {
+            ang = u * 2.0 * pi;
+            lx = cos(ang) * 0.0102;
+            ly = sin(ang) * 0.0056;
+            lz = (t - 0.5) * 0.006;
+            p = add3(center, add3(scale3(side, lx), add3(v3(0.0, ly, 0.0), scale3(tang, lz))));
+            (position: p, color: twine_col)
+        }) |> material(roughness: 0.92, metallic: 0.0, name: "CinnamonTwine");
+
+        combine([stick_a, stick_b, band])
+    };
+
+    combine([
+        combine(berry_clusters),
+        combine(baubles),
+        combine(cinnamon_bundles),
+    ])
+}
+
+// --- Entry Point ---
+
+fn main(seed: int = 24) -> Surface {
+    // 4 classic stepped burned heights representing the 4th Advent (all 4 candles lit)
+    heights = [0.152, 0.132, 0.114, 0.098];
+    candle_angles = [pi * 0.25, pi * 0.75, pi * 1.25, pi * 1.75];
+
+    candles = range(0, 4) |>> fn(i: int) -> Surface {
+        ang = candle_angles[i];
+        pos = v3(cos(ang) * WREATH_MAJOR_R, WREATH_CENTER_Y + 0.052, sin(ang) * WREATH_MAJOR_R);
+        build_candle_assembly(pos, heights[i], i)
+    };
+
+    combine([
+        build_platter(),
+        build_wreath_core(),
+        build_wreath_foliage(seed),
+        build_bows(),
+        build_pinecones(),
+        build_accents(seed + 50),
+        combine(candles),
+    ])
+}

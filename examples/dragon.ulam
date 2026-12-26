@@ -1,0 +1,940 @@
+#!/usr/bin/env -S ulam common.ulam dragon.ulam
+// Rig-Ready Western Winged Dragon
+// Canonical object space: +Z forward, +Y up, +X left, symmetric across X = 0.
+// Rest pose: neutral quadrupedal stance with extended neck, straight tapered tail,
+// and wings spread horizontally outward for clean rigging and UV unwrapping.
+//
+// Color schemes: "rainbow" | "crimson" | "emerald" | "obsidian" | "gold"
+
+// ---------------------------------------------------------------------------
+// Shared anatomical landmarks (geometry and skeleton derive from these)
+// ---------------------------------------------------------------------------
+
+let DRG_PELVIS      = (x: 0.00, y: 0.94, z: -0.62);
+let DRG_SPINE_1     = (x: 0.00, y: 0.98, z: -0.22);
+let DRG_SPINE_2     = (x: 0.00, y: 1.03, z:  0.18);
+let DRG_CHEST       = (x: 0.00, y: 1.08, z:  0.56);
+let DRG_NECK_1      = (x: 0.00, y: 1.24, z:  0.94);
+let DRG_NECK_2      = (x: 0.00, y: 1.44, z:  1.26);
+let DRG_NECK_3      = (x: 0.00, y: 1.56, z:  1.56);
+let DRG_HEAD        = (x: 0.00, y: 1.60, z:  1.78);
+let DRG_JAW         = (x: 0.00, y: 1.51, z:  1.88);
+let DRG_SNOUT_TIP   = (x: 0.00, y: 1.56, z:  2.30);
+
+// Tail landmarks (straight back along -Z with gentle downward sweep to rest clear)
+let DRG_TAIL_1      = (x: 0.00, y: 0.90, z: -1.04);
+let DRG_TAIL_2      = (x: 0.00, y: 0.80, z: -1.52);
+let DRG_TAIL_3      = (x: 0.00, y: 0.68, z: -2.02);
+let DRG_TAIL_4      = (x: 0.00, y: 0.56, z: -2.52);
+let DRG_TAIL_5      = (x: 0.00, y: 0.48, z: -2.96);
+let DRG_TAIL_TIP    = (x: 0.00, y: 0.46, z: -3.38);
+
+// Front legs (left = +X; mirrored for right)
+let DRG_F_SHOULDER  = (x: 0.36, y: 1.00, z:  0.56);
+let DRG_F_ELBOW     = (x: 0.46, y: 0.62, z:  0.40);
+let DRG_F_WRIST     = (x: 0.46, y: 0.14, z:  0.52);
+let DRG_F_FOOT      = (x: 0.46, y: 0.05, z:  0.70);
+
+// Hind legs (digitigrade, left = +X; mirrored for right)
+let DRG_H_HIP       = (x: 0.32, y: 0.94, z: -0.62);
+let DRG_H_KNEE      = (x: 0.44, y: 0.68, z: -0.36);
+let DRG_H_ANKLE     = (x: 0.42, y: 0.34, z: -0.78);
+let DRG_H_FOOT      = (x: 0.42, y: 0.05, z: -0.56);
+
+// Wing skeleton (left = +X, spread horizontally outward for rigging)
+let DRG_W_SHOULDER  = (x: 0.24, y: 1.24, z:  0.44);
+let DRG_W_ELBOW     = (x: 0.86, y: 1.38, z:  0.14);
+let DRG_W_WRIST     = (x: 1.66, y: 1.62, z:  0.62);
+let DRG_W_F1_TIP    = (x: 3.36, y: 1.54, z:  0.16);
+let DRG_W_F2_TIP    = (x: 2.98, y: 1.36, z: -0.82);
+let DRG_W_F3_TIP    = (x: 2.18, y: 1.18, z: -1.32);
+let DRG_W_F4_TIP    = (x: 1.26, y: 1.06, z: -1.24);
+let DRG_W_FLANK     = (x: 0.28, y: 0.96, z: -0.58);
+
+let DRG_EYE_L       = (x: 0.126, y: 1.664, z: 1.882);
+
+fn mirror_x(p: Vec3) -> Vec3 = v3(-p.x, p.y, p.z);
+
+let DRAGON_JOINTS = [
+    // Root & torso
+    (name: "root",          parent: -1, position: (x: 0.00, y: 0.96, z:  0.00), radius: 0.32),
+    (name: "pelvis",        parent:  0, position: DRG_PELVIS,   radius: 0.36),
+    (name: "spine_1",       parent:  1, position: DRG_SPINE_1,  radius: 0.34),
+    (name: "spine_2",       parent:  2, position: DRG_SPINE_2,  radius: 0.36),
+    (name: "chest",         parent:  3, position: DRG_CHEST,    radius: 0.42),
+    (name: "neck_1",        parent:  4, position: DRG_NECK_1,   radius: 0.26),
+    (name: "neck_2",        parent:  5, position: DRG_NECK_2,   radius: 0.22),
+    (name: "neck_3",        parent:  6, position: DRG_NECK_3,   radius: 0.20),
+    (name: "head",          parent:  7, position: DRG_HEAD,     radius: 0.28),
+    (name: "jaw",           parent:  8, position: DRG_JAW,      radius: 0.18),
+    // Tail
+    (name: "tail_1",        parent:  1, position: DRG_TAIL_1,   radius: 0.26),
+    (name: "tail_2",        parent: 10, position: DRG_TAIL_2,   radius: 0.20),
+    (name: "tail_3",        parent: 11, position: DRG_TAIL_3,   radius: 0.16),
+    (name: "tail_4",        parent: 12, position: DRG_TAIL_4,   radius: 0.12),
+    (name: "tail_5",        parent: 13, position: DRG_TAIL_5,   radius: 0.09),
+    (name: "tail_tip",      parent: 14, position: DRG_TAIL_TIP, radius: 0.06),
+    // Front left leg
+    (name: "l_shoulder",    parent:  4, position: DRG_F_SHOULDER, radius: 0.22),
+    (name: "l_elbow",       parent: 16, position: DRG_F_ELBOW,    radius: 0.16),
+    (name: "l_wrist",       parent: 17, position: DRG_F_WRIST,    radius: 0.13),
+    (name: "l_front_foot",  parent: 18, position: DRG_F_FOOT,     radius: 0.18),
+    // Front right leg
+    (name: "r_shoulder",    parent:  4, position: mirror_x(DRG_F_SHOULDER), radius: 0.22),
+    (name: "r_elbow",       parent: 20, position: mirror_x(DRG_F_ELBOW),    radius: 0.16),
+    (name: "r_wrist",       parent: 21, position: mirror_x(DRG_F_WRIST),    radius: 0.13),
+    (name: "r_front_foot",  parent: 22, position: mirror_x(DRG_F_FOOT),     radius: 0.18),
+    // Hind left leg
+    (name: "l_hip",         parent:  1, position: DRG_H_HIP,    radius: 0.25),
+    (name: "l_knee",        parent: 24, position: DRG_H_KNEE,   radius: 0.18),
+    (name: "l_ankle",       parent: 25, position: DRG_H_ANKLE,  radius: 0.14),
+    (name: "l_hind_foot",   parent: 26, position: DRG_H_FOOT,   radius: 0.18),
+    // Hind right leg
+    (name: "r_hip",         parent:  1, position: mirror_x(DRG_H_HIP),   radius: 0.25),
+    (name: "r_knee",        parent: 28, position: mirror_x(DRG_H_KNEE),  radius: 0.18),
+    (name: "r_ankle",       parent: 29, position: mirror_x(DRG_H_ANKLE), radius: 0.14),
+    (name: "r_hind_foot",   parent: 30, position: mirror_x(DRG_H_FOOT),  radius: 0.18),
+    // Left wing
+    (name: "l_wing_shoulder", parent:  4, position: DRG_W_SHOULDER, radius: 0.18),
+    (name: "l_wing_elbow",    parent: 32, position: DRG_W_ELBOW,    radius: 0.14),
+    (name: "l_wing_wrist",    parent: 33, position: DRG_W_WRIST,    radius: 0.12),
+    (name: "l_wing_f1",       parent: 34, position: DRG_W_F1_TIP,   radius: 0.06),
+    (name: "l_wing_f2",       parent: 34, position: DRG_W_F2_TIP,   radius: 0.06),
+    (name: "l_wing_f3",       parent: 34, position: DRG_W_F3_TIP,   radius: 0.06),
+    (name: "l_wing_f4",       parent: 34, position: DRG_W_F4_TIP,   radius: 0.06),
+    // Right wing
+    (name: "r_wing_shoulder", parent:  4, position: mirror_x(DRG_W_SHOULDER), radius: 0.18),
+    (name: "r_wing_elbow",    parent: 39, position: mirror_x(DRG_W_ELBOW),    radius: 0.14),
+    (name: "r_wing_wrist",    parent: 40, position: mirror_x(DRG_W_WRIST),    radius: 0.12),
+    (name: "r_wing_f1",       parent: 41, position: mirror_x(DRG_W_F1_TIP),   radius: 0.06),
+    (name: "r_wing_f2",       parent: 41, position: mirror_x(DRG_W_F2_TIP),   radius: 0.06),
+    (name: "r_wing_f3",       parent: 41, position: mirror_x(DRG_W_F3_TIP),   radius: 0.06),
+    (name: "r_wing_f4",       parent: 41, position: mirror_x(DRG_W_F4_TIP),   radius: 0.06),
+];
+
+// ---------------------------------------------------------------------------
+// Color palettes (linear RGB PBR albedo)
+// ---------------------------------------------------------------------------
+
+fn rainbow_color(t: float, brightness: float = 0.72) -> Color {
+    // Vivid linear-RGB cosine rainbow (squared gently so hues stay rich under PBR lighting)
+    tau = 2.0 * pi;
+    r = clamp(0.5 + 0.5 * cos(tau * (t + 0.00)), 0.0, 1.0);
+    g = clamp(0.5 + 0.5 * cos(tau * (t + 0.3333)), 0.0, 1.0);
+    b = clamp(0.5 + 0.5 * cos(tau * (t + 0.6667)), 0.0, 1.0);
+    rgb(r * r * brightness, g * g * brightness, b * b * brightness)
+}
+
+fn dragon_palette(scheme: string) -> (
+    scale_dark: Color,
+    scale_mid: Color,
+    scale_hi: Color,
+    belly: Color,
+    membrane_inner: Color,
+    membrane_edge: Color,
+    horn_base: Color,
+    horn_tip: Color,
+    claw: Color,
+    eye_outer: Color,
+    eye_inner: Color,
+) {
+    if scheme == "emerald" {
+        (
+            scale_dark:     rgb(0.025, 0.075, 0.042),
+            scale_mid:      rgb(0.062, 0.195, 0.105),
+            scale_hi:       rgb(0.145, 0.340, 0.160),
+            belly:          rgb(0.360, 0.320, 0.175),
+            membrane_inner: rgb(0.165, 0.145, 0.075),
+            membrane_edge:  rgb(0.040, 0.065, 0.040),
+            horn_base:      rgb(0.240, 0.210, 0.155),
+            horn_tip:       rgb(0.055, 0.048, 0.040),
+            claw:           rgb(0.032, 0.028, 0.024),
+            eye_outer:      rgb(0.68, 0.28, 0.02),
+            eye_inner:      rgb(0.96, 0.78, 0.12),
+        )
+    } else if scheme == "obsidian" {
+        (
+            scale_dark:     rgb(0.018, 0.020, 0.026),
+            scale_mid:      rgb(0.052, 0.056, 0.068),
+            scale_hi:       rgb(0.120, 0.125, 0.145),
+            belly:          rgb(0.185, 0.145, 0.120),
+            membrane_inner: rgb(0.190, 0.062, 0.038),
+            membrane_edge:  rgb(0.032, 0.028, 0.030),
+            horn_base:      rgb(0.210, 0.190, 0.160),
+            horn_tip:       rgb(0.030, 0.028, 0.028),
+            claw:           rgb(0.020, 0.018, 0.020),
+            eye_outer:      rgb(0.76, 0.14, 0.02),
+            eye_inner:      rgb(1.00, 0.62, 0.06),
+        )
+    } else if scheme == "rainbow" {
+        (
+            scale_dark:     rgb(0.032, 0.022, 0.055),
+            scale_mid:      rgb(0.180, 0.080, 0.340),
+            scale_hi:       rgb(0.420, 0.240, 0.680),
+            belly:          rgb(0.520, 0.460, 0.580),
+            membrane_inner: rgb(0.280, 0.140, 0.420),
+            membrane_edge:  rgb(0.055, 0.025, 0.095),
+            horn_base:      rgb(0.540, 0.480, 0.620),
+            horn_tip:       rgb(0.075, 0.035, 0.125),
+            claw:           rgb(0.035, 0.022, 0.055),
+            eye_outer:      rgb(0.12, 0.52, 0.92),
+            eye_inner:      rgb(1.00, 0.88, 0.24),
+        )
+    } else if scheme == "gold" {
+        (
+            scale_dark:     rgb(0.160, 0.088, 0.022),
+            scale_mid:      rgb(0.420, 0.245, 0.052),
+            scale_hi:       rgb(0.680, 0.440, 0.105),
+            belly:          rgb(0.560, 0.445, 0.220),
+            membrane_inner: rgb(0.320, 0.165, 0.055),
+            membrane_edge:  rgb(0.105, 0.055, 0.022),
+            horn_base:      rgb(0.310, 0.250, 0.175),
+            horn_tip:       rgb(0.075, 0.052, 0.032),
+            claw:           rgb(0.048, 0.035, 0.024),
+            eye_outer:      rgb(0.08, 0.34, 0.16),
+            eye_inner:      rgb(0.42, 0.92, 0.28),
+        )
+    } else {
+        // Default: rich crimson-bronze
+        (
+            scale_dark:     rgb(0.085, 0.018, 0.015),
+            scale_mid:      rgb(0.235, 0.042, 0.030),
+            scale_hi:       rgb(0.420, 0.095, 0.048),
+            belly:          rgb(0.415, 0.285, 0.155),
+            membrane_inner: rgb(0.285, 0.105, 0.052),
+            membrane_edge:  rgb(0.068, 0.022, 0.018),
+            horn_base:      rgb(0.275, 0.230, 0.170),
+            horn_tip:       rgb(0.055, 0.042, 0.034),
+            claw:           rgb(0.032, 0.026, 0.024),
+            eye_outer:      rgb(0.72, 0.26, 0.02),
+            eye_inner:      rgb(0.98, 0.78, 0.10),
+        )
+    }
+}
+
+fn mix_color(a: Color, b: Color, t: float) -> Color {
+    k = clamp(t, 0.0, 1.0);
+    rgb(lerp(a.r, b.r, k), lerp(a.g, b.g, k), lerp(a.b, b.b, k))
+}
+
+fn quat_curve(p0: Vec3, p1: Vec3, p2: Vec3, t: float) -> Vec3 {
+    it = 1.0 - t;
+    add3(
+        add3(scale3(p0, it * it), scale3(p1, 2.0 * it * t)),
+        scale3(p2, t * t)
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Body, head, limbs, and tail SDF (bilaterally symmetric)
+// ---------------------------------------------------------------------------
+
+fn dragon_body_sdf(point: Vec3) -> float {
+    sym = v3(abs(point.x), point.y, point.z);
+
+    // 1. Deep muscular barrel chest, narrower waist, sturdy pelvis
+    chest_core = sdf_ellipsoid_rot(point, v3(0.0, 1.06, 0.44), v3(0.36, 0.34, 0.46), v3(-0.14, 0.0, 0.0));
+    keel = sdf_ellipsoid_rot(point, v3(0.0, 0.84, 0.56), v3(0.21, 0.22, 0.38), v3(-0.34, 0.0, 0.0));
+    waist = sdf_ellipsoid(point, v3(0.0, 0.99, -0.10), v3(0.27, 0.25, 0.44));
+    pelvis = sdf_ellipsoid(point, v3(0.0, 0.95, -0.60), v3(0.30, 0.25, 0.36));
+    torso = smin(smin(chest_core, keel, 0.14), waist, 0.16);
+    torso = smin(torso, pelvis, 0.15);
+
+    // Dorsal ridge muscle backing along spine
+    back_ridge = sdf_tapered_capsule(point, v3(0.0, 1.28, 0.58), v3(0.0, 1.14, -0.70), 0.095, 0.075);
+    torso = smin(torso, back_ridge, 0.10);
+
+    // Wing-root scapular muscle mounds on upper back
+    scapula = sdf_ellipsoid_rot(sym, v3(0.20, 1.24, 0.44), v3(0.18, 0.14, 0.24), v3(0.12, -0.22, 0.28));
+    torso = smin(torso, scapula, 0.10);
+
+    // 2. Muscular sinuous neck extending forward and up
+    neck_a = sdf_tapered_capsule(point, v3(0.0, 1.10, 0.66), DRG_NECK_1, 0.27, 0.21);
+    neck_b = sdf_tapered_capsule(point, DRG_NECK_1, DRG_NECK_2, 0.21, 0.175);
+    neck_c = sdf_tapered_capsule(point, DRG_NECK_2, DRG_NECK_3, 0.175, 0.155);
+    neck_d = sdf_tapered_capsule(point, DRG_NECK_3, v3(0.0, 1.59, 1.76), 0.155, 0.145);
+    neck = smin(smin(neck_a, neck_b, 0.09), smin(neck_c, neck_d, 0.08), 0.08);
+    // Subtle ventral throat ridge
+    throat_keel = sdf_tapered_capsule(point, v3(0.0, 0.90, 0.78), v3(0.0, 1.46, 1.62), 0.11, 0.07);
+    neck = smin(neck, throat_keel, 0.08);
+
+    // 3. Sculpted reptilian head: cranium, angular brow ridges, tapered snout,
+    //    flared cheek frills, nasal ridge, recessed eye sockets & nostrils
+    cranium = sdf_ellipsoid_rot(point, v3(0.0, 1.63, 1.76), v3(0.185, 0.145, 0.22), v3(0.06, 0.0, 0.0));
+    cheek_flare = sdf_tapered_capsule(sym, v3(0.15, 1.58, 1.78), v3(0.24, 1.62, 1.56), 0.072, 0.036);
+    brow_ridge = sdf_tapered_capsule(sym, v3(0.085, 1.72, 1.98), v3(0.175, 1.745, 1.72), 0.046, 0.056);
+    snout_bridge = sdf_tapered_capsule(point, v3(0.0, 1.64, 1.88), v3(0.0, 1.58, 2.26), 0.125, 0.072);
+    upper_lip = sdf_ellipsoid_rot(point, v3(0.0, 1.565, 2.08), v3(0.125, 0.078, 0.245), v3(0.08, 0.0, 0.0));
+    nose_tip = sdf_ellipsoid(point, v3(0.0, 1.60, 2.28), v3(0.078, 0.055, 0.072));
+    lower_jaw = sdf_tapered_capsule(point, v3(0.0, 1.49, 1.72), v3(0.0, 1.475, 2.20), 0.128, 0.064);
+    chin_knob = sdf_ellipsoid(point, v3(0.0, 1.465, 2.22), v3(0.068, 0.042, 0.060));
+
+    upper_head = smin(smin(cranium, cheek_flare, 0.05), brow_ridge, 0.04);
+    upper_head = smin(upper_head, smin(snout_bridge, upper_lip, 0.05), 0.05);
+    upper_head = smin(upper_head, nose_tip, 0.04);
+    jaw_shape = smin(lower_jaw, chin_knob, 0.03);
+    head = smin(upper_head, jaw_shape, 0.025);
+
+    // Carve firm closed mouth seam, orbital eye sockets, and nostrils
+    mouth_front = sdf_capsule(sym, v3(0.0, 1.516, 2.31), v3(0.105, 1.523, 2.08), 0.020);
+    mouth_back = sdf_capsule(sym, v3(0.105, 1.523, 2.08), v3(0.175, 1.545, 1.78), 0.018);
+    head = smax(head, -min_f(mouth_front, mouth_back), 0.014);
+
+    eye_socket = sdf_sphere(sym, v3(0.126, 1.664, 1.882), 0.056);
+    head = smax(head, -eye_socket, 0.020);
+
+    nostril = sdf_sphere(sym, v3(0.046, 1.622, 2.275), 0.019);
+    head = smax(head, -nostril, 0.012);
+
+    body = smin(smin(torso, neck, 0.11), head, 0.065);
+
+    // 4. Muscular tapering tail extending straight back along -Z
+    t1 = sdf_tapered_capsule(point, DRG_PELVIS, DRG_TAIL_1, 0.23, 0.175);
+    t2 = sdf_tapered_capsule(point, DRG_TAIL_1, DRG_TAIL_2, 0.175, 0.132);
+    t3 = sdf_tapered_capsule(point, DRG_TAIL_2, DRG_TAIL_3, 0.132, 0.098);
+    t4 = sdf_tapered_capsule(point, DRG_TAIL_3, DRG_TAIL_4, 0.098, 0.072);
+    t5 = sdf_tapered_capsule(point, DRG_TAIL_4, DRG_TAIL_5, 0.072, 0.050);
+    t6 = sdf_tapered_capsule(point, DRG_TAIL_5, DRG_TAIL_TIP, 0.050, 0.028);
+    tail = smin(smin(t1, t2, 0.08), smin(t3, t4, 0.07), 0.07);
+    tail = smin(tail, smin(t5, t6, 0.05), 0.06);
+    body = smin(body, tail, 0.11);
+
+    // 5. Front legs (robust shoulder, bent elbow, planted spread toes)
+    f_deltoid = sdf_ellipsoid_rot(sym, v3(0.32, 1.00, 0.56), v3(0.16, 0.19, 0.20), v3(0.15, 0.0, 0.20));
+    f_upper = sdf_tapered_capsule(sym, DRG_F_SHOULDER, DRG_F_ELBOW, 0.145, 0.105);
+    f_fore = sdf_tapered_capsule(sym, DRG_F_ELBOW, DRG_F_WRIST, 0.105, 0.082);
+    f_palm = sdf_ellipsoid(sym, v3(0.46, 0.085, 0.62), v3(0.115, 0.062, 0.115));
+    f_toe_m = sdf_tapered_capsule(sym, v3(0.46, 0.07, 0.64), v3(0.46, 0.048, 0.84), 0.044, 0.030);
+    f_toe_i = sdf_tapered_capsule(sym, v3(0.42, 0.07, 0.63), v3(0.36, 0.048, 0.80), 0.040, 0.028);
+    f_toe_o = sdf_tapered_capsule(sym, v3(0.50, 0.07, 0.63), v3(0.56, 0.048, 0.80), 0.040, 0.028);
+    f_dew = sdf_tapered_capsule(sym, v3(0.40, 0.11, 0.55), v3(0.33, 0.065, 0.49), 0.034, 0.024);
+    front_leg = smin(smin(f_deltoid, f_upper, 0.07), smin(f_fore, f_palm, 0.06), 0.05);
+    front_toes = min_f(min_f(f_toe_m, f_toe_i), min_f(f_toe_o, f_dew));
+    front_leg = smin(front_leg, front_toes, 0.028);
+    body = smin(body, front_leg, 0.085);
+
+    // 6. Hind legs (powerful thigh, digitigrade hock/ankle, planted toes)
+    h_thigh = sdf_ellipsoid_rot(sym, v3(0.34, 0.86, -0.54), v3(0.17, 0.25, 0.24), v3(-0.32, 0.0, -0.14));
+    h_upper = sdf_tapered_capsule(sym, DRG_H_HIP, DRG_H_KNEE, 0.16, 0.115);
+    h_calf = sdf_tapered_capsule(sym, DRG_H_KNEE, DRG_H_ANKLE, 0.115, 0.082);
+    h_meta = sdf_tapered_capsule(sym, DRG_H_ANKLE, v3(0.42, 0.09, -0.58), 0.080, 0.075);
+    h_palm = sdf_ellipsoid(sym, v3(0.42, 0.08, -0.56), v3(0.110, 0.058, 0.115));
+    h_toe_m = sdf_tapered_capsule(sym, v3(0.42, 0.068, -0.54), v3(0.42, 0.048, -0.35), 0.043, 0.030);
+    h_toe_i = sdf_tapered_capsule(sym, v3(0.38, 0.068, -0.55), v3(0.32, 0.048, -0.39), 0.039, 0.028);
+    h_toe_o = sdf_tapered_capsule(sym, v3(0.46, 0.068, -0.55), v3(0.52, 0.048, -0.39), 0.039, 0.028);
+    hind_leg = smin(smin(h_thigh, h_upper, 0.08), smin(h_calf, h_meta, 0.06), 0.055);
+    hind_leg = smin(hind_leg, h_palm, 0.05);
+    hind_toes = min_f(min_f(h_toe_m, h_toe_i), h_toe_o);
+    hind_leg = smin(hind_leg, hind_toes, 0.028);
+    body = smin(body, hind_leg, 0.09);
+
+    // Flatten soles gently at ground plane y = 0 so feet rest cleanly
+    ground = -point.y;
+    smax(body, ground, 0.022)
+}
+
+// ---------------------------------------------------------------------------
+// Procedural PBR dragon scale & belly scute shader
+// ---------------------------------------------------------------------------
+
+// Shared procedural scale/scute height field used for both real 3D mesh relief
+// displacement and true finite-difference normal mapping during PBR baking.
+fn dragon_scale_height(pos: Vec3, norm: Vec3) -> float {
+    up_dot = clamp(norm.y, -1.0, 1.0);
+    abs_x = abs(pos.x);
+
+    // Smaller armor scales on snout/head/feet, larger overlapping plates on torso & flanks
+    head_mask = smoothstep(1.35, 1.80, pos.z);
+    freq = lerp(16.0, 29.0, head_mask);
+    // Elongate slightly along Z so scales flow backward cleanly like reptilian shingles
+    w_a = worley(71, pos.x * freq * 1.08, pos.y * freq * 0.96, pos.z * freq * 0.72);
+    edge_dist = max_f(w_a.d2 - w_a.d1, 0.0);
+    plate = smoothstep(0.03, 0.34, edge_dist);
+    dome = clamp(1.0 - w_a.d1 * 0.55, 0.0, 1.0);
+    // Subtle shingled bevel leaning backward (-Z)
+    shingle = plate * (0.62 + 0.38 * dome);
+
+    // Ventral belly scutes (broad transverse overlapping ribs underneath chest, neck, tail)
+    on_body_center = smoothstep(0.30, 0.08, abs_x);
+    ventral_mask = smoothstep(-0.14, -0.64, up_dot) * on_body_center;
+    rib_phase = sin(pos.z * 28.0 + pos.y * 5.0);
+    scute_h = smoothstep(-0.55, 0.65, rib_phase) * 0.92;
+
+    lerp(shingle, scute_h, ventral_mask * 0.90)
+}
+
+fn dragon_skin_shade(scheme: string, pos: Vec3, norm: Vec3) -> (
+    color: Color,
+    roughness: float,
+    metallic: float,
+    normal: Vec3,
+    tangent: Vec3,
+) {
+    pal = dragon_palette(scheme);
+    up_dot = clamp(norm.y, -1.0, 1.0);
+    abs_x = abs(pos.x);
+
+    // Macro organic mottling
+    macro_n = noise(17, pos.x * 1.9, pos.y * 1.9, pos.z * 1.9);
+    med_n = noise(43, pos.x * 4.8, pos.y * 4.8, pos.z * 4.8);
+    fine_n = noise(97, pos.x * 16.0, pos.y * 16.0, pos.z * 16.0);
+
+    // Shared directional scale metrics
+    head_mask = smoothstep(1.35, 1.80, pos.z);
+    freq = lerp(16.0, 29.0, head_mask);
+    w_a = worley(71, pos.x * freq * 1.08, pos.y * freq * 0.96, pos.z * freq * 0.72);
+    edge_dist = max_f(w_a.d2 - w_a.d1, 0.0);
+    scale_cell = clamp(smoothstep(0.03, 0.42, edge_dist), 0.0, 1.0);
+    scale_ridge = smoothstep(0.28, 0.85, scale_cell);
+    scale_groove = 1.0 - smoothstep(0.0, 0.14, edge_dist);
+
+    // Ventral belly scute mask (underneath torso, neck, and tail)
+    on_body_center = smoothstep(0.30, 0.08, abs_x);
+    ventral_mask = smoothstep(-0.14, -0.64, up_dot) * on_body_center;
+    rib_wave = abs(sin(pos.z * 28.0 + pos.y * 5.0));
+    scute_groove = smoothstep(0.86, 1.0, rib_wave);
+
+    // Base scale gradient: darker along dorsal ridge and crevices, warmer highlights on ridges
+    dorsal_dark = smoothstep(0.35, 0.92, up_dot) * on_body_center;
+    scale_col = if scheme == "rainbow" {
+        hue_t = (2.35 - pos.z) * 0.19 + (pos.y - 0.8) * 0.14 + macro_n * 0.07;
+        rb_mid = rainbow_color(hue_t, 0.68);
+        rb_hi = rainbow_color(hue_t + 0.07, 0.96);
+        c = mix_color(pal.scale_dark, rb_mid, clamp(0.48 + scale_ridge * 0.46, 0.0, 1.0));
+        c = mix_color(c, rb_hi, clamp(scale_ridge * 0.42 + med_n * 0.16, 0.0, 1.0) * (1.0 - dorsal_dark * 0.35));
+        mix_color(c, pal.scale_dark, scale_groove * 0.70)
+    } else {
+        c = mix_color(pal.scale_dark, pal.scale_mid, clamp(0.42 + macro_n * 0.35 + scale_ridge * 0.45, 0.0, 1.0));
+        c = mix_color(c, pal.scale_hi, clamp(scale_ridge * 0.35 + med_n * 0.20, 0.0, 1.0) * (1.0 - dorsal_dark * 0.5));
+        // Darken grooves between scales
+        mix_color(c, pal.scale_dark, scale_groove * 0.65)
+    };
+
+    // Blend in ribbed belly scutes
+    belly_col = if scheme == "rainbow" {
+        opal_t = (2.35 - pos.z) * 0.17 + 0.10;
+        opal = mix_color(pal.belly, rainbow_color(opal_t, 0.82), 0.32);
+        mix_color(opal, pal.scale_dark, scute_groove * 0.35 + fine_n * 0.06)
+    } else {
+        mix_color(pal.belly, pal.scale_dark, scute_groove * 0.38 + fine_n * 0.08)
+    };
+    col = mix_color(scale_col, belly_col, ventral_mask * 0.92);
+
+    // Subtle sheen on armored dorsal scales, matte inside grooves and on belly
+    rough = if scheme == "rainbow" {
+        lerp(0.44, 0.18, scale_ridge * (1.0 - ventral_mask * 0.55))
+    } else {
+        lerp(0.56, 0.30, scale_ridge * (1.0 - ventral_mask * 0.6))
+    };
+    rough = clamp(rough + scale_groove * 0.22 + fine_n * 0.05, 0.16, 0.85);
+    metal = if scheme == "rainbow" {
+        clamp(0.28 * scale_ridge * (1.0 - ventral_mask * 0.65), 0.0, 0.36)
+    } else {
+        clamp(0.08 * scale_ridge * (1.0 - ventral_mask), 0.0, 0.14)
+    };
+
+    // True finite-difference normal map from the scale/scute relief height field
+    ref_up = if abs(norm.y) < 0.92 { v3(0.0, 1.0, 0.0) } else { v3(1.0, 0.0, 0.0) };
+    tan = norm3(cross3(ref_up, norm));
+    bitan = norm3(cross3(norm, tan));
+    eps = 0.0035;
+    h_t0 = dragon_scale_height(sub3(pos, scale3(tan, eps)), norm);
+    h_t1 = dragon_scale_height(add3(pos, scale3(tan, eps)), norm);
+    h_b0 = dragon_scale_height(sub3(pos, scale3(bitan, eps)), norm);
+    h_b1 = dragon_scale_height(add3(pos, scale3(bitan, eps)), norm);
+    relief_slope = 0.0085;
+    dt = ((h_t1 - h_t0) / (2.0 * eps)) * relief_slope;
+    db = ((h_b1 - h_b0) / (2.0 * eps)) * relief_slope;
+    perturbed = norm3(sub3(sub3(norm, scale3(tan, dt)), scale3(bitan, db)));
+
+    (color: col, roughness: rough, metallic: metal, normal: perturbed, tangent: tan)
+}
+
+// ---------------------------------------------------------------------------
+// Horns, brow spurs, cheek spikes, dorsal spines, tail spade, and claws
+// ---------------------------------------------------------------------------
+
+fn tapered_tube(
+    pts: [Vec3],
+    r_start: float,
+    r_end: float,
+    res_u: int,
+    res_v: int,
+    col_base: Color,
+    col_tip: Color,
+    rough: float,
+    name: string,
+    flute_amp: float = 0.0,
+    flute_count: float = 8.0
+) -> Surface {
+    n = len(pts);
+    bands = range(0, res_v) |>> fn(j: int) -> (
+        field: fn(float, float) -> Vertex,
+        res_v: int,
+        v0: float,
+        v1: float,
+        crease: bool,
+        u_closed: bool,
+        zone: string,
+    ) {
+        (
+            field: fn(u: float, t: float) -> Vertex {
+                v = (j + t) / res_v;
+                scaled = clamp(v, 0.0, 1.0) * (n - 1);
+                i0 = int(floor(scaled));
+                i1 = if i0 + 1 < n { i0 + 1 } else { n - 1 };
+                frac = scaled - floor(scaled);
+                c = lerp3(pts[i0], pts[i1], frac);
+                ip = if i0 > 0 { i0 - 1 } else { 0 };
+                inext = if i0 + 1 < n { i0 + 1 } else { n - 1 };
+                tang = norm3(sub3(pts[inext], pts[ip]));
+                ref_up = if abs(tang.y) < 0.90 { v3(0.0, 1.0, 0.0) } else { v3(1.0, 0.0, 0.0) };
+                right = norm3(cross3(ref_up, tang));
+                up = norm3(cross3(tang, right));
+                az = u * 2.0 * pi;
+                ring_wave = 1.0 + flute_amp * sin(v * 34.0) * (1.0 - v * 0.6) + flute_amp * 0.55 * sin(az * flute_count);
+                rad = lerp(r_start, r_end, v) * max_f(ring_wave, 0.45);
+                dir = add3(scale3(right, cos(az)), scale3(up, sin(az)));
+                p = add3(c, scale3(dir, rad));
+                col = mix_color(col_base, col_tip, smoothstep(0.15, 0.95, v));
+                (position: p, color: col)
+            },
+            res_v: 1,
+            v0: j / res_v,
+            v1: (j + 1) / res_v,
+            crease: false,
+            u_closed: true,
+            zone: name,
+        )
+    };
+    (bands |> bandmesh(res_u: res_u)).surface
+        |> material(roughness: rough, metallic: 0.05, clearcoat: 0.12, clearcoat_roughness: 0.35, name: name)
+}
+
+fn build_horn_pair(
+    p0: Vec3, p1: Vec3, p2: Vec3,
+    r0: float, r1: float,
+    pal_base: Color, pal_tip: Color,
+    name: string,
+    flute: float = 0.06
+) -> Surface {
+    pts_l = range(0, 14) |>> fn(i: int) -> Vec3 { quat_curve(p0, p1, p2, i / 13.0) };
+    pts_r = pts_l |>> mirror_x;
+    hl = tapered_tube(pts_l, r0, r1, 16, 12, pal_base, pal_tip, 0.42, name, flute, 6.0);
+    hr = tapered_tube(pts_r, r0, r1, 16, 12, pal_base, pal_tip, 0.42, name, flute, 6.0);
+    combine([hl, hr])
+}
+
+fn build_dragon_horns(scheme: string) -> Surface {
+    pal = dragon_palette(scheme);
+    // Primary swept cranial horns
+    main_horns = build_horn_pair(
+        v3(0.10, 1.71, 1.74),
+        v3(0.24, 1.92, 1.46),
+        v3(0.32, 2.02, 1.06),
+        0.052, 0.008, pal.horn_base, pal.horn_tip, "dragon_horns", 0.08
+    );
+    // Secondary swept temple horns
+    sub_horns = build_horn_pair(
+        v3(0.15, 1.66, 1.68),
+        v3(0.26, 1.73, 1.46),
+        v3(0.31, 1.76, 1.24),
+        0.032, 0.006, pal.horn_base, pal.horn_tip, "dragon_horns", 0.06
+    );
+    // Jaw / cheek spikes
+    cheek_spikes = build_horn_pair(
+        v3(0.16, 1.56, 1.72),
+        v3(0.25, 1.55, 1.58),
+        v3(0.28, 1.53, 1.42),
+        0.026, 0.005, pal.horn_base, pal.horn_tip, "dragon_horns", 0.05
+    );
+    // Short nasal horn crest
+    nasal_pts = range(0, 8) |>> fn(i: int) -> Vec3 {
+        quat_curve(v3(0.0, 1.63, 2.22), v3(0.0, 1.70, 2.20), v3(0.0, 1.74, 2.13), i / 7.0)
+    };
+    nasal = tapered_tube(nasal_pts, 0.024, 0.005, 12, 7, pal.horn_base, pal.horn_tip, 0.42, "dragon_horns", 0.04, 5.0);
+    combine([main_horns, sub_horns, cheek_spikes, nasal])
+}
+
+fn build_dorsal_spine(base: Vec3, tip: Vec3, r_base: float, pal_base: Color, pal_tip: Color) -> Surface {
+    mid = add3(lerp3(base, tip, 0.55), v3(0.0, 0.015, 0.02));
+    pts = range(0, 7) |>> fn(i: int) -> Vec3 { quat_curve(base, mid, tip, i / 6.0) };
+    tapered_tube(pts, r_base, 0.004, 10, 6, pal_base, pal_tip, 0.45, "dragon_spines", 0.04, 4.0)
+}
+
+fn build_dorsal_spines(scheme: string) -> Surface {
+    pal = dragon_palette(scheme);
+    // Graded spines along neck, back, and tail
+    spine_specs = [
+        // Neck crest
+        (b: v3(0.0, 1.70, 1.56), h: 0.14, r: 0.026, tilt: -0.10),
+        (b: v3(0.0, 1.64, 1.38), h: 0.16, r: 0.028, tilt: -0.12),
+        (b: v3(0.0, 1.56, 1.18), h: 0.17, r: 0.030, tilt: -0.13),
+        (b: v3(0.0, 1.44, 0.98), h: 0.18, r: 0.032, tilt: -0.13),
+        (b: v3(0.0, 1.34, 0.78), h: 0.19, r: 0.034, tilt: -0.14),
+        // Back / spine
+        (b: v3(0.0, 1.33, 0.52), h: 0.21, r: 0.036, tilt: -0.15),
+        (b: v3(0.0, 1.30, 0.26), h: 0.22, r: 0.036, tilt: -0.15),
+        (b: v3(0.0, 1.24, 0.00), h: 0.20, r: 0.034, tilt: -0.15),
+        (b: v3(0.0, 1.19, -0.26), h: 0.18, r: 0.032, tilt: -0.14),
+        (b: v3(0.0, 1.15, -0.52), h: 0.16, r: 0.030, tilt: -0.13),
+        // Tail ridge
+        (b: v3(0.0, 1.07, -0.82), h: 0.14, r: 0.026, tilt: -0.12),
+        (b: v3(0.0, 0.98, -1.16), h: 0.13, r: 0.024, tilt: -0.11),
+        (b: v3(0.0, 0.89, -1.50), h: 0.12, r: 0.022, tilt: -0.10),
+        (b: v3(0.0, 0.79, -1.84), h: 0.105, r: 0.019, tilt: -0.09),
+        (b: v3(0.0, 0.69, -2.18), h: 0.090, r: 0.017, tilt: -0.08),
+        (b: v3(0.0, 0.59, -2.52), h: 0.075, r: 0.014, tilt: -0.07),
+        (b: v3(0.0, 0.52, -2.84), h: 0.060, r: 0.012, tilt: -0.06),
+    ];
+    spines = spine_specs |>> fn(s: (b: Vec3, h: float, r: float, tilt: float)) -> Surface {
+        tip = add3(s.b, v3(0.0, s.h, s.tilt));
+        s_base = if scheme == "rainbow" { rainbow_color((2.0 - s.b.z) * 0.20, 0.85) } else { pal.horn_base };
+        s_tip = if scheme == "rainbow" { rainbow_color((2.0 - s.b.z) * 0.20 + 0.12, 0.28) } else { pal.horn_tip };
+        build_dorsal_spine(s.b, tip, s.r, s_base, s_tip)
+    };
+    // Arrowhead tail spade blade at DRG_TAIL_TIP
+    spade = gridmesh(res_u: 18, res_v: 14, field: fn(u: float, v: float) -> Vertex {
+        t = v; // 0 = base near tail_5, 1 = sharp tip
+        z = lerp(-3.04, -3.72, t);
+        y_center = lerp(0.47, 0.44, t);
+        // Arrowhead profile flaring out wide near t = 0.35 then sweeping to a crisp point
+        half_w = if t < 0.32 {
+            lerp(0.03, 0.21, smoothstep(0.0, 0.32, t))
+        } else {
+            lerp(0.21, 0.0, pow(smoothstep(0.32, 1.0, t), 1.25))
+        };
+        az = (1.0 - u) * 2.0 * pi;
+        thick = lerp(0.028, 0.004, t);
+        p = v3(half_w * cos(az), y_center + thick * sin(az), z);
+        col = mix_color(pal.horn_base, pal.horn_tip, smoothstep(0.25, 0.95, t));
+        (position: p, color: col)
+    }) |> material(roughness: 0.38, metallic: 0.08, clearcoat: 0.14, clearcoat_roughness: 0.30, name: "dragon_spines");
+    combine([combine(spines), spade])
+}
+
+fn build_claw(base: Vec3, dir: Vec3, length: float, r_base: float, pal_claw: Color) -> Surface {
+    n_dir = norm3(dir);
+    mid = add3(add3(base, scale3(n_dir, length * 0.55)), v3(0.0, 0.014, 0.0));
+    tip = add3(add3(base, scale3(n_dir, length)), v3(0.0, -length * 0.32, 0.0));
+    pts = range(0, 7) |>> fn(i: int) -> Vec3 { quat_curve(base, mid, tip, i / 6.0) };
+    tapered_tube(pts, r_base, 0.003, 10, 6, pal_claw, rgb(0.012, 0.010, 0.012), 0.22, "dragon_claws", 0.0, 4.0)
+}
+
+fn build_all_claws(scheme: string) -> Surface {
+    pal = dragon_palette(scheme);
+    specs_l = [
+        // Front toes + dewclaw
+        (b: v3(0.46, 0.048, 0.83), d: v3(0.0, -0.05, 1.0), l: 0.11, r: 0.026),
+        (b: v3(0.36, 0.048, 0.79), d: v3(-0.35, -0.05, 1.0), l: 0.095, r: 0.023),
+        (b: v3(0.56, 0.048, 0.79), d: v3(0.35, -0.05, 1.0), l: 0.095, r: 0.023),
+        (b: v3(0.33, 0.065, 0.49), d: v3(-0.65, -0.15, -0.60), l: 0.075, r: 0.020),
+        // Hind toes
+        (b: v3(0.42, 0.048, -0.36), d: v3(0.0, -0.05, 1.0), l: 0.11, r: 0.026),
+        (b: v3(0.32, 0.048, -0.40), d: v3(-0.35, -0.05, 1.0), l: 0.095, r: 0.023),
+        (b: v3(0.52, 0.048, -0.40), d: v3(0.35, -0.05, 1.0), l: 0.095, r: 0.023),
+        // Wing wrist thumb claw
+        (b: add3(DRG_W_WRIST, v3(0.02, 0.02, 0.06)), d: v3(0.18, 0.35, 0.90), l: 0.17, r: 0.026),
+    ];
+    claws_l = specs_l |>> fn(s: (b: Vec3, d: Vec3, l: float, r: float)) -> Surface {
+        build_claw(s.b, s.d, s.l, s.r, pal.claw)
+    };
+    claws_r = specs_l |>> fn(s: (b: Vec3, d: Vec3, l: float, r: float)) -> Surface {
+        build_claw(mirror_x(s.b), mirror_x(s.d), s.l, s.r, pal.claw)
+    };
+    combine([combine(claws_l), combine(claws_r)])
+}
+
+// ---------------------------------------------------------------------------
+// Glossy reptilian eyes (vertical slit pupil + metallic gold/amber iris)
+// ---------------------------------------------------------------------------
+
+fn build_dragon_eye(center: Vec3, radius: float, side_sign: float, scheme: string) -> Surface {
+    pal = dragon_palette(scheme);
+    look = norm3(v3(side_sign * 0.72, 0.04, 0.69));
+    ref_up = v3(0.0, 1.0, 0.0);
+    right = norm3(cross3(ref_up, look));
+    up = norm3(cross3(look, right));
+    eye_pt = fn(local: Vec3) -> Vec3 {
+        add3(center, add3(add3(scale3(right, local.x), scale3(up, local.y)), scale3(look, local.z)))
+    };
+
+    iris = gridmesh(res_u: 28, res_v: 12, field: fn(u: float, v: float) -> Vertex {
+        az = (1.0 - u) * 2.0 * pi;
+        polar = v * 1.15;
+        sp = sin(polar);
+        ca = cos(az);
+        sa = sin(az);
+        local = v3(radius * sp * ca, radius * sp * sa, radius * cos(polar));
+        glow = smoothstep(0.80, 0.14, v);
+        vein = noise(149, ca * 9.0, sa * 9.0, v * 5.0);
+        col = mix_color(pal.eye_outer, pal.eye_inner, clamp(glow + vein * 0.18, 0.0, 1.0));
+        limbal = smoothstep(0.75, 0.98, v);
+        col = mix_color(col, rgb(0.015, 0.010, 0.008), limbal * 0.95);
+        (position: eye_pt(local), color: col)
+    }) |> material(roughness: 0.03, metallic: 0.0, clearcoat: 1.0, clearcoat_roughness: 0.02, name: "dragon_eyes");
+
+    pupil = gridmesh(res_u: 20, res_v: 8, field: fn(u: float, v: float) -> Vertex {
+        az = (1.0 - u) * 2.0 * pi;
+        ca = cos(az);
+        sa = sin(az);
+        rx = ca * 0.11 * v;
+        ry = sa * 0.56 * v;
+        polar = sqrt(rx * rx + ry * ry);
+        sp = sin(polar);
+        dx = if polar > 0.0001 { rx / polar } else { 0.0 };
+        dy = if polar > 0.0001 { ry / polar } else { 0.0 };
+        r_p = radius * 1.015;
+        local = v3(r_p * sp * dx, r_p * sp * dy, r_p * cos(polar));
+        (position: eye_pt(local), color: rgb(0.005, 0.004, 0.006))
+    }) |> material(roughness: 0.02, metallic: 0.0, clearcoat: 1.0, clearcoat_roughness: 0.01, name: "dragon_eyes");
+
+    combine([iris, pupil])
+}
+
+// ---------------------------------------------------------------------------
+// Bat-like winged arms and scalloped patagium membranes
+// ---------------------------------------------------------------------------
+
+fn build_wing_panel(
+    root_pt: Vec3,
+    wrist_pt: Vec3,
+    tip_a: Vec3,
+    tip_b: Vec3,
+    scallop_depth: float,
+    side_sign: float,
+    pal_inner: Color,
+    pal_edge: Color,
+    is_rainbow: bool
+) -> Surface {
+    res_u = 20;
+    res_v = 14;
+    sheet = gridmesh(res_u: res_u, res_v: res_v, field: fn(u: float, v: float) -> Vertex {
+        // u = 0 along spar A (wrist -> tip_a), u = 1 along spar B (wrist -> tip_b)
+        // v = 0 at wrist/root edge, v = 1 at scalloped trailing edge
+        leading = lerp3(wrist_pt, root_pt, 0.0);
+        // Fan edge points smoothly between tip_a and tip_b with concave bat-wing scallop
+        trail_lin = lerp3(tip_a, tip_b, u);
+        arch = sin(u * pi);
+        pull_vec = norm3(sub3(wrist_pt, trail_lin));
+        trailing = add3(trail_lin, scale3(pull_vec, arch * scallop_depth));
+        base_p = lerp3(leading, trailing, v);
+
+        // Subtle aerodynamic camber billow + radial membrane crease ripples
+        camber = sin(v * pi) * arch * 0.055;
+        crease = sin(u * pi * 3.0) * v * 0.014;
+        p = add3(base_p, v3(0.0, camber + crease, 0.0));
+
+        vein = smoothstep(0.62, 0.92, abs(noise(223, p.x * 4.5, p.z * 4.5, 0.0)));
+        edge_dark = smoothstep(0.42, 1.0, v);
+        col = if is_rainbow {
+            hue_t = (abs(p.x) - 0.3) * 0.30 + v * 0.16;
+            rb = rainbow_color(hue_t, 0.84);
+            rb_dark = rainbow_color(hue_t + 0.08, 0.24);
+            mix_color(rb, rb_dark, clamp(edge_dark * 0.58 + vein * 0.18, 0.0, 1.0))
+        } else {
+            mix_color(pal_inner, pal_edge, clamp(edge_dark * 0.72 + vein * 0.16, 0.0, 1.0))
+        };
+        (position: p, color: col)
+    });
+    // Slight watertight thickness so membranes catch crisp light on both sides
+    irid = if is_rainbow { 0.80 } else { 0.0 };
+    solidify(sheet, thickness: 0.012)
+        |> material(roughness: 0.42, metallic: 0.05, iridescence: irid, iridescence_ior: 1.45, name: "dragon_wing_membrane")
+}
+
+fn build_wing_inner_panel(
+    shoulder: Vec3,
+    elbow: Vec3,
+    wrist: Vec3,
+    tip_f4: Vec3,
+    flank: Vec3,
+    pal_inner: Color,
+    pal_edge: Color,
+    is_rainbow: bool
+) -> Surface {
+    res_u = 22;
+    res_v = 14;
+    sheet = gridmesh(res_u: res_u, res_v: res_v, field: fn(u: float, v: float) -> Vertex {
+        // Leading curve: shoulder -> elbow -> wrist
+        lead = if u < 0.5 {
+            lerp3(shoulder, elbow, u * 2.0)
+        } else {
+            lerp3(elbow, wrist, (u - 0.5) * 2.0)
+        };
+        // Trailing curve: flank -> concave scalloped edge -> tip_f4
+        trail_lin = lerp3(flank, tip_f4, u);
+        arch = sin(u * pi);
+        pull_vec = norm3(sub3(elbow, trail_lin));
+        trailing = add3(trail_lin, scale3(pull_vec, arch * 0.24));
+        base_p = lerp3(lead, trailing, v);
+        camber = sin(v * pi) * arch * 0.065;
+        p = add3(base_p, v3(0.0, camber, 0.0));
+        edge_dark = smoothstep(0.48, 1.0, v);
+        col = if is_rainbow {
+            hue_t = (abs(p.x) - 0.2) * 0.28 + v * 0.14;
+            rb = rainbow_color(hue_t, 0.80);
+            rb_dark = rainbow_color(hue_t + 0.08, 0.24);
+            mix_color(rb, rb_dark, clamp(edge_dark * 0.55, 0.0, 1.0))
+        } else {
+            mix_color(pal_inner, pal_edge, clamp(edge_dark * 0.68, 0.0, 1.0))
+        };
+        (position: p, color: col)
+    });
+    irid = if is_rainbow { 0.80 } else { 0.0 };
+    solidify(sheet, thickness: 0.014)
+        |> material(roughness: 0.42, metallic: 0.05, iridescence: irid, iridescence_ior: 1.45, name: "dragon_wing_membrane")
+}
+
+fn build_wing_side(side_sign: float, scheme: string) -> Surface {
+    pal = dragon_palette(scheme);
+    xf = if side_sign > 0.0 { fn(p: Vec3) -> Vec3 { p } } else { mirror_x };
+
+    shoulder = xf(DRG_W_SHOULDER);
+    elbow    = xf(DRG_W_ELBOW);
+    wrist    = xf(DRG_W_WRIST);
+    f1       = xf(DRG_W_F1_TIP);
+    f2       = xf(DRG_W_F2_TIP);
+    f3       = xf(DRG_W_F3_TIP);
+    f4       = xf(DRG_W_F4_TIP);
+    flank    = xf(DRG_W_FLANK);
+
+    // Sculpted continuous wing arm (shoulder -> elbow -> wrist) with smooth joint knuckles
+    elbow_blend = add3(elbow, v3(0.0, 0.02, -0.02));
+    arm_pts = range(0, 20) |>> fn(i: int) -> Vec3 {
+        t = i / 19.0;
+        if t < 0.5 {
+            lerp3(shoulder, elbow_blend, t * 2.0)
+        } else {
+            lerp3(elbow_blend, wrist, (t - 0.5) * 2.0)
+        }
+    };
+    f1_pts    = range(0, 12) |>> fn(i: int) -> Vec3 { quat_curve(wrist, lerp3(wrist, f1, 0.5), f1, i / 11.0) };
+    f2_pts    = range(0, 12) |>> fn(i: int) -> Vec3 { quat_curve(wrist, lerp3(wrist, f2, 0.5), f2, i / 11.0) };
+    f3_pts    = range(0, 12) |>> fn(i: int) -> Vec3 { quat_curve(wrist, lerp3(wrist, f3, 0.5), f3, i / 11.0) };
+    f4_pts    = range(0, 12) |>> fn(i: int) -> Vec3 { quat_curve(wrist, lerp3(wrist, f4, 0.5), f4, i / 11.0) };
+
+    arm_main  = tapered_tube(arm_pts, 0.092, 0.056, 16, 20, pal.scale_dark, pal.scale_mid, 0.42, "dragon_wing_arm", 0.055, 7.0);
+    make_cap = fn(center: Vec3, radius: float, col: Color) -> Surface {
+        gridmesh(res_u: 14, res_v: 10, field: fn(u: float, v: float) -> Vertex {
+            az = u * 2.0 * pi;
+            polar = v * pi;
+            sp = sin(polar);
+            p = add3(center, v3(radius * sp * cos(az), radius * cos(polar), radius * sp * sin(az)));
+            (position: p, color: col)
+        }) |> material(roughness: 0.42, metallic: 0.05, clearcoat: 0.12, clearcoat_roughness: 0.35, name: "dragon_wing_arm")
+    };
+    elbow_cap = make_cap(elbow_blend, 0.068, pal.scale_dark);
+    wrist_cap = make_cap(wrist, 0.058, pal.scale_mid);
+    finger_1  = tapered_tube(f1_pts,    0.044, 0.011, 10, 11, pal.scale_mid, pal.horn_tip,   0.42, "dragon_wing_arm", 0.0, 4.0);
+    finger_2  = tapered_tube(f2_pts,    0.038, 0.009, 10, 11, pal.scale_mid, pal.horn_tip,   0.42, "dragon_wing_arm", 0.0, 4.0);
+    finger_3  = tapered_tube(f3_pts,    0.032, 0.008, 10, 11, pal.scale_mid, pal.horn_tip,   0.42, "dragon_wing_arm", 0.0, 4.0);
+    finger_4  = tapered_tube(f4_pts,    0.026, 0.007, 10, 11, pal.scale_mid, pal.horn_tip,   0.42, "dragon_wing_arm", 0.0, 4.0);
+
+    // Scalloped bat-like wing membrane panels
+    is_rb = scheme == "rainbow";
+    p12 = build_wing_panel(shoulder, wrist, f1, f2, 0.26, side_sign, pal.membrane_inner, pal.membrane_edge, is_rb);
+    p23 = build_wing_panel(shoulder, wrist, f2, f3, 0.22, side_sign, pal.membrane_inner, pal.membrane_edge, is_rb);
+    p34 = build_wing_panel(shoulder, wrist, f3, f4, 0.19, side_sign, pal.membrane_inner, pal.membrane_edge, is_rb);
+    pin = build_wing_inner_panel(shoulder, elbow_blend, wrist, f4, flank, pal.membrane_inner, pal.membrane_edge, is_rb);
+
+    combine([arm_main, elbow_cap, wrist_cap, finger_1, finger_2, finger_3, finger_4, p12, p23, p34, pin])
+}
+
+// ---------------------------------------------------------------------------
+// Explicit skin weights for clean rigging
+// ---------------------------------------------------------------------------
+
+fn dragon_skin_field(pos: Vec3, part: string, zone: string) -> [(joint: string, weight: float)] {
+    if part == "dragon_eyes" || part == "dragon_horns" {
+        [(joint: "head", weight: 1.0)]
+    } else if part == "dragon_wing_membrane" || part == "dragon_wing_arm" {
+        abs_x = abs(pos.x);
+        if abs_x < 0.72 {
+            j = if pos.x >= 0.0 { "l_wing_shoulder" } else { "r_wing_shoulder" };
+            [(joint: j, weight: 0.75), (joint: "chest", weight: 0.25)]
+        } else if abs_x < 1.48 {
+            je = if pos.x >= 0.0 { "l_wing_elbow" } else { "r_wing_elbow" };
+            jw = if pos.x >= 0.0 { "l_wing_wrist" } else { "r_wing_wrist" };
+            [(joint: je, weight: 0.65), (joint: jw, weight: 0.35)]
+        } else {
+            jw = if pos.x >= 0.0 { "l_wing_wrist" } else { "r_wing_wrist" };
+            jf = if pos.x >= 0.0 { "l_wing_f2" } else { "r_wing_f2" };
+            [(joint: jw, weight: 0.50), (joint: jf, weight: 0.50)]
+        }
+    } else if part == "dragon_claws" && pos.y > 1.2 {
+        jw = if pos.x >= 0.0 { "l_wing_wrist" } else { "r_wing_wrist" };
+        [(joint: jw, weight: 1.0)]
+    } else {
+        // Fall back to automatic distance-based weighting for torso, neck, limbs, tail, spines, foot claws
+        []
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Full dragon assembly
+// ---------------------------------------------------------------------------
+
+fn build_dragon(color_scheme: string = "crimson", scale: float = 1.0) -> Surface {
+    body_raw = sdf_mesh(
+        min: v3(-0.76, -0.04, -3.50),
+        max: v3( 0.76,  1.88,  2.42),
+        res_x: 80,
+        res_y: 84,
+        res_z: 196,
+        eval_sdf: dragon_body_sdf,
+        shade: fn(point: Vec3, normal: Vec3) -> Color {
+            rgb(0.24, 0.05, 0.04)
+        }
+    );
+    body_opt = simplify(body_raw, target_ratio: 0.85, max_error: 0.0004);
+    body_smooth = smooth_mesh(body_opt, iterations: 2, strength: 0.35);
+    // Real 3D geometric scale & belly-scute relief so scales read in clay and grazing light
+    body_relief = map_vertices(body_smooth, recompute_normals: true, field: fn(pos: Vec3, norm: Vec3, uv: uv, col: Color) -> (position: Vec3, normal: Vec3, uv: uv, color: Color) {
+        // Taper displacement slightly on toes/soles so feet stay grounded cleanly
+        sole_mask = smoothstep(0.02, 0.14, pos.y);
+        h = dragon_scale_height(pos, norm);
+        disp = (h - 0.35) * 0.011 * sole_mask;
+        (position: add3(pos, scale3(norm, disp)), normal: norm, uv: uv, color: col)
+    });
+    body_uv = unwrap_box_uvs(body_relief, gutter: 0.02);
+    body_irid = if color_scheme == "rainbow" { 0.90 } else { 0.0 };
+    body_baked = bake(
+        body_uv,
+        self_occlude: true,
+        rays: 8,
+        radius: 0.32,
+        strength: 0.55,
+        target: "texture",
+        resolution: 1024,
+        shade: fn(point: Vec3, normal: Vec3) -> (
+            color: Color,
+            roughness: float,
+            metallic: float,
+            normal: Vec3,
+            tangent: Vec3,
+        ) {
+            dragon_skin_shade(color_scheme, point, normal)
+        }
+    ) |> material(roughness: 0.38, metallic: 0.10, clearcoat: 0.22, clearcoat_roughness: 0.22, iridescence: body_irid, iridescence_ior: 1.45, name: "dragon_body");
+
+    eye_l = build_dragon_eye(DRG_EYE_L, 0.042, 1.0, color_scheme);
+    eye_r = build_dragon_eye(mirror_x(DRG_EYE_L), 0.042, -1.0, color_scheme);
+    horns = build_dragon_horns(color_scheme);
+    spines = build_dorsal_spines(color_scheme);
+    claws = build_all_claws(color_scheme);
+    wing_l = build_wing_side(1.0, color_scheme);
+    wing_r = build_wing_side(-1.0, color_scheme);
+
+    assembled = combine([body_baked, eye_l, eye_r, horns, spines, claws, wing_l, wing_r]);
+    weighted = skin_weights(assembled, DRAGON_JOINTS, field: dragon_skin_field, sharpness: 3.4);
+    rigged = skin(weighted, DRAGON_JOINTS, sharpness: 3.4);
+
+    if scale == 1.0 {
+        rigged
+    } else {
+        place(rigged, on: yaw_frame(v3(0.0, 0.0, 0.0), 0.0, scale))
+    }
+}
+
+fn main(color_scheme: string = "rainbow") -> Surface = build_dragon(color_scheme, 1.0);
