@@ -513,14 +513,15 @@ fn build_eyelids(side: float, target: Surface, z_override: float = -1000.0) -> S
         creases: canthus_creases,
     ) |> orient_outward();
 
-    // Watertight clay backing disc spanning well beyond the entire orbital cavity
+    // Compact clay backing disc tucked strictly behind the eyeball/eyelids so its outer
+    // corners never poke vertically through the temple skin next to the lateral canthus.
     liner_band = (
         field: fn(u: float, t: float) -> Vertex {
             s_x = u * 2.0 - 1.0;
             s_y = t * 2.0 - 1.0;
-            px = cx + s_x * 0.025;
-            py = cy + s_y * 0.018;
-            pz = cz - 0.0040 - 0.0040 * (s_x * s_x + s_y * s_y);
+            px = cx + s_x * 0.015;
+            py = cy + s_y * 0.011;
+            pz = cz - 0.0085 - 0.0065 * (s_x * s_x + s_y * s_y);
             (position: v3(px, py, pz), color: h.clay_color)
         },
         res_v: 6,
@@ -668,105 +669,150 @@ fn build_eyebrow(side: float, target: Surface) -> Surface {
 ///     mentolabial, pogonion, and cervicomental web).
 ///   - Off-midline lateral relief kernels (`orbital_hollow`, `brow_arch`, `zygoma`, `buccal_hollow`,
 ///     `nose_alae`, `alar_sulcus`, `nostril_hollow`, `nasolabial`, `scm_tendon`, `jaw_edge`).
+/// Small watertight quad-ellipsoid primitive for true-3D `smooth_union` facial sub-assemblies.
+fn ellipsoid_solid(center: Vec3, radii: Vec3, color: Color, subdivide: int = 2) -> Surface {
+    cage = make_quad_ellipsoid_cage(center: center, radii: radii, segments: 8, rings: 6);
+    cage_to_surface(cage: cage, loops: [], subdivide: subdivide, color: color, name: "clay")
+        |> orient_outward()
+}
+
+/// Builds a smooth, continuous, watertight 3D `quad_mesh` prism along a sequence of
+/// cross-section rings `(center, rx, ry, rz)` with front/back thickness for `smooth_union`.
+/// Zero beaded-sphere lumps; pure smooth C2 Catmull-Clark surfaces.
+fn solid_wedge_tube(rings: [[Vec3]], color: Color, subdivide: int = 2) -> Surface {
+    n_rings = len(rings);
+    m = len(rings[0]);
+    verts = range(0, n_rings * m) |>> fn(idx: int) -> Vec3 {
+        r = int(floor(idx / m));
+        c = idx - r * m;
+        rings[r][c]
+    };
+    side_quads = range(0, (n_rings - 1) * m) |>> fn(idx: int) -> Quad {
+        r = int(floor(idx / m));
+        c = idx - r * m;
+        c_next = (c + 1) % m;
+        quad(r * m + c, r * m + c_next, (r + 1) * m + c_next, (r + 1) * m + c)
+    };
+    // Cap start (r=0) and end (r=n_rings-1) for m == 4 rectangular/chamfered cross-sections
+    all_quads = range(0, len(side_quads) + 2) |>> fn(i: int) -> Quad {
+        if i < len(side_quads) {
+            side_quads[i]
+        } else if i == len(side_quads) {
+            quad(0, 3, 2, 1)
+        } else {
+            b = (n_rings - 1) * m;
+            quad(b, b + 1, b + 2, b + 3)
+        }
+    };
+    quad_mesh(verts, all_quads, loops: [], subdivide: subdivide, color: color, name: "clay")
+        |> orient_outward()
+}
+
+/// True-3D nasal sub-assembly: ONE continuous straight dorsal wedge + smooth tip + alar wings
+/// + columella, returned as individual solids so `smooth_union` blends seamlessly across all parts.
+fn build_nose_solids() -> [Surface] {
+    c = human_landmarks.clay_color;
+    // 4-corner chamfered cross-section ring (back-left, back-right, front-right, front-left)
+    nose_ring = fn(y: float, z_back: float, z_front: float, hw_back: float, hw_front: float) -> [Vec3] {
+        [
+            v3(-hw_back,  y, z_back),
+            v3( hw_back,  y, z_back),
+            v3( hw_front, y, z_front),
+            v3(-hw_front, y, z_front),
+        ]
+    };
+    // Straight dorsal ridge from subnasale underside -> pronasale tip -> straight bridge -> nasion
+    // (pulled back ~5.5mm from measured `bust_right_ref.png` silhouette diff)
+    nose_wedge = solid_wedge_tube(
+        [
+            nose_ring(1.6315, 0.0820, 0.0975, 0.0090, 0.0052), // subnasale / columella base
+            nose_ring(1.6400, 0.0800, 0.1055, 0.0145, 0.0085), // underside / lower tip break
+            nose_ring(1.6479, 0.0790, 0.1108, 0.0155, 0.0092), // pronasale tip peak
+            nose_ring(1.6690, 0.0760, 0.0998, 0.0135, 0.0068), // straight mid-bridge
+            nose_ring(1.6904, 0.0740, 0.0908, 0.0120, 0.0058), // nasion root
+        ],
+        c,
+        subdivide: 2,
+    );
+    alar_left  = ellipsoid_solid(v3(-0.0128, 1.6398, 0.0940), v3(0.0070, 0.0072, 0.0090), c);
+    alar_right = ellipsoid_solid(v3( 0.0128, 1.6398, 0.0940), v3(0.0070, 0.0072, 0.0090), c);
+    tip_dome   = ellipsoid_solid(v3( 0.0000, 1.6476, 0.1065), v3(0.0082, 0.0068, 0.0082), c);
+    [nose_wedge, alar_left, alar_right, tip_dome]
+}
+
+/// True-3D continuous mandibular U-bar: ONE smooth horseshoe sweeping gonion L -> body L ->
+/// flat projecting chin shelf (pogonion/menton) -> body R -> gonion R. Zero beaded lumps.
+fn build_chin_jaw_solid() -> Surface {
+    c = human_landmarks.clay_color;
+    // 4-corner section (inner-top, inner-bot, outer-bot, outer-top) swept smoothly around the jaw
+    jaw_sec = fn(cx: float, cy: float, cz: float, nx: float, nz: float, half_t: float, h_bot: float, h_top: float) -> [Vec3] {
+        [
+            v3(cx - nx * half_t, cy + h_top, cz - nz * half_t),
+            v3(cx - nx * half_t, cy - h_bot, cz - nz * half_t),
+            v3(cx + nx * half_t, cy - h_bot, cz + nz * half_t),
+            v3(cx + nx * half_t, cy + h_top, cz + nz * half_t),
+        ]
+    };
+    // Chin/mandibular U-bar dropped ~6mm at menton & pulled back ~2-4mm at pogonion
+    // directly from the measured `bust_right_ref.png` diff overlay.
+    solid_wedge_tube(
+        [
+            jaw_sec(-0.052, 1.614, 0.004, -1.00, 0.10, 0.0090, 0.0095, 0.014), // left gonion
+            jaw_sec(-0.044, 1.594, 0.028, -0.88, 0.47, 0.0098, 0.0095, 0.014), // left ramus/body
+            jaw_sec(-0.026, 1.580, 0.054, -0.60, 0.80, 0.0102, 0.0100, 0.015), // left mandibular body
+            jaw_sec(-0.009, 1.574, 0.071, -0.22, 0.97, 0.0105, 0.0110, 0.016), // left menton corner
+            jaw_sec( 0.000, 1.572, 0.074,  0.00, 1.00, 0.0108, 0.0110, 0.016), // pogonion / chin tip
+            jaw_sec( 0.009, 1.574, 0.071,  0.22, 0.97, 0.0105, 0.0110, 0.016), // right menton corner
+            jaw_sec( 0.026, 1.580, 0.054,  0.60, 0.80, 0.0102, 0.0100, 0.015), // right mandibular body
+            jaw_sec( 0.044, 1.594, 0.028,  0.88, 0.47, 0.0098, 0.0095, 0.014), // right ramus/body
+            jaw_sec( 0.052, 1.614, 0.004,  1.00, 0.10, 0.0090, 0.0095, 0.014), // right gonion
+        ],
+        c,
+        subdivide: 2,
+    )
+}
+
 fn sculpt_head_cage_features(base_surf: Surface) -> Surface {
     p = head_cage_proportions();
     cp = head_cage_params;
-    y_mouth = p.y_chin_eff + 0.36 * p.brow_to_chin + cp.mouth_y_offset;
 
-    // Phase 1: Broad, soft cheek/temple/neck planes relaxed smoothly with zero sharp cliffs.
-    smoothed = displace(base_surf, recompute_normals: true, field: fn(pos: Vec3, normal: Vec3, _uv: uv) -> Vec3 {
+    // Phase 1: Uniform high-res `smooth_union` (`res: 128`, NO `refine` boxes) on closed watertight
+    // inputs, then light Taubin polish (`smooth_mesh(2, 0.25)`) to erase dual-contouring facets.
+    nose_parts = build_nose_solids();
+    jaw_bar = build_chin_jaw_solid();
+    fused = smooth_union(
+        [base_surf, nose_parts[0], nose_parts[1], nose_parts[2], nose_parts[3], jaw_bar],
+        blend: 0.0125,
+        res: 128,
+        color: human_landmarks.clay_color,
+        name: "clay",
+    ) |> smooth_mesh(iterations: 2, strength: 0.25);
+
+    // Phase 2: Crisp micro-detailing ONLY (angled teardrop nostrils, alar-facial sulcus,
+    // philtrum, stomion shadow, commissures, tubercle, lower-lip lobes) — zero smooth_mesh after.
+    displace(fused, recompute_normals: true, field: fn(pos: Vec3, normal: Vec3, _uv: uv) -> Vec3 {
         ax = abs(pos.x);
         y = pos.y;
         z = pos.z;
         p_sym = v3(ax, y, z);
-        front_w = smoothstep(0.08, 0.55, normal.z);
-        front_side_w = smoothstep(-0.15, 0.45, normal.z);
 
-        orbital_hollow = -0.0014 * kernel_ellipsoid_3d(p_sym, v3(0.0320, p.y_eye_eff + 0.001, p.z_brow - 0.004), v3(0.0240, 0.0170, 0.038)) * front_w;
-        brow_arch = (cp.brow_proj * 0.42) * kernel_capsule_2d(ax, y, 0.020, p.y_brow_eff + 0.001, 0.064, p.y_brow_eff - 0.002, 0.026) * front_side_w;
-        zygoma = (cp.zygoma_amp * 0.45) * kernel_capsule_2d(ax, y, 0.030, p.y_eye_eff - 0.020, 0.060, p.y_eye_eff - 0.008, 0.028) * front_side_w;
-        scm_w = smoothstep(p.y_chin_eff - 0.004, p.y_neck_base - 0.012, y) * smoothstep(-0.20, 0.45, normal.z);
-        scm_tendon = (cp.scm_amp * 1.15) * kernel_capsule_2d(ax, y, 0.048, p.y_chin_eff + 0.010, 0.014, human_landmarks.y_neck_base - 0.020, 0.014) * scm_w;
-
-        dn = orbital_hollow + brow_arch + zygoma + scm_tendon;
-        v3(normal.x * dn, normal.y * dn, normal.z * dn)
-    }) |> smooth_mesh(iterations: 2, strength: 0.22);
-
-    // Phase 2: Measure exact smoothed midline Z AFTER `smooth_mesh` so the hard profile
-    // projection cancels 100% of Catmull-Clark + smoothing shrinkage on the chin/submental
-    // shelf AND straight nose dorsum/tip/nasion. Pin only the lip span (`1.595..1.6285`)
-    // so the concentric mouth quad patch owns the lip cushions directly.
-    n_lm = len(head_sagittal_landmarks);
-    dz_knots = range(0, n_lm) |>> fn(i: int) -> (y: float, z: float) {
-        lm = head_sagittal_landmarks[i];
-        if i == 0 || i == n_lm - 1 || (lm.y >= 1.5950 && lm.y <= 1.6285) {
-            (y: lm.y, z: 0.0)
-        } else {
-            hit = raycast(smoothed, v3(0.0, lm.y, 0.25), v3(0.0, 0.0, -1.0), max_dist: 0.35);
-            base_z = if hit.hit { hit.position.z } else { lm.z };
-            (y: lm.y, z: lm.z - base_z)
-        }
-    };
-
-    // Apply hard profile projection + fine nasal, philtral, and lip anatomy with NO
-    // post-detail `smooth_mesh` (keeps nose dorsum, wings, chin, and lips crisp).
-    displace(smoothed, recompute_normals: true, field: fn(pos: Vec3, normal: Vec3, _uv: uv) -> Vec3 {
-        ax = abs(pos.x);
-        y = pos.y;
-        z = pos.z;
-        p_sym = v3(ax, y, z);
-        front_w = smoothstep(0.08, 0.55, normal.z);
-
-        // --- Hard post-smooth midline profile (chin/submental + straight nose dorsum) ---
-        dz_curve = eval_nonuniform_monotone_yz(dz_knots, y);
-        lip_clear = 1.0 - smoothstep(1.5935, 1.5985, y) * (1.0 - smoothstep(1.6255, 1.6305, y));
-        nose_band = smoothstep(1.6285, 1.6360, y) * (1.0 - smoothstep(1.6890, 1.7020, y));
-        chin_band = 1.0 - smoothstep(1.5880, 1.5960, y);
-        brow_band = smoothstep(1.6900, 1.7020, y);
-
-        // Narrow tapered dorsal ridge on the nose (tip wider than nasion), broad smooth shelf on chin
-        nose_hw = lerp(0.0155, 0.0090, smoothstep(1.6480, 1.6904, y));
-        chin_hw = 0.036;
-        brow_hw = 0.034;
-        lat_hw = lerp(0.022, nose_hw, nose_band);
-        lat_hw = lerp(lat_hw, chin_hw, chin_band);
-        lat_hw = lerp(lat_hw, brow_hw, brow_band);
-        profile_dz = dz_curve * wendland_c2(ax / max_f(0.008, lat_hw)) * front_w * lip_clear;
-
-        // --- Fine nose & nostril detailing (on the high-res subdivided patch) ---
-        nose_mask = smoothstep(0.025, 0.015, ax) * smoothstep(1.630, 1.634, y) * (1.0 - smoothstep(1.662, 1.672, y)) * smoothstep(0.080, 0.095, z);
-
-        // Angled teardrop nostril cavities (~30 deg convergence toward the tip apex):
-        // narrow anterior/medial apex + rounder posterior sill pocket, zero bleed into columella.
+        // --- Angled teardrop nostril cavities + crisp alar-facial sulcus ---
+        nose_mask = smoothstep(0.026, 0.015, ax) * smoothstep(1.629, 1.633, y) * (1.0 - smoothstep(1.662, 1.672, y)) * smoothstep(0.080, 0.095, z);
         columella_guard = smoothstep(0.0034, 0.0056, ax);
-        t_rot_x = (ax - 0.0084) * 0.866 + (y - 1.6378) * 0.500;
-        t_rot_y = -(ax - 0.0084) * 0.500 + (y - 1.6378) * 0.866;
-        t_z = (z - 0.0990) / 0.0115;
-        nostril_r = sqrt(pow(t_rot_x / 0.0046, 2.0) + pow(t_rot_y / 0.0029, 2.0) + t_z * t_z);
-        nostril_carve = (cp.nose_nostril_depth * 0.82) * columella_guard * wendland_c2(nostril_r) * nose_mask;
+        t_rot_x = (ax - 0.0086) * 0.866 + (y - 1.6378) * 0.500;
+        t_rot_y = -(ax - 0.0086) * 0.500 + (y - 1.6378) * 0.866;
+        t_z = (z - 0.0990) / 0.0120;
+        nostril_r = sqrt(pow(t_rot_x / 0.0046, 2.0) + pow(t_rot_y / 0.0030, 2.0) + t_z * t_z);
+        nostril_carve = (cp.nose_nostril_depth * 0.68) * columella_guard * wendland_c2(nostril_r) * nose_mask;
+        sulcus_carve = (cp.nose_sulcus_depth * 0.65) * kernel_capsule_2d(ax, y, 0.0168, 1.6468, 0.0202, 1.6372, 0.0044) * nose_mask * smoothstep(-0.15, 0.45, normal.z);
 
-        // Rolled fleshy alar rim framing the outer/lower border of each nostril opening
-        alar_rim = 0.0012 * kernel_capsule_2d(ax, y, 0.0072, 1.6412, 0.0148, 1.6372, 0.0028) * nose_mask * smoothstep(-0.20, 0.35, normal.z);
-        // Soft nostril sill ridge anchoring the posterior wing into the cheek/subnasale
-        nasal_sill = 0.0007 * kernel_capsule_2d(ax, y, 0.0056, 1.6346, 0.0138, 1.6352, 0.0024) * nose_mask * smoothstep(0.0, 0.50, normal.z);
-        // Crisp curving alar-facial sulcus separating the rounded wing from the cheek
-        sulcus_carve = (cp.nose_sulcus_depth * 0.80) * kernel_capsule_2d(ax, y, 0.0168, 1.6468, 0.0202, 1.6372, 0.0038) * nose_mask * smoothstep(-0.15, 0.45, normal.z);
-
-        // Subtle twin lower-lateral tip domes flanking a faint midline tip crease + supratip break
-        tip_domes = 0.0009 * kernel_ellipsoid_3d(p_sym, v3(0.0042, 1.6488, 0.1110), v3(0.0048, 0.0046, 0.0095)) * nose_mask;
-        tip_split = -0.0003 * kernel_ellipsoid_3d(p_sym, v3(0.0, 1.6478, 0.1115), v3(0.0022, 0.0032, 0.0080)) * nose_mask;
-        supratip_dip = -0.0005 * kernel_ellipsoid_3d(p_sym, v3(0.0, 1.6565, 0.1070), v3(0.0085, 0.0048, 0.0100)) * nose_mask;
-
-        // Central columella reinforcement flaring subtly at the footplates (y >= 1.6345)
-        columella_ridge = 0.0011 * (1.0 - smoothstep(0.0022, 0.0048, ax)) * kernel_capsule_2d(0.0, y, 0.0, 1.6412, 0.0, 1.6350, 0.0032) * nose_mask;
-
-        // --- Philtrum (smoothly blended into subnasale/columella with zero horizontal fold) ---
+        // --- Philtrum ---
         philtrum_mask = smoothstep(0.015, 0.007, ax) * smoothstep(1.617, 1.622, y) * (1.0 - smoothstep(1.6270, 1.6335, y)) * smoothstep(0.082, 0.095, z) * smoothstep(0.0, 0.55, normal.z);
         philtral_dimple = -0.0010 * kernel_capsule_2d(ax, y, 0.0, 1.6290, 0.0, 1.6228, 0.0034) * philtrum_mask;
         philtral_cols = 0.0010 * kernel_capsule_2d(ax, y, 0.0036, 1.6290, 0.0056, 1.6228, 0.0030) * philtrum_mask;
         cupids_bow_dip = -0.0004 * kernel_ellipsoid_3d(p_sym, v3(0.0, 1.6228, 0.0990), v3(0.0032, 0.0028, 0.0065)) * philtrum_mask;
 
-        // --- Fine mouth & lip detailing (on the dedicated all-quad mouth patch) ---
+        // --- Fine mouth & lip detailing ---
         lw = clamp(cp.lip_half_width, 0.022, 0.036);
         dy_m = cp.mouth_y_offset;
         y_stom_c = 1.6142 + dy_m;
@@ -776,22 +822,17 @@ fn sculpt_head_cage_features(base_surf: Surface) -> Surface {
 
         stom_dist = abs(y - y_stom_arc);
         stom_lat_fade = 1.0 - smoothstep(lw * 0.72, lw * 1.00, ax);
-        stomion_carve = 0.0005 * wendland_c2(stom_dist / 0.0022) * stom_lat_fade * mouth_mask;
-        commissure_carve = 0.0012 * kernel_ellipsoid_3d(p_sym, v3(lw * 0.94, y_stom_c - 0.0005, 0.0880), v3(0.0054, 0.0046, 0.0140)) * mouth_mask;
+        stomion_carve = 0.0007 * wendland_c2(stom_dist / 0.0024) * stom_lat_fade * mouth_mask;
+        commissure_carve = 0.0007 * kernel_ellipsoid_3d(p_sym, v3(lw * 0.94, y_stom_c - 0.0005, 0.0880), v3(0.0066, 0.0054, 0.0150)) * mouth_mask;
         upper_tubercle = 0.0009 * kernel_ellipsoid_3d(p_sym, v3(0.0, 1.6172 + dy_m, 0.1000), v3(0.0055, 0.0032, 0.0100)) * mouth_mask;
         lower_lobes = 0.0011 * kernel_ellipsoid_3d(p_sym, v3(0.0066, 1.6088 + dy_m, 0.0985), v3(0.0090, 0.0048, 0.0120)) * mouth_mask;
         lower_cleft = -0.0003 * kernel_ellipsoid_3d(p_sym, v3(0.0, 1.6092 + dy_m, 0.0988), v3(0.0030, 0.0036, 0.0100)) * mouth_mask;
-        y_up_v = (1.6222 + dy_m) + 0.0010 * sin(clamp(ax / max_f(0.004, lw * 0.25), 0.0, 1.0) * 1.5708) * (1.0 - smoothstep(lw * 0.24, lw * 0.86, ax)) - 0.0042 * (u_m * u_m);
-        upper_vermilion_roll = 0.0004 * wendland_c2(abs(y - y_up_v) / 0.0036) * (1.0 - smoothstep(lw * 0.66, lw * 0.94, ax)) * mouth_mask;
-        y_low_v = (1.6024 + dy_m) + 0.0030 * (u_m * u_m);
-        lower_vermilion_roll = 0.0004 * wendland_c2(abs(y - y_low_v) / 0.0040) * (1.0 - smoothstep(lw * 0.60, lw * 0.88, ax)) * mouth_mask;
 
         v3(
             0.0,
-            nostril_carve * 0.55 - alar_rim * 0.15,
-            profile_dz
-            - nostril_carve - sulcus_carve + alar_rim + nasal_sill + tip_domes + tip_split + supratip_dip + columella_ridge + philtral_dimple + philtral_cols + cupids_bow_dip
-            - stomion_carve - commissure_carve + upper_tubercle + lower_lobes + lower_cleft + upper_vermilion_roll + lower_vermilion_roll,
+            nostril_carve * 0.65,
+            -nostril_carve - sulcus_carve + philtral_dimple + philtral_cols + cupids_bow_dip
+            - stomion_carve - commissure_carve + upper_tubercle + lower_lobes + lower_cleft,
         )
     }) |> material(name: "clay", roughness: 0.78, metallic: 0.0)
 }
