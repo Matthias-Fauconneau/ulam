@@ -64,7 +64,7 @@ def load_parts(glb_path: str) -> tuple[trimesh.Trimesh, dict[str, trimesh.Trimes
             f"Found parts: {sorted(parts.keys())}"
         )
     skin = parts["skin"]
-    skin.merge_vertices()
+    skin.merge_vertices(merge_tex=True, merge_norm=True)
     skin.fix_normals()
     return skin, parts
 
