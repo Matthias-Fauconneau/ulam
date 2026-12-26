@@ -1003,6 +1003,9 @@ class SilhouetteFitter:
         self.evaluation_count = 0
         self.best_result: EvaluationResult | None = None
         self._lock = threading.Lock()
+        self._thread_local = threading.local()
+        self._workers: list[subprocess.Popen[str]] = []
+        self._worker_enabled = True
 
     def _prepare_module_paths(
         self, param_values: dict[str, float], eval_dir: Path, use_coarse: bool = True
@@ -1060,6 +1063,58 @@ class SilhouetteFitter:
                 f"stderr: {completed.stderr[-1200:]}"
             )
         return glb_path
+
+    def _get_worker(self) -> subprocess.Popen[str] | None:
+        if not self._worker_enabled:
+            return None
+        proc = getattr(self._thread_local, "worker", None)
+        if proc is not None and proc.poll() is None:
+            return proc
+        try:
+            proc = subprocess.Popen(
+                [self.glbviewer_binary, "--worker"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+            )
+            self._thread_local.worker = proc
+            with self._lock:
+                self._workers.append(proc)
+            return proc
+        except OSError:
+            self._worker_enabled = False
+            return None
+
+    def close_workers(self) -> None:
+        with self._lock:
+            workers = list(self._workers)
+            self._workers.clear()
+        for proc in workers:
+            if proc.poll() is None:
+                try:
+                    if proc.stdin is not None:
+                        proc.stdin.write(json.dumps({"quit": True}) + "\n")
+                        proc.stdin.flush()
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    proc.kill()
+
+    def _render_batches_worker(self, batches: list[list[str]]) -> bool:
+        proc = self._get_worker()
+        if proc is None or proc.stdin is None or proc.stdout is None:
+            return False
+        try:
+            proc.stdin.write(json.dumps({"batches": batches}) + "\n")
+            proc.stdin.flush()
+            line = proc.stdout.readline()
+            if not line:
+                return False
+            resp = json.loads(line)
+            return bool(resp.get("ok"))
+        except Exception:
+            return False
 
     def _render_views(
         self,
@@ -1349,22 +1404,78 @@ class SilhouetteFitter:
         start_time = time.monotonic()
         try:
             glb_path = self._compile_model(param_values, eval_dir)
-            render_paths = [eval_dir / f"{view_ref.view_name}.png" for view_ref in self.view_references]
-            self._render_views(glb_path, render_paths)
             normals_render_paths: dict[str, Path] | None = None
+            n_views: list[ViewReference] = []
+            n_paths: list[Path] = []
             if self.normal_map_weight > 0.0 or self.normal_seam_weight > 0.0:
                 n_views = [vr for vr in self.view_references if vr.reference_normal_map is not None]
                 if n_views:
                     n_paths = [eval_dir / f"{vr.view_name}_view_normals.png" for vr in n_views]
-                    self._render_views(glb_path, n_paths, mode_override="view-normals", target_views=n_views)
                     normals_render_paths = {vr.view: p for vr, p in zip(n_views, n_paths)}
             depth_render_paths: dict[str, Path] | None = None
+            d_views: list[ViewReference] = []
+            d_paths: list[Path] = []
             if self.depth_map_weight > 0.0:
                 d_views = [vr for vr in self.view_references if vr.reference_depth_map is not None]
                 if d_views:
                     d_paths = [eval_dir / f"{vr.view_name}_depth.png" for vr in d_views]
-                    self._render_views(glb_path, d_paths, mode_override="depth", target_views=d_views)
                     depth_render_paths = {vr.view: p for vr, p in zip(d_views, d_paths)}
+            # Reuse view-normals/depth alpha masks directly for silhouette alignment instead of
+            # paying for a redundant clay render pass on views that already have one.
+            missing_views = [
+                vr
+                for vr in self.view_references
+                if not (normals_render_paths and vr.view in normals_render_paths)
+                and not (depth_render_paths and vr.view in depth_render_paths)
+            ]
+            clay_render_paths: dict[str, Path] = {}
+            c_paths: list[Path] = []
+            if missing_views:
+                c_paths = [eval_dir / f"{vr.view_name}.png" for vr in missing_views]
+                clay_render_paths = {vr.view: p for vr, p in zip(missing_views, c_paths)}
+
+            def _make_batch(
+                views: list[ViewReference],
+                paths: list[Path],
+                mode_override: str | None = None,
+            ) -> list[str]:
+                b_args = (
+                    replace_glbviewer_mode(self.glbviewer_args, mode_override)
+                    if mode_override is not None
+                    else self.glbviewer_args
+                )
+                batch = [str(glb_path), "--size", self.render_size, "-f", *b_args]
+                for vr, p in zip(views, paths):
+                    batch.extend(["--view", vr.view, "--output", str(p)])
+                return batch
+
+            batches: list[list[str]] = []
+            if n_views:
+                batches.append(_make_batch(n_views, n_paths, "view-normals"))
+            if d_views:
+                batches.append(_make_batch(d_views, d_paths, "depth"))
+            if missing_views:
+                batches.append(_make_batch(missing_views, c_paths, None))
+
+            worker_ok = bool(batches) and self._render_batches_worker(batches)
+            if not worker_ok:
+                if n_views:
+                    self._render_views(glb_path, n_paths, mode_override="view-normals", target_views=n_views)
+                if d_views:
+                    self._render_views(glb_path, d_paths, mode_override="depth", target_views=d_views)
+                if missing_views:
+                    self._render_views(glb_path, c_paths, target_views=missing_views)
+
+            render_paths = [
+                (
+                    normals_render_paths[vr.view]
+                    if normals_render_paths and vr.view in normals_render_paths
+                    else depth_render_paths[vr.view]
+                    if depth_render_paths and vr.view in depth_render_paths
+                    else clay_render_paths[vr.view]
+                )
+                for vr in self.view_references
+            ]
             (
                 mean_iou,
                 mean_chamfer,
@@ -2245,6 +2356,7 @@ def main() -> int:
             names = ", ".join(f"{hit['name']} ({hit['side']})" for hit in bound_hits)
             print(f"Warning: parameter(s) hit search bound (within 1%): {names}")
 
+        fitter.close_workers()
         if fitter.coarse_overrides_by_file and (args.save_best_glb is not None or args.save_diffs is not None):
             final_dir = Path(temp_dir) / "final_full_res"
             final_dir.mkdir(parents=True, exist_ok=True)
@@ -2333,6 +2445,7 @@ def main() -> int:
             args.report.write_text(json.dumps(report, indent=2), encoding="utf-8")
             print(f"Saved report: {args.report}")
 
+        fitter.close_workers()
     return 0
 
 

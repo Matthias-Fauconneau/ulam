@@ -1077,6 +1077,50 @@ fn run_crop_rs(
     (union_box, detections)
 }
 
+fn run_glbviewer_batches(batches: &[Vec<String>]) -> Result<(), String> {
+    if batches.is_empty() {
+        return Ok(());
+    }
+    let bin = find_glbviewer();
+    let worker_ok = (|| -> Result<bool, String> {
+        use std::io::{BufRead, Write};
+        use std::process::Stdio;
+        let mut child = Command::new(&bin)
+            .arg("--worker")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let req = serde_json::json!({ "batches": batches }).to_string();
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = writeln!(stdin, "{req}");
+            let _ = writeln!(stdin, r#"{{"quit":true}}"#);
+            let _ = stdin.flush();
+        }
+        let mut ok = false;
+        if let Some(stdout) = child.stdout.take() {
+            let reader = std::io::BufReader::new(stdout);
+            if let Some(Ok(line)) = reader.lines().next()
+                && let Ok(val) = serde_json::from_str::<serde_json::Value>(&line)
+            {
+                ok = val.get("ok").and_then(|v| v.as_bool()) == Some(true);
+            }
+        }
+        let _ = child.wait();
+        Ok(ok)
+    })()
+    .unwrap_or(false);
+
+    if worker_ok {
+        return Ok(());
+    }
+    for batch in batches {
+        run_glbviewer(batch)?;
+    }
+    Ok(())
+}
+
 fn run_glbviewer(args: &[String]) -> Result<(), String> {
     let bin = find_glbviewer();
     let output = Command::new(&bin)
@@ -1785,9 +1829,10 @@ fn build_contact_sheet_with_refs(
         }
     }
 
-    // Render all views for each mode in one batched glbviewer call per mode.
+    // Render all views for all modes in a single persistent glbviewer --worker session.
     let mut rendered_paths: Vec<Vec<PathBuf>> =
         vec![Vec::with_capacity(render_modes.len()); views.len()];
+    let mut batches: Vec<Vec<String>> = Vec::with_capacity(render_modes.len());
     for (mode_index, mode) in render_modes.iter().enumerate() {
         let mut args = common.clone();
         args.extend(["--mode".to_string(), (*mode).to_string()]);
@@ -1802,8 +1847,9 @@ fn build_contact_sheet_with_refs(
             rendered_paths[view_index].push(tile_path);
         }
         args.push(cli.model.to_string_lossy().into_owned());
-        run_glbviewer(&args)?;
+        batches.push(args);
     }
+    run_glbviewer_batches(&batches)?;
 
     // Load tiles and compute consistent target row height and per-column widths.
     let mut rows: Vec<Vec<(String, Option<RgbImage>)>> = Vec::with_capacity(views.len());
