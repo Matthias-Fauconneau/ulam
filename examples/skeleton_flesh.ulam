@@ -227,22 +227,22 @@ fn build_torso_muscles() -> Surface {
 
 fn build_arm_muscles() -> Surface {
     build_side = fn(sign: float) -> Surface {
-        // Deltoid 3 heads capping the shoulder joint cleanly
-        delt_ant = make_muscle(v3(sign * 0.151, 1.509, 0.026), v3(sign * 0.196, 1.345, 0.008), 0.026, 0.024, 0.016, 0.010, 0.38, 0.014, sign * 0.012, 0.12, 0.20, v3(0.0, 0.0, 1.0), 40);
-        delt_lat = make_muscle(v3(sign * 0.173, 1.518, -0.002), v3(sign * 0.200, 1.339, 0.004), 0.032, 0.030, 0.018, 0.011, 0.34, 0.0, sign * 0.022, 0.10, 0.22, v3(0.0, 0.0, 1.0), 41);
-        delt_post = make_muscle(v3(sign * 0.158, 1.503, -0.038), v3(sign * 0.196, 1.347, -0.002), 0.026, 0.024, 0.016, 0.010, 0.38, -0.014, sign * 0.012, 0.12, 0.20, v3(0.0, 0.0, 1.0), 42);
+        // Aligned to Anny male native A-pose: shoulder (±0.184,1.470,0.001) -> elbow (±0.369,1.253,0.001) -> wrist (±0.509,1.114,0.189)
+        delt_ant = make_muscle(v3(sign * 0.160, 1.506, 0.026), v3(sign * 0.258, 1.382, 0.008), 0.026, 0.024, 0.016, 0.010, 0.38, 0.014, sign * 0.012, 0.12, 0.20, v3(0.0, 0.0, 1.0), 40);
+        delt_lat = make_muscle(v3(sign * 0.184, 1.514, 0.001), v3(sign * 0.264, 1.378, 0.004), 0.032, 0.030, 0.018, 0.011, 0.34, 0.0, sign * 0.022, 0.10, 0.22, v3(0.0, 0.0, 1.0), 41);
+        delt_post = make_muscle(v3(sign * 0.168, 1.500, -0.034), v3(sign * 0.258, 1.384, -0.002), 0.026, 0.024, 0.016, 0.010, 0.38, -0.014, sign * 0.012, 0.12, 0.20, v3(0.0, 0.0, 1.0), 42);
 
         // Biceps brachii (anterior upper arm flexor)
-        bicep = make_muscle(v3(sign * 0.181, 1.439, 0.016), v3(sign * 0.234, 1.166, 0.020), 0.021, 0.024, 0.009, 0.007, 0.52, 0.014, 0.0, 0.18, 0.20, v3(0.0, 0.0, 1.0), 43);
+        bicep = make_muscle(v3(sign * 0.194, 1.442, 0.018), v3(sign * 0.366, 1.258, 0.016), 0.021, 0.024, 0.009, 0.007, 0.52, 0.014, 0.0, 0.18, 0.20, v3(0.0, 0.0, 1.0), 43);
 
         // Triceps brachii (posterior upper arm extensor)
-        tricep_l = make_muscle(v3(sign * 0.177, 1.443, -0.022), v3(sign * 0.232, 1.164, -0.012), 0.022, 0.024, 0.010, 0.009, 0.44, -0.016, -sign * 0.004, 0.16, 0.22, v3(0.0, 0.0, 1.0), 44);
-        tricep_o = make_muscle(v3(sign * 0.187, 1.405, -0.018), v3(sign * 0.238, 1.168, -0.010), 0.020, 0.020, 0.009, 0.009, 0.42, -0.014, sign * 0.008, 0.14, 0.24, v3(0.0, 0.0, 1.0), 45);
+        tricep_l = make_muscle(v3(sign * 0.190, 1.446, -0.020), v3(sign * 0.366, 1.256, -0.014), 0.022, 0.024, 0.010, 0.009, 0.44, -0.016, -sign * 0.004, 0.16, 0.22, v3(0.0, 0.0, 1.0), 44);
+        tricep_o = make_muscle(v3(sign * 0.202, 1.410, -0.016), v3(sign * 0.372, 1.258, -0.010), 0.020, 0.020, 0.009, 0.009, 0.42, -0.014, sign * 0.008, 0.14, 0.24, v3(0.0, 0.0, 1.0), 45);
 
         // Forearm bellies tapering crisply into wrist tendons
-        brachiorad = make_muscle(v3(sign * 0.242, 1.201, 0.016), v3(sign * 0.280, 0.936, 0.048), 0.017, 0.018, 0.008, 0.005, 0.32, 0.008, sign * 0.010, 0.14, 0.30, v3(0.0, 0.0, 1.0), 46);
-        flexor_f = make_muscle(v3(sign * 0.226, 1.157, 0.018), v3(sign * 0.270, 0.929, 0.052), 0.018, 0.018, 0.009, 0.006, 0.30, 0.008, -sign * 0.006, 0.12, 0.34, v3(0.0, 0.0, 1.0), 47);
-        extensor_f = make_muscle(v3(sign * 0.238, 1.160, -0.010), v3(sign * 0.274, 0.929, 0.038), 0.017, 0.017, 0.009, 0.006, 0.30, -0.008, sign * 0.006, 0.12, 0.34, v3(0.0, 0.0, 1.0), 48);
+        brachiorad = make_muscle(v3(sign * 0.362, 1.268, 0.014), v3(sign * 0.514, 1.122, 0.188), 0.017, 0.018, 0.008, 0.005, 0.32, 0.008, sign * 0.010, 0.14, 0.30, v3(0.0, 0.0, 1.0), 46);
+        flexor_f = make_muscle(v3(sign * 0.366, 1.248, 0.016), v3(sign * 0.506, 1.116, 0.192), 0.018, 0.018, 0.009, 0.006, 0.30, 0.008, -sign * 0.006, 0.12, 0.34, v3(0.0, 0.0, 1.0), 47);
+        extensor_f = make_muscle(v3(sign * 0.376, 1.252, -0.010), v3(sign * 0.512, 1.116, 0.178), 0.017, 0.017, 0.009, 0.006, 0.30, -0.008, sign * 0.006, 0.12, 0.34, v3(0.0, 0.0, 1.0), 48);
 
         combine([delt_ant, delt_lat, delt_post, bicep, tricep_l, tricep_o, brachiorad, flexor_f, extensor_f])
     };
@@ -253,39 +253,39 @@ fn build_arm_muscles() -> Surface {
 
 fn build_leg_muscles() -> Surface {
     build_side = fn(sign: float) -> Surface {
-        // Gluteus maximus (broadened to ~147 x 265 mm per BodyParts3D 4.3) & medius
+        // Aligned to Anny male native A-pose: hip (±0.112,0.982,-0.023) -> knee (±0.164,0.509,0.008) -> ankle (±0.200,0.077,-0.018)
         glute_max = make_muscle(
-            v3(sign * 0.038, 1.068, -0.088),
-            v3(sign * 0.132, 0.818, -0.022),
+            v3(sign * 0.042, 1.068, -0.088),
+            v3(sign * 0.152, 0.822, -0.022),
             0.068, 0.052, 0.034, 0.018, 0.44, -0.038, sign * 0.016, 0.12, 0.22,
             v3(0.0, 0.0, -1.0), 50, 16, 14,
         );
         glute_med = make_muscle(
-            v3(sign * 0.124, 1.065, -0.020),
-            v3(sign * 0.142, 0.945, -0.006),
+            v3(sign * 0.128, 1.065, -0.020),
+            v3(sign * 0.156, 0.955, -0.018),
             0.032, 0.042, 0.018, 0.016, 0.42, 0.0, sign * 0.016, 0.12, 0.20,
             v3(0.0, 0.0, 1.0), 51, 14, 12,
         );
 
-        // Quadriceps femoris (rectus femoris lengthened across ASIS->patella per BodyParts3D 4.3)
-        rectus = make_muscle(v3(sign * 0.116, 1.032, 0.044), v3(sign * 0.072, 0.492, 0.044), 0.033, 0.032, 0.012, 0.012, 0.46, 0.026, 0.0, 0.14, 0.18, v3(0.0, 0.0, 1.0), 52, 14, 16);
-        vast_lat = make_muscle(v3(sign * 0.136, 0.922, 0.008), v3(sign * 0.088, 0.531, 0.034), 0.038, 0.042, 0.016, 0.014, 0.48, 0.014, sign * 0.022, 0.12, 0.20, v3(0.0, 0.0, 1.0), 53, 14, 16);
-        vast_med = make_muscle(v3(sign * 0.104, 0.881, 0.022), v3(sign * 0.056, 0.522, 0.034), 0.032, 0.034, 0.014, 0.015, 0.68, 0.016, -sign * 0.018, 0.12, 0.14, v3(0.0, 0.0, 1.0), 54, 14, 14);
+        // Quadriceps femoris
+        rectus = make_muscle(v3(sign * 0.122, 1.032, 0.040), v3(sign * 0.164, 0.514, 0.044), 0.033, 0.032, 0.012, 0.012, 0.46, 0.026, 0.0, 0.14, 0.18, v3(0.0, 0.0, 1.0), 52, 14, 16);
+        vast_lat = make_muscle(v3(sign * 0.148, 0.930, 0.002), v3(sign * 0.178, 0.548, 0.034), 0.038, 0.042, 0.016, 0.014, 0.48, 0.014, sign * 0.022, 0.12, 0.20, v3(0.0, 0.0, 1.0), 53, 14, 16);
+        vast_med = make_muscle(v3(sign * 0.114, 0.888, 0.014), v3(sign * 0.148, 0.540, 0.034), 0.032, 0.034, 0.014, 0.015, 0.68, 0.016, -sign * 0.018, 0.12, 0.14, v3(0.0, 0.0, 1.0), 54, 14, 14);
 
         // Medial adductors filling inner thigh cleanly
-        adductor = make_muscle(v3(sign * 0.038, 0.911, 0.040), v3(sign * 0.058, 0.579, 0.008), 0.034, 0.038, 0.018, 0.012, 0.40, 0.008, -sign * 0.012, 0.12, 0.22, v3(0.0, 0.0, 1.0), 55, 14, 14);
+        adductor = make_muscle(v3(sign * 0.048, 0.916, 0.032), v3(sign * 0.146, 0.592, 0.008), 0.034, 0.038, 0.018, 0.012, 0.40, 0.008, -sign * 0.012, 0.12, 0.22, v3(0.0, 0.0, 1.0), 55, 14, 14);
 
-        // Hamstrings (biceps femoris lengthened per BodyParts3D 4.3)
-        ham_lat = make_muscle(v3(sign * 0.078, 0.902, -0.030), v3(sign * 0.104, 0.442, -0.016), 0.032, 0.034, 0.014, 0.009, 0.46, -0.026, sign * 0.006, 0.14, 0.26, v3(0.0, 0.0, 1.0), 56, 14, 16);
-        ham_med = make_muscle(v3(sign * 0.068, 0.896, -0.032), v3(sign * 0.054, 0.452, -0.018), 0.031, 0.032, 0.014, 0.009, 0.44, -0.026, -sign * 0.006, 0.14, 0.26, v3(0.0, 0.0, 1.0), 57, 14, 16);
+        // Hamstrings
+        ham_lat = make_muscle(v3(sign * 0.092, 0.908, -0.034), v3(sign * 0.188, 0.468, -0.014), 0.032, 0.034, 0.014, 0.009, 0.46, -0.026, sign * 0.006, 0.14, 0.26, v3(0.0, 0.0, 1.0), 56, 14, 16);
+        ham_med = make_muscle(v3(sign * 0.080, 0.902, -0.036), v3(sign * 0.144, 0.476, -0.016), 0.031, 0.032, 0.014, 0.009, 0.44, -0.026, -sign * 0.006, 0.14, 0.26, v3(0.0, 0.0, 1.0), 57, 14, 16);
 
-        // Gastrocnemius + Soleus (aligned peaks around y ~ 0.34 - 0.36 m)
-        gastroc_l = make_muscle(v3(sign * 0.092, 0.486, -0.016), v3(sign * 0.072, 0.044, -0.052), 0.032, 0.036, 0.012, 0.008, 0.28, -0.042, sign * 0.012, 0.10, 0.38, v3(0.0, 0.0, 1.0), 58, 14, 16);
-        gastroc_m = make_muscle(v3(sign * 0.054, 0.486, -0.016), v3(sign * 0.068, 0.044, -0.052), 0.034, 0.038, 0.012, 0.008, 0.29, -0.044, -sign * 0.012, 0.10, 0.38, v3(0.0, 0.0, 1.0), 59, 14, 16);
-        soleus = make_muscle(v3(sign * 0.072, 0.432, -0.014), v3(sign * 0.070, 0.068, -0.044), 0.042, 0.032, 0.016, 0.009, 0.22, -0.026, 0.0, 0.10, 0.34, v3(0.0, 0.0, 1.0), 61, 14, 14);
+        // Gastrocnemius + Soleus (aligned along Anny knee -> ankle)
+        gastroc_l = make_muscle(v3(sign * 0.182, 0.506, -0.014), v3(sign * 0.200, 0.056, -0.052), 0.032, 0.036, 0.012, 0.008, 0.28, -0.042, sign * 0.012, 0.10, 0.38, v3(0.0, 0.0, 1.0), 58, 14, 16);
+        gastroc_m = make_muscle(v3(sign * 0.146, 0.506, -0.014), v3(sign * 0.196, 0.056, -0.052), 0.034, 0.038, 0.012, 0.008, 0.29, -0.044, -sign * 0.012, 0.10, 0.38, v3(0.0, 0.0, 1.0), 59, 14, 16);
+        soleus = make_muscle(v3(sign * 0.168, 0.452, -0.012), v3(sign * 0.198, 0.074, -0.044), 0.042, 0.032, 0.016, 0.009, 0.22, -0.026, 0.0, 0.10, 0.34, v3(0.0, 0.0, 1.0), 61, 14, 14);
 
         // Tibialis anterior hugging lateral shinbone
-        tib_ant = make_muscle(v3(sign * 0.096, 0.439, 0.010), v3(sign * 0.070, 0.072, 0.016), 0.018, 0.022, 0.010, 0.006, 0.34, 0.014, sign * 0.006, 0.10, 0.34, v3(0.0, 0.0, 1.0), 60, 12, 14);
+        tib_ant = make_muscle(v3(sign * 0.188, 0.460, 0.012), v3(sign * 0.198, 0.080, 0.014), 0.018, 0.022, 0.010, 0.006, 0.34, 0.014, sign * 0.006, 0.10, 0.34, v3(0.0, 0.0, 1.0), 60, 12, 14);
 
         combine([glute_max, glute_med, rectus, vast_lat, vast_med, adductor, ham_lat, ham_med, gastroc_l, gastroc_m, soleus, tib_ant])
     };
@@ -855,11 +855,11 @@ fn build_translucent_skin(
     });
     mesh = morph_wrap_mesh(
         ecorche,
-        min: v3(-0.390, -0.016, -0.175),
-        max: v3(0.358, 1.852, 0.240),
-        res_x: int(skin_res * 0.85),
-        res_y: int(skin_res * 1.95),
-        res_z: int(skin_res * 0.50),
+        min: v3(-0.620, -0.016, -0.220),
+        max: v3(0.620, 1.852, 0.320),
+        res_x: int(skin_res * 1.15),
+        res_y: int(skin_res * 1.80),
+        res_z: int(skin_res * 0.52),
         r_bridge: r_bridge_body,
         thickness: t_skin,
         floor_y: 0.0,
@@ -1073,23 +1073,24 @@ fn build_fascia_fat(fascia_res: int, fascia_opacity: float) -> Surface {
 
 fn skeleton_joints() -> [(name: string, parent: int, position: Vec3, radius: float)] {
     [
-        (name: "pelvis",     parent: -1, position: v3( 0.000, 1.001, -0.016), radius: 0.12),
-        (name: "spine",      parent:  0, position: v3( 0.000, 1.182, -0.024), radius: 0.11),
-        (name: "chest",      parent:  1, position: v3( 0.000, 1.410, -0.016), radius: 0.14),
-        (name: "neck",       parent:  2, position: v3( 0.000, 1.544, -0.018), radius: 0.06),
-        (name: "head",       parent:  3, position: v3( 0.000, 1.672, -0.012), radius: 0.10),
-        (name: "shoulder_l", parent:  2, position: v3( 0.173, 1.470, -0.002), radius: 0.06),
-        (name: "elbow_l",    parent:  5, position: v3( 0.236, 1.160,  0.008), radius: 0.05),
-        (name: "wrist_l",    parent:  6, position: v3( 0.274, 0.922,  0.048), radius: 0.04),
-        (name: "shoulder_r", parent:  2, position: v3(-0.173, 1.470, -0.002), radius: 0.06),
-        (name: "elbow_r",    parent:  8, position: v3(-0.236, 1.160,  0.008), radius: 0.05),
-        (name: "wrist_r",    parent:  9, position: v3(-0.274, 0.922,  0.048), radius: 0.04),
-        (name: "hip_l",      parent:  0, position: v3( 0.104, 0.975, -0.012), radius: 0.08),
-        (name: "knee_l",     parent: 11, position: v3( 0.072, 0.486, -0.014), radius: 0.06),
-        (name: "ankle_l",    parent: 12, position: v3( 0.072, 0.068, -0.022), radius: 0.05),
-        (name: "hip_r",      parent:  0, position: v3(-0.104, 0.975, -0.012), radius: 0.08),
-        (name: "knee_r",     parent: 14, position: v3(-0.072, 0.486, -0.014), radius: 0.06),
-        (name: "ankle_r",    parent: 15, position: v3(-0.072, 0.068, -0.022), radius: 0.05),
+        // Aligned to Anny male native A-pose (shifted Z + 0.075 m)
+        (name: "pelvis",     parent: -1, position: v3( 0.000, 0.986, -0.013), radius: 0.12),
+        (name: "spine",      parent:  0, position: v3( 0.000, 1.206, -0.040), radius: 0.11),
+        (name: "chest",      parent:  1, position: v3( 0.000, 1.344, -0.054), radius: 0.14),
+        (name: "neck",       parent:  2, position: v3( 0.000, 1.560, -0.017), radius: 0.06),
+        (name: "head",       parent:  3, position: v3( 0.000, 1.656,  0.016), radius: 0.10),
+        (name: "shoulder_l", parent:  2, position: v3( 0.184, 1.470,  0.001), radius: 0.06),
+        (name: "elbow_l",    parent:  5, position: v3( 0.369, 1.253,  0.001), radius: 0.05),
+        (name: "wrist_l",    parent:  6, position: v3( 0.509, 1.114,  0.189), radius: 0.04),
+        (name: "shoulder_r", parent:  2, position: v3(-0.184, 1.470,  0.001), radius: 0.06),
+        (name: "elbow_r",    parent:  8, position: v3(-0.369, 1.253,  0.001), radius: 0.05),
+        (name: "wrist_r",    parent:  9, position: v3(-0.509, 1.114,  0.189), radius: 0.04),
+        (name: "hip_l",      parent:  0, position: v3( 0.112, 0.982, -0.023), radius: 0.08),
+        (name: "knee_l",     parent: 11, position: v3( 0.164, 0.509,  0.008), radius: 0.06),
+        (name: "ankle_l",    parent: 12, position: v3( 0.200, 0.077, -0.018), radius: 0.05),
+        (name: "hip_r",      parent:  0, position: v3(-0.112, 0.982, -0.023), radius: 0.08),
+        (name: "knee_r",     parent: 14, position: v3(-0.164, 0.509,  0.008), radius: 0.06),
+        (name: "ankle_r",    parent: 15, position: v3(-0.200, 0.077, -0.018), radius: 0.05),
     ]
 }
 
