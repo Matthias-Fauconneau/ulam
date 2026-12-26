@@ -142,8 +142,15 @@ pub fn format_builtins_markdown() -> String {
 	};
 	builtins.sort_by(|a, b| a.0.cmp(&b.0));
 
-	let mut doc_comments = extract_builtin_docs(include_str!("../builtins.rs"));
-	doc_comments.extend(extract_builtin_docs(include_str!("sdf.rs")));
+	let mut doc_comments = extract_builtin_docs(include_str!("curves.rs"));
+	doc_comments.extend(extract_builtin_docs(include_str!("material_texture.rs")));
+	doc_comments.extend(extract_builtin_docs(include_str!("surface_ops.rs")));
+	doc_comments.extend(extract_builtin_docs(include_str!("regions.rs")));
+	doc_comments.extend(extract_builtin_docs(include_str!("skinning.rs")));
+	doc_comments.extend(extract_builtin_docs(include_str!("sweep.rs")));
+	doc_comments.extend(extract_builtin_docs(include_str!("quad_mesh.rs")));
+	doc_comments.extend(extract_builtin_docs(include_str!("sdf/primitives.rs")));
+	doc_comments.extend(extract_builtin_docs(include_str!("sdf/sculpt.rs")));
 	doc_comments.extend(extract_builtin_docs(include_str!("bandmesh.rs")));
 	doc_comments.extend(extract_builtin_docs(include_str!("io.rs")));
 	doc_comments.extend(extract_builtin_docs(include_str!("sweep_rail.rs")));

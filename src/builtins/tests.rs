@@ -1,5 +1,6 @@
+use std::rc::Rc;
 use super::*;
-use crate::parser::parser;
+use crate::{parser::parser, surface::Surface};
 use chumsky::Parser;
 
 	fn eval_surface_vertex_count(src: &str) -> Result<'_, usize> {
