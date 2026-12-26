@@ -415,7 +415,13 @@ fn scalis_segment_r(point: Vec3, a: Vec3, b: Vec3, r_a: float, r_b: float, suppo
         } else {
             length = sqrt(len_sq);
             r_min = max_f(0.002, min_f(r_a, r_b));
-            sum = if length > 2.2 * r_min {
+            sum = if length > 5.0 * r_min {
+                scalis_gl8_r(px, py, pz, vx, vy, vz, r_a, r_b, 0.0, 0.2, support)
+                    + scalis_gl8_r(px, py, pz, vx, vy, vz, r_a, r_b, 0.2, 0.4, support)
+                    + scalis_gl8_r(px, py, pz, vx, vy, vz, r_a, r_b, 0.4, 0.6, support)
+                    + scalis_gl8_r(px, py, pz, vx, vy, vz, r_a, r_b, 0.6, 0.8, support)
+                    + scalis_gl8_r(px, py, pz, vx, vy, vz, r_a, r_b, 0.8, 1.0, support)
+            } else if length > 2.2 * r_min {
                 scalis_gl8_r(px, py, pz, vx, vy, vz, r_a, r_b, 0.0, 0.333333, support)
                     + scalis_gl8_r(px, py, pz, vx, vy, vz, r_a, r_b, 0.333333, 0.666667, support)
                     + scalis_gl8_r(px, py, pz, vx, vy, vz, r_a, r_b, 0.666667, 1.0, support)
@@ -618,14 +624,19 @@ fn skin_deep_field(point: Vec3) -> float {
     ax = abs(point.x);
     p = v3(ax, point.y, point.z);
 
-    // Head & neck (Taubin + silhouette fitted against BodyParts3D skin + skeleton clearance)
-    neck = scalis_segment_r(p, v3(0.000, 1.503, -0.020), v3(0.000, 1.622, -0.012), 0.048 + offset, 0.038 + offset, blend_support);
-    head_vault = scalis_segment_aniso(p, v3(0.000, 1.638, -0.024), v3(0.000, 1.779, -0.016), 0.048 + offset, 0.073 + offset, 0.069 + offset, 0.110 + offset, blend_support);
-    crown_cap = scalis_segment_r(p, v3(0.000, 1.712, 0.004), v3(0.000, 1.768, 0.012), 0.087 + offset, 0.084 + offset, blend_support);
-    jaw_line = scalis_segment_aniso(p, v3(0.000, 1.576, 0.052), v3(0.000, 1.652, 0.036), 0.048 + offset, 0.050 + offset, 0.064 + offset, 0.060 + offset, blend_support);
-    nose_ridge = scalis_segment_r(p, v3(0.000, 1.686, 0.082), v3(0.000, 1.655, 0.108), 0.014 + offset * 0.5, 0.010 + offset * 0.4, 1.65);
-    brow_ridge = scalis_segment_r(p, v3(0.000, 1.696, 0.080), v3(0.038, 1.696, 0.072), 0.022 + offset * 0.6, 0.020 + offset * 0.5, 1.65);
-    head = neck + head_vault + crown_cap + jaw_line + nose_ridge + brow_ridge;
+    // Head, face & neck with crisp planar SCALIS primitives (midface enclosed, SCM fused smoothly)
+    head_vault = scalis_segment_aniso(p, v3(0.000, 1.644, -0.018), v3(0.000, 1.780, -0.018), 0.068 + offset, 0.086 + offset, 0.072 + offset, 0.106 + offset, 1.58);
+    occiput_shelf = scalis_segment_r(p, v3(0.000, 1.640, -0.068), v3(0.000, 1.682, -0.056), 0.052 + offset, 0.058 + offset, 1.56);
+    neck = scalis_segment_r(p, v3(0.000, 1.500, -0.024), v3(0.000, 1.635, -0.022), 0.048 + offset, 0.044 + offset, 1.62);
+    scm_strap = scalis_segment_r(p, v3(0.044, 1.628, -0.016), v3(0.016, 1.504, 0.064), 0.014, 0.015, 1.82) * 0.45;
+    maxilla = scalis_segment_aniso(p, v3(0.000, 1.630, 0.042), v3(0.000, 1.668, 0.056), 0.044 + offset, 0.048 + offset, 0.050 + offset, 0.050 + offset, 1.68);
+    jaw_core = scalis_segment_aniso(p, v3(0.000, 1.594, 0.048), v3(0.000, 1.656, 0.036), 0.046 + offset, 0.044 + offset, 0.062 + offset, 0.058 + offset, 1.64);
+    mentum = scalis_point(p, v3(0.000, 1.586, 0.088), 0.015) * 0.72;
+    jaw_ramus = scalis_segment_r(p, v3(0.000, 1.586, 0.088), v3(0.054, 1.632, 0.022), 0.018, 0.022, 1.68) * 0.58;
+    zygoma = scalis_segment_r(p, v3(0.034, 1.674, 0.072), v3(0.058, 1.674, 0.046), 0.018, 0.016, 1.62) * 0.42;
+    nose_ridge = scalis_segment_r(p, v3(0.000, 1.688, 0.084), v3(0.000, 1.654, 0.112), 0.013, 0.010, 1.58) * 0.78;
+    brow_ridge = scalis_segment_r(p, v3(0.000, 1.698, 0.080), v3(0.040, 1.696, 0.072), 0.018, 0.016, 1.62) * 0.58;
+    head = neck + scm_strap + head_vault + occiput_shelf + maxilla + jaw_core + mentum + jaw_ramus + zygoma + nose_ridge + brow_ridge;
 
     // Torso core (Taubin + silhouette fitted; waist rx held at 0.132 to preserve hip/waist ratio)
     chest = scalis_segment_aniso(p, v3(0.000, 1.318, -0.003), v3(0.000, 1.496, -0.003), 0.162 + offset, 0.178 + offset, 0.152 + offset, 0.178 + offset, blend_support);
@@ -719,8 +730,10 @@ fn skin_valley_carvers_field(point: Vec3) -> float {
     // Softened submental (under-chin) and nuchal (sub-occipital) neck-head pinches positioned outside the jaw/skull
     submental_pinch = scalis_segment_r(p, v3(0.000, 1.568, 0.068), v3(0.044, 1.578, 0.046), 0.016, 0.016, carve_support) * 0.14;
     nuchal_pinch = scalis_segment_r(p, v3(0.000, 1.608, -0.094), v3(0.034, 1.612, -0.088), 0.018, 0.018, carve_support) * 0.12;
+    // Softened negative-weight orbital eye-socket carvers
+    orbital_socket = scalis_segment_r(p, v3(0.026, 1.684, 0.082), v3(0.034, 1.684, 0.080), 0.016, 0.016, 1.72) * 0.16;
 
-    vertebral_furrow + suprasternal_notch + linea_alba + achilles_in + achilles_out + popliteal_hollow + submental_pinch + nuchal_pinch
+    vertebral_furrow + suprasternal_notch + linea_alba + achilles_in + achilles_out + popliteal_hollow + submental_pinch + nuchal_pinch + orbital_socket
 }
 
 fn skin_bony_landmarks_field(point: Vec3) -> float {
@@ -732,7 +745,11 @@ fn skin_bony_landmarks_field(point: Vec3) -> float {
     p = v3(ax, point.y, point.z);
 
     patella = scalis_segment_r(p, v3(0.072, 0.514, 0.036), v3(0.072, 0.486, 0.038), 0.013, 0.012, bone_support) * 0.34;
-    tibial_crest = scalis_segment_r(p, v3(0.072, 0.448, 0.022), v3(0.068, 0.118, 0.018), 0.012, 0.009, 1.80) * 0.14;
+    // 4-segment C0-continuous tibial crest chain (prevents quadrature beading at high grid resolution)
+    tibial_crest = (scalis_segment_r(p, v3(0.072, 0.448, 0.022), v3(0.071, 0.365, 0.021), 0.012, 0.0112, 1.85)
+        + scalis_segment_r(p, v3(0.071, 0.365, 0.021), v3(0.070, 0.283, 0.020), 0.0112, 0.0104, 1.85)
+        + scalis_segment_r(p, v3(0.070, 0.283, 0.020), v3(0.069, 0.200, 0.019), 0.0104, 0.0096, 1.85)
+        + scalis_segment_r(p, v3(0.069, 0.200, 0.019), v3(0.068, 0.118, 0.018), 0.0096, 0.0090, 1.85)) * 0.14;
     malleolus_med = scalis_segment_r(p, v3(0.048, 0.088, -0.008), v3(0.046, 0.072, -0.008), 0.008, 0.008, bone_support) * 0.18;
     malleolus_lat = scalis_segment_r(p, v3(0.098, 0.078, -0.018), v3(0.098, 0.062, -0.018), 0.008, 0.008, bone_support) * 0.18;
     clavicle_ridge = scalis_segment_r(p, v3(0.022, 1.498, 0.092), v3(0.162, 1.504, 0.008), 0.011, 0.0095, bone_support) * 0.18;
@@ -838,7 +855,30 @@ fn build_translucent_skin(skin_res: int, skin_transmission: float) -> Surface {
         },
     )
         // True Botsch-Kobbelt curvature-adaptive isotropic remeshing (dense on face, hands, feet)
-        |> remesh_isotropic(target_edge: 0.014, iterations: 2, adaptivity: 0.9, preserve_bounds: true)
+        |> remesh_isotropic(target_edge: 0.0065, iterations: 2, adaptivity: 0.9, preserve_bounds: true)
+        // Muscle-proximity skin draping: pull into inter-muscular grooves (1.5-3.0 mm) and push over bellies/bony ridges (1.0-1.5 mm)
+        |> map_vertices(
+            recompute_normals: true,
+            field: fn(pos: Vec3, norm: Vec3, _uv: uv, color: Color) -> (position: Vec3, color: Color) {
+                p = v3(abs(pos.x), pos.y, pos.z);
+                m_val = shared_muscle_field(p, 0.0, 1.50);
+                b_val = skin_bony_landmarks_field(p);
+                c_val = skin_valley_carvers_field(p);
+                foot_lock = smoothstep(0.02, 0.08, pos.y);
+                // Positive push over muscle belly peaks & bony ridges; inward pull in grooves/carver valleys
+                peak_push = (smoothstep(0.14, 0.42, m_val) * 0.0014 + smoothstep(0.12, 0.36, b_val) * 0.0012);
+                groove_pull = (smoothstep(0.05, 0.24, c_val) * 0.0024 + (1.0 - smoothstep(0.06, 0.22, m_val)) * smoothstep(0.10, 0.35, pos.y) * smoothstep(1.52, 1.38, pos.y) * 0.0008);
+                disp = (peak_push - groove_pull) * foot_lock;
+                (
+                    position: v3(
+                        pos.x + norm.x * disp,
+                        max_f(0.0, pos.y + norm.y * disp),
+                        pos.z + norm.z * disp,
+                    ),
+                    color: color,
+                )
+            },
+        )
         // Sparse cotangent-weighted Bi-Laplacian ARAP tension & mild gravity drape pinned to bony landmarks
         |> arap_tension(
             pin: bony_anchor_pin,
@@ -1102,7 +1142,7 @@ fn main(
     fascia_opacity: float = 0.44,
     skin_transmission: float = 0.72,
     fascia_res: int = 64,
-    skin_res: int = 96,
+    skin_res: int = 220,
     cranium_res: int = 72,
     mandible_res: int = 52,
     ao_steps: int = 14,
