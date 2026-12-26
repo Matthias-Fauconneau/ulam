@@ -107,7 +107,7 @@ def evaluate(
                 [
                     "glbviewer", str(glb),
                     "--ortho", "--mode", mode,
-                    "--target", "0.032,1.678,0.068",
+                    "--target", "0.032,1.688,0.068",
                     "--zoom", "4.2",
                     "--view", "front",
                     "--size", "256x256",
