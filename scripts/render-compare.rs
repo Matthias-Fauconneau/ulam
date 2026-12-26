@@ -12,6 +12,9 @@ serde_json = '*'
 sha2 = '*'
 shlex = '*'
 tempfile = '*'
+
+[profile.dev]
+opt-level = 3
 ---
 
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont, point};
@@ -103,7 +106,10 @@ struct Cli {
     /// Per-view precomputed reference normal image VIEW=PATH for ref-normals column (repeatable)
     #[arg(long = "view-ref-normals")]
     view_ref_normals: Vec<String>,
-    /// Per-view crop box VIEW=x0,y0,x1,y1 (0..1 normalized or pixels) for ref/ref-normals (repeatable)
+    /// Per-view precomputed reference depth image VIEW=PATH for ref-depth column (repeatable)
+    #[arg(long = "view-ref-depth")]
+    view_ref_depth: Vec<String>,
+    /// Per-view crop box VIEW=x0,y0,x1,y1 (0..1 normalized or pixels) for ref/ref-normals/ref-depth (repeatable)
     #[arg(long = "view-ref-crop")]
     view_ref_crop: Vec<String>,
     /// Comma-separated contact sheet columns in display order (e.g. ref,ref-normals,lit,view-normals)
@@ -1704,7 +1710,7 @@ fn parse_view_refs(entries: &[String]) -> Result<Vec<(String, PathBuf)>, String>
     Ok(parsed)
 }
 
-fn ref_normals_cache_path(ref_path: &Path) -> PathBuf {
+fn ref_map_cache_path(ref_path: &Path, kind: &str) -> PathBuf {
     let resolved = fs::canonicalize(ref_path).unwrap_or_else(|_| ref_path.to_path_buf());
     let mut hasher = Sha256::new();
     hasher.update(resolved.to_string_lossy().as_bytes());
@@ -1717,11 +1723,11 @@ fn ref_normals_cache_path(ref_path: &Path) -> PathBuf {
         }
     }
     let digest = hex::encode(hasher.finalize());
-    cache_base_dir().join(format!("ref-normals-{}.png", &digest[..24]))
+    cache_base_dir().join(format!("ref-{kind}-{}.png", &digest[..24]))
 }
 
-fn ensure_ref_normals(ref_path: &Path) -> Result<PathBuf, String> {
-    let cache_path = ref_normals_cache_path(ref_path);
+fn ensure_ref_map(ref_path: &Path, kind: &str, script_name: &str) -> Result<PathBuf, String> {
+    let cache_path = ref_map_cache_path(ref_path, kind);
     if cache_path.is_file() {
         return Ok(cache_path);
     }
@@ -1729,20 +1735,55 @@ fn ensure_ref_normals(ref_path: &Path) -> Result<PathBuf, String> {
         fs::create_dir_all(parent)
             .map_err(|error| format!("Failed to create cache dir {}: {error}", parent.display()))?;
     }
-    let normals_script = repo_root().join("scripts").join("marigold-normals.py");
-    let output = Command::new(&normals_script)
+    let script_path = repo_root().join("scripts").join(script_name);
+    let output = Command::new(&script_path)
         .arg(ref_path)
         .arg(&cache_path)
         .output()
-        .map_err(|error| format!("Failed to run marigold-normals.py: {error}"))?;
+        .map_err(|error| format!("Failed to run {script_name}: {error}"))?;
     if !output.status.success() {
         return Err(format!(
-            "marigold-normals.py failed ({}): {}",
+            "{script_name} failed ({}): {}",
             output.status,
             String::from_utf8_lossy(&output.stderr)
         ));
     }
     Ok(cache_path)
+}
+
+fn ensure_ref_normals(ref_path: &Path) -> Result<PathBuf, String> {
+    ensure_ref_map(ref_path, "normals", "marigold-normals.py")
+}
+
+fn ensure_ref_depth(ref_path: &Path) -> Result<PathBuf, String> {
+    ensure_ref_map(ref_path, "depth", "marigold-depth.py")
+}
+
+fn load_and_crop_ref_map(
+    path: &Path,
+    ref_bbox: Option<(u32, u32, u32, u32)>,
+    ref_dims: Option<(u32, u32)>,
+) -> Result<RgbImage, String> {
+    let mut img = load_image_any(path)?;
+    if let (Some(bbox), Some(orig_dims)) = (ref_bbox, ref_dims) {
+        if img.dimensions() == orig_dims {
+            img = crop_rgb(&img, bbox);
+        } else {
+            // Scale bbox proportionally if precomputed map has a different resolution.
+            let sx = img.width() as f64 / orig_dims.0.max(1) as f64;
+            let sy = img.height() as f64 / orig_dims.1.max(1) as f64;
+            let scaled = (
+                (bbox.0 as f64 * sx).round() as u32,
+                (bbox.1 as f64 * sy).round() as u32,
+                ((bbox.2 as f64 * sx).round() as u32).clamp(1, img.width()),
+                ((bbox.3 as f64 * sy).round() as u32).clamp(1, img.height()),
+            );
+            if scaled.2 > scaled.0 && scaled.3 > scaled.1 {
+                img = crop_rgb(&img, scaled);
+            }
+        }
+    }
+    Ok(img)
 }
 
 fn parse_view_crops(entries: &[String]) -> Result<Vec<(String, String)>, String> {
@@ -1771,6 +1812,7 @@ fn build_contact_sheet_with_refs(
     columns: &[String],
     view_refs: &[(String, PathBuf)],
     view_ref_normals: &[(String, PathBuf)],
+    view_ref_depths: &[(String, PathBuf)],
     view_ref_crops: &[(String, String)],
     fov: Option<&str>,
     poses: &[String],
@@ -1824,7 +1866,11 @@ fn build_contact_sheet_with_refs(
     // Collect unique glbviewer render modes requested in columns (preserving order).
     let mut render_modes: Vec<&str> = Vec::new();
     for column in columns {
-        if column != "ref" && column != "ref-normals" && !render_modes.contains(&column.as_str()) {
+        if column != "ref"
+            && column != "ref-normals"
+            && column != "ref-depth"
+            && !render_modes.contains(&column.as_str())
+        {
             render_modes.push(column.as_str());
         }
     }
@@ -1858,6 +1904,7 @@ fn build_contact_sheet_with_refs(
     for (view_index, view) in views.iter().enumerate() {
         let ref_match = view_refs.iter().find(|(name, _)| name == view);
         let ref_normals_match = view_ref_normals.iter().find(|(name, _)| name == view);
+        let ref_depth_match = view_ref_depths.iter().find(|(name, _)| name == view);
         let ref_crop_match = view_ref_crops.iter().find(|(name, _)| name == view);
 
         // Compute optional crop bbox from --view-ref-crop or --fit-bbox so ref and ref-normals stay aligned.
@@ -1907,28 +1954,24 @@ fn build_contact_sheet_with_refs(
                 None
             };
             match rn_path {
-                Some(path) => {
-                    let mut img = load_image_any(&path)?;
-                    if let (Some(bbox), Some(orig_dims)) = (ref_bbox, ref_dims) {
-                        if img.dimensions() == orig_dims {
-                            img = crop_rgb(&img, bbox);
-                        } else {
-                            // Scale bbox proportionally if precomputed normal map has a different resolution.
-                            let sx = img.width() as f64 / orig_dims.0.max(1) as f64;
-                            let sy = img.height() as f64 / orig_dims.1.max(1) as f64;
-                            let scaled = (
-                                (bbox.0 as f64 * sx).round() as u32,
-                                (bbox.1 as f64 * sy).round() as u32,
-                                ((bbox.2 as f64 * sx).round() as u32).clamp(1, img.width()),
-                                ((bbox.3 as f64 * sy).round() as u32).clamp(1, img.height()),
-                            );
-                            if scaled.2 > scaled.0 && scaled.3 > scaled.1 {
-                                img = crop_rgb(&img, scaled);
-                            }
-                        }
-                    }
-                    Some(img)
-                }
+                Some(path) => Some(load_and_crop_ref_map(&path, ref_bbox, ref_dims)?),
+                None => None,
+            }
+        } else {
+            None
+        };
+
+        let needs_ref_depth = columns.iter().any(|c| c == "ref-depth");
+        let ref_depth_cached: Option<RgbImage> = if needs_ref_depth {
+            let rd_path = if let Some((_, path)) = ref_depth_match {
+                Some(path.clone())
+            } else if let Some((_, ref_path)) = ref_match {
+                Some(ensure_ref_depth(ref_path)?)
+            } else {
+                None
+            };
+            match rd_path {
+                Some(path) => Some(load_and_crop_ref_map(&path, ref_bbox, ref_dims)?),
                 None => None,
             }
         } else {
@@ -1941,6 +1984,8 @@ fn build_contact_sheet_with_refs(
                 row.push((format!("ref ({view})"), ref_image_cached.clone()));
             } else if column == "ref-normals" {
                 row.push((format!("ref normals ({view})"), ref_normals_cached.clone()));
+            } else if column == "ref-depth" {
+                row.push((format!("ref depth ({view})"), ref_depth_cached.clone()));
             } else if let Some(mode_index) = render_modes.iter().position(|&m| m == column.as_str())
             {
                 let path = &rendered_paths[view_index][mode_index];
@@ -2071,10 +2116,12 @@ fn run() -> Result<i32, String> {
         if cli.columns.is_some()
             || !cli.view_ref.is_empty()
             || !cli.view_ref_normals.is_empty()
+            || !cli.view_ref_depth.is_empty()
             || !cli.view_ref_crop.is_empty()
         {
             let view_refs = parse_view_refs(&cli.view_ref)?;
             let view_ref_normals = parse_view_refs(&cli.view_ref_normals)?;
+            let view_ref_depths = parse_view_refs(&cli.view_ref_depth)?;
             let view_ref_crops = parse_view_crops(&cli.view_ref_crop)?;
             let columns: Vec<String> = match cli.columns {
                 Some(ref spec) => spec
@@ -2099,6 +2146,7 @@ fn run() -> Result<i32, String> {
                 &columns,
                 &view_refs,
                 &view_ref_normals,
+                &view_ref_depths,
                 &view_ref_crops,
                 fov,
                 &poses,

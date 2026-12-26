@@ -1,5 +1,3 @@
-- You have full visibility into the codebase, profiler, and runtime constraints, whereas external architectural advice may lack repo context. Adopt a pragmatic, skeptical engineering stance: push back directly whenever a proposed loss term, abstraction, or geometry change hurts performance, fights existing data structures, or over-complicates a simpler fix. State the concrete codebase trade-off and propose the better alternative.
-
 - **Structural search & symbol lookup**: Use `sg` (`ast-grep`) for structural Rust searches or batch AST rewrites, and `editors/tree-sitter-ulam/ulam-sym.fish <symbol>...` for `.ulam` symbol bodies when helpful.
 - **Document and commit after features**: Always update relevant documentation (e.g. `examples/AGENTS.md` for language/builtin gotchas or `README.md`) and commit your changes after implementing and verifying features.
 - **Document builtins and regenerate `docs/builtins.md`**: Whenever adding or changing a builtin in `src/builtins.rs`, add or update its `///` doc comment directly above `register(...)` (extracted by `ulam --builtins`) and regenerate `docs/builtins.md`.

@@ -11,10 +11,19 @@
 
 /// Ear placement & scale tweaks applied on top of deterministic `head_cage_proportions()`.
 let head_ear_params = (
-    ear_x_offset: -0.00114,
-    ear_y_offset: 0.01091,
-    ear_z_offset: 0.01084,
-    ear_scale_mul: 1.12468,
+    ear_x_offset: 0.00000,
+    ear_y_offset: -0.00445,
+    ear_z_offset: -0.00444,
+    ear_scale_mul: 1.08943,
+);
+
+/// Eyelid shape & seating parameters (optimized via eye-ROI `view-normals` vs cached `ref-normals`).
+let head_eyelid_params = (
+    lid_upper_open: 0.19500,
+    lid_lower_open: 0.17750,
+    lid_half_width: 0.01330,
+    lid_canthus_tilt: 0.00750,
+    lid_depth_offset: 0.00100,
 );
 
 /// Samples a closed 360-degree radial ring on `target` at height `y` by raycasting inward toward `(0, y, center_z)`.
@@ -53,29 +62,15 @@ fn head_cage_ear_anchor(side: float) -> (x: float, y: float, z: float, scale: fl
     )
 }
 
-fn build_ear(
-    side: float,
-    x_root_override: float = -1000.0,
-    y_offset: float = 0.0,
-    z_offset: float = 0.0,
-    scale: float = 0.0,
-    use_head_ear_params: bool = true,
-) -> Surface {
+fn build_ear(side: float) -> Surface {
     h = human_landmarks;
     anchor = head_cage_ear_anchor(side);
-    eff_y = y_offset;
-    eff_z = z_offset;
-    eff_scale = if scale > 0.0 {
-        if use_head_ear_params { anchor.scale * scale } else { scale }
-    } else {
-        anchor.scale
-    };
-    x_root = if x_root_override > -999.0 { x_root_override } else { anchor.x };
-    s = max_f(0.5, eff_scale);
-    cy = anchor.y + eff_y;
-    cz = anchor.z + eff_z;
+    x_root = anchor.x;
+    s = max_f(0.5, anchor.scale);
+    cy = anchor.y;
+    cz = anchor.z;
 
-    // Gentle ~12 deg natural posterior tilt around X so top leans back (-Z) and lobe tucks forward (+Z)
+    // Smooth ~12 deg natural posterior tilt around X so top leans back (-Z) and lobe tucks forward (+Z)
     ear_pt = fn(lx: float, ly: float, lz: float) -> Vec3 {
         cos_t = 0.978;
         sin_t = -0.208;
@@ -84,146 +79,320 @@ fn build_ear(
         v3(x_root + side * lx * s, cy + ry * s, cz + rz * s)
     };
 
-    plate_keys = [
-        section_key(-0.026, -0.0012, 0.0058, -0.010,  0.005, 1.0),
-        section_key(-0.018, -0.0002, 0.0064, -0.014,  0.009, 0.90),
-        section_key(-0.008,  0.0006, 0.0068, -0.016,  0.012, 0.84),
-        section_key( 0.004,  0.0010, 0.0070, -0.017,  0.013, 0.82),
-        section_key( 0.016,  0.0008, 0.0068, -0.016,  0.012, 0.84),
-        section_key( 0.025,  0.0000, 0.0062, -0.012,  0.009, 0.92),
-        section_key( 0.030, -0.0010, 0.0054, -0.006,  0.005, 1.0),
+    // Hybrid anatomical all-quad ear topology (Catmull-Clark subdivided, zero valence-16 poles):
+    //   - POLAR on the inside (rings 0..3, 16 spokes centered in the ear canal) + 4x4 quad cap:
+    //       forms the deep ear canal floor, concave concha bowl, and bowl rim.
+    //   - STRIP / LOFTED on the outside (rings 4..10, welded 1:1 to ring 3) + 4x4 back cap:
+    //       transitions directly from the radial bowl rim into linear C-shaped quad strips
+    //       following the outer helix/lobule and the Y-shaped antihelix/crura/triangular fossa.
+    //
+    // Spoken angle index ai in 0..15 (theta = ai / 16 * 2*pi):
+    //   0: anterior (+Z, tragus)     4: superior (+Y, inferior crus / fossa)
+    //   8: posterior (-Z, helix)    12: inferior (-Y, antitragus / lobule)
+    n_ang = 16;
+    n_rings = 11;
+
+    // Periodic Gaussian lobe in angle `theta` wrapped to [-pi, pi].
+    ang_lobe = fn(theta: float, center: float, width: float) -> float {
+        d = atan2(sin(theta - center), cos(theta - center));
+        t = d / max_f(0.0001, width);
+        exp(-t * t)
+    };
+
+    // --- Part A: Polar concha bowl coordinates centered on the ear canal (rings 0..3) ---
+    canal_y = -0.0018;
+    canal_z = 0.0012;
+    seat_offset = 0.0022; // hugs the curved posterior temple/cheek wall without flaring past front silhouette
+
+    eval_bowl_yz = fn(ri: int, theta: float) -> (y: float, z: float) {
+        ct = cos(theta);
+        st = sin(theta);
+        // Slightly taller vertical oval for the concha cavity (smaller anteriorly at tragus)
+        tragus_indent = ang_lobe(theta, 0.05, 0.45);
+        cymba_lift = ang_lobe(theta, 1.50, 0.65);
+        r_scale = if ri == 0 {
+            0.26
+        } else if ri == 1 {
+            0.52
+        } else if ri == 2 {
+            0.78
+        } else {
+            1.00
+        };
+        rz = (0.0076 - 0.0016 * tragus_indent) * r_scale;
+        ry = (0.0098 + 0.0014 * cymba_lift) * r_scale;
+        (y: canal_y + st * ry, z: canal_z + ct * rz)
+    };
+
+    // --- Part B: Outer C-shaped helix & lobule loft curve (independent of canal center) ---
+    helix_c_yz = fn(theta: float) -> (y: float, z: float) {
+        ct = cos(theta);
+        st = sin(theta);
+        top_lift = ang_lobe(theta, 1.78, 0.90);
+        back_bulge = ang_lobe(theta, 2.98, 0.90);
+        lobe_drop = ang_lobe(theta, -1.52, 0.96);
+        ant_waist = ang_lobe(theta, 0.12, 0.48);
+
+        outer_rz = 0.0160 + 0.0046 * back_bulge + 0.0020 * top_lift - 0.0022 * ant_waist + 0.0024 * lobe_drop;
+        outer_ry = 0.0246 + 0.0052 * top_lift + 0.0030 * lobe_drop - 0.0012 * ant_waist;
+
+        center_y = 0.0008;
+        center_z = -0.0018;
+        (y: center_y + st * outer_ry, z: center_z + ct * outer_rz)
+    };
+
+    // --- Part C: Strip interpolation from concha bowl rim (r=3) -> Y-antihelix -> scapha -> C-helix (r=7) -> root (r=10) ---
+    eval_ear_vertex = fn(ri: int, ai: int) -> Vec3 {
+        theta = (ai / n_ang) * 2.0 * pi;
+        ct = cos(theta);
+        st = sin(theta);
+        post_w = 0.5 - 0.5 * ct;
+
+        // Anatomical angular weights for Y-antihelix, scapha, helix, tragus, notches, antitragus, and lobule.
+        helix_arc = smoothstep(-0.20, 0.78, sin(theta + 0.35)) * (1.0 - ang_lobe(theta, -1.60, 0.85));
+        antihelix_stem_w = ang_lobe(theta, 2.55, 0.95);   // posterior curved stem
+        superior_crus_w = ang_lobe(theta, 1.82, 0.36);    // upper branch of the Y
+        inferior_crus_w = ang_lobe(theta, 1.24, 0.32);    // forward branch of the Y above cymba
+        fossa_w = ang_lobe(theta, 1.56, 0.24);            // triangular fossa pocket between the two crura
+        // Tight localized tragus flanked by distinct supratragic (above) and intertragic (below) notches
+        supratragic_w = ang_lobe(theta, 0.48, 0.22);
+        tragus_w = ang_lobe(theta, -0.05, 0.19);
+        intertragic_w = ang_lobe(theta, -0.62, 0.24);
+        antitragus_w = ang_lobe(theta, -1.08, 0.25);
+        lobe_w = ang_lobe(theta, -1.62, 0.88);
+        front_border_w = ang_lobe(theta, -0.15, 0.78);    // anterior cheek border in front of canal
+        helix_root_w = ang_lobe(theta, 0.82, 0.26);
+        ant_waist = ang_lobe(theta, 0.12, 0.48);
+
+        // Outward lateral flare: anterior edge sits nearly flush with the cheek, superior-posterior rim flares
+        // gracefully, and the lower lobule drops downward and tucks inward toward the jaw.
+        lobe_flare_damp = 1.0 - 0.86 * lobe_w;
+        top_lift = ang_lobe(theta, 1.78, 0.90);
+        top_flare_round = 1.0 + 0.25 * top_lift;
+        flare_max = 0.0054 * post_w * lobe_flare_damp * top_flare_round;
+
+        bowl_rim = eval_bowl_yz(3, theta);
+        helix_pt = helix_c_yz(theta);
+
+        // Transition parameter from bowl rim (0.0) to outer C-helix crest (1.0)
+        yz_pt = if ri <= 3 {
+            eval_bowl_yz(ri, theta)
+        } else if ri == 4 {
+            // Antihelix Y-ridge strip (bows outward more along superior/inferior crura to frame the fossa)
+            s_y = 0.38 + 0.14 * superior_crus_w + 0.10 * inferior_crus_w - 0.08 * tragus_w;
+            (y: lerp(bowl_rim.y, helix_pt.y, s_y), z: lerp(bowl_rim.z, helix_pt.z, s_y))
+        } else if ri == 5 {
+            // Scapha / triangular fossa valley strip (relaxes smoothly at the hanging lobule)
+            s_y = 0.68 - 0.04 * fossa_w + 0.06 * lobe_w;
+            (y: lerp(bowl_rim.y, helix_pt.y, s_y), z: lerp(bowl_rim.z, helix_pt.z, s_y))
+        } else if ri == 6 {
+            // Helix inner lip strip (curls inward over scapha along superior-posterior C-arc; opens at lobe)
+            s_y = 0.87 - 0.075 * helix_arc + 0.05 * lobe_w;
+            (y: lerp(bowl_rim.y, helix_pt.y, s_y), z: lerp(bowl_rim.z, helix_pt.z, s_y))
+        } else if ri == 7 {
+            // Outer C-helix crest & freely hanging fleshy lobule rim (drops slightly at bottom)
+            (y: helix_pt.y - 0.0018 * lobe_w, z: helix_pt.z)
+        } else if ri == 8 {
+            // Rolled back rim behind the helix
+            (y: lerp(bowl_rim.y, helix_pt.y, 0.97) - 0.0012 * lobe_w, z: lerp(bowl_rim.z, helix_pt.z, 0.97))
+        } else if ri == 9 {
+            // Convex posterior pinna shell tapering inward toward retroauricular sulcus
+            (y: lerp(bowl_rim.y, helix_pt.y, 0.60), z: lerp(bowl_rim.z, helix_pt.z, 0.60))
+        } else {
+            // Deep skull anchor oval shifted slightly anteriorly
+            (y: lerp(canal_y, helix_pt.y, 0.24), z: lerp(canal_z + 0.0020, helix_pt.z, 0.24))
+        };
+
+        // Localized tragus projects softly posteriorly over the canal opening; notches relax inward
+        tragus_tuck_z = if ri == 3 || ri == 4 { -0.0024 * tragus_w } else { 0.0 };
+        antitragus_lift_y = if ri == 3 || ri == 4 { 0.0010 * antitragus_w } else { 0.0 };
+
+        // Push front-middle outer border (rings 5..8) almost flush into the cheek wall
+        front_flush = 0.0042 * front_border_w * (1.0 - 0.65 * tragus_w);
+        // Smoothly blend the entire lower half / earlobe inward toward the jaw wall so it never
+        // flares out past the cheek/jaw silhouette in front view.
+        lobe_blend_w = smoothstep(0.05, -0.95, st);
+        lobe_tuck_in = 0.0068 * lobe_blend_w;
+
+        lx_local = if ri == 0 {
+            // Polar inner canal throat
+            seat_offset - 0.0010 + 0.0005 * post_w
+        } else if ri == 1 {
+            // Polar inner concha floor
+            seat_offset - 0.0004 + 0.0014 * post_w
+        } else if ri == 2 {
+            // Polar concha wall rising toward rim (notches dip down around tragus)
+            seat_offset + 0.0012 + flare_max * 0.34 + 0.0012 * antihelix_stem_w + 0.0016 * tragus_w - 0.0012 * supratragic_w - 0.0012 * intertragic_w
+        } else if ri == 3 {
+            // Concha bowl rim: localized tragus bump flanked by supratragic & intertragic notches
+            seat_offset + 0.0022 + flare_max * 0.50 + 0.0022 * antihelix_stem_w + 0.0022 * inferior_crus_w + 0.0030 * tragus_w + 0.0016 * antitragus_w + 0.0018 * helix_root_w - 0.0024 * supratragic_w - 0.0026 * intertragic_w
+        } else if ri == 4 {
+            // Y-shaped antihelix strip: crisp stem + superior/inferior crura; soft fleshy lobe; crisp tragus notches
+            seat_offset + 0.0032 + flare_max * 0.66 + 0.0052 * antihelix_stem_w + 0.0036 * superior_crus_w + 0.0038 * inferior_crus_w - 0.0034 * fossa_w + 0.0034 * tragus_w + 0.0028 * antitragus_w + 0.0022 * helix_root_w - 0.0032 * supratragic_w - 0.0036 * intertragic_w - 0.0014 * front_border_w * (1.0 - tragus_w) + 0.0004 * lobe_w - lobe_tuck_in * 0.55
+        } else if ri == 5 {
+            // Scapha groove & triangular fossa (flattened softly into hanging lobule & cheek border)
+            scapha_cut = 0.0036 * (1.0 - 0.94 * lobe_w) * (1.0 - 0.85 * front_border_w) * (0.45 + 0.55 * post_w);
+            seat_offset + 0.0026 + flare_max * 0.72 - scapha_cut - 0.0032 * fossa_w + 0.0006 * lobe_w - 0.0014 * intertragic_w - front_flush * 0.80 - lobe_tuck_in * 0.78
+        } else if ri == 6 {
+            // Helix inner lip rolling around scapha; flattened into cheek anteriorly & blended into jaw at lobule
+            seat_offset + 0.0040 + flare_max * 0.80 + 0.0038 * helix_arc + 0.0004 * lobe_w - 0.0010 * ant_waist - front_flush - lobe_tuck_in * 0.95
+        } else if ri == 7 {
+            // Helix outer crest & hanging fleshy lobule rim; merges flush into cheek anteriorly and jaw below
+            seat_offset + 0.0036 + flare_max * 0.84 + 0.0034 * helix_arc - 0.0008 * ant_waist - front_flush * 1.15 - lobe_tuck_in * 1.12
+        } else if ri == 8 {
+            // Rolled back rim behind the helix; sinks gently into cheek along front border and jaw below
+            seat_offset + 0.0016 + flare_max * 0.74 + 0.0016 * helix_arc - 0.0008 * ant_waist - front_flush * 1.10 - lobe_tuck_in * 1.05
+        } else if ri == 9 {
+            // Convex posterior pinna shell
+            0.0014 + flare_max * 0.42 - front_flush * 0.55 - lobe_tuck_in * 0.45
+        } else {
+            // Deep skull anchor embedded inside head cage
+            -0.0085
+        };
+
+        ear_pt(lx_local, yz_pt.y + antitragus_lift_y, yz_pt.z + tragus_tuck_z)
+    };
+
+    // Vertex layout:
+    //   0 .. n_rings*n_ang - 1 : 11 concentric 16-vertex rings (rings 0..3 polar bowl, rings 4..10 C/Y strips)
+    //   front_cap_base .. +8   : 9 interior vertices of the 4x4 all-quad front canal cap
+    //   back_cap_base  .. +8   : 9 interior vertices of the 4x4 all-quad rear skull anchor cap
+    ring_verts_count = n_rings * n_ang;
+    front_cap_base = ring_verts_count;
+    back_cap_base = ring_verts_count + 9;
+    total_verts = ring_verts_count + 18;
+
+    vertices = range(0, total_verts) |>> fn(vi: int) -> Vec3 {
+        if vi < ring_verts_count {
+            ri = int(floor(vi / n_ang));
+            ai = vi - ri * n_ang;
+            eval_ear_vertex(ri, ai)
+        } else if vi < back_cap_base {
+            ci = vi - front_cap_base;
+            ix = (ci % 3) + 1; // 1..3
+            iy = int(floor(ci / 3)) + 1; // 1..3
+            sz = (ix - 2) / 2.0; // -0.5, 0.0, 0.5
+            sy = (iy - 2) / 2.0;
+            r2 = clamp(sz * sz + sy * sy, 0.0, 1.0);
+            bowl0 = eval_bowl_yz(0, atan2(sy, sz));
+            scale_in = sqrt(r2) * 0.90;
+            ly = lerp(canal_y, bowl0.y, scale_in);
+            lz = lerp(canal_z, bowl0.z, scale_in);
+            lx = seat_offset - 0.0012 + 0.0002 * r2;
+            ear_pt(lx, ly, lz)
+        } else {
+            ci = vi - back_cap_base;
+            ix = (ci % 3) + 1;
+            iy = int(floor(ci / 3)) + 1;
+            sz = (ix - 2) / 2.0;
+            sy = (iy - 2) / 2.0;
+            r2 = clamp(sz * sz + sy * sy, 0.0, 1.0);
+            theta_b = atan2(sy, sz);
+            h_b = helix_c_yz(theta_b);
+            scale_in = sqrt(r2) * 0.85;
+            ly = lerp(canal_y, lerp(canal_y, h_b.y, 0.24), scale_in);
+            lz = lerp(canal_z + 0.0020, lerp(canal_z + 0.0020, h_b.z, 0.24), scale_in);
+            ear_pt(-0.0092 + 0.0007 * r2, ly, lz)
+        }
+    };
+
+    // Bijective 5x5 grid perimeter -> 16-vertex ring index mapper (matches head_cage.ulam cap layout).
+    cap_vert_idx = fn(ring_base: int, interior_base: int, iz: int, iy: int) -> int {
+        if iy == 2 && iz == 4 {
+            ring_base + 0
+        } else if iz == 4 && iy > 2 {
+            ring_base + (iy - 2)         // (4,3)->1, (4,4)->2
+        } else if iy == 4 {
+            ring_base + (6 - iz)         // (3,4)->3, (2,4)->4, (1,4)->5, (0,4)->6
+        } else if iz == 0 {
+            ring_base + (10 - iy)        // (0,3)->7, (0,2)->8, (0,1)->9, (0,0)->10
+        } else if iy == 0 {
+            ring_base + (10 + iz)        // (1,0)->11, (2,0)->12, (3,0)->13, (4,0)->14
+        } else if iz == 4 && iy == 1 {
+            ring_base + 15
+        } else {
+            interior_base + (iy - 1) * 3 + (iz - 1)
+        }
+    };
+
+    band_quad_count = (n_rings - 1) * n_ang; // 160 quads
+    cap_quad_count = 16;                     // 4x4 all-quad cap per end
+    total_quads = band_quad_count + cap_quad_count * 2;
+    quads = range(0, total_quads) |>> fn(qi: int) -> Quad {
+        if qi < band_quad_count {
+            ri = int(floor(qi / n_ang));
+            ai = qi - ri * n_ang;
+            ai_next = (ai + 1) % n_ang;
+            r0 = ri * n_ang;
+            r1 = (ri + 1) * n_ang;
+            if side > 0.0 {
+                quad(r0 + ai, r0 + ai_next, r1 + ai_next, r1 + ai)
+            } else {
+                quad(r0 + ai, r1 + ai, r1 + ai_next, r0 + ai_next)
+            }
+        } else if qi < band_quad_count + cap_quad_count {
+            ci = qi - band_quad_count;
+            iz = ci % 4;
+            iy = int(floor(ci / 4));
+            p00 = cap_vert_idx(0, front_cap_base, iz, iy);
+            p10 = cap_vert_idx(0, front_cap_base, iz + 1, iy);
+            p11 = cap_vert_idx(0, front_cap_base, iz + 1, iy + 1);
+            p01 = cap_vert_idx(0, front_cap_base, iz, iy + 1);
+            if side > 0.0 {
+                quad(p00, p01, p11, p10)
+            } else {
+                quad(p00, p10, p11, p01)
+            }
+        } else {
+            ci = qi - (band_quad_count + cap_quad_count);
+            iz = ci % 4;
+            iy = int(floor(ci / 4));
+            back_ring_base = (n_rings - 1) * n_ang;
+            p00 = cap_vert_idx(back_ring_base, back_cap_base, iz, iy);
+            p10 = cap_vert_idx(back_ring_base, back_cap_base, iz + 1, iy);
+            p11 = cap_vert_idx(back_ring_base, back_cap_base, iz + 1, iy + 1);
+            p01 = cap_vert_idx(back_ring_base, back_cap_base, iz, iy + 1);
+            if side > 0.0 {
+                quad(p00, p10, p11, p01)
+            } else {
+                quad(p00, p01, p11, p10)
+            }
+        }
+    };
+
+    ear_cage = (vertices: vertices, quads: quads);
+    // Semi-sharp Catmull-Clark creases defining:
+    //   1) The C-shaped helix inner lip (ring 6, ai = 2..10)
+    //   2) The Y-shaped antihelix stem + superior crus (ring 4, ai = 4..11)
+    //   3) The forward inferior crus rim above the cymba conchae (ring 4, ai = 2..4)
+    ear_creases = [
+        // C-helix inner lip
+        (a: 6 * n_ang + 2, b: 6 * n_ang + 3,  sharpness: 0.35),
+        (a: 6 * n_ang + 3, b: 6 * n_ang + 4,  sharpness: 0.52),
+        (a: 6 * n_ang + 4, b: 6 * n_ang + 5,  sharpness: 0.62),
+        (a: 6 * n_ang + 5, b: 6 * n_ang + 6,  sharpness: 0.62),
+        (a: 6 * n_ang + 6, b: 6 * n_ang + 7,  sharpness: 0.58),
+        (a: 6 * n_ang + 7, b: 6 * n_ang + 8,  sharpness: 0.52),
+        (a: 6 * n_ang + 8, b: 6 * n_ang + 9,  sharpness: 0.42),
+        (a: 6 * n_ang + 9, b: 6 * n_ang + 10, sharpness: 0.28),
+        // Antihelix Y-stem + crura (slightly crisper around triangular fossa rim)
+        (a: 4 * n_ang + 2, b: 4 * n_ang + 3,  sharpness: 0.42),
+        (a: 4 * n_ang + 3, b: 4 * n_ang + 4,  sharpness: 0.52),
+        (a: 4 * n_ang + 5, b: 4 * n_ang + 6,  sharpness: 0.45),
+        (a: 4 * n_ang + 6, b: 4 * n_ang + 7,  sharpness: 0.52),
+        (a: 4 * n_ang + 7, b: 4 * n_ang + 8,  sharpness: 0.52),
+        (a: 4 * n_ang + 8, b: 4 * n_ang + 9,  sharpness: 0.45),
+        (a: 4 * n_ang + 9, b: 4 * n_ang + 10, sharpness: 0.35),
     ];
-    plate_raw = loft_vertical_rail(plate_keys, res_u: 44, steps: 6)
-        |> map_vertices(recompute_normals: true, field: fn(pos: Vec3, norm: Vec3, uv: uv, color: Color) -> Vertex {
-            (position: ear_pt(pos.x, pos.y, pos.z), normal: norm, uv: uv, color: color)
-        })
-        |> orient_outward();
-    plate = displace(plate_raw, recompute_normals: true, field: fn(pos: Vec3, normal: Vec3, _uv: uv) -> Vec3 {
-        out_w = smoothstep(0.20, 0.78, normal.x * side);
-        ry = (pos.y - cy) / s;
-        rz = (pos.z - cz) / s;
-        cos_t = 0.978;
-        sin_t = -0.208;
-        ly = ry * cos_t + rz * sin_t;
-        lz = -ry * sin_t + rz * cos_t;
-        concha = kernel_ellipse_2d(lz, ly, 0.001, -0.003, 0.0095, 0.0125);
-        fossa = kernel_ellipse_2d(lz, ly, 0.000, 0.014, 0.0065, 0.0055);
-        carve = -(0.0036 * concha + 0.0018 * fossa) * s * out_w;
-        v3(side * carve, 0.0, 0.0)
-    }) |> orient_outward();
 
-    helix_path = catmull_rom([
-        ear_pt(0.0035,  0.0060,  0.0105),
-        ear_pt(0.0062,  0.0185,  0.0095),
-        ear_pt(0.0076,  0.0272,  0.0015),
-        ear_pt(0.0086,  0.0245, -0.0090),
-        ear_pt(0.0090,  0.0125, -0.0155),
-        ear_pt(0.0084, -0.0020, -0.0160),
-        ear_pt(0.0072, -0.0150, -0.0120),
-        ear_pt(0.0052, -0.0235, -0.0035),
-        ear_pt(0.0030, -0.0215,  0.0050),
-    ]);
-    helix = sweep_profile(
-        curve: helix_path,
-        profile: fn(u: float, t: float) -> (x: float, y: float) {
-            root_taper = smoothstep(0.0, 0.14, t);
-            lobe_swell = 1.0 + 0.55 * smoothstep(0.68, 0.90, t) * (1.0 - smoothstep(0.92, 1.0, t));
-            end_fade = 1.0 - 0.65 * smoothstep(0.90, 1.0, t);
-            r = lerp(0.0016, 0.0038, root_taper) * lobe_swell * end_fade * s;
-            theta = u * 2.0 * pi;
-            (x: cos(theta) * r * 0.85, y: sin(theta) * r)
-        },
-        resolution_u: 14,
-        resolution_v: 36,
-        color: fn(_u: float, _t: float) -> Color { h.clay_color },
-        cap_ends: true,
-    );
-
-    antihelix_path = catmull_rom([
-        ear_pt(0.0042, -0.0130, -0.0030),
-        ear_pt(0.0066, -0.0025, -0.0078),
-        ear_pt(0.0068,  0.0095, -0.0072),
-        ear_pt(0.0054,  0.0205, -0.0035),
-    ]);
-    antihelix = sweep_profile(
-        curve: antihelix_path,
-        profile: fn(u: float, t: float) -> (x: float, y: float) {
-            taper = smoothstep(0.0, 0.22, t) * (1.0 - smoothstep(0.78, 1.0, t));
-            r = lerp(0.0008, 0.0030, taper) * s;
-            theta = u * 2.0 * pi;
-            (x: cos(theta) * r * 0.82, y: sin(theta) * r)
-        },
-        resolution_u: 12,
-        resolution_v: 20,
-        color: fn(_u: float, _t: float) -> Color { h.clay_color },
-        cap_ends: true,
-    );
-
-    inferior_crus_path = catmull_rom([
-        ear_pt(0.0068, 0.0095, -0.0068),
-        ear_pt(0.0074, 0.0112,  0.0005),
-        ear_pt(0.0052, 0.0102,  0.0072),
-    ]);
-    inferior_crus = sweep_profile(
-        curve: inferior_crus_path,
-        profile: fn(u: float, t: float) -> (x: float, y: float) {
-            taper = smoothstep(0.0, 0.25, t) * (1.0 - smoothstep(0.72, 1.0, t));
-            r = lerp(0.0006, 0.0024, taper) * s;
-            theta = u * 2.0 * pi;
-            (x: cos(theta) * r * 0.80, y: sin(theta) * r)
-        },
-        resolution_u: 10,
-        resolution_v: 14,
-        color: fn(_u: float, _t: float) -> Color { h.clay_color },
-        cap_ends: true,
-    );
-
-    tragus_path = catmull_rom([
-        ear_pt(0.0024,  0.0015, 0.0092),
-        ear_pt(0.0052, -0.0045, 0.0098),
-        ear_pt(0.0024, -0.0110, 0.0086),
-    ]);
-    tragus = sweep_profile(
-        curve: tragus_path,
-        profile: fn(u: float, t: float) -> (x: float, y: float) {
-            taper = smoothstep(0.0, 0.28, t) * (1.0 - smoothstep(0.72, 1.0, t));
-            r = lerp(0.0006, 0.0028, taper) * s;
-            theta = u * 2.0 * pi;
-            (x: cos(theta) * r, y: sin(theta) * r)
-        },
-        resolution_u: 10,
-        resolution_v: 12,
-        color: fn(_u: float, _t: float) -> Color { h.clay_color },
-        cap_ends: true,
-    ) |> orient_outward();
-
-    antitragus_path = catmull_rom([
-        ear_pt(0.0046, -0.0145,  0.0032),
-        ear_pt(0.0074, -0.0132, -0.0002),
-        ear_pt(0.0054, -0.0108, -0.0036),
-    ]);
-    antitragus = sweep_profile(
-        curve: antitragus_path,
-        profile: fn(u: float, t: float) -> (x: float, y: float) {
-            taper = smoothstep(0.0, 0.28, t) * (1.0 - smoothstep(0.72, 1.0, t));
-            r = lerp(0.0006, 0.0023, taper) * s;
-            theta = u * 2.0 * pi;
-            (x: cos(theta) * r * 0.85, y: sin(theta) * r)
-        },
-        resolution_u: 10,
-        resolution_v: 12,
-        color: fn(_u: float, _t: float) -> Color { h.clay_color },
-        cap_ends: true,
-    ) |> orient_outward();
-
-    combine([
-        plate,
-        helix |> orient_outward(),
-        antihelix |> orient_outward(),
-        inferior_crus |> orient_outward(),
-        tragus,
-        antitragus,
-    ])
+    cage_to_surface(
+        cage: ear_cage,
+        loops: [],
+        subdivide: 2,
+        color: h.clay_color,
+        name: "clay",
+        creases: ear_creases,
+    ) |> orient_outward()
 }
 
 fn eye_socket_center(side: float, _target: Surface, z_override: float = -1000.0) -> Vec3 {
@@ -248,93 +417,130 @@ fn build_eyelids(side: float, target: Surface, z_override: float = -1000.0) -> S
     cy = center.y;
     cz = center.z;
     cp = head_cage_params;
+    ep = head_eyelid_params;
+    cz = center.z + ep.lid_depth_offset;
     sclera_r = cp.eye_sclera_r;
-    r_inner = sclera_r + 0.0003;
-    r_outer = sclera_r + 0.0024;
+    // Polar concentric all-quad eyelid cage (5 rings x 24 angles) anchored directly onto
+    // the surrounding orbital wall so there is zero gap or sclera leak from any angle:
+    //   r = 0: inner wet margin (flush at sclera_r + 0.00025)
+    //   r = 1: outer lid margin crest (thick fleshy rim)
+    //   r = 2: mid tarsal plate roll wrapped over the eyeball sphere
+    //   r = 3: orbital fold rim raycast flush onto surrounding brow/cheek skin (wider than hole!)
+    //   r = 4: deep tucked orbital anchor embedded 4.5mm behind the rim skin
+    n_ang = 24; // 0 = lateral canthus, 12 = medial canthus; 1..11 = upper lid, 13..23 = lower lid
+    n_rings = 5;
+    half_az = clamp(asin(clamp(ep.lid_half_width / max_f(0.005, sclera_r), 0.35, 0.96)), 0.45, 1.32);
 
-    make_lid_shell = fn(is_upper: bool) -> Surface {
-        sign_y = if is_upper { 1.0 } else { -1.0 };
-        max_open = (if is_upper { 0.25 } else { 0.19 }) * cp.eye_open_scale;
-        max_fold = if is_upper { 0.78 } else { 0.66 };
-        lid_band = (
-            field: fn(u: float, t: float) -> Vertex {
-                s_x = u * 2.0 - 1.0;
-                s_u = side * s_x;
-                arch = max_f(0.0, 1.0 - s_u * s_u);
-                skew = if is_upper { 0.07 * (1.0 - s_u) } else { 0.05 * (1.0 + s_u) };
-                phi_margin = sign_y * (0.025 + max_open * pow(arch, 0.72) + skew * arch * 0.28);
-                phi_root = sign_y * (0.14 + max_fold * pow(arch, 0.45));
-                ang = (if is_upper { 1.0 } else { -1.0 }) * t * 2.0 * pi;
-                v_blend = 0.5 - 0.5 * cos(ang);
-                thickness = sin(ang);
-                phi = lerp(phi_margin, phi_root, v_blend);
-                canthus_pinch = 0.68 + 0.32 * pow(arch, 0.45);
-                collar_flare = 0.0022 * smoothstep(0.55, 1.0, v_blend) * pow(arch, 0.35);
-                socket_tuck = (if is_upper { 0.0006 } else { 0.0005 }) * v_blend * v_blend * pow(arch, 0.35);
-                lid_thick_w = smoothstep(0.0, 1.0, clamp(0.5 + 0.5 * thickness, 0.0, 1.0));
-                raw_rad = lerp(r_inner, r_outer, lid_thick_w) * canthus_pinch
-                    + (1.0 - canthus_pinch) * (sclera_r + 0.0005)
-                    + collar_flare
-                    - socket_tuck;
-                rad = max_f(sclera_r + 0.0005, raw_rad);
-                az = s_x * cp.eye_az_span * (0.94 + 0.06 * v_blend);
-                cos_phi = cos(phi);
-                sin_phi = sin(phi);
-                px = cx + sin(az) * cos_phi * rad;
-                py = cy + sin_phi * rad;
-                pz = cz + cos(az) * cos_phi * rad - 0.0006 * v_blend * v_blend;
-                (position: v3(px, py, pz), color: h.clay_color)
-            },
-            res_v: 14,
-            v0: 0.0,
-            v1: 1.0,
-            crease: false,
-            u_closed: false,
-            zone: "",
-        );
-        ([lid_band] |> bandmesh(res_u: 24)).surface
-            |> orient_outward()
-            |> map_vertices(recompute_normals: false, field: fn(pos: Vec3, norm: Vec3, uv: uv, color: Color) -> Vertex {
-                // Blend outer lid-root normals toward the smooth forward orbital plane
-                dist_z = clamp((cz + sclera_r - pos.z) / 0.006, 0.0, 1.0);
-                orbital_n = norm3(v3(norm.x * 0.65, norm.y * 0.65, max_f(0.45, norm.z)));
-                (position: pos, normal: norm3(lerp3(norm, orbital_n, 0.45 * dist_z)), uv: uv, color: color)
-            })
+    // Precompute exact orbital rim raycast positions around the hole (wider than orbital_open_loops 0.0175x0.0110)
+    rim_pts = range(0, n_ang) |>> fn(ai: int) -> Vec3 {
+        u = (ai / n_ang) * 2.0 * pi;
+        cu = cos(u);
+        su = sin(u);
+        rx = 0.0225;
+        ry = if su >= 0.0 { 0.0155 } else { 0.0135 };
+        px = cx + side * cu * rx;
+        py = cy + su * ry + 0.0008 * side * cu;
+        hit = raycast(target, v3(px, py, cz + 0.08), v3(0.0, 0.0, -1.0), max_dist: 0.14);
+        pz = if hit.hit { hit.position.z } else { cz + 0.004 };
+        v3(px, py, pz)
     };
 
-    // Watertight clay socket liner seated immediately behind the eyeball & lid roots so no
-    // background gap can leak through quantized orbital_open_loops corners from any view angle.
+    eval_lid_ring_pt = fn(ri: int, ai: int) -> Vec3 {
+        u = (ai / n_ang) * 2.0 * pi;
+        cu = cos(u); // +1 lateral canthus, -1 medial canthus
+        su = sin(u); // +1 upper lid center, -1 lower lid center
+        is_upper = su >= 0.0;
+        arch = max_f(0.0, 1.0 - cu * cu);
+        s_lat = side * cu;
+        skew = if is_upper { 1.0 + 0.14 * (-s_lat) } else { 1.0 + 0.12 * s_lat };
+        sign_y = if is_upper { 1.0 } else { -1.0 };
+        phi_open = sign_y * (if is_upper { ep.lid_upper_open } else { ep.lid_lower_open }) * pow(arch, 0.72) * skew;
+        phi_fold = sign_y * (if is_upper { 0.62 } else { 0.44 }) * pow(arch, 0.48) + sign_y * 0.08;
+        canthus_y = ep.lid_canthus_tilt * s_lat;
+
+        if ri <= 2 {
+            ring_t = if ri == 0 { 0.00 } else if ri == 1 { 0.22 } else { 0.72 };
+            t_lid = if ri == 0 {
+                0.00025
+            } else if ri == 1 {
+                0.00205 * (0.50 + 0.50 * pow(arch, 0.40))
+            } else {
+                0.00270 * (0.45 + 0.55 * pow(arch, 0.35))
+            };
+            phi = canthus_y + lerp(phi_open, phi_fold, ring_t);
+            az = s_lat * half_az * (0.94 + 0.10 * ring_t);
+            rad = sclera_r + t_lid;
+            cos_phi = cos(phi);
+            sin_phi = sin(phi);
+            v3(cx + sin(az) * cos_phi * rad, cy + sin_phi * rad, cz + cos(az) * cos_phi * rad)
+        } else if ri == 3 {
+            // Seat ring 3 cleanly flush on (slightly proud by +0.5mm of) the surrounding brow/cheek skin
+            rp = rim_pts[ai];
+            v3(rp.x, rp.y, rp.z + 0.0005)
+        } else {
+            // Deep anchor tucked behind the surrounding orbital wall so zero gap leaks from any angle
+            rp = rim_pts[ai];
+            v3(rp.x + side * cos(u) * 0.0035, rp.y + sin(u) * 0.0025, rp.z - 0.0045)
+        }
+    };
+
+    vertices = range(0, n_rings * n_ang) |>> fn(vi: int) -> Vec3 {
+        ri = int(floor(vi / n_ang));
+        ai = vi - ri * n_ang;
+        eval_lid_ring_pt(ri, ai)
+    };
+    quads = range(0, (n_rings - 1) * n_ang) |>> fn(qi: int) -> Quad {
+        ri = int(floor(qi / n_ang));
+        ai = qi - ri * n_ang;
+        ai_next = (ai + 1) % n_ang;
+        r0 = ri * n_ang;
+        r1 = (ri + 1) * n_ang;
+        quad(r0 + ai, r0 + ai_next, r1 + ai_next, r1 + ai)
+    };
+    // Keep medial & lateral canthus corners (ai=0 and ai=12) crisp with subtle C0 edge creases
+    canthus_creases = [
+        (a: 0, b: n_ang, sharpness: 0.70),
+        (a: n_ang, b: 2 * n_ang, sharpness: 0.55),
+        (a: 12, b: n_ang + 12, sharpness: 0.70),
+        (a: n_ang + 12, b: 2 * n_ang + 12, sharpness: 0.55),
+    ];
+    lids_mesh = cage_to_surface(
+        cage: (vertices: vertices, quads: quads),
+        loops: [],
+        subdivide: 2,
+        color: h.clay_color,
+        name: "clay",
+        creases: canthus_creases,
+    ) |> orient_outward();
+
+    // Watertight clay backing disc spanning well beyond the entire orbital cavity
     liner_band = (
         field: fn(u: float, t: float) -> Vertex {
             s_x = u * 2.0 - 1.0;
-            az = s_x * 1.30;
-            phi = (t - 0.5) * 1.75;
-            r_liner = sclera_r + 0.00015;
-            cos_phi = cos(phi);
-            sin_phi = sin(phi);
-            px = cx + sin(az) * cos_phi * r_liner;
-            py = cy + sin_phi * r_liner * 0.92;
-            pz = cz + cos(az) * cos_phi * r_liner - 0.0035;
+            s_y = t * 2.0 - 1.0;
+            px = cx + s_x * 0.025;
+            py = cy + s_y * 0.018;
+            pz = cz - 0.0040 - 0.0040 * (s_x * s_x + s_y * s_y);
             (position: v3(px, py, pz), color: h.clay_color)
         },
-        res_v: 10,
+        res_v: 6,
         v0: 0.0,
         v1: 1.0,
         crease: false,
         u_closed: false,
         zone: "",
     );
-    socket_liner = ([liner_band] |> bandmesh(res_u: 18)).surface |> orient_outward();
+    socket_liner = ([liner_band] |> bandmesh(res_u: 6)).surface |> orient_outward();
 
-    combine([make_lid_shell(true), make_lid_shell(false), socket_liner])
+    combine([lids_mesh, socket_liner])
 }
 
 fn build_eye(side: float, target: Surface, z_override: float = -1000.0) -> Surface {
     center = eye_socket_center(side, target, z_override: z_override);
     cx = center.x;
     cy = center.y;
-    cz = center.z;
     cp = head_cage_params;
+    cz = center.z + head_eyelid_params.lid_depth_offset;
     sclera_r = cp.eye_sclera_r;
     eye_s = sclera_r / 0.0105;
     sclera_band = (
@@ -344,7 +550,7 @@ fn build_eye(side: float, target: Surface, z_override: float = -1000.0) -> Surfa
             cp = cos(phi);
             sp = sin(phi);
             pos = v3(cx - cos(theta) * cp * sclera_r, cy + sp * sclera_r, cz + sin(theta) * cp * sclera_r);
-            (position: pos, color: rgb(0.92, 0.91, 0.89))
+            (position: pos, color: rgb(0.86, 0.85, 0.83))
         },
         res_v: 10,
         v0: 0.0,
@@ -456,12 +662,31 @@ fn build_eyebrow(side: float, target: Surface) -> Surface {
     ) |> orient_outward()
 }
 
-/// Applies Stage 2 local facial sculpting kernels onto the subdivided head-cage surface.
+/// Applies Stage 2 sculpting onto the subdivided head-cage surface:
+///   - Midline sagittal profile driven directly by `head_sagittal_landmarks` (exact world meters,
+///     zero overlapping Gaussian spillover between glabella, nasion, tip, subnasale, lips,
+///     mentolabial, pogonion, and cervicomental web).
+///   - Off-midline lateral relief kernels (`orbital_hollow`, `brow_arch`, `zygoma`, `buccal_hollow`,
+///     `nose_alae`, `alar_sulcus`, `nostril_hollow`, `nasolabial`, `scm_tendon`, `jaw_edge`).
 fn sculpt_head_cage_features(base_surf: Surface) -> Surface {
     p = head_cage_proportions();
     cp = head_cage_params;
     y_mouth = p.y_chin_eff + 0.36 * p.brow_to_chin + cp.mouth_y_offset;
-    y_tip = lerp(p.y_nose_eff, p.y_eye_eff, 0.20);
+
+    // Pin throat (0), forehead (last), and the nose-patch landmarks (`subnasale..nasion`) to dz = 0.0
+    // now that `r = 5` in `head_cage.ulam` is anchored directly at `subnasale` (0.0984).
+    n_lm = len(head_sagittal_landmarks);
+    dz_knots = range(0, n_lm) |>> fn(i: int) -> (y: float, z: float) {
+        lm = head_sagittal_landmarks[i];
+        if i == 0 || i == n_lm - 1 || (lm.y >= 1.6290 && lm.y <= 1.6910) {
+            (y: lm.y, z: 0.0)
+        } else {
+            hit = raycast(base_surf, v3(0.0, lm.y, 0.25), v3(0.0, 0.0, -1.0), max_dist: 0.35);
+            base_z = if hit.hit { hit.position.z } else { lm.z };
+            (y: lm.y, z: lm.z - base_z)
+        }
+    };
+
     displace(base_surf, recompute_normals: true, field: fn(pos: Vec3, normal: Vec3, _uv: uv) -> Vec3 {
         ax = abs(pos.x);
         y = pos.y;
@@ -470,72 +695,106 @@ fn sculpt_head_cage_features(base_surf: Surface) -> Surface {
         front_w = smoothstep(0.08, 0.55, normal.z);
         front_side_w = smoothstep(-0.15, 0.45, normal.z);
 
-        // Brow ridge, glabella, nasion dip, and orbital recess (softened medially to eliminate inner-brow crease)
-        orbital_hollow = -0.0032 * kernel_ellipsoid_3d(p_sym, v3(0.0315, p.y_eye_eff + 0.001, p.z_brow - 0.004), v3(0.0225, 0.0155, 0.038)) * front_w;
-        lower_orbit = -0.0014 * kernel_capsule_2d(ax, y, 0.014, p.y_eye_eff - 0.009, 0.040, p.y_eye_eff - 0.010, 0.0110) * front_w;
-        brow_arch = (cp.brow_proj * 1.15) * kernel_capsule_2d(ax, y, 0.010, p.y_brow_eff + 0.0005, 0.068, p.y_brow_eff - 0.0025, 0.023) * front_side_w;
-        glabella = 0.0011 * kernel_ellipsoid_3d(p_sym, v3(0.0, p.y_brow_eff - 0.001, p.z_brow), v3(0.032, 0.020, 0.036)) * front_w;
-        nasion_dip = -0.0018 * kernel_ellipsoid_3d(p_sym, v3(0.0, p.y_eye_eff + 0.007, p.z_brow - 0.002), v3(0.020, 0.011, 0.028)) * front_w;
+        // --- 1. Landmark-driven sagittal midline curve (exact meters, decoupled per landmark) ---
+        dz_curve = eval_nonuniform_monotone_yz(dz_knots, y);
+        // Feature-aware lateral envelope:
+        //   - nose span (subnasale..nasion) is owned by the dedicated quad `build_nose` sub-assembly
+        //   - flat-topped horizontal bar across the mouth/lips so front & 3/4 views read wide & clean
+        //   - broader smooth plateau on brow/glabella, chin, and cervicomental web
+        // Ease `nose_clear` out strictly across the lower columella transition (1.6305..1.6375)
+        // so `subnasale` (1.6295) meets `upper_lip` (1.6235) smoothly with zero 57-degree cliff.
+        nose_clear = 1.0 - smoothstep(1.6305, 1.6375, y) * (1.0 - smoothstep(1.6880, 1.7060, y));
+        mouth_band = smoothstep(1.594, 1.604, y) * (1.0 - smoothstep(1.620, 1.630, y));
+        brow_band = smoothstep(1.690, 1.702, y);
+        chin_band = smoothstep(1.576, 1.586, y) * (1.0 - smoothstep(1.596, 1.604, y));
+        web_band = 1.0 - smoothstep(1.560, 1.578, y);
 
-        // Cheekbone (zygoma), sub-malar buccal hollow, nasolabial fold, SCM neck tendon, and mandible/jaw plane transition
-        zygoma = cp.zygoma_amp * kernel_capsule_2d(ax, y, 0.028, p.y_eye_eff - 0.018, 0.060, p.y_eye_eff - 0.010, 0.022) * front_side_w;
+        lat_hw = 0.022
+            + 0.014 * brow_band
+            + 0.008 * chin_band
+            + 0.020 * web_band;
+        bell_w = wendland_c2(ax / max_f(0.008, lat_hw));
+        // Soften the stomion tangent break and widen mouth_band smoothly so the upper/lower lips
+        // don't fold into a harsh horizontal normal reversal beneath the nose.
+        stomion_sharp = exp(-pow((y - 1.6155) / 0.010, 2.0));
+        mouth_decay = exp(-pow(max_f(0.0, ax - 0.016) / 0.016, 2.0));
+        sharp_decay = lerp(1.0, min_f(1.0, mouth_decay), stomion_sharp * 0.55);
+        mouth_bar_w = (1.0 - smoothstep(0.014, 0.036, ax)) * sharp_decay;
+        midline_lat_w = lerp(bell_w * sharp_decay, mouth_bar_w, mouth_band * 0.78);
+        midline_dz = dz_curve * midline_lat_w * front_w * nose_clear;
+
+        // --- 2. Off-midline lateral anatomy (never fights the midline profile curve) ---
+        orbital_hollow = -0.0018 * kernel_ellipsoid_3d(p_sym, v3(0.0320, p.y_eye_eff + 0.001, p.z_brow - 0.004), v3(0.0215, 0.0145, 0.036)) * front_w;
+        lower_orbit = -0.0005 * kernel_capsule_2d(ax, y, 0.014, p.y_eye_eff - 0.009, 0.040, p.y_eye_eff - 0.010, 0.0180) * front_w;
+        // Brow arch begins off-midline so glabella stays purely controlled by `head_sagittal_landmarks`
+        brow_arch = cp.brow_proj * kernel_capsule_2d(ax, y, 0.018, p.y_brow_eff + 0.0005, 0.068, p.y_brow_eff - 0.0025, 0.021) * front_side_w;
+
+        // Parasagittal zygomatic arch guide & alar-commissure line transition
+        zygoma = (cp.zygoma_amp * 1.18) * kernel_capsule_2d(ax, y, 0.028, p.y_eye_eff - 0.018, 0.062, p.y_eye_eff - 0.009, 0.022) * front_side_w;
         buccal_hollow = -cp.buccal_amp * kernel_capsule_2d(ax, y, 0.038, p.y_nose_eff - 0.010, 0.052, y_mouth - 0.006, 0.024) * front_side_w;
-        nasolabial = -cp.nasolabial_amp * kernel_capsule_2d(ax, y, 0.019, p.y_nose_eff + 0.002, cp.lip_half_width + 0.008, y_mouth - 0.008, 0.0085) * front_w;
-        // Diagonal sternocleidomastoid (SCM) tendon relief from mastoid process toward sternal notch
+        nasolabial = -(cp.nasolabial_amp * 0.65) * kernel_capsule_2d(ax, y, 0.020, p.y_nose_eff + 0.002, cp.lip_half_width + 0.008, y_mouth - 0.008, 0.0125) * front_w;
+        // Diagonal sternocleidomastoid (SCM) ridge & crisp Menton-to-Gonion mandibular plane break
         scm_w = smoothstep(p.y_chin_eff - 0.004, p.y_neck_base - 0.012, y) * smoothstep(-0.20, 0.45, normal.z);
-        scm_tendon = cp.scm_amp * kernel_capsule_2d(ax, y, 0.048, p.y_chin_eff + 0.010, 0.014, human_landmarks.y_neck_base - 0.020, 0.013) * scm_w;
-        jaw_edge = 0.0026 * kernel_capsule_2d(ax, y, 0.018, p.y_chin_eff + 0.009, 0.054, y_mouth - 0.011, 0.018) * front_side_w;
-        // Light submental shelf tuck visible in (30,-10) under-chin view
-        under_chin_w = smoothstep(-0.10, -0.65, normal.y) * smoothstep(-0.15, 0.60, normal.z);
-        submental_shelf = -0.0024 * kernel_capsule_2d(ax, y, 0.0, p.y_chin_eff - 0.004, 0.042, p.y_chin_eff + 0.002, 0.016) * under_chin_w;
+        scm_tendon = (cp.scm_amp * 1.65) * kernel_capsule_2d(ax, y, 0.048, p.y_chin_eff + 0.010, 0.014, human_landmarks.y_neck_base - 0.020, 0.011) * scm_w;
+        jaw_edge = 0.0038 * kernel_capsule_2d(ax, y, 0.016, p.y_chin_eff + 0.007, 0.056, y_mouth - 0.010, 0.016) * front_side_w;
 
-        // Rounded nasal dorsum -> spherical tip bulb -> curved underside into subnasale
-        // (avoids flat-sided wedge drop and sharp right-angle underside cut)
-        eff_nose_proj = min_f(cp.nose_proj, 0.0135);
-        nose_top_ramp = smoothstep(p.y_eye_eff + 0.006, y_tip + 0.003, y);
-        // Wider, softer bottom roll so the tip curves gently back into the columella/subnasale
-        nose_bot_t = smoothstep(p.y_nose_eff - 0.004, y_tip + 0.004, y);
-        nose_bot_roll = sqrt(max_f(0.0, nose_bot_t));
-        nose_profile_y = nose_top_ramp * nose_bot_roll;
-        nose_half_w = lerp(0.0145, 0.0190, smoothstep(p.y_eye_eff, p.y_nose_eff + 0.006, y));
-        nose_lat_k = wendland_c2(ax / nose_half_w);
-        nose_bridge = eff_nose_proj * nose_profile_y * nose_lat_k * front_w;
-        // Rounded spherical tip pad crowning the bridge (softens ridge-to-tip angle)
-        nose_tip_k = kernel_ellipsoid_3d(p_sym, v3(0.0, lerp(p.y_nose_eff, y_tip, 0.60), p.z_face + 0.006), v3(0.0165, 0.0140, 0.030)) * front_w;
-        nose_tip = cp.nose_tip_amp * nose_tip_k;
-        nose_lobule = 0.0;
-        // Gentle rounded downward curve on the tip bulb + smooth tuck back into subnasale
-        columella_lift_k = kernel_ellipsoid_3d(p_sym, v3(0.0, p.y_nose_eff + 0.002, p.z_face + 0.004), v3(0.016, 0.010, 0.025)) * front_w;
-        nose_dy = -0.0024 * nose_tip_k + 0.0014 * columella_lift_k;
-        nose_alae = cp.nose_alae_amp * kernel_ellipsoid_3d(p_sym, v3(0.0135, p.y_nose_eff + 0.0055, p.z_face + 0.003), v3(0.0115, 0.011, 0.022)) * front_w;
-        alar_sulcus = -0.0014 * kernel_capsule_2d(ax, y, 0.0155, p.y_nose_eff + 0.011, 0.0195, p.y_nose_eff + 0.001, 0.0070) * front_w;
-        nostril_hollow = -0.0018 * kernel_ellipsoid_3d(p_sym, v3(0.0085, p.y_nose_eff + 0.0025, p.z_face + 0.004), v3(0.0064, 0.0048, 0.015)) * front_w;
-        subnasale = -cp.subnasale_depth * kernel_ellipsoid_3d(p_sym, v3(0.0, p.y_nose_eff - 0.0030, p.z_face + 0.003), v3(0.022, 0.011, 0.024)) * front_w;
-
+        // Subtle mouth corners and lateral muzzle wrap (philtrum is sculpted post-smooth below)
         lw = cp.lip_half_width;
-        u_lip = clamp(ax / max_f(0.001, lw), 0.0, 1.0);
-        // Gentle dental-barrel corner wrap (pulls outer lip ends backward around the muzzle)
-        corner_wrap = 1.0 - 0.38 * u_lip * u_lip;
-        // Subtle vertical Cupid's bow profile: dips at midline tubercle, rises at philtral peaks
-        bow_dy = 0.0016 * smoothstep(0.002, 0.008, ax) * (1.0 - smoothstep(0.008, 0.017, ax)) - 0.0009 * (1.0 - smoothstep(0.0, 0.006, ax));
-        // Soft cylindrical dental-barrel wrap behind lips so view-normals curve smoothly around the muzzle
-        muzzle_wrap = cp.muzzle_wrap_amp * kernel_ellipsoid_3d(p_sym, v3(0.0, y_mouth, p.z_face - 0.004), v3(0.044, 0.024, 0.038)) * front_side_w;
-        cupids_bow = 0.0014 * smoothstep(0.002, 0.009, ax) * (1.0 - smoothstep(0.009, 0.018, ax));
-        philtrum = -0.0018 * kernel_capsule_2d(ax, y, 0.0, p.y_nose_eff - 0.007, 0.0, y_mouth + 0.007, 0.0052) * front_w;
-        philtral_columns = 0.0012 * kernel_capsule_2d(ax, y, 0.0052, p.y_nose_eff - 0.007, 0.0068, y_mouth + 0.007, 0.0038) * front_w;
-        upper_tubercle = 0.0007 * kernel_ellipsoid_3d(p_sym, v3(0.0, y_mouth + 0.0048, p.z_face + 0.002), v3(0.014, 0.0075, 0.022)) * front_w;
-        lower_pads = 0.0009 * kernel_ellipsoid_3d(p_sym, v3(0.0085, y_mouth - 0.0056, p.z_face + 0.002), v3(0.015, 0.0080, 0.022)) * front_w;
-        upper_lip = (cp.upper_lip_amp + cupids_bow) * corner_wrap * kernel_capsule_2d(ax, y - bow_dy, 0.0, y_mouth + 0.0058, lw * 0.88, y_mouth + 0.0034, 0.0148) * front_w;
-        lower_lip = cp.lower_lip_amp * corner_wrap * kernel_capsule_2d(ax, y, 0.0, y_mouth - 0.0062, lw * 0.82, y_mouth - 0.0036, 0.0150) * front_w;
-        stomion = -(cp.lip_depth * 0.50) * corner_wrap * kernel_capsule_2d(ax, y - 0.25 * bow_dy, 0.0, y_mouth, lw * 0.90, y_mouth + 0.0008, 0.0048) * front_w;
-        mouth_corners = -0.0005 * kernel_ellipsoid_3d(p_sym, v3(lw, y_mouth + 0.0010, p.z_face - 0.002), v3(0.014, 0.011, 0.024)) * front_w;
-        labiomental = -cp.labiomental_depth * kernel_capsule_2d(ax, y, 0.0, y_mouth - 0.014, 0.016, y_mouth - 0.0134, 0.0135) * front_w;
+        mouth_corners = -0.0006 * kernel_ellipsoid_3d(p_sym, v3(lw, y_mouth + 0.0010, p.z_face - 0.002), v3(0.014, 0.011, 0.024)) * front_w;
+        muzzle_wrap = cp.muzzle_wrap_amp * smoothstep(0.008, 0.026, ax) * kernel_ellipsoid_3d(p_sym, v3(0.0, y_mouth, p.z_face - 0.004), v3(0.044, 0.024, 0.038)) * front_side_w;
 
-        dn = orbital_hollow + lower_orbit + brow_arch + glabella + nasion_dip + zygoma + buccal_hollow + nasolabial + scm_tendon + jaw_edge + submental_shelf + muzzle_wrap + mouth_corners + labiomental;
-        dz = nose_bridge + nose_tip + nose_lobule + nose_alae + alar_sulcus + nostril_hollow + subnasale + philtrum + philtral_columns + upper_tubercle + lower_pads + upper_lip + lower_lip + stomion;
-        v3(normal.x * dn, normal.y * dn + nose_dy, normal.z * dn + dz)
+        dn = orbital_hollow + lower_orbit + brow_arch + zygoma + buccal_hollow + nasolabial + scm_tendon + jaw_edge + mouth_corners + muzzle_wrap;
+        dz = midline_dz;
+        v3(normal.x * dn, normal.y * dn, normal.z * dn + dz)
     })
-        |> smooth_mesh(iterations: 1, strength: 0.20)
+        |> smooth_mesh(iterations: 2, strength: 0.16)
+        // Carve fine nasal anatomy *after* global Taubin smoothing so `smooth_mesh` never washes
+        // out the nostril openings, rolled alar rims, tip domes, alar-facial groove, or philtrum.
+        |> displace(recompute_normals: true, field: fn(pos: Vec3, normal: Vec3, _uv: uv) -> Vec3 {
+            ax = abs(pos.x);
+            y = pos.y;
+            z = pos.z;
+            p_sym = v3(ax, y, z);
+
+            // --- Fine nose & nostril detailing (on the high-res subdivided patch) ---
+            nose_mask = smoothstep(0.025, 0.015, ax) * smoothstep(1.630, 1.634, y) * (1.0 - smoothstep(1.662, 1.672, y)) * smoothstep(0.080, 0.095, z);
+
+            // Angled teardrop nostril cavities (~30 deg convergence toward the tip apex):
+            // narrow anterior/medial apex + rounder posterior sill pocket, zero bleed into columella.
+            columella_guard = smoothstep(0.0034, 0.0056, ax);
+            t_rot_x = (ax - 0.0084) * 0.866 + (y - 1.6378) * 0.500;
+            t_rot_y = -(ax - 0.0084) * 0.500 + (y - 1.6378) * 0.866;
+            t_z = (z - 0.0990) / 0.0115;
+            nostril_r = sqrt(pow(t_rot_x / 0.0046, 2.0) + pow(t_rot_y / 0.0029, 2.0) + t_z * t_z);
+            nostril_carve = (cp.nose_nostril_depth * 0.82) * columella_guard * wendland_c2(nostril_r) * nose_mask;
+
+            // Rolled fleshy alar rim framing the outer/lower border of each nostril opening
+            alar_rim = 0.0010 * kernel_capsule_2d(ax, y, 0.0072, 1.6412, 0.0148, 1.6372, 0.0026) * nose_mask * smoothstep(-0.20, 0.35, normal.z);
+            // Soft nostril sill ridge anchoring the posterior wing into the cheek/subnasale
+            nasal_sill = 0.0006 * kernel_capsule_2d(ax, y, 0.0056, 1.6346, 0.0138, 1.6352, 0.0022) * nose_mask * smoothstep(0.0, 0.50, normal.z);
+            // Crisp curving alar-facial sulcus separating the rounded wing from the cheek
+            sulcus_carve = (cp.nose_sulcus_depth * 0.72) * kernel_capsule_2d(ax, y, 0.0168, 1.6468, 0.0202, 1.6372, 0.0038) * nose_mask * smoothstep(-0.15, 0.45, normal.z);
+
+            // Subtle twin lower-lateral tip domes flanking a faint midline tip crease + supratip break
+            tip_domes = 0.0007 * kernel_ellipsoid_3d(p_sym, v3(0.0042, 1.6488, 0.1110), v3(0.0046, 0.0044, 0.0090)) * nose_mask;
+            tip_split = -0.0003 * kernel_ellipsoid_3d(p_sym, v3(0.0, 1.6478, 0.1115), v3(0.0022, 0.0032, 0.0080)) * nose_mask;
+            supratip_dip = -0.0005 * kernel_ellipsoid_3d(p_sym, v3(0.0, 1.6565, 0.1070), v3(0.0085, 0.0048, 0.0100)) * nose_mask;
+
+            // Central columella reinforcement flaring subtly at the footplates (y >= 1.6345)
+            columella_ridge = 0.0010 * (1.0 - smoothstep(0.0022, 0.0048, ax)) * kernel_capsule_2d(0.0, y, 0.0, 1.6412, 0.0, 1.6350, 0.0032) * nose_mask;
+
+            // --- Philtrum (smoothly blended into subnasale/columella with zero horizontal fold) ---
+            philtrum_mask = smoothstep(0.015, 0.007, ax) * smoothstep(1.617, 1.622, y) * (1.0 - smoothstep(1.6270, 1.6335, y)) * smoothstep(0.082, 0.095, z) * smoothstep(0.0, 0.55, normal.z);
+            philtral_dimple = -0.0010 * kernel_capsule_2d(ax, y, 0.0, 1.6290, 0.0, 1.6228, 0.0034) * philtrum_mask;
+            philtral_cols = 0.0010 * kernel_capsule_2d(ax, y, 0.0036, 1.6290, 0.0056, 1.6228, 0.0030) * philtrum_mask;
+            cupids_bow_dip = -0.0004 * kernel_ellipsoid_3d(p_sym, v3(0.0, 1.6228, 0.0990), v3(0.0032, 0.0028, 0.0065)) * philtrum_mask;
+
+            v3(
+                0.0,
+                nostril_carve * 0.55 - alar_rim * 0.15,
+                -nostril_carve - sulcus_carve + alar_rim + nasal_sill + tip_domes + tip_split + supratip_dip + columella_ridge + philtral_dimple + philtral_cols + cupids_bow_dip,
+            )
+        })
         |> material(name: "clay", roughness: 0.78, metallic: 0.0)
 }
 
@@ -612,29 +871,10 @@ fn build_head_assembly(
     }
 }
 
-/// Applies only the compact C2 nasal lobe (`nose_bridge`, `nose_tip`, `nose_alae`)
-/// onto the macro cage so profile silhouette fitting matches the nose without turning on eyes/lips.
-/// (`subnasale` stays in Stage 2 `sculpt_head_cage_features` where `upper_lip` balances it.)
+/// Returns the macro cage surface directly — the Catmull-Clark nose quad patch is already
+/// inset and bridged into `head_cage.ulam` (`replace_nose_window_with_quad_patch`).
 fn sculpt_head_nose(base_surf: Surface) -> Surface {
-    p = head_cage_proportions();
-    cp = head_cage_params;
-    y_tip = lerp(p.y_nose_eff, p.y_eye_eff, 0.20);
-    displace(base_surf, recompute_normals: true, field: fn(pos: Vec3, normal: Vec3, _uv: uv) -> Vec3 {
-        ax = abs(pos.x);
-        y = pos.y;
-        z = pos.z;
-        p_sym = v3(ax, y, z);
-        front_w = smoothstep(0.08, 0.55, normal.z);
-
-        bridge_slope = smoothstep(p.y_eye_eff + 0.004, y_tip, y);
-        eff_nose_proj = min_f(cp.nose_proj, 0.0125);
-        nose_bridge = (eff_nose_proj * 0.82) * bridge_slope * kernel_capsule_2d(ax, y, 0.0, p.y_eye_eff + 0.002, 0.0, y_tip, 0.018) * front_w;
-        nose_tip = (eff_nose_proj * 0.90) * kernel_ellipsoid_3d(p_sym, v3(0.0, y_tip, p.z_face + 0.006), v3(0.018, 0.018, 0.032)) * front_w;
-        nose_alae = 0.0062 * kernel_ellipsoid_3d(p_sym, v3(0.0135, p.y_nose_eff + 0.0055, p.z_face + 0.003), v3(0.011, 0.0105, 0.022)) * front_w;
-
-        v3(0.0, 0.0, nose_bridge + nose_tip + nose_alae)
-    })
-        |> material(name: "clay", roughness: 0.78, metallic: 0.0)
+    base_surf |> material(name: "clay", roughness: 0.78, metallic: 0.0)
 }
 
 /// Builds a smoothly curved lower-neck and upper-trapezius bust skirt anchored directly onto the

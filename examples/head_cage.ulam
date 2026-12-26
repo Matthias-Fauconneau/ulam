@@ -19,48 +19,123 @@ let head_cage_params = (
     cranial_split: 0.44000,       // fraction of head height above the brow line
     temple_width: 0.07898,        // master lateral half-width anchor (meters)
     crown_width_ratio: 0.90792,   // explicit top-ring half-width / cranium half-width
-    crown_depth_ratio: 0.85289,   // explicit top-ring sagittal depth ratio (occiput & brow)
-    crown_roundness: 0.84299,     // 0 = low broad dome shoulder, 1 = higher tighter dome shoulder
+    crown_depth_ratio: 0.84247,   // explicit top-ring sagittal depth ratio (occiput & brow)
+    crown_roundness: 0.88173,     // 0 = low broad dome shoulder, 1 = higher tighter dome shoulder
     cranium_ratio: 1.06252,       // upper forehead half-width / temple_width
     cheek_ratio: 0.94363,         // zygomatic cheek half-width / temple_width
-    jaw_ratio: 0.82662,           // mandible/gonion half-width / cheek_width
-    neck_ratio: 1.09249,          // neck half-width / jaw_width (keeps continuous neck->jaw budget)
+    jaw_ratio: 0.85413,           // mandible/gonion half-width / cheek_width
+    neck_width_ratio: 0.92315,    // neck half-width / temple_width (decoupled from jaw_ratio)
 
     // Continuous sagittal envelope controls (single flow from neck -> submental -> chin -> brow -> occiput)
-    chin_fwd: 0.00054,            // anterior chin (menton) offset relative to landmark
+    chin_fwd: -0.00270,           // anterior chin (pogonion) offset relative to landmark
     chin_taper: 0.30959,          // anterior chin X-taper (narrows front arc of r=1..3 without shrinking gonion)
-    throat_z_offset: -0.00837,    // anterior neck base offset relative to landmark
-    nape_z_offset: 0.01330,       // posterior neck base offset relative to landmark
-    occiput_z_offset: -0.00736,   // posterior occiput peak offset relative to landmark
-    brow_z_offset: 0.00000,       // broad brow-plane anterior offset relative to landmark
-    submental_y_offset: 0.00144,  // vertical offset of the 2D (y, z) submental shelf height
-    submental_z_offset: 0.00669,  // anterior offset of the throat->shelf corner relative to throat
+    throat_z_offset: -0.01200,    // anterior neck base offset relative to landmark
+    nape_z_offset: -0.01000,      // posterior neck base offset relative to landmark
+    occiput_z_offset: -0.00848,   // posterior occiput peak offset relative to landmark
+    nuchal_tuck: 0.01644,         // forward (+Z) tuck of upper nape beneath occipital shelf (creates overhang)
+    brow_z_offset: 0.00050,       // broad brow-plane anterior offset relative to landmark
+    submental_y_offset: 0.00250,  // vertical offset of the 2D (y, z) submental shelf height
+    submental_z_offset: 0.00200,  // anterior offset of the throat->shelf corner relative to throat (crisp web)
+    submandibular_tuck_amp: 0.01800, // inward tuck of r=1..2 neck columns beneath r=3 mandibular border
 
-    // Optional Stage 2 local-loop / sculpting parameters (fitted via ROI normal+depth passes)
-    nose_proj: 0.02744,
-    nose_tip_amp: 0.01079,
-    nose_alae_amp: 0.00691,
-    subnasale_depth: 0.00130,
-    lip_depth: 0.00328,
+    // Optional Stage 2 local-loop / sculpting parameters (all in exact meters, no hidden multipliers)
+    nose_bridge_hw: 0.00950,       // flat dorsal plane half-width at mid-bridge (meters)
+    nose_nasion_hw: 0.00635,       // narrow radix/nasion half-width between inner canthi
+    nose_tip_hw: 0.01180,          // rounded tip dome half-width (meters)
+    nose_tip_z_offset: -0.00650,   // pronasale projection offset relative to landmark
+    nose_bridge_z_offset: 0.00505, // mid-bridge anterior offset (dorsal straightness / hump)
+    nose_nasion_z_offset: 0.00210, // radix/nasion dip depth offset
+    nose_sidewall_roll: 0.74000,   // k=1 dorsal-to-sidewall roundness (0.60=round, 0.92=flat brick)
+    nose_sidewall_slope: 0.43000,  // k=2 cheek-blending sidewall fullness (eliminates stamped edge)
+    nose_skirt_ratio: 0.74000,     // outer patch width ratio inside cage hole (wider fade into cheek)
+    nose_alar_hw: 0.02160,         // outer alar wing lateral half-width (meters)
+    nose_alar_flare: 0.00020,      // outward lateral fullness of the alar lobule
+    nose_sulcus_depth: 0.00280,    // depth of the alar-facial groove separating wing from cheek
+    nose_nostril_depth: 0.00335,   // upward (+Y) and inward (-Z) nostril cavity recess
+    nose_columella_drop: 0.00180,  // how far the columella hangs below the alar rims
+    nose_proj: 0.01450,
+    nose_tip_amp: 0.01600,
+    nose_alae_amp: 0.00815,
+    subnasale_depth: 0.00280,
+    lip_depth: 0.00148,
     lip_half_width: 0.03104,
-    upper_lip_amp: 0.00350,
-    lower_lip_amp: 0.00506,
-    labiomental_depth: 0.00127,
+    upper_lip_amp: 0.00441,
+    lower_lip_amp: 0.00627,
+    labiomental_depth: 0.00220,
     muzzle_wrap_amp: 0.00299,
-    mouth_y_offset: 0.00307,
-    brow_proj: 0.00434,
+    mouth_y_offset: -0.00043,
+    brow_proj: 0.00499,
     zygoma_amp: 0.00450,
     buccal_amp: 0.00276,
-    nasolabial_amp: 0.00236,
+    nasolabial_amp: 0.00170,
     scm_amp: 0.00150,
     eye_plane_z: 0.07200,
-    eye_x: 0.03343,
-    eye_sclera_r: 0.01473,
-    eye_az_span: 1.51395,
-    eye_open_scale: 1.19420,
-    socket_clearance: 0.02429,
+    eye_x: 0.03200,
+    eye_sclera_r: 0.01240,
+    eye_az_span: 1.42000,
+    eye_open_scale: 0.92000,
+    socket_clearance: 0.02650,
     ear_z_offset: 0.00000,
 );
+
+/// Explicit sagittal midline profile landmarks in exact world meters `(y, z)` (measured from
+/// `examples/bust_right_ref.png`, sorted strictly descending or ascending by `y`).
+/// Moving any landmark moves only its local curve span with zero Gaussian spillover.
+let head_sagittal_landmarks = [
+    (y: 1.5450, z: 0.0250), // throat
+    (y: 1.5687, z: 0.0356), // web (cervicomental angle)
+    (y: 1.5765, z: 0.0720), // menton / submental turn
+    (y: 1.5870, z: 0.0910), // pogonion (chin peak)
+    (y: 1.5930, z: 0.0900), // mentolabial point (labiomental sulcus)
+    (y: 1.6052, z: 0.0957), // lower_lip peak
+    (y: 1.6155, z: 0.0918), // stomion (lip parting)
+    (y: 1.6235, z: 0.1002), // upper_lip peak
+    (y: 1.6295, z: 0.0984), // subnasale (subnasal point)
+    (y: 1.6479, z: 0.1153), // tip (pronasale)
+    (y: 1.6904, z: 0.0924), // nasion (bridge root dip)
+    (y: 1.7026, z: 0.0974), // glabella (brow midline peak)
+    (y: 1.7350, z: 0.0920), // forehead anchor (blends back into cage)
+];
+
+/// Evaluates a non-uniform piecewise-smooth C1 cubic Hermite curve (Fritsch-Carlson slope limiting)
+/// through ascending `(y, z)` knots `pts`. Returns `0.0` outside `[pts[0].y, pts[last].y]`.
+fn eval_nonuniform_monotone_yz(pts: [(y: float, z: float)], y: float) -> float {
+    n = len(pts);
+    if n < 2 || y <= pts[0].y || y >= pts[n - 1].y {
+        0.0
+    } else {
+        // Find segment i such that pts[i].y <= y <= pts[i + 1].y
+        idx = fold(range(0, n - 1), 0, fn(acc: int, k: int) -> int {
+            if y >= pts[k].y { k } else { acc }
+        });
+        p1 = pts[idx];
+        p2 = pts[idx + 1];
+        h = max_f(0.00001, p2.y - p1.y);
+        t = clamp((y - p1.y) / h, 0.0, 1.0);
+        t2 = t * t;
+        t3 = t2 * t;
+        d1 = (p2.z - p1.z) / h;
+        m1 = if idx > 0 {
+            p0 = pts[idx - 1];
+            d0 = (p1.z - p0.z) / max_f(0.00001, p1.y - p0.y);
+            if d0 * d1 <= 0.0 { 0.0 } else { 0.5 * (d0 + d1) }
+        } else {
+            0.0
+        };
+        m2 = if idx + 2 < n {
+            p3 = pts[idx + 2];
+            d2 = (p3.z - p2.z) / max_f(0.00001, p3.y - p2.y);
+            if d1 * d2 <= 0.0 { 0.0 } else { 0.5 * (d1 + d2) }
+        } else {
+            0.0
+        };
+        h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+        h10 = t3 - 2.0 * t2 + t;
+        h01 = -2.0 * t3 + 3.0 * t2;
+        h11 = t3 - t2;
+        h00 * p1.z + h10 * (m1 * h) + h01 * p2.z + h11 * (m2 * h)
+    }
+}
 
 /// Evaluates a monotone C1 cubic Hermite 1D curve (Fritsch-Carlson slope limiting) through uniformly
 /// spaced control points `pts` for normalized parameter `t` in `[0, 1]`. Eliminates overshoot bulges
@@ -139,7 +214,7 @@ fn head_cage_proportions() -> (
     y_nose_eff = y_chin_eff + brow_to_chin * nose_frac;
     y_eye_eff = y_chin_eff + brow_to_chin * eye_frac;
 
-    // Ear vertical span anchored directly to subnasale -> brow canon (`build_ear` base plate height = 0.056m)
+    // Ear vertical span anchored directly to subnasale -> brow canon (`build_ear` base height = 0.056m)
     ear_span = y_brow_eff - y_nose_eff;
     ear_center_y = 0.5 * (y_nose_eff + y_brow_eff);
     ear_scale = clamp(ear_span / 0.056, 0.70, 1.35);
@@ -150,7 +225,7 @@ fn head_cage_proportions() -> (
     hw_cranium = hw_temple * max_f(0.50, cp.cranium_ratio);
     hw_cheek = hw_temple * max_f(0.50, cp.cheek_ratio);
     hw_jaw = hw_cheek * max_f(0.40, cp.jaw_ratio);
-    hw_neck = hw_jaw * max_f(0.40, cp.neck_ratio);
+    hw_neck = hw_temple * max_f(0.40, cp.neck_width_ratio);
     hw_shoulder = hw_cranium * max_f(0.35, cp.crown_width_ratio);
     hw_apex = hw_shoulder * 0.55;
 
@@ -237,9 +312,9 @@ fn make_anatomical_head_cage() -> QuadCage {
 
     // 2D (y, z) submental shelf anchor — keeps r=1 strictly below menton (r=3) so the front chin
     // forms one smooth tapered curve instead of a bunched flat double-wave shelf.
-    y_submental = clamp(p.y_chin_eff - 0.006 + cp.submental_y_offset, p.y_neck_base + 0.006, p.y_chin_eff + 0.000);
+    y_submental = clamp(p.y_chin_eff - 0.010 + cp.submental_y_offset, p.y_neck_base + 0.004, p.y_chin_eff - 0.002);
     z_submental = p.z_throat + cp.submental_z_offset;
-    y_menton = p.y_chin_eff + 0.004;
+    y_menton = p.y_chin_eff + 0.000;
 
     // Start cranial vault roll lower (~42-64% of cranial height) so sides curve smoothly
     // into the parietal dome instead of climbing straight up into a flat roof.
@@ -259,10 +334,12 @@ fn make_anatomical_head_cage() -> QuadCage {
         p.hw_cranium,
         hw_top,
     ];
+    // Decoupled posterior curve: `nuchal_tuck` pushes knot 1 (+Z) under the occipital peak so the
+    // back of the skull forms a real rounded shelf + concave upper-nape hollow before flaring down.
     z_back_knots = [
         p.z_nape,
-        lerp(p.z_nape, p.z_occiput, 0.14),
-        lerp(p.z_nape, p.z_occiput, 0.62),
+        lerp(p.z_nape, p.z_occiput, 0.18) + cp.nuchal_tuck,
+        lerp(p.z_nape, p.z_occiput, 0.62) + cp.nuchal_tuck * 0.62,
         p.z_occiput,
         lerp(p.z_occiput, z_back_top, 0.25),
         z_back_top,
@@ -307,10 +384,11 @@ fn make_anatomical_head_cage() -> QuadCage {
 
             // Tuck the submandibular neck columns (r=1..2) inward beneath the r=3 mandibular border
             // so the jaw overhangs the neck cylinder in 3/4 and clay lighting instead of melting into it.
+            tuck_amp = cp.submandibular_tuck_amp;
             submandibular_tuck = if r == 1 {
-                0.016 * smoothstep(0.02, 0.48, u) * (1.0 - smoothstep(0.62, 0.92, u))
+                tuck_amp * smoothstep(0.02, 0.48, u) * (1.0 - smoothstep(0.62, 0.92, u))
             } else if r == 2 {
-                0.012 * smoothstep(0.02, 0.48, u) * (1.0 - smoothstep(0.62, 0.92, u))
+                (tuck_amp * 0.78) * smoothstep(0.02, 0.48, u) * (1.0 - smoothstep(0.62, 0.92, u))
             } else {
                 0.0
             };
@@ -320,13 +398,16 @@ fn make_anatomical_head_cage() -> QuadCage {
             hw = max_f(0.015, hw_base - submandibular_tuck + jaw_flare);
             z_back = monotone_cubic_1d(z_back_knots, v);
 
-            // 2D (y, z) lower-front polyline for r=1..3; smooth monotone spline from menton upward
+            // 2D (y, z) lower-front polyline for r=1..3; anchor r=5 directly at subnasale (0.0984)
+            // so the cage and inset nose patch share the exact same coordinate before Catmull-Clark.
             z_front = if r == 1 {
                 z_submental
             } else if r == 2 {
                 lerp(z_submental, p.z_chin, 0.85)
             } else if r == 3 {
                 p.z_chin
+            } else if r == 5 {
+                0.0984
             } else {
                 v_z = lerp(0.20, 1.0, (r - 3) / (rows - 4));
                 monotone_cubic_1d(z_front_knots, v_z)
@@ -360,9 +441,20 @@ fn make_anatomical_head_cage() -> QuadCage {
     bust_rings = 2;
     bust_verts_count = bust_rings * ring_len;
     bust_vert_base = ring_verts_count + interior_cap_count;
-    total_verts = bust_vert_base + bust_verts_count;
+    // 9 interior vertices of the 4x4 all-quad bust base cap (closes the lower bust watertight).
+    bust_cap_vert_base = bust_vert_base + bust_verts_count;
+    bust_bottom_ring_base = bust_vert_base + (bust_rings - 1) * ring_len;
+    total_verts = bust_cap_vert_base + interior_cap_count;
     z_mid_top = 0.5 * (z_back_top + z_front_top);
     z_rad_top = 0.5 * (z_front_top - z_back_top);
+    // Bust bottom ring dimensions (bi == 1) for matching interior 4x4 cap mapping
+    h_bust = human_landmarks;
+    y_bust_bot = h_bust.y_neck_base - 0.022;
+    hw_bust_bot = p.hw_neck * 1.48;
+    zf_bust_bot = p.z_throat + 0.022;
+    zb_bust_bot = p.z_nape - 0.016;
+    z_mid_bust_bot = 0.5 * (zb_bust_bot + zf_bust_bot);
+    z_rad_bust_bot = 0.5 * (zf_bust_bot - zb_bust_bot);
 
     eval_bust_vertex = fn(bi: int, ri: int) -> Vec3 {
         is_right = ri < cols;
@@ -417,33 +509,49 @@ fn make_anatomical_head_cage() -> QuadCage {
             x_cap = dx * hw_top;
             z_cap = z_mid_top + dz * z_rad_top;
             dome_lift = sqrt(max_f(0.0, 1.0 - r2));
-            y_cap = lerp(y_top, p.y_crown_eff, dome_lift);
+            crown_front_drop = 0.0045 * max_f(0.0, dz);
+            y_cap = lerp(y_top, p.y_crown_eff, dome_lift) - crown_front_drop;
             v3(x_cap, y_cap, z_cap)
-        } else {
+        } else if vi < bust_cap_vert_base {
             bvi = vi - bust_vert_base;
             bi = int(floor(bvi / ring_len));
             ri = bvi - bi * ring_len;
             eval_bust_vertex(bi, ri)
+        } else {
+            cap_i = vi - bust_cap_vert_base;
+            ix = (cap_i % 3) + 1;
+            iz = int(floor(cap_i / 3)) + 1;
+            sx = (ix - 2) / 2.0; // -0.5, 0.0, 0.5
+            sz = (iz - 2) / 2.0; // -0.5, 0.0, 0.5
+            len_sq = sx * sx + sz * sz;
+            max_c = max_f(abs(sx), abs(sz));
+            ellip = if len_sq > 0.0001 { max_c / sqrt(len_sq) } else { 0.0 };
+            dx = sx * ellip;
+            dz = sz * ellip;
+            x_cap = dx * hw_bust_bot;
+            z_cap = z_mid_bust_bot + dz * z_rad_bust_bot;
+            sternum_dip = -0.010 * max_f(0.0, dz);
+            v3(x_cap, y_bust_bot + sternum_dip, z_cap)
         }
     };
 
-    // Maps any 5x5 grid coordinate (ix, iz) in 0..4 to either the matching top-ring vertex
-    // (perimeter) or one of the 9 interior crown cap vertices.
-    cap_vert_idx = fn(ix: int, iz: int) -> int {
+    // Maps any 5x5 grid coordinate (ix, iz) in 0..4 to either the matching ring vertex
+    // (perimeter) or one of the 9 interior 4x4 cap vertices.
+    grid_cap_vert_idx = fn(ring_base: int, interior_base: int, ix: int, iz: int) -> int {
         if iz == 4 {
             // Front edge (+Z): (0,4)->14, (1,4)->15, (2,4)->0, (3,4)->1, (4,4)->2
-            top_base + ((14 + ix) % ring_len)
+            ring_base + ((14 + ix) % ring_len)
         } else if ix == 4 {
             // Right edge (+X): (4,4)->2, (4,3)->3, (4,2)->4, (4,1)->5, (4,0)->6
-            top_base + (6 - iz)
+            ring_base + (6 - iz)
         } else if iz == 0 {
             // Back edge (-Z): (4,0)->6, (3,0)->7, (2,0)->8, (1,0)->9, (0,0)->10
-            top_base + (10 - ix)
+            ring_base + (10 - ix)
         } else if ix == 0 {
             // Left edge (-X): (0,0)->10, (0,1)->11, (0,2)->12, (0,3)->13, (0,4)->14
-            top_base + (10 + iz)
+            ring_base + (10 + iz)
         } else {
-            ring_verts_count + (iz - 1) * 3 + (ix - 1)
+            interior_base + (iz - 1) * 3 + (ix - 1)
         }
     };
 
@@ -451,7 +559,8 @@ fn make_anatomical_head_cage() -> QuadCage {
     cap_quad_count = 16; // 4x4 all-quad dome cap
     bust_quad_count = bust_rings * ring_len;
     base_quad_count = band_quad_count + cap_quad_count;
-    total_quads = base_quad_count + bust_quad_count;
+    bust_band_end = base_quad_count + bust_quad_count;
+    total_quads = bust_band_end + cap_quad_count; // + 4x4 all-quad bust base cap
     quads = range(0, total_quads) |>> fn(qi: int) -> Quad {
         if qi < band_quad_count {
             r = int(floor(qi / ring_len));
@@ -466,12 +575,12 @@ fn make_anatomical_head_cage() -> QuadCage {
             iz = int(floor(ci / 4));
             // Outward (+Y) CCW winding matching the side band edges around the top ring
             quad(
-                cap_vert_idx(ix, iz),
-                cap_vert_idx(ix, iz + 1),
-                cap_vert_idx(ix + 1, iz + 1),
-                cap_vert_idx(ix + 1, iz),
+                grid_cap_vert_idx(top_base, ring_verts_count, ix, iz),
+                grid_cap_vert_idx(top_base, ring_verts_count, ix, iz + 1),
+                grid_cap_vert_idx(top_base, ring_verts_count, ix + 1, iz + 1),
+                grid_cap_vert_idx(top_base, ring_verts_count, ix + 1, iz),
             )
-        } else {
+        } else if qi < bust_band_end {
             bqi = qi - base_quad_count;
             bi = int(floor(bqi / ring_len));
             ri = bqi - bi * ring_len;
@@ -480,10 +589,302 @@ fn make_anatomical_head_cage() -> QuadCage {
             upper_base = if bi == 0 { 0 } else { bust_vert_base + (bi - 1) * ring_len };
             lower_base = bust_vert_base + bi * ring_len;
             quad(lower_base + ri, lower_base + ri_next, upper_base + ri_next, upper_base + ri)
+        } else {
+            ci = qi - bust_band_end;
+            ix = ci % 4;
+            iz = int(floor(ci / 4));
+            // Outward (-Y) CCW winding matching the lower bust ring edges
+            quad(
+                grid_cap_vert_idx(bust_bottom_ring_base, bust_cap_vert_base, ix, iz),
+                grid_cap_vert_idx(bust_bottom_ring_base, bust_cap_vert_base, ix + 1, iz),
+                grid_cap_vert_idx(bust_bottom_ring_base, bust_cap_vert_base, ix + 1, iz + 1),
+                grid_cap_vert_idx(bust_bottom_ring_base, bust_cap_vert_base, ix, iz + 1),
+            )
         }
     };
 
     (vertices: vertices, quads: quads)
+}
+
+/// Replaces the front 2x3 nose window (`r = 5..7`, `ri = 15, 0`) of `cage` with an
+/// inset-and-bridged Catmull-Clark all-quad patch using exact 1-to-3 edge transitions
+/// along all 4 boundary sides (zero triangles, zero T-junctions, 100% manifold watertight).
+///
+/// Outer boundary (welded 1:1 to existing cage vertices, indices unchanged):
+///   - bottom (r=5): ri=15 -> 0 -> 1  (2 edges)
+///   - right  (ri=1): r=5 -> 6 -> 7 -> 8 (3 edges)
+///   - top    (r=8): ri=1 -> 0 -> 15  (2 edges)
+///   - left   (ri=15): r=8 -> 7 -> 6 -> 5 (3 edges)
+///
+/// Inner uniform nose grid: `7 cols (ui=0..6) x 10 rows (vi=0..9)` (`6 x 9 = 54` quads),
+/// surrounded by 10 x 1-to-3 transition clusters (`40` quads) -> `94` quads replacing `6` quads.
+fn replace_nose_window_with_quad_patch(cage: QuadCage) -> QuadCage {
+    cp = head_cage_params;
+    ring_len = 16;
+    vert_idx = fn(r: int, ri: int) -> int { r * ring_len + ((ri + ring_len) % ring_len) };
+
+    // Remove only the 6 quads inside the nose window (r in 5..7, ri in 15, 0) via exact index shift.
+    skip_q = [5 * ring_len, 5 * ring_len + 15, 6 * ring_len, 6 * ring_len + 15, 7 * ring_len, 7 * ring_len + 15];
+    kept_count = len(cage.quads) - len(skip_q);
+    kept_quads = range(0, kept_count) |>> fn(oi: int) -> Quad {
+        orig_qi = fold(skip_q, oi, fn(idx: int, s: int) -> int {
+            if idx >= s { idx + 1 } else { idx }
+        });
+        cage.quads[orig_qi]
+    };
+
+    // Outer 10-vertex CCW boundary loop around the hole (starting bottom-left):
+    //   0: (5,15)  1: (5,0)  2: (5,1)
+    //   3: (6,1)   4: (7,1)  5: (8,1)
+    //   6: (8,0)   7: (8,15)
+    //   8: (7,15)  9: (6,15)
+    outer_idx = [
+        vert_idx(5, 15), vert_idx(5, 0), vert_idx(5, 1),
+        vert_idx(6, 1),  vert_idx(7, 1), vert_idx(8, 1),
+        vert_idx(8, 0),  vert_idx(8, 15),
+        vert_idx(7, 15), vert_idx(6, 15),
+    ];
+    outer_pos = outer_idx |>> fn(i: int) -> Vec3 { cage.vertices[i] };
+
+    // Inner uniform 7x10 nose patch (ui=0..6 left->right, vi=0..9 top->bottom)
+    n_cols = 7;
+    n_rows = 10;
+    y_nasion = 1.6904;
+    y_tip = 1.6479;
+    y_subnasale = 1.6295;
+    z_nasion = 0.0924;
+    z_tip = 0.1153 + cp.nose_tip_z_offset;
+    z_subnasale = 0.0984;
+    z_bridge_mid = lerp(z_nasion, z_tip, 0.50) + cp.nose_bridge_z_offset;
+
+    // Sample the actual curved 3D outer hole boundary so `vi = 0..9` blends seamlessly into
+    // the brow/glabella (top), inner canthus/cheek (sides), and upper lip/philtrum (bottom)
+    // with zero rectangular seam crease.
+    outer_side_pos = fn(vi: int) -> Vec3 {
+        t = vi / (n_rows - 1); // 0 = top (r=8), 1 = bottom (r=5)
+        if t <= 0.3333 {
+            lerp3(outer_pos[5], outer_pos[4], t / 0.3333)
+        } else if t <= 0.6667 {
+            lerp3(outer_pos[4], outer_pos[3], (t - 0.3333) / 0.3333)
+        } else {
+            lerp3(outer_pos[3], outer_pos[2], (t - 0.6667) / 0.3333)
+        }
+    };
+    outer_mid_z = fn(vi: int) -> float {
+        t = vi / (n_rows - 1);
+        lerp(outer_pos[6].z, outer_pos[1].z, t)
+    };
+
+    // Row profiles `(y_mid, z_mid, dorsal_hw, outer_hw, alar_w, under_w)`
+    // Maintain a generous 4-8 mm transition cushion inside the outer cage hole (`r=5..8, ri=15..1`)
+    // so the 1-to-3 bridge quads lie smoothly on the natural cheek/glabella/lip curvature.
+    row_profile = fn(vi: int) -> (y: float, z: float, d_hw: float, o_hw: float, alar_w: float, under_w: float) {
+        s_pos = outer_side_pos(vi);
+        sr = cp.nose_skirt_ratio;
+        if vi == 0 {
+            // Top radix / glabella cushion (4.5 mm inside r=8)
+            (y: outer_pos[6].y - 0.0045, z: outer_pos[6].z, d_hw: cp.nose_nasion_hw * 1.15, o_hw: s_pos.x * (sr + 0.02), alar_w: 0.0, under_w: 0.0)
+        } else if vi == 1 {
+            // Nasion / radix dip — independently controlled width & depth
+            (y: 1.6865, z: lerp(outer_pos[6].z, z_nasion, 0.55) + cp.nose_nasion_z_offset, d_hw: cp.nose_nasion_hw, o_hw: s_pos.x * sr, alar_w: 0.0, under_w: 0.0)
+        } else if vi == 2 {
+            // Upper nasal bone (slender keystone)
+            (y: 1.6775, z: lerp(z_nasion + cp.nose_nasion_z_offset, z_bridge_mid, 0.56) + 0.0008, d_hw: lerp(cp.nose_nasion_hw, cp.nose_bridge_hw, 0.55), o_hw: s_pos.x * sr, alar_w: 0.0, under_w: 0.0)
+        } else if vi == 3 {
+            // Mid nasal bridge
+            (y: 1.6665, z: z_bridge_mid + 0.0010, d_hw: cp.nose_bridge_hw, o_hw: s_pos.x * sr, alar_w: 0.0, under_w: 0.0)
+        } else if vi == 4 {
+            // Lower cartilaginous dorsum / supratip
+            (y: 1.6565, z: lerp(z_bridge_mid, z_tip, 0.70) + 0.0002, d_hw: lerp(cp.nose_bridge_hw, cp.nose_tip_hw, 0.58), o_hw: s_pos.x * (sr + 0.02), alar_w: 0.28, under_w: 0.0)
+        } else if vi == 5 {
+            // Pronasale (bulbous tip peak)
+            (y: 1.6485, z: z_tip, d_hw: cp.nose_tip_hw, o_hw: s_pos.x * (sr + 0.04), alar_w: 0.78, under_w: 0.06)
+        } else if vi == 6 {
+            // Infratip lobule rounding down & back
+            (y: 1.6440, z: z_tip - 0.0032, d_hw: cp.nose_tip_hw * 0.86, o_hw: s_pos.x * (sr + 0.04), alar_w: 1.00, under_w: 0.36)
+        } else if vi == 7 {
+            // Anterior underside / nostril rim crest
+            (y: 1.6400, z: lerp(z_tip, outer_pos[1].z, 0.42), d_hw: 0.0046, o_hw: s_pos.x * (sr + 0.02), alar_w: 0.90, under_w: 0.88)
+        } else if vi == 8 {
+            // Nostril cavity recess band (center stays down as columella)
+            (y: 1.6365, z: lerp(z_tip, outer_pos[1].z, 0.78), d_hw: 0.0038, o_hw: s_pos.x * sr, alar_w: 0.55, under_w: 1.00)
+        } else {
+            // Subnasale & posterior alar base cushion (3.5 mm inside r=5)
+            (y: outer_pos[1].y + 0.0035, z: outer_pos[1].z, d_hw: 0.0048, o_hw: s_pos.x * sr, alar_w: 0.0, under_w: 0.0)
+        }
+    };
+
+    // Build inner 7x10 grid vertices (k = 0 midline, 1 dorsal edge, 2 sidewall/alar wing, 3 flush cheek edge)
+    inner_verts = range(0, n_rows * n_cols) |>> fn(idx: int) -> Vec3 {
+        vi = int(floor(idx / n_cols));
+        ui = idx - vi * n_cols;
+        rp = row_profile(vi);
+        s_pos = outer_side_pos(vi);
+        mid_z = outer_mid_z(vi);
+        side_z = s_pos.z;
+        s_idx = ui - 3;
+        side = if s_idx < 0 { -1.0 } else if s_idx > 0 { 1.0 } else { 0.0 };
+        k = abs(s_idx);
+
+        // Keep sidewalls narrow along the upper bridge; flare out wide only at the alar wings
+        k2_x = min_f(rp.o_hw - 0.0015, lerp(rp.d_hw, cp.nose_alar_hw, lerp(0.36, 0.82, rp.alar_w)) + cp.nose_alar_flare * rp.alar_w * 0.35);
+        x_abs = if k == 0 {
+            0.0
+        } else if k == 1 {
+            rp.d_hw
+        } else if k == 2 {
+            k2_x
+        } else {
+            rp.o_hw
+        };
+
+        y_alar_lift = if vi == 7 && k == 2 {
+            0.0012
+        } else if vi == 6 && k == 2 {
+            0.0008
+        } else {
+            0.0
+        };
+
+        // Base surface height under this column — matches `side_z` 100% at k == 3 (zero box cliff!)
+        col_base_z = if k == 0 {
+            mid_z
+        } else if k == 1 {
+            lerp(mid_z, side_z, 0.14)
+        } else if k == 2 {
+            lerp(mid_z, side_z, 0.54)
+        } else {
+            side_z
+        };
+
+        // Top & bottom rows sit flush on the cage surface so bridge transitions are completely smooth
+        edge_blend = if vi == 0 || vi == 9 { 0.0 } else { 1.0 };
+        nose_h = max_f(0.0, rp.z - col_base_z) * edge_blend;
+        z_local = if k == 0 {
+            col_base_z + nose_h
+        } else if k == 1 {
+            // Parameterized dorsal roundness rolling smoothly into sloped sidewalls
+            col_base_z + nose_h * (cp.nose_sidewall_roll - 0.04 * rp.under_w)
+        } else if k == 2 {
+            // Parameterized cheek-blending sidewall slope + fleshy alar wing dome on rows 4..7
+            col_base_z + nose_h * cp.nose_sidewall_slope + cp.nose_alar_flare * rp.alar_w * 1.15 * edge_blend
+        } else {
+            // Flush cheek perimeter (zero cliff seam!)
+            col_base_z
+        };
+
+        // Separate LEFT and RIGHT nostril cavities cleanly with a solid central columella!
+        // Only column k == 2 recesses inward; k == 0 (columella) and k == 1 (medial rim) stay
+        // forward to form a crisp bridge from the tip underside to subnasale.
+        nostril_w = if k == 2 && vi == 8 { 1.0 } else { 0.0 };
+        nostril_recess = cp.nose_nostril_depth * nostril_w;
+        nostril_lift = min_f(0.0016, nostril_recess * 0.28);
+
+        // Convex arch compensation on the outer transition edge so linear chords don't sit
+        // slightly recessed behind the smooth curved Catmull-Clark cheek/glabella surface.
+        chord_bow = if k == 3 && vi > 0 && vi < n_rows - 1 { 0.0014 } else { 0.0 };
+        v3(side * x_abs, rp.y + y_alar_lift + nostril_lift, z_local - nostril_recess + chord_bow)
+    };
+
+    base_vert_count = len(cage.vertices);
+    inner_idx = fn(vi: int, ui: int) -> int { base_vert_count + vi * n_cols + ui };
+
+    // CCW inner perimeter indices matching the exact 10 outer edges (3 inner edges per outer edge):
+    //   bottom (vi=9): ui = 0 -> 1 -> 2 -> 3 -> 4 -> 5 -> 6  (2 clusters: 0..3, 3..6)
+    //   right  (ui=6): vi = 9 -> 8 -> 7 -> 6 -> 5 -> 4 -> 3 -> 2 -> 1 -> 0 (3 clusters: 9..6, 6..3, 3..0)
+    //   top    (vi=0): ui = 6 -> 5 -> 4 -> 3 -> 2 -> 1 -> 0  (2 clusters: 6..3, 3..0)
+    //   left   (ui=0): vi = 0 -> 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7 -> 8 -> 9 (3 clusters: 0..3, 3..6, 6..9)
+    perim_inner = [
+        // Cluster 0: outer (0 -> 1)
+        (a: outer_idx[0], b: outer_idx[1], p0: inner_idx(9, 0), p1: inner_idx(9, 1), p2: inner_idx(9, 2), p3: inner_idx(9, 3)),
+        // Cluster 1: outer (1 -> 2)
+        (a: outer_idx[1], b: outer_idx[2], p0: inner_idx(9, 3), p1: inner_idx(9, 4), p2: inner_idx(9, 5), p3: inner_idx(9, 6)),
+        // Cluster 2: outer (2 -> 3)
+        (a: outer_idx[2], b: outer_idx[3], p0: inner_idx(9, 6), p1: inner_idx(8, 6), p2: inner_idx(7, 6), p3: inner_idx(6, 6)),
+        // Cluster 3: outer (3 -> 4)
+        (a: outer_idx[3], b: outer_idx[4], p0: inner_idx(6, 6), p1: inner_idx(5, 6), p2: inner_idx(4, 6), p3: inner_idx(3, 6)),
+        // Cluster 4: outer (4 -> 5)
+        (a: outer_idx[4], b: outer_idx[5], p0: inner_idx(3, 6), p1: inner_idx(2, 6), p2: inner_idx(1, 6), p3: inner_idx(0, 6)),
+        // Cluster 5: outer (5 -> 6)
+        (a: outer_idx[5], b: outer_idx[6], p0: inner_idx(0, 6), p1: inner_idx(0, 5), p2: inner_idx(0, 4), p3: inner_idx(0, 3)),
+        // Cluster 6: outer (6 -> 7)
+        (a: outer_idx[6], b: outer_idx[7], p0: inner_idx(0, 3), p1: inner_idx(0, 2), p2: inner_idx(0, 1), p3: inner_idx(0, 0)),
+        // Cluster 7: outer (7 -> 8)
+        (a: outer_idx[7], b: outer_idx[8], p0: inner_idx(0, 0), p1: inner_idx(1, 0), p2: inner_idx(2, 0), p3: inner_idx(3, 0)),
+        // Cluster 8: outer (8 -> 9)
+        (a: outer_idx[8], b: outer_idx[9], p0: inner_idx(3, 0), p1: inner_idx(4, 0), p2: inner_idx(5, 0), p3: inner_idx(6, 0)),
+        // Cluster 9: outer (9 -> 0)
+        (a: outer_idx[9], b: outer_idx[0], p0: inner_idx(6, 0), p1: inner_idx(7, 0), p2: inner_idx(8, 0), p3: inner_idx(9, 0)),
+    ];
+
+    all_pos_count = len(cage.vertices) + len(inner_verts);
+    all_pos = range(0, all_pos_count) |>> fn(i: int) -> Vec3 {
+        if i < len(cage.vertices) { cage.vertices[i] } else { inner_verts[i - len(cage.vertices)] }
+    };
+    // 2 interior bridge vertices (q0, q1) per 1-to-3 transition cluster
+    q_base = all_pos_count;
+    q_verts = range(0, len(perim_inner) * 2) |>> fn(qi: int) -> Vec3 {
+        ci = int(floor(qi / 2));
+        is_second = (qi - ci * 2) == 1;
+        cl = perim_inner[ci];
+        pa = all_pos[cl.a];
+        pb = all_pos[cl.b];
+        base_q = if is_second {
+            lerp3(lerp3(pa, pb, 0.70), all_pos[cl.p2], 0.55)
+        } else {
+            lerp3(lerp3(pa, pb, 0.30), all_pos[cl.p1], 0.55)
+        };
+        // Slight convex lift (+Z) matching the smooth curved head cage across the transition ring
+        v3(base_q.x, base_q.y, base_q.z + 0.0009)
+    };
+
+    // 4 pure quads per 1-to-3 transition cluster (CCW outward +Z winding):
+    //   outer: a -> b (left->right along bottom edge), inner: p0 -> p1 -> p2 -> p3
+    bridge_quads = range(0, len(perim_inner) * 4) |>> fn(bi: int) -> Quad {
+        ci = int(floor(bi / 4));
+        sub = bi - ci * 4;
+        cl = perim_inner[ci];
+        q0 = q_base + ci * 2;
+        q1 = q0 + 1;
+        if sub == 0 {
+            quad(cl.a, cl.b, q1, q0)
+        } else if sub == 1 {
+            quad(cl.a, q0, cl.p1, cl.p0)
+        } else if sub == 2 {
+            quad(q0, q1, cl.p2, cl.p1)
+        } else {
+            quad(q1, cl.b, cl.p3, cl.p2)
+        }
+    };
+
+    // Uniform inner nose patch quads (6 x 9 = 54 quads, CCW outward +Z winding)
+    inner_quads = range(0, (n_rows - 1) * (n_cols - 1)) |>> fn(idx: int) -> Quad {
+        cols_m1 = n_cols - 1;
+        vi = int(floor(idx / cols_m1));
+        ui = idx - vi * cols_m1;
+        tl = inner_idx(vi, ui);
+        tr = inner_idx(vi, ui + 1);
+        br = inner_idx(vi + 1, ui + 1);
+        bl = inner_idx(vi + 1, ui);
+        quad(bl, br, tr, tl)
+    };
+
+    final_vert_count = all_pos_count + len(q_verts);
+    final_verts = range(0, final_vert_count) |>> fn(i: int) -> Vec3 {
+        if i < all_pos_count { all_pos[i] } else { q_verts[i - all_pos_count] }
+    };
+    nb = len(bridge_quads);
+    ni = len(inner_quads);
+    final_quads = range(0, kept_count + nb + ni) |>> fn(i: int) -> Quad {
+        if i < kept_count {
+            kept_quads[i]
+        } else if i < kept_count + nb {
+            bridge_quads[i - kept_count]
+        } else {
+            inner_quads[i - kept_count - nb]
+        }
+    };
+    (vertices: final_verts, quads: final_quads)
 }
 
 /// Builds the Catmull-Clark subdivided surface from the macro head control cage.
@@ -494,8 +895,33 @@ fn build_head_cage_surface(
 ) -> Surface {
     h = human_landmarks;
     p = head_cage_proportions();
-    cage = make_anatomical_head_cage();
+    base_cage = make_anatomical_head_cage();
+    nose_base = len(base_cage.vertices);
+    cage = replace_nose_window_with_quad_patch(base_cage);
 
+    // Semi-sharp Catmull-Clark creases on the inset nose quad patch (7 cols x 10 rows):
+    // preserves the flat dorsal plane, overhanging tip underside, solid columella, and crisp nostril rims.
+    nose_idx = fn(vi: int, ui: int) -> int { nose_base + vi * 7 + ui };
+    n_edge = fn(v0: int, u0: int, v1: int, u1: int, s: float) -> (a: int, b: int, sharpness: float) {
+        (a: nose_idx(v0, u0), b: nose_idx(v1, u1), sharpness: s)
+    };
+    nose_creases = [
+        // Dorsal plane lateral crests (left ui=2, right ui=4) — soft organic roll into sidewalls
+        n_edge(2, 2, 3, 2, 0.14), n_edge(3, 2, 4, 2, 0.18), n_edge(4, 2, 5, 2, 0.20),
+        n_edge(2, 4, 3, 4, 0.14), n_edge(3, 4, 4, 4, 0.18), n_edge(4, 4, 5, 4, 0.20),
+        // Overhanging underside / anterior nostril rim break (row 7)
+        n_edge(7, 1, 7, 2, 0.48), n_edge(7, 2, 7, 3, 0.38), n_edge(7, 3, 7, 4, 0.38), n_edge(7, 4, 7, 5, 0.48),
+        // Nostril cavity rim loops (row 8) & crisp vertical columella walls (ui=2, ui=4)
+        n_edge(8, 1, 8, 2, 0.62), n_edge(8, 4, 8, 5, 0.62),
+        n_edge(7, 2, 8, 2, 0.60), n_edge(8, 2, 9, 2, 0.56),
+        n_edge(7, 4, 8, 4, 0.60), n_edge(8, 4, 9, 4, 0.56),
+        // Outer alar wing / alar-facial groove (ui=1, ui=5)
+        n_edge(5, 1, 6, 1, 0.36), n_edge(6, 1, 7, 1, 0.46), n_edge(7, 1, 8, 1, 0.46),
+        n_edge(5, 5, 6, 5, 0.36), n_edge(6, 5, 7, 5, 0.46), n_edge(7, 5, 8, 5, 0.46),
+    ];
+
+    // Standalone macro cage has no bust base crease needed; include_local_loops keeps both
+    // jaw border and bust bottom pedestal edge crisp after Catmull-Clark subdivision.
     if !include_local_loops {
         cage_to_surface(
             cage: cage,
@@ -503,40 +929,49 @@ fn build_head_cage_surface(
             subdivide: subdivide,
             color: h.clay_color,
             name: "clay",
+            creases: nose_creases,
         )
     } else {
         cp = head_cage_params;
         y_mouth = p.y_chin_eff + 0.36 * p.brow_to_chin + cp.mouth_y_offset;
-        feature_loops = [
-            // Dedicated concentric mouth O-loops (anchored on mouth_y_offset)
-            (center: v3(0.000, y_mouth, p.z_face), radii: v3(0.033, 0.016, 0.034), rings: 3, scale: 0.76),
-            // Dedicated concentric nose-tip / alae / subnasale O-loops
-            (center: v3(0.000, lerp(p.y_nose_eff, p.y_eye_eff, 0.30), p.z_face + 0.010), radii: v3(0.024, 0.020, 0.036), rings: 3, scale: 0.76),
-        ];
+        // Drop the overlapping mouth O-loop (`radii.y = 0.016` reached y=1.6367, colliding with the
+        // nose patch bottom at y=1.6326); `open_loops_subdivide: 2` already provides dense lip topology.
+        feature_loops = [];
         orbital_open_loops = [
-            (center: v3( cp.eye_x, p.y_eye_eff - 0.001, p.z_brow - 0.006), radii: v3(0.0175, 0.0110, 0.028), rings: 2, scale: 0.80, depth: 0.0045, crease: 0.35),
-            (center: v3(-cp.eye_x, p.y_eye_eff - 0.001, p.z_brow - 0.006), radii: v3(0.0175, 0.0110, 0.028), rings: 2, scale: 0.80, depth: 0.0045, crease: 0.35),
+            (center: v3( cp.eye_x, p.y_eye_eff - 0.001, p.z_brow - 0.006), radii: v3(0.0152, 0.0102, 0.026), rings: 2, scale: 0.80, depth: 0.0040, crease: 0.22),
+            (center: v3(-cp.eye_x, p.y_eye_eff - 0.001, p.z_brow - 0.006), radii: v3(0.0152, 0.0102, 0.026), rings: 2, scale: 0.80, depth: 0.0040, crease: 0.22),
         ];
         // Semi-sharp Catmull-Clark crease along the r=3 mandibular border (menton -> gonion)
-        // so subdivision preserves a crisp jawline over the neck instead of softening it into a pillow.
+        // plus the lower bust base perimeter ring (crisp pedestal edge matching the bust ref).
         ring_len = 16;
         vert_idx = fn(r: int, ri: int) -> int { r * ring_len + (ri % ring_len) };
         jaw_edge = fn(i0: int, i1: int, s: float) -> (a: int, b: int, sharpness: float) {
             (a: vert_idx(3, i0), b: vert_idx(3, i1), sharpness: s)
         };
+        bust_bot_base = 12 * ring_len + 9 + ring_len;
+        bust_edge = fn(i0: int) -> (a: int, b: int, sharpness: float) {
+            (a: bust_bot_base + (i0 % ring_len), b: bust_bot_base + ((i0 + 1) % ring_len), sharpness: 0.72)
+        };
         jaw_creases = [
             jaw_edge(0, 1, 0.20), jaw_edge(1, 2, 0.45), jaw_edge(2, 3, 0.72), jaw_edge(3, 4, 0.65),
             jaw_edge(0, 15, 0.20), jaw_edge(15, 14, 0.45), jaw_edge(14, 13, 0.72), jaw_edge(13, 12, 0.65),
+            bust_edge(0), bust_edge(1), bust_edge(2), bust_edge(3),
+            bust_edge(4), bust_edge(5), bust_edge(6), bust_edge(7),
+            bust_edge(8), bust_edge(9), bust_edge(10), bust_edge(11),
+            bust_edge(12), bust_edge(13), bust_edge(14), bust_edge(15),
         ];
+        all_creases = range(0, len(jaw_creases) + len(nose_creases)) |>> fn(i: int) -> (a: int, b: int, sharpness: float) {
+            if i < len(jaw_creases) { jaw_creases[i] } else { nose_creases[i - len(jaw_creases)] }
+        };
         cage_to_surface(
             cage: cage,
             loops: feature_loops,
             subdivide: subdivide,
             color: h.clay_color,
             name: "clay",
-            creases: jaw_creases,
+            creases: all_creases,
             open_loops: orbital_open_loops,
-            open_loops_subdivide: 1,
+            open_loops_subdivide: 2,
         )
     }
 }

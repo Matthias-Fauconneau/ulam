@@ -47,14 +47,12 @@ CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=/tmp/ulam-render-compare-target ./script
   --ortho --fit-bbox \
   --views "right;28,6;front;30,-10" \
   --columns "ref,lit,ref-normals,view-normals" \
-  --view-ref "right=/tmp/<name>_right_ref_cut.png" \
-  --view-ref "28,6=/tmp/<name>_three_quarter_ref_cut.png" \
-  --view-ref "front=/tmp/<name>_front_ref_cut.png" \
-  --view-ref-normals "right=/tmp/<name>_right_ref_normals.png" \
-  --view-ref-normals "28,6=/tmp/<name>_three_quarter_ref_normals.png" \
-  --view-ref-normals "front=/tmp/<name>_front_ref_normals.png"
+  --view-ref "right=examples/<name>_right_ref.png" \
+  --view-ref "28,6=examples/<name>_three_quarter_ref.png" \
+  --view-ref "front=examples/<name>_front_ref.png"
 ```
-(Each `--view-ref` / `--view-ref-normals` entry is matched to its exact camera view; views without a reference leave the ref columns blank. Use `--view-ref-crop VIEW=x0,y0,x1,y1` to pre-crop before `--fit-bbox`, or omit `--view-ref-normals` if precomputed normal maps are not ready.)
+- **Automatic Marigold cache (`ref-normals` and `ref-depth`)**: **Do not** run `scripts/marigold-normals.py` or `scripts/marigold-depth.py` manually for contact sheets. Whenever `--columns` includes `ref-normals` or `ref-depth` and `--view-ref-normals` / `--view-ref-depth` is omitted for a view, `scripts/render-compare.rs` automatically runs Marigold once and caches the result under `$XDG_CACHE_HOME/ulam/crop-cache/ref-{normals,depth}-<sha256[:24]>.png` (default `~/.cache/ulam/crop-cache/`, keyed by canonical path, file size, and mtime). On a cold cache, run `render-compare.rs` with `BypassSandbox: true` if GPU access is needed; subsequent runs hit the cache directly.
+- Each `--view-ref`, `--view-ref-normals`, or `--view-ref-depth` entry is matched to its exact camera view; views without a reference leave the ref columns blank. Pass `--view-ref-crop VIEW=x0,y0,x1,y1` to pre-crop before `--fit-bbox` (the crop bbox scales proportionally onto cached Marigold maps).
 
 ## 3. Part Isolation & Reference Comparison
 - Inspect submesh names with `glbviewer --list-parts examples/<name>.glb` and skeleton joints with `glbviewer --list-joints examples/<name>.glb`.
