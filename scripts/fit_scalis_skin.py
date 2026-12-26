@@ -324,7 +324,7 @@ def eval_base_field(pts: np.ndarray, params: dict[str, float]) -> np.ndarray:
 
     upper_arm = scalis_segment_r(p, np.array([0.170, 1.470, -0.002]), np.array([0.237, 1.160, 0.009]), params["uarm_rt"] + off, params["uarm_rb"] + off, bs)
     forearm = scalis_segment_aniso(p, np.array([0.237, 1.160, 0.009]), np.array([0.274, 0.922, 0.052]), 0.044 + off, 0.036 + off, 0.030 + off, 0.024 + off, bs)
-    palm = scalis_segment_r(p, np.array([0.274, 0.922, 0.052]), np.array([0.274, 0.843, 0.072]), 0.028 + off, 0.026 + off, 1.65)
+    palm = scalis_segment_r(p, np.array([0.274, 0.922, 0.052]), np.array([0.274, 0.843, 0.095]), 0.028 + off, 0.032 + off, 1.65)
     fingers = (
         scalis_segment_r(p, np.array([0.257, 0.840, 0.070]), np.array([0.246, 0.779, 0.106]), 0.0100, 0.0082, 1.65)
         + scalis_segment_r(p, np.array([0.268, 0.836, 0.072]), np.array([0.258, 0.763, 0.112]), 0.0105, 0.0086, 1.65)
@@ -332,6 +332,7 @@ def eval_base_field(pts: np.ndarray, params: dict[str, float]) -> np.ndarray:
         + scalis_segment_r(p, np.array([0.292, 0.838, 0.072]), np.array([0.284, 0.768, 0.110]), 0.0100, 0.0082, 1.65)
         + scalis_segment_r(p, np.array([0.252, 0.880, 0.062]), np.array([0.236, 0.794, 0.094]), 0.0120, 0.0095, 1.65)
     )
+    ischial_bridge = scalis_segment_r(p, np.array([0.0, 0.922, 0.012]), np.array([0.062, 0.878, -0.012]), 0.038 + off, 0.034 + off, 1.85)
 
     thigh = scalis_segment_aniso(p, np.array([0.104, 0.975, -0.012]), np.array([0.072, 0.486, -0.014]), 0.086 + off, 0.094 + off, 0.056 + off, 0.064 + off, bs)
     knee = scalis_segment_r(p, np.array([0.072, 0.486, -0.014]), np.array([0.072, 0.430, -0.018]), 0.056 + off, 0.048 + off, bs)
@@ -357,48 +358,89 @@ def eval_base_field(pts: np.ndarray, params: dict[str, float]) -> np.ndarray:
 
     return (
         neck + head_vault + crown_cap + jaw + nose + brow
-        + chest + rib_side + mirror_rib + waist + pelvis + clav + glute
+        + chest + rib_side + mirror_rib + waist + pelvis + ischial_bridge + clav + glute
         + upper_arm + forearm + palm + fingers
         + thigh + knee + calf_belly + calf_taper + foot_arch + toes
         + iliac_ridge
     )
 
 
+def taubin_distance(pts: np.ndarray, params: dict[str, float], h: float = 0.0025) -> np.ndarray:
+    """First-order Taubin geometric distance approximation in meters (< 0 inside, > 0 outside).
+
+    Uses central finite differences for ||grad F||, smoothly falling back to the
+    algebraic SDF scale (1.0 - F) * 0.042 where ||grad F|| is tiny (outside compact support).
+    """
+    f0 = eval_base_field(pts, params)
+    dx = np.array([h, 0.0, 0.0])
+    dy = np.array([0.0, h, 0.0])
+    dz = np.array([0.0, 0.0, h])
+    gx = (eval_base_field(pts + dx, params) - eval_base_field(pts - dx, params)) / (2.0 * h)
+    gy = (eval_base_field(pts + dy, params) - eval_base_field(pts - dy, params)) / (2.0 * h)
+    gz = (eval_base_field(pts + dz, params) - eval_base_field(pts - dz, params)) / (2.0 * h)
+    grad_norm = np.sqrt(gx * gx + gy * gy + gz * gz)
+
+    raw_sdf = (1.0 - f0) * 0.042
+    # Effective denominator never collapses below 1/0.042 (~23.8) far outside the surface
+    taubin = (1.0 - f0) / np.maximum(grad_norm, 12.0)
+    blend = np.clip((grad_norm - 4.0) / 14.0, 0.0, 1.0)
+    return np.clip(blend * taubin + (1.0 - blend) * raw_sdf, -0.08, 0.08)
+
+
+def extract_silhouette_points(pts: np.ndarray, y_bins: int = 36) -> np.ndarray:
+    """Extracts extremal front (|x| max) and side (z min / z max) contour points per Y band."""
+    edges = np.linspace(0.08, 1.76, y_bins + 1)
+    sil = []
+    for y0, y1 in zip(edges[:-1], edges[1:]):
+        band = pts[(pts[:, 1] >= y0) & (pts[:, 1] < y1)]
+        if len(band) < 6:
+            continue
+        ym = 0.5 * (y0 + y1)
+        if 1.12 <= ym <= 1.46:
+            band = band[np.abs(band[:, 0]) < 0.18]
+            if len(band) < 6:
+                continue
+        sil.append(band[int(np.argmax(np.abs(band[:, 0])))])
+        sil.append(band[int(np.argmin(band[:, 2]))])
+        sil.append(band[int(np.argmax(band[:, 2]))])
+    return np.array(sil, dtype=np.float64) if sil else np.zeros((0, 3), dtype=np.float64)
+
+
 DEFAULT_PARAMS = [
-    ("neck_rb", 0.056, 0.044, 0.070),
-    ("neck_rt", 0.050, 0.040, 0.064),
-    ("head_zb", -0.004, -0.024, 0.016),
-    ("head_yt", 1.768, 1.740, 1.795),
-    ("head_zt", 0.004, -0.016, 0.024),
-    ("head_rxb", 0.062, 0.054, 0.082),
-    ("head_rzb", 0.088, 0.076, 0.112),
-    ("head_rxt", 0.074, 0.064, 0.095),
-    ("head_rzt", 0.104, 0.088, 0.125),
-    ("crown_rb", 0.076, 0.060, 0.096),
-    ("crown_rt", 0.054, 0.042, 0.076),
-    ("chest_z", 0.016, -0.010, 0.036),
-    ("chest_rxb", 0.136, 0.118, 0.155),
-    ("chest_rzb", 0.144, 0.118, 0.165),
-    ("chest_rxt", 0.138, 0.120, 0.158),
-    ("chest_rzt", 0.148, 0.120, 0.168),
-    ("rib_rb", 0.082, 0.062, 0.098),
-    ("rib_rt", 0.088, 0.068, 0.104),
-    ("waist_z", 0.018, -0.005, 0.038),
-    ("waist_rxb", 0.132, 0.106, 0.148),
-    ("waist_rzb", 0.114, 0.092, 0.135),
-    ("waist_rxt", 0.132, 0.106, 0.148),
-    ("waist_rzt", 0.118, 0.096, 0.140),
-    ("pelvis_yb", 0.935, 0.875, 0.980),
-    ("pelvis_z", -0.002, -0.025, 0.020),
-    ("pelvis_rxb", 0.144, 0.128, 0.168),
-    ("pelvis_rzb", 0.106, 0.092, 0.132),
-    ("pelvis_rxt", 0.148, 0.132, 0.172),
-    ("pelvis_rzt", 0.106, 0.092, 0.132),
-    ("uarm_rt", 0.052, 0.042, 0.068),
-    ("uarm_rb", 0.040, 0.032, 0.056),
-    ("calf_y", 0.355, 0.335, 0.375),
-    ("calf_z", -0.040, -0.055, -0.025),
-    ("calf_r", 0.068, 0.054, 0.078),
+    ("neck_rb", 0.054, 0.044, 0.068),
+    ("neck_rt", 0.042, 0.036, 0.058),
+    ("head_zb", -0.024, -0.036, 0.008),
+    ("head_yt", 1.767, 1.745, 1.795),
+    ("head_zt", -0.016, -0.028, 0.016),
+    ("head_rxb", 0.054, 0.048, 0.078),
+    ("head_rzb", 0.076, 0.068, 0.106),
+    ("head_rxt", 0.075, 0.064, 0.095),
+    ("head_rzt", 0.117, 0.095, 0.132),
+    ("crown_rb", 0.096, 0.072, 0.112),
+    ("crown_rt", 0.076, 0.052, 0.092),
+    ("chest_z", 0.001, -0.015, 0.026),
+    ("chest_rxb", 0.150, 0.128, 0.162),
+    ("chest_rzb", 0.165, 0.135, 0.178),
+    ("chest_rxt", 0.134, 0.120, 0.152),
+    ("chest_rzt", 0.162, 0.135, 0.178),
+    ("rib_rb", 0.062, 0.052, 0.088),
+    ("rib_rt", 0.068, 0.056, 0.092),
+    ("waist_z", -0.005, -0.018, 0.025),
+    ("waist_rxb", 0.132, 0.110, 0.146),
+    ("waist_rzb", 0.116, 0.096, 0.138),
+    ("waist_rxt", 0.132, 0.110, 0.146),
+    ("waist_rzt", 0.140, 0.105, 0.152),
+    ("pelvis_yb", 0.945, 0.895, 0.980),
+    ("pelvis_z", 0.012, -0.012, 0.026),
+    ("pelvis_rxb", 0.138, 0.124, 0.162),
+    ("pelvis_rzb", 0.112, 0.096, 0.134),
+    ("pelvis_rxt", 0.171, 0.148, 0.184),
+    ("pelvis_rzt", 0.112, 0.096, 0.134),
+    ("uarm_rt", 0.042, 0.036, 0.060),
+    ("uarm_rb", 0.032, 0.028, 0.048),
+    ("calf_y", 0.375, 0.345, 0.388),
+    ("calf_z", -0.047, -0.058, -0.030),
+    ("calf_r", 0.066, 0.058, 0.076),
 ]
 
 
@@ -415,46 +457,53 @@ def main() -> int:
     parser.add_argument("--bone-margin-mm", type=float, default=4.5)
     args = parser.parse_args()
 
-    bone_pts, bone_labels = load_skeleton_points(args.glb, bone_margin_m=args.bone_margin_mm / 1000.0)
-    surf_pts, surf_norms = load_aligned_bp3d_skin(args.bp3d_skin, n_samples=2600)
-    in_pts = surf_pts - surf_norms * 0.012
-    out_pts = surf_pts + surf_norms * 0.012
-    print(f"Loaded {len(bone_pts)} bone clearance pts (+{args.bone_margin_mm} mm), {len(surf_pts)} BP3D skin pts.")
+    bone_pts, bone_labels = load_skeleton_points(args.glb, bone_margin_m=0.0)
+    surf_pts, _ = load_aligned_bp3d_skin(args.bp3d_skin, n_samples=1600)
+    sil_pts = extract_silhouette_points(surf_pts, y_bins=34)
+    # Focus Taubin bone-clearance hinge on torso/head/pelvis/upper-limb core + stride hands/feet
+    margin_m = args.bone_margin_mm / 1000.0
+    print(
+        f"Loaded {len(bone_pts)} bone pts (target margin {args.bone_margin_mm} mm), "
+        f"{len(surf_pts)} BP3D skin pts, {len(sil_pts)} front/side silhouette pts."
+    )
 
     x0 = np.array([p[1] for p in DEFAULT_PARAMS], dtype=np.float64)
     bounds = [(p[2], p[3]) for p in DEFAULT_PARAMS]
 
     def loss_fn(x: np.ndarray) -> float:
         par = unpack(x)
-        f_surf = eval_base_field(surf_pts, par)
-        f_in = eval_base_field(in_pts, par)
-        f_out = eval_base_field(out_pts, par)
-        f_bone = eval_base_field(bone_pts, par)
+        # First-order Taubin geometric distance in millimeters
+        d_surf_mm = taubin_distance(surf_pts, par) * 1000.0
+        d_sil_mm = taubin_distance(sil_pts, par) * 1000.0 if len(sil_pts) else np.zeros(1)
+        d_bone_mm = taubin_distance(bone_pts, par) * 1000.0
 
-        l_surf = float(np.mean((f_surf - 1.0) ** 2))
-        l_in = float(np.mean(np.maximum(0.0, 1.12 - f_in) ** 2))
-        l_out = float(np.mean(np.maximum(0.0, f_out - 0.88) ** 2))
-        # Strong smooth hinge guaranteeing every bone + margin lies strictly inside F >= 1.06
-        bone_viol = np.maximum(0.0, 1.06 - f_bone)
-        l_bone = float(np.mean(bone_viol**2) + 4.0 * np.mean(bone_viol**4))
-        # Mild regularization toward initial anatomical prior
-        l_reg = float(np.mean(((x - x0) / 0.05) ** 2)) * 0.012
-        return l_surf + 0.35 * (l_in + l_out) + 18.0 * l_bone + l_reg
+        l_surf = float(np.mean(d_surf_mm**2))
+        l_sil = float(np.mean(d_sil_mm**2))
+        # Bone clearance: require d_taubin(bone) <= -bone_margin_mm (strictly inside)
+        viol_mm = np.maximum(0.0, d_bone_mm + args.bone_margin_mm)
+        l_bone = float(np.mean(viol_mm**2) + 0.02 * np.mean(viol_mm**4))
+        l_reg = float(np.mean(((x - x0) / 0.04) ** 2)) * 8.0
+        return l_surf + 1.5 * l_sil + 6.0 * l_bone + l_reg
 
     def report(label: str, x: np.ndarray) -> None:
         par = unpack(x)
-        f_surf = eval_base_field(surf_pts, par)
-        f_bone = eval_base_field(bone_pts, par)
-        viol = np.where(f_bone < 1.0)[0]
+        d_surf_mm = taubin_distance(surf_pts, par) * 1000.0
+        d_sil_mm = taubin_distance(sil_pts, par) * 1000.0 if len(sil_pts) else np.zeros(1)
+        d_bone_mm = taubin_distance(bone_pts, par) * 1000.0
+        viol = np.where(d_bone_mm > -1.5)[0]
         print(
-            f"[{label}] loss={loss_fn(x):.4f}  surf_rmse={np.sqrt(np.mean((f_surf-1.0)**2)):.3f}  "
-            f"bone_viol={len(viol)}/{len(bone_pts)}  min_f_bone={f_bone.min():.3f}"
+            f"[{label}] loss={loss_fn(x):.2f}  surf_rmse={np.sqrt(np.mean(d_surf_mm**2)):.2f} mm  "
+            f"sil_rmse={np.sqrt(np.mean(d_sil_mm**2)):.2f} mm  "
+            f"bone_viol(> -1.5mm)={len(viol)}/{len(bone_pts)}  max_d_bone={d_bone_mm.max():+.2f} mm"
         )
         if len(viol) > 0:
-            order = np.argsort(f_bone)[:5]
+            order = np.argsort(-d_bone_mm)[:5]
             for idx in order:
                 b = bone_pts[idx]
-                print(f"    worst bone: {bone_labels[idx]:12s} F={f_bone[idx]:.3f}  pos=({b[0]:+.4f},{b[1]:+.4f},{b[2]:+.4f})")
+                print(
+                    f"    worst bone: {bone_labels[idx]:12s} d_taubin={d_bone_mm[idx]:+6.2f} mm  "
+                    f"pos=({b[0]:+.4f},{b[1]:+.4f},{b[2]:+.4f})"
+                )
 
     report("BEFORE", x0)
     res = minimize(
