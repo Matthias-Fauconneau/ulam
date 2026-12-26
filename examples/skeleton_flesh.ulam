@@ -1,0 +1,485 @@
+#!/usr/bin/env -S ulam common.ulam skull.ulam skeleton.ulam skeleton_flesh.ulam
+// Layered Anatomical Ecorche: Skeleton + Striated Muscle System + Optional Translucent Skin
+// Reuses examples/skull.ulam and examples/skeleton.ulam verbatim.
+// Canonical object-space coordinates (meters): +Y up, +Z forward, +X body-left.
+// Toggle layers via CLI args: --include-skeleton=true --include-muscles=true --include-skin=true
+
+// --- Muscle Shading (Deep Fibrous Crimson + Pale Tendon Insertions) ---
+
+fn muscle_color(point: Vec3, fiber_t: float, angle: float, seed: int) -> Color {
+    muscle_deep = rgb(0.32, 0.055, 0.045);
+    muscle_mid = rgb(0.54, 0.115, 0.088);
+    muscle_bright = rgb(0.68, 0.175, 0.130);
+    tendon_pale = rgb(0.82, 0.74, 0.63);
+    fascia_sheath = rgb(0.70, 0.56, 0.48);
+
+    // Striated longitudinal muscle fibers running along the belly (fiber_t)
+    striation = 0.5 + 0.5 * sin(angle * 18.0 + noise(seed, point.x * 45.0, point.y * 45.0, point.z * 45.0) * 3.8);
+    fine_fiber = 0.5 + 0.5 * sin(angle * 36.0 + fiber_t * 2.5);
+    n_macro = noise(seed + 11, point.x * 22.0, point.y * 22.0, point.z * 22.0);
+
+    belly = lerp_color(muscle_deep, muscle_mid, clamp(0.32 + striation * 0.46 + n_macro * 0.16, 0.0, 1.0));
+    belly = lerp_color(belly, muscle_bright, smoothstep(0.62, 1.0, striation * 0.65 + fine_fiber * 0.35) * 0.42);
+
+    // Tendon/aponeurosis pale transition near origin (fiber_t -> 0) and insertion (fiber_t -> 1)
+    end_dist = min_f(fiber_t, 1.0 - fiber_t);
+    tendon_t = smoothstep(0.20, 0.04, end_dist);
+    fascia_t = smoothstep(0.28, 0.14, end_dist) * (1.0 - tendon_t);
+    color = lerp_color(belly, fascia_sheath, fascia_t * 0.45);
+    lerp_color(color, tendon_pale, tendon_t * 0.86)
+}
+
+// Generic fusiform (spindle-shaped) anatomical muscle belly from origin to insertion
+fn make_muscle(
+    origin: Vec3,
+    insertion: Vec3,
+    rx_belly: float,
+    rz_belly: float,
+    r_origin: float,
+    r_insert: float,
+    belly_pos: float = 0.48,
+    bow_fwd: float = 0.0,
+    bow_lat: float = 0.0,
+    tendon_start: float = 0.16,
+    tendon_end: float = 0.16,
+    hint_fwd: Vec3 = (x: 0.0, y: 0.0, z: 1.0),
+    seed: int = 1,
+    res_u: int = 14,
+    res_v: int = 14,
+) -> Surface {
+    bf = frame_between(origin, insertion, hint_fwd);
+    length = bf.length;
+
+    field = fn(u: float, t: float) -> Vertex {
+        angle = u * 2.0 * pi;
+        // Close caps smoothly at origin & insertion
+        cap = min_f(smoothstep(0.0, 0.05, t), smoothstep(1.0, 0.95, t));
+
+        // Asymmetric fusiform belly peaking at `belly_pos`
+        skew = if t < belly_pos {
+            sin(clamp(t / max_f(0.05, belly_pos), 0.0, 1.0) * pi * 0.5)
+        } else {
+            sin(clamp((1.0 - t) / max_f(0.05, 1.0 - belly_pos), 0.0, 1.0) * pi * 0.5)
+        };
+        bell = pow(skew, 1.25);
+
+        tendon_base = lerp(r_origin, r_insert, t);
+        rad_x = max_f(0.0, lerp(tendon_base, rx_belly, bell) * cap);
+        rad_z = max_f(0.0, lerp(tendon_base, rz_belly, bell) * cap);
+
+        // Gentle striated surface micro-fluting
+        flute = 1.0 + 0.045 * bell * sin(angle * 12.0);
+        bow_curve = sin(t * pi);
+
+        px = cos(angle) * rad_x * flute + bow_curve * bow_lat;
+        py = t * length;
+        pz = sin(angle) * rad_z * flute + bow_curve * bow_fwd;
+
+        // Custom tendon fade weights
+        t_orig = smoothstep(tendon_start, 0.01, t);
+        t_ins = smoothstep(1.0 - tendon_end, 0.99, t);
+        tendon_m = max_f(t_orig, t_ins);
+        color_base = muscle_color(v3(origin.x + px, origin.y + py, origin.z + pz), 0.5, angle, seed);
+        color = lerp_color(color_base, rgb(0.82, 0.74, 0.63), tendon_m * 0.88);
+        (position: v3(px, py, pz), color: color)
+    };
+
+    place(gridmesh(field, res_u, res_v), on: bf.frame)
+}
+
+// --- Head & Neck Muscles ---
+
+fn build_head_neck_muscles() -> Surface {
+    build_side = fn(sign: float) -> Surface {
+        // Sternocleidomastoid (iconic neck strap from mastoid to manubrium/clavicle)
+        scm_stern = make_muscle(
+            v3(sign * 0.051, 1.568, -0.016),
+            v3(sign * 0.018, 1.448, 0.104),
+            0.013, 0.011, 0.008, 0.009, 0.45, 0.010, sign * 0.006, 0.16, 0.22,
+            v3(0.0, 0.0, 1.0), 10,
+        );
+        scm_clav = make_muscle(
+            v3(sign * 0.051, 1.568, -0.016),
+            v3(sign * 0.058, 1.446, 0.098),
+            0.011, 0.009, 0.007, 0.010, 0.46, 0.008, sign * 0.006, 0.16, 0.20,
+            v3(0.0, 0.0, 1.0), 11,
+        );
+        // Upper trapezius (tucked smoothly along neck-to-shoulder slope, no bow-stringing!)
+        trap_up = make_muscle(
+            v3(sign * 0.018, 1.566, -0.056),
+            v3(sign * 0.168, 1.448, -0.012),
+            0.022, 0.012, 0.012, 0.016, 0.62, -0.020, 0.0, 0.14, 0.16,
+            v3(0.0, 0.0, -1.0), 12,
+        );
+        // Subtle masseter (jaw muscle pad leaving skull face readable!)
+        masseter = make_muscle(
+            v3(sign * 0.057, 1.594, 0.036),
+            v3(sign * 0.050, 1.538, 0.024),
+            0.009, 0.015, 0.006, 0.007, 0.52, 0.004, sign * 0.003, 0.15, 0.15,
+            v3(0.0, 0.0, 1.0), 13, 10, 10,
+        );
+        // Subtle temporalis fan inside temporal fossa
+        temporalis = make_muscle(
+            v3(sign * 0.064, 1.648, 0.022),
+            v3(sign * 0.050, 1.588, 0.032),
+            0.007, 0.024, 0.005, 0.006, 0.44, 0.004, 0.002, 0.14, 0.22,
+            v3(sign, 0.0, 0.0), 14, 10, 10,
+        );
+        combine([scm_stern, scm_clav, trap_up, masseter, temporalis])
+    };
+    combine([build_side(1.0), build_side(-1.0)])
+}
+
+// --- Torso Muscles (Pectorals, Abs, Obliques, Lats, Trapezius, Erector Spinae) ---
+
+fn build_torso_muscles() -> Surface {
+    build_side = fn(sign: float) -> Surface {
+        // Pectoralis major (clavicular + sternal fan sweeping flush to upper humerus)
+        pec_up = make_muscle(
+            v3(sign * 0.016, 1.438, 0.106),
+            v3(sign * 0.194, 1.376, 0.020),
+            0.036, 0.016, 0.018, 0.012, 0.36, 0.014, 0.0, 0.10, 0.22,
+            v3(0.0, 1.0, 0.0), 20, 14, 14,
+        );
+        pec_mid = make_muscle(
+            v3(sign * 0.014, 1.388, 0.118),
+            v3(sign * 0.196, 1.368, 0.016),
+            0.042, 0.018, 0.020, 0.012, 0.34, 0.018, 0.0, 0.08, 0.22,
+            v3(0.0, 1.0, 0.0), 21, 14, 14,
+        );
+        pec_low = make_muscle(
+            v3(sign * 0.020, 1.338, 0.122),
+            v3(sign * 0.194, 1.360, 0.014),
+            0.036, 0.016, 0.018, 0.012, 0.34, 0.016, 0.0, 0.08, 0.24,
+            v3(0.0, 1.0, 0.0), 22, 14, 14,
+        );
+
+        // Rectus abdominis (continuous lean abdominal wall with crisp tendinous lines!)
+        ab1 = make_muscle(v3(sign * 0.025, 1.292, 0.118), v3(sign * 0.025, 1.202, 0.114), 0.030, 0.011, 0.022, 0.022, 0.50, 0.004, 0.0, 0.10, 0.10, v3(0.0, 0.0, 1.0), 23, 12, 10);
+        ab2 = make_muscle(v3(sign * 0.025, 1.214, 0.114), v3(sign * 0.024, 1.122, 0.108), 0.030, 0.011, 0.022, 0.022, 0.50, 0.004, 0.0, 0.10, 0.10, v3(0.0, 0.0, 1.0), 24, 12, 10);
+        ab3 = make_muscle(v3(sign * 0.024, 1.134, 0.108), v3(sign * 0.022, 1.036, 0.098), 0.029, 0.011, 0.022, 0.020, 0.50, 0.004, 0.0, 0.10, 0.10, v3(0.0, 0.0, 1.0), 25, 12, 10);
+        ab4 = make_muscle(v3(sign * 0.022, 1.052, 0.098), v3(sign * 0.016, 0.868, 0.078), 0.026, 0.011, 0.020, 0.014, 0.36, 0.004, 0.0, 0.10, 0.18, v3(0.0, 0.0, 1.0), 26, 12, 12);
+
+        // External obliques tucked flush onto lower ribs & iliac crest
+        oblique_a = make_muscle(
+            v3(sign * 0.106, 1.258, 0.056),
+            v3(sign * 0.098, 1.034, 0.068),
+            0.020, 0.036, 0.014, 0.016, 0.50, 0.010, sign * 0.004, 0.14, 0.16,
+            v3(0.0, 0.0, 1.0), 27, 14, 12,
+        );
+        oblique_b = make_muscle(
+            v3(sign * 0.114, 1.224, -0.014),
+            v3(sign * 0.112, 1.034, 0.016),
+            0.018, 0.034, 0.014, 0.016, 0.50, 0.004, sign * 0.004, 0.14, 0.16,
+            v3(0.0, 0.0, 1.0), 28, 12, 12,
+        );
+
+        // Latissimus dorsi (V-taper wing from lumbar/iliac crest to upper humerus)
+        lat_up = make_muscle(
+            v3(sign * 0.042, 1.258, -0.088),
+            v3(sign * 0.188, 1.352, -0.008),
+            0.044, 0.022, 0.018, 0.012, 0.48, -0.028, sign * 0.016, 0.14, 0.22,
+            v3(0.0, 0.0, -1.0), 29, 14, 14,
+        );
+        lat_low = make_muscle(
+            v3(sign * 0.068, 1.062, -0.072),
+            v3(sign * 0.184, 1.342, -0.010),
+            0.036, 0.022, 0.018, 0.012, 0.56, -0.024, sign * 0.018, 0.18, 0.20,
+            v3(0.0, 0.0, -1.0), 30, 14, 14,
+        );
+
+        // Mid/lower trapezius diamond across upper back
+        trap_mid = make_muscle(
+            v3(sign * 0.018, 1.430, -0.088),
+            v3(sign * 0.162, 1.416, -0.072),
+            0.034, 0.014, 0.016, 0.012, 0.45, -0.022, 0.0, 0.14, 0.16,
+            v3(0.0, 1.0, 0.0), 31, 12, 10,
+        );
+        trap_low = make_muscle(
+            v3(sign * 0.014, 1.216, -0.086),
+            v3(sign * 0.118, 1.396, -0.108),
+            0.028, 0.014, 0.010, 0.014, 0.55, -0.022, 0.0, 0.18, 0.16,
+            v3(0.0, 0.0, -1.0), 32, 12, 12,
+        );
+
+        // Erector spinae column flanking spine
+        erector = make_muscle(
+            v3(sign * 0.034, 1.032, -0.068),
+            v3(sign * 0.028, 1.410, -0.090),
+            0.024, 0.020, 0.016, 0.014, 0.45, -0.018, 0.0, 0.14, 0.16,
+            v3(0.0, 0.0, -1.0), 33, 12, 16,
+        );
+
+        // Posterior scapular belly (infraspinatus)
+        infra = make_muscle(
+            v3(sign * 0.086, 1.334, -0.112),
+            v3(sign * 0.188, 1.414, -0.020),
+            0.032, 0.016, 0.014, 0.011, 0.46, -0.012, 0.0, 0.12, 0.22,
+            v3(0.0, 0.0, -1.0), 34, 12, 10,
+        );
+
+        combine([pec_up, pec_mid, pec_low, ab1, ab2, ab3, ab4, oblique_a, oblique_b, lat_up, lat_low, trap_mid, trap_low, erector, infra])
+    };
+    combine([build_side(1.0), build_side(-1.0)])
+}
+
+// --- Upper Limb Muscles (Deltoid, Biceps, Triceps, Forearm) ---
+
+fn build_arm_muscles() -> Surface {
+    build_side = fn(sign: float) -> Surface {
+        // Deltoid 3 heads capping the shoulder joint cleanly
+        delt_ant = make_muscle(v3(sign * 0.156, 1.454, 0.026), v3(sign * 0.228, 1.298, 0.008), 0.026, 0.024, 0.016, 0.010, 0.38, 0.014, sign * 0.012, 0.12, 0.20, v3(0.0, 0.0, 1.0), 40);
+        delt_lat = make_muscle(v3(sign * 0.194, 1.462, -0.002), v3(sign * 0.232, 1.292, 0.004), 0.032, 0.030, 0.018, 0.011, 0.34, 0.0, sign * 0.022, 0.10, 0.22, v3(0.0, 0.0, 1.0), 41);
+        delt_post = make_muscle(v3(sign * 0.168, 1.448, -0.038), v3(sign * 0.228, 1.300, -0.002), 0.026, 0.024, 0.016, 0.010, 0.38, -0.014, sign * 0.012, 0.12, 0.20, v3(0.0, 0.0, 1.0), 42);
+
+        // Biceps brachii (anterior upper arm flexor)
+        bicep = make_muscle(v3(sign * 0.208, 1.388, 0.016), v3(sign * 0.266, 1.124, 0.020), 0.021, 0.024, 0.009, 0.007, 0.52, 0.014, 0.0, 0.18, 0.20, v3(0.0, 0.0, 1.0), 43);
+
+        // Triceps brachii (posterior upper arm extensor)
+        tricep_l = make_muscle(v3(sign * 0.200, 1.392, -0.022), v3(sign * 0.264, 1.122, -0.012), 0.022, 0.024, 0.010, 0.009, 0.44, -0.016, -sign * 0.004, 0.16, 0.22, v3(0.0, 0.0, 1.0), 44);
+        tricep_o = make_muscle(v3(sign * 0.218, 1.356, -0.018), v3(sign * 0.270, 1.126, -0.010), 0.020, 0.020, 0.009, 0.009, 0.42, -0.014, sign * 0.008, 0.14, 0.24, v3(0.0, 0.0, 1.0), 45);
+
+        // Forearm bellies tapering crisply into wrist tendons
+        brachiorad = make_muscle(v3(sign * 0.274, 1.158, 0.016), v3(sign * 0.312, 0.870, 0.048), 0.017, 0.018, 0.008, 0.005, 0.32, 0.008, sign * 0.010, 0.14, 0.30, v3(0.0, 0.0, 1.0), 46);
+        flexor_f = make_muscle(v3(sign * 0.258, 1.116, 0.018), v3(sign * 0.302, 0.864, 0.052), 0.018, 0.018, 0.009, 0.006, 0.30, 0.008, -sign * 0.006, 0.12, 0.34, v3(0.0, 0.0, 1.0), 47);
+        extensor_f = make_muscle(v3(sign * 0.270, 1.118, -0.010), v3(sign * 0.306, 0.864, 0.038), 0.017, 0.017, 0.009, 0.006, 0.30, -0.008, sign * 0.006, 0.12, 0.34, v3(0.0, 0.0, 1.0), 48);
+
+        combine([delt_ant, delt_lat, delt_post, bicep, tricep_l, tricep_o, brachiorad, flexor_f, extensor_f])
+    };
+    combine([build_side(1.0), build_side(-1.0)])
+}
+
+// --- Lower Limb Muscles (Glutes, Quads, Adductors, Hamstrings, Calves, Shin) ---
+
+fn build_leg_muscles() -> Surface {
+    build_side = fn(sign: float) -> Surface {
+        // Gluteus maximus & medius
+        glute_max = make_muscle(
+            v3(sign * 0.044, 0.992, -0.088),
+            v3(sign * 0.132, 0.808, -0.022),
+            0.058, 0.046, 0.028, 0.016, 0.44, -0.036, sign * 0.012, 0.12, 0.22,
+            v3(0.0, 0.0, -1.0), 50, 16, 14,
+        );
+        glute_med = make_muscle(
+            v3(sign * 0.124, 1.018, -0.020),
+            v3(sign * 0.142, 0.878, -0.006),
+            0.032, 0.042, 0.018, 0.016, 0.42, 0.0, sign * 0.016, 0.12, 0.20,
+            v3(0.0, 0.0, 1.0), 51, 14, 12,
+        );
+
+        // Quadriceps femoris (rectus femoris + vastus lateralis + vastus medialis)
+        rectus = make_muscle(v3(sign * 0.116, 0.946, 0.044), v3(sign * 0.072, 0.506, 0.044), 0.031, 0.030, 0.012, 0.012, 0.46, 0.026, 0.0, 0.14, 0.18, v3(0.0, 0.0, 1.0), 52, 14, 16);
+        vast_lat = make_muscle(v3(sign * 0.136, 0.858, 0.008), v3(sign * 0.088, 0.514, 0.034), 0.038, 0.042, 0.016, 0.014, 0.48, 0.014, sign * 0.022, 0.12, 0.20, v3(0.0, 0.0, 1.0), 53, 14, 16);
+        vast_med = make_muscle(v3(sign * 0.104, 0.822, 0.022), v3(sign * 0.056, 0.506, 0.034), 0.032, 0.034, 0.014, 0.015, 0.68, 0.016, -sign * 0.018, 0.12, 0.14, v3(0.0, 0.0, 1.0), 54, 14, 14);
+
+        // Medial adductors filling inner thigh cleanly
+        adductor = make_muscle(v3(sign * 0.038, 0.848, 0.040), v3(sign * 0.058, 0.556, 0.008), 0.034, 0.038, 0.018, 0.012, 0.40, 0.008, -sign * 0.012, 0.12, 0.22, v3(0.0, 0.0, 1.0), 55, 14, 14);
+
+        // Hamstrings (biceps femoris lateral + semitendinosus medial)
+        ham_lat = make_muscle(v3(sign * 0.078, 0.828, -0.030), v3(sign * 0.104, 0.448, -0.016), 0.031, 0.034, 0.014, 0.009, 0.46, -0.026, sign * 0.006, 0.14, 0.26, v3(0.0, 0.0, 1.0), 56, 14, 16);
+        ham_med = make_muscle(v3(sign * 0.068, 0.826, -0.032), v3(sign * 0.054, 0.456, -0.018), 0.030, 0.032, 0.014, 0.009, 0.44, -0.026, -sign * 0.006, 0.14, 0.26, v3(0.0, 0.0, 1.0), 57, 14, 16);
+
+        // Gastrocnemius (twin diamond calf heads tapering sharply into Achilles tendon!)
+        gastroc_l = make_muscle(v3(sign * 0.092, 0.474, -0.016), v3(sign * 0.072, 0.044, -0.052), 0.028, 0.032, 0.012, 0.008, 0.28, -0.030, sign * 0.012, 0.10, 0.38, v3(0.0, 0.0, 1.0), 58, 14, 16);
+        gastroc_m = make_muscle(v3(sign * 0.054, 0.474, -0.016), v3(sign * 0.068, 0.044, -0.052), 0.030, 0.034, 0.012, 0.008, 0.29, -0.032, -sign * 0.012, 0.10, 0.38, v3(0.0, 0.0, 1.0), 59, 14, 16);
+
+        // Tibialis anterior hugging lateral shinbone
+        tib_ant = make_muscle(v3(sign * 0.096, 0.428, 0.010), v3(sign * 0.070, 0.072, 0.016), 0.018, 0.022, 0.010, 0.006, 0.34, 0.014, sign * 0.006, 0.10, 0.34, v3(0.0, 0.0, 1.0), 60, 12, 14);
+
+        combine([glute_max, glute_med, rectus, vast_lat, vast_med, adductor, ham_lat, ham_med, gastroc_l, gastroc_m, tib_ant])
+    };
+    combine([build_side(1.0), build_side(-1.0)])
+}
+
+fn build_muscles() -> Surface {
+    combine([
+        build_head_neck_muscles(),
+        build_torso_muscles(),
+        build_arm_muscles(),
+        build_leg_muscles(),
+    ])
+        |> merge_submeshes(name: "muscles")
+        |> material(roughness: 0.42, metallic: 0.0, clearcoat: 0.24, clearcoat_roughness: 0.36, name: "muscles")
+}
+
+// --- Translucent Skin Shell (Analytical Cauchy Convolution Surface over the Skeleton) ---
+// Follows Sherstyuk (1999) closed-form line-segment convolution with K(r) = 1 / (1 + s^2 * r^2)^2.
+// Summed over the actual anatomical skeleton & muscle centerlines, yielding smooth,
+// organic, bulge-free blending across joints, neck, armpits, groin, and ribcage.
+
+fn conv_point(point: Vec3, center: Vec3, weight: float, width: float) -> float {
+    dx = point.x - center.x;
+    dy = point.y - center.y;
+    dz = point.z - center.z;
+    inv_w = 1.0 / max_f(0.005, width);
+    u2 = (dx * dx + dy * dy + dz * dz) * inv_w * inv_w;
+    denom = 1.0 + u2;
+    weight / (denom * denom)
+}
+
+fn conv_segment(point: Vec3, a: Vec3, b: Vec3, weight: float, width: float) -> float {
+    vx = b.x - a.x;
+    vy = b.y - a.y;
+    vz = b.z - a.z;
+    len_sq = vx * vx + vy * vy + vz * vz;
+    if len_sq < 0.0000001 {
+        conv_point(point, a, weight, width)
+    } else {
+        length = sqrt(len_sq);
+        inv_len = 1.0 / length;
+        ux = vx * inv_len;
+        uy = vy * inv_len;
+        uz = vz * inv_len;
+
+        px = point.x - a.x;
+        py = point.y - a.y;
+        pz = point.z - a.z;
+        d_par = px * ux + py * uy + pz * uz;
+        d_perp_sq = max_f(0.0, px * px + py * py + pz * pz - d_par * d_par);
+
+        // Quick distance-scaled Cauchy parameter s = 1 / width
+        s = 1.0 / max_f(0.005, width);
+        s2 = s * s;
+        p2 = 1.0 + s2 * d_perp_sq;
+        p_val = sqrt(p2);
+        q = s * d_par;
+        r = s * (length - d_par);
+
+        // Exact closed-form integral of 1 / (1 + s^2 * r^2)^2 along segment [0, length]
+        term_q = q / (p2 + q * q);
+        term_r = r / (p2 + r * r);
+        term_atan = (atan2(q, p_val) + atan2(r, p_val)) / p_val;
+        // Multiply by weight / width so `weight` stays roughly scale-consistent across segment lengths
+        (weight / (2.0 * p2)) * (term_q + term_r + term_atan)
+    }
+}
+
+fn skin_convolution_field(point: Vec3) -> float {
+    // Bilateral symmetry across X = 0 using tighter Cauchy widths so limbs stay crisply separated
+    // while shoulders, hips, neck, and joints blend organically with zero pinching.
+    ax = abs(point.x);
+    p = v3(ax, point.y, point.z);
+
+    // 1. Head & neck (full cranial vault, jaw, slim cervical neck)
+    head = conv_point(p, v3(0.0, 1.662, -0.008), 2.10, 0.066)
+        + conv_point(p, v3(0.0, 1.592, 0.022), 1.35, 0.058)
+        + conv_segment(p, v3(0.0, 1.530, 0.024), v3(0.0, 1.592, 0.016), 0.72, 0.046)
+        + conv_segment(p, v3(0.0, 1.452, -0.006), v3(0.0, 1.568, -0.004), 0.68, 0.042);
+
+    // 2. Torso core (chest, ribcage, lean waist, hips, clavicles, glutes)
+    spine = conv_segment(p, v3(0.0, 0.910, -0.036), v3(0.0, 1.440, -0.028), 0.72, 0.056);
+    chest = conv_segment(p, v3(0.0, 1.300, 0.026), v3(0.0, 1.412, 0.018), 1.32, 0.072);
+    rib_side = conv_segment(p, v3(0.088, 1.255, 0.008), v3(0.098, 1.396, 0.008), 0.86, 0.056);
+    abdomen = conv_segment(p, v3(0.0, 1.052, 0.022), v3(0.0, 1.252, 0.024), 0.94, 0.064);
+    pelvis = conv_segment(p, v3(0.0, 0.952, -0.004), v3(0.112, 0.962, -0.004), 0.96, 0.058);
+    clavicle = conv_segment(p, v3(0.020, 1.434, 0.044), v3(0.194, 1.426, -0.002), 0.72, 0.042);
+    glute = conv_point(p, v3(0.072, 0.924, -0.058), 1.18, 0.054);
+
+    // 3. Upper limbs (shoulder cap, humerus, forearm, hand enclosing fingertips)
+    shoulder = conv_point(p, v3(0.194, 1.416, -0.002), 1.22, 0.048);
+    upper_arm = conv_segment(p, v3(0.198, 1.404, -0.002), v3(0.268, 1.118, 0.008), 0.96, 0.036);
+    forearm = conv_segment(p, v3(0.268, 1.118, 0.008), v3(0.306, 0.858, 0.048), 0.86, 0.030);
+    hand = conv_segment(p, v3(0.306, 0.848, 0.050), v3(0.306, 0.718, 0.068), 0.98, 0.034);
+
+    // 4. Lower limbs (thigh, knee, prominent calf belly, heel/achilles, foot enclosing toes)
+    thigh = conv_segment(p, v3(0.102, 0.908, 0.010), v3(0.072, 0.474, 0.010), 1.18, 0.050);
+    calf_belly = conv_point(p, v3(0.072, 0.348, -0.030), 1.12, 0.048);
+    calf = conv_segment(p, v3(0.072, 0.474, -0.002), v3(0.072, 0.056, -0.016), 1.00, 0.036);
+    heel = conv_point(p, v3(0.070, 0.036, -0.042), 0.96, 0.036);
+    foot = conv_segment(p, v3(0.070, 0.040, -0.034), v3(0.078, 0.024, 0.172), 1.10, 0.034);
+
+    // Mirror nearby cross-midline segments so chest/hips/glutes stay smooth across x = 0
+    pm = v3(-ax, point.y, point.z);
+    mirror_rib = conv_segment(pm, v3(0.088, 1.255, 0.008), v3(0.098, 1.396, 0.008), 0.86, 0.056);
+    mirror_pelvis = conv_segment(pm, v3(0.0, 0.952, -0.004), v3(0.112, 0.962, -0.004), 0.96, 0.058);
+    mirror_glute = conv_point(pm, v3(0.072, 0.924, -0.058), 1.18, 0.054);
+
+    head + spine + chest + rib_side + abdomen + pelvis + clavicle + glute
+        + shoulder + upper_arm + forearm + hand
+        + thigh + calf_belly + calf + heel + foot
+        + mirror_rib + mirror_pelvis + mirror_glute
+}
+
+fn skin_body_sdf(point: Vec3) -> float {
+    iso_threshold = 0.62;
+    field = skin_convolution_field(point);
+    // Convert scalar potential F(p) to smooth approximate signed distance (< 0 inside, > 0 outside)
+    d = (iso_threshold - field) * 0.068;
+    // Clean flat sole plane at y = -0.004
+    smax(d, -(point.y + 0.004), 0.010)
+}
+
+fn build_translucent_skin(skin_res: int, skin_transmission: float) -> Surface {
+    alpha_val = clamp(1.0 - skin_transmission, 0.18, 0.72);
+    skin_tex = texture(width: 16, height: 16, eval: fn(u: float, v: float) -> (color: Color, alpha: float) {
+        (color: rgb(0.92, 0.74, 0.64), alpha: alpha_val)
+    });
+    sdf_mesh(
+        min: v3(-0.420, -0.020, -0.200),
+        max: v3(0.420, 1.810, 0.270),
+        res_x: int(skin_res * 0.80),
+        res_y: int(skin_res * 1.85),
+        res_z: int(skin_res * 0.48),
+        eval_sdf: skin_body_sdf,
+        shade: fn(p: Vec3, n: Vec3) -> Color {
+            rgb(0.92, 0.74, 0.64)
+        },
+        unwrap: "box",
+    )
+        |> material(
+            roughness: 0.30,
+            metallic: 0.0,
+            alpha_mode: "BLEND",
+            name: "skin",
+        )
+        |> with_texture(skin_tex, mode: "merge")
+}
+
+// --- Main Entry (shadows skeleton.ulam's main) ---
+
+fn main(
+    include_skeleton: bool = true,
+    include_muscles: bool = true,
+    include_skin: bool = true,
+    skin_transmission: float = 0.72,
+    skin_res: int = 72,
+    cranium_res: int = 72,
+    mandible_res: int = 52,
+    ao_steps: int = 14,
+) -> Surface {
+    skel = if include_skeleton {
+        [combine([
+            build_placed_skull(cranium_res, mandible_res, ao_steps),
+            build_spine(),
+            build_sternum(),
+            build_ribcage(),
+            build_clavicles(),
+            build_scapulae(),
+            build_pelvis(),
+            build_arms(),
+            build_legs(),
+        ])]
+    } else {
+        []
+    };
+
+    musc = if include_muscles { [build_muscles()] } else { [] };
+    skin = if include_skin { [build_translucent_skin(skin_res, skin_transmission)] } else { [] };
+
+    // Assemble enabled layers
+    if include_skeleton && include_muscles && include_skin {
+        combine([skel[0], musc[0], skin[0]])
+    } else if include_skeleton && include_muscles {
+        combine([skel[0], musc[0]])
+    } else if include_muscles && include_skin {
+        combine([musc[0], skin[0]])
+    } else if include_skeleton && include_skin {
+        combine([skel[0], skin[0]])
+    } else if include_muscles {
+        musc[0]
+    } else if include_skin {
+        skin[0]
+    } else {
+        skel[0]
+    }
+}
