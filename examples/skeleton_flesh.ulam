@@ -618,21 +618,22 @@ fn skin_deep_field(point: Vec3) -> float {
     ax = abs(point.x);
     p = v3(ax, point.y, point.z);
 
-    // Head & neck (aligned to actual skeleton cranium y:[1.614,1.783] z:[-0.099,+0.106] & mandible y:[1.560,1.663] z:[-0.001,+0.096])
-    neck = scalis_segment_r(p, v3(0.000, 1.503, -0.024), v3(0.000, 1.622, -0.014), 0.056 + offset, 0.050 + offset, blend_support);
-    head_vault = scalis_segment_aniso(p, v3(0.000, 1.638, -0.004), v3(0.000, 1.768, 0.004), 0.062 + offset, 0.088 + offset, 0.074 + offset, 0.104 + offset, blend_support);
-    crown_cap = scalis_segment_r(p, v3(0.000, 1.712, 0.004), v3(0.000, 1.764, 0.012), 0.076 + offset, 0.054 + offset, blend_support);
+    // Head & neck (3D-fitted against BodyParts3D skin + skeleton cranium/mandible clearance)
+    neck = scalis_segment_r(p, v3(0.000, 1.503, -0.020), v3(0.000, 1.622, -0.012), 0.054 + offset, 0.042 + offset, blend_support);
+    head_vault = scalis_segment_aniso(p, v3(0.000, 1.638, -0.024), v3(0.000, 1.767, -0.016), 0.054 + offset, 0.076 + offset, 0.075 + offset, 0.117 + offset, blend_support);
+    crown_cap = scalis_segment_r(p, v3(0.000, 1.712, 0.004), v3(0.000, 1.768, 0.012), 0.096 + offset, 0.076 + offset, blend_support);
     jaw_line = scalis_segment_aniso(p, v3(0.000, 1.576, 0.052), v3(0.000, 1.652, 0.036), 0.048 + offset, 0.050 + offset, 0.064 + offset, 0.060 + offset, blend_support);
     nose_ridge = scalis_segment_r(p, v3(0.000, 1.686, 0.082), v3(0.000, 1.655, 0.108), 0.014 + offset * 0.5, 0.010 + offset * 0.4, 1.65);
     brow_ridge = scalis_segment_r(p, v3(0.000, 1.696, 0.080), v3(0.038, 1.696, 0.072), 0.022 + offset * 0.6, 0.020 + offset * 0.5, 1.65);
     head = neck + head_vault + crown_cap + jaw_line + nose_ridge + brow_ridge;
 
-    // Torso core (aligned to sternum z:+0.141 y:1.506, scapulae z:-0.109 y:1.476, ribcage x:+-0.144, pelvis x:+-0.156 y:[0.861,1.141])
-    chest = scalis_segment_aniso(p, v3(0.000, 1.318, 0.016), v3(0.000, 1.496, 0.016), 0.136 + offset, 0.144 + offset, 0.138 + offset, 0.148 + offset, blend_support);
-    rib_side = scalis_segment_r(p, v3(0.078, 1.300, 0.014), v3(0.098, 1.454, 0.008), 0.082 + offset, 0.088 + offset, blend_support);
-    waist = scalis_segment_aniso(p, v3(0.000, 1.135, 0.018), v3(0.000, 1.300, 0.022), 0.132 + offset, 0.114 + offset, 0.132 + offset, 0.118 + offset, blend_support);
-    pelvis = scalis_segment_aniso(p, v3(0.000, 0.935, -0.002), v3(0.000, 1.116, -0.008), 0.144 + offset, 0.106 + offset, 0.148 + offset, 0.106 + offset, 1.95);
-    clavicle = scalis_segment_r(p, v3(0.022, 1.504, 0.092), v3(0.162, 1.504, 0.000), 0.018 + offset, 0.028 + offset, blend_support);
+    // Torso core (3D-fitted against BodyParts3D skin + skeleton sternum/scapulae/ribcage/pelvis clearance)
+    chest = scalis_segment_aniso(p, v3(0.000, 1.318, 0.001), v3(0.000, 1.496, 0.001), 0.150 + offset, 0.165 + offset, 0.134 + offset, 0.162 + offset, blend_support);
+    rib_side = scalis_segment_r(p, v3(0.078, 1.300, 0.014), v3(0.098, 1.454, 0.008), 0.062 + offset, 0.068 + offset, blend_support);
+    waist = scalis_segment_aniso(p, v3(0.000, 1.135, -0.005), v3(0.000, 1.300, -0.001), 0.132 + offset, 0.116 + offset, 0.132 + offset, 0.140 + offset, blend_support);
+    pelvis = scalis_segment_aniso(p, v3(0.000, 0.945, 0.012), v3(0.000, 1.116, 0.006), 0.138 + offset, 0.112 + offset, 0.171 + offset, 0.112 + offset, 1.95);
+    ischial_bridge = scalis_segment_r(p, v3(0.000, 0.922, 0.012), v3(0.062, 0.878, -0.012), 0.038 + offset, 0.034 + offset, 1.85);
+    clavicle = scalis_segment_r(p, v3(0.024, 1.494, 0.078), v3(0.162, 1.496, 0.000), 0.016 + offset, 0.024 + offset, blend_support);
     glute_arc = scalis_arc(
         p,
         v3(0.044, 0.982, -0.018),
@@ -645,22 +646,21 @@ fn skin_deep_field(point: Vec3) -> float {
         0.064 + offset,
     );
 
-    // Upper limbs (aligned to actual arm bone centerline; no mid-arm axilla webbing)
-    upper_arm = scalis_segment_r(p, v3(0.170, 1.470, -0.002), v3(0.237, 1.160, 0.009), 0.052 + offset, 0.040 + offset, blend_support);
+    // Upper limbs (3D-fitted radii + corrected medial thumb position)
+    upper_arm = scalis_segment_r(p, v3(0.170, 1.470, -0.002), v3(0.237, 1.160, 0.009), 0.042 + offset, 0.032 + offset, blend_support);
     forearm = scalis_segment_aniso(p, v3(0.237, 1.160, 0.009), v3(0.274, 0.922, 0.052), 0.044 + offset, 0.036 + offset, 0.030 + offset, 0.024 + offset, blend_support);
-    palm = scalis_segment_r(p, v3(0.274, 0.922, 0.052), v3(0.274, 0.843, 0.072), 0.028 + offset, 0.026 + offset, 1.65);
+    palm = scalis_segment_r(p, v3(0.274, 0.922, 0.052), v3(0.274, 0.843, 0.095), 0.028 + offset, 0.032 + offset, 1.65);
     fingers = scalis_segment(p, v3(0.257, 0.840, 0.070), v3(0.246, 0.779, 0.106), 0.0100, 0.0082)
         + scalis_segment(p, v3(0.268, 0.836, 0.072), v3(0.258, 0.763, 0.112), 0.0105, 0.0086)
         + scalis_segment(p, v3(0.280, 0.833, 0.073), v3(0.272, 0.756, 0.114), 0.0105, 0.0086)
         + scalis_segment(p, v3(0.292, 0.838, 0.072), v3(0.284, 0.768, 0.110), 0.0100, 0.0082)
-        + scalis_segment(p, v3(0.290, 0.881, 0.070), v3(0.274, 0.831, 0.108), 0.0115, 0.0090);
+        + scalis_segment(p, v3(0.252, 0.880, 0.062), v3(0.236, 0.794, 0.094), 0.0120, 0.0095);
 
-    // Lower limbs: elliptical thigh + 3-segment C0-continuous calf chain
-    // (knee_condyle y:0.486->0.430, calf_belly y:0.430->0.355 peaking at 68% tibial height, calf_taper y:0.355->0.068)
+    // Lower limbs: elliptical thigh + 3-segment C0-continuous calf chain (3D-fitted calf peak)
     thigh = scalis_segment_aniso(p, v3(0.104, 0.975, -0.012), v3(0.072, 0.486, -0.014), 0.086 + offset, 0.094 + offset, 0.056 + offset, 0.064 + offset, blend_support);
     knee_condyle = scalis_segment_r(p, v3(0.072, 0.486, -0.014), v3(0.072, 0.430, -0.018), 0.056 + offset, 0.048 + offset, blend_support);
-    calf_belly = scalis_segment_r(p, v3(0.072, 0.430, -0.018), v3(0.072, 0.355, -0.040), 0.048 + offset, 0.068 + offset, blend_support);
-    calf_taper = scalis_segment_r(p, v3(0.072, 0.355, -0.040), v3(0.072, 0.068, -0.020), 0.068 + offset, 0.024 + offset, blend_support);
+    calf_belly = scalis_segment_r(p, v3(0.072, 0.430, -0.018), v3(0.072, 0.375, -0.047), 0.048 + offset, 0.066 + offset, blend_support);
+    calf_taper = scalis_segment_r(p, v3(0.072, 0.375, -0.047), v3(0.072, 0.068, -0.020), 0.066 + offset, 0.024 + offset, blend_support);
     foot_arch = scalis_segment_r(p, v3(0.072, 0.068, -0.020), v3(0.074, 0.026, 0.118), 0.024 + offset, 0.040 + offset, 1.75)
         + scalis_segment_r(p, v3(0.072, 0.032, -0.062), v3(0.074, 0.026, 0.020), 0.028 + offset, 0.030 + offset, 1.75);
     toes = scalis_segment(p, v3(0.050, 0.016, 0.118), v3(0.048, 0.011, 0.176), 0.0130, 0.0105)
@@ -670,9 +670,9 @@ fn skin_deep_field(point: Vec3) -> float {
         + scalis_segment(p, v3(0.112, 0.012, 0.094), v3(0.120, 0.009, 0.138), 0.0100, 0.0085);
 
     pm = v3(-ax, point.y, point.z);
-    mirror_rib = scalis_segment_r(pm, v3(0.078, 1.300, 0.014), v3(0.098, 1.454, 0.008), 0.082 + offset, 0.088 + offset, blend_support);
+    mirror_rib = scalis_segment_r(pm, v3(0.078, 1.300, 0.014), v3(0.098, 1.454, 0.008), 0.062 + offset, 0.068 + offset, blend_support);
 
-    head + chest + rib_side + waist + pelvis + clavicle + glute_arc
+    head + chest + rib_side + waist + pelvis + ischial_bridge + clavicle + glute_arc
         + upper_arm + forearm + palm + fingers
         + thigh + knee_condyle + calf_belly + calf_taper + foot_arch + toes
         + shared_muscle_field(p, offset, blend_support)
@@ -716,27 +716,33 @@ fn skin_valley_carvers_field(point: Vec3) -> float {
     achilles_out = scalis_segment_r(p, v3(0.090, 0.224, -0.074), v3(0.090, 0.056, -0.074), 0.016, 0.013, carve_support) * 0.16;
     // Popliteal hollow behind each knee
     popliteal_hollow = scalis_segment_r(p, v3(0.072, 0.522, -0.078), v3(0.072, 0.459, -0.082), 0.022, 0.020, carve_support) * 0.18;
+    // Softened submental (under-chin) and nuchal (sub-occipital) neck-head pinches positioned outside the jaw/skull
+    submental_pinch = scalis_segment_r(p, v3(0.000, 1.568, 0.068), v3(0.044, 1.578, 0.046), 0.016, 0.016, carve_support) * 0.14;
+    nuchal_pinch = scalis_segment_r(p, v3(0.000, 1.608, -0.094), v3(0.034, 1.612, -0.088), 0.018, 0.018, carve_support) * 0.12;
 
-    vertebral_furrow + suprasternal_notch + linea_alba + achilles_in + achilles_out + popliteal_hollow
+    vertebral_furrow + suprasternal_notch + linea_alba + achilles_in + achilles_out + popliteal_hollow + submental_pinch + nuchal_pinch
 }
 
 fn skin_bony_landmarks_field(point: Vec3) -> float {
     // 3. Sharp Bony Landmarks (support = 1.50, radii 8-14 mm) summed into F_skin
     //    so `arap_tension` pulls skin taut over crisp skeletal ridges:
-    //    patella, anterior tibial crest, medial/lateral malleoli, clavicles, acromion, olecranon.
+    //    patella, anterior tibial crest, medial/lateral malleoli, clavicles, acromion, olecranon, iliac crest.
     bone_support = 1.50;
     ax = abs(point.x);
     p = v3(ax, point.y, point.z);
 
     patella = scalis_segment_r(p, v3(0.072, 0.514, 0.036), v3(0.072, 0.486, 0.038), 0.013, 0.012, bone_support) * 0.34;
-    tibial_crest = scalis_segment_r(p, v3(0.072, 0.448, 0.022), v3(0.068, 0.118, 0.018), 0.011, 0.0085, bone_support) * 0.30;
+    tibial_crest = scalis_segment_r(p, v3(0.072, 0.448, 0.022), v3(0.068, 0.118, 0.018), 0.012, 0.009, 1.80) * 0.14;
     malleolus_med = scalis_segment_r(p, v3(0.048, 0.088, -0.008), v3(0.046, 0.072, -0.008), 0.008, 0.008, bone_support) * 0.18;
     malleolus_lat = scalis_segment_r(p, v3(0.098, 0.078, -0.018), v3(0.098, 0.062, -0.018), 0.008, 0.008, bone_support) * 0.18;
     clavicle_ridge = scalis_segment_r(p, v3(0.022, 1.498, 0.092), v3(0.162, 1.504, 0.008), 0.011, 0.0095, bone_support) * 0.18;
     acromion = scalis_segment_r(p, v3(0.162, 1.504, 0.008), v3(0.178, 1.492, -0.002), 0.013, 0.012, bone_support) * 0.32;
     olecranon = scalis_segment_r(p, v3(0.236, 1.182, -0.014), v3(0.236, 1.160, -0.016), 0.011, 0.010, bone_support) * 0.30;
+    // 2-segment iliac crest ridge covering posterior ilium -> lateral wing -> ASIS
+    iliac_crest_ridge = (scalis_segment_r(p, v3(0.055, 1.045, -0.075), v3(0.138, 1.040, 0.005), 0.016, 0.016, 1.65)
+        + scalis_segment_r(p, v3(0.138, 1.040, 0.005), v3(0.122, 1.022, 0.058), 0.016, 0.016, 1.65)) * 0.26;
 
-    patella + tibial_crest + malleolus_med + malleolus_lat + clavicle_ridge + acromion + olecranon
+    patella + tibial_crest + malleolus_med + malleolus_lat + clavicle_ridge + acromion + olecranon + iliac_crest_ridge
 }
 
 fn skin_scalis_field(point: Vec3) -> float {
