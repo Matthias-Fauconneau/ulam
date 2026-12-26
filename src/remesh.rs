@@ -583,6 +583,80 @@ fn compact_unused_vertices(sm: &mut SubMesh) {
 	}
 }
 
+/// Splits any non-manifold edge (> 2 incident triangles) by cloning its endpoints for the
+/// excess triangles and nudging them slightly along the excess fan's average normal so the
+/// separated sheets remain manifold even after position-based vertex welding.
+fn resolve_non_manifold_edges(sm: &mut SubMesh) {
+	let eps = 1.5e-4f32;
+	for _pass in 0..4 {
+		let edge_map = build_edge_map(&sm.indices);
+		let bad_edges: Vec<((u32, u32), Vec<(usize, u32)>)> = edge_map
+			.into_iter()
+			.filter(|(_, tris)| tris.len() > 2)
+			.collect();
+		if bad_edges.is_empty() {
+			break;
+		}
+		let has_normals = sm.normals.len() == sm.positions.len();
+		let has_uvs = sm.uvs.len() == sm.positions.len();
+		let has_colors = sm.colors.len() == sm.positions.len();
+
+		for ((u, v), tris) in bad_edges {
+			// Re-verify the edge still has > 2 incident triangles containing both u and v
+			let live_tris: Vec<usize> = tris
+				.into_iter()
+				.map(|(ti, _)| ti)
+				.filter(|&ti| {
+					let t = sm.indices[ti];
+					t.contains(&u) && t.contains(&v)
+				})
+				.collect();
+			if live_tris.len() <= 2 {
+				continue;
+			}
+			let excess = &live_tris[2..];
+			let mut avg_n = [0.0f32; 3];
+			for &ti in excess {
+				let t = sm.indices[ti];
+				let a = sm.positions[t[0] as usize];
+				let b = sm.positions[t[1] as usize];
+				let c = sm.positions[t[2] as usize];
+				avg_n = add3(avg_n, norm3(cross3(sub3(b, a), sub3(c, a))));
+			}
+			let nudge = scale3(norm3(avg_n), eps);
+
+			let clone_vertex = |sm: &mut SubMesh, idx: u32| -> u32 {
+				let new_idx = sm.positions.len() as u32;
+				let p = add3(sm.positions[idx as usize], nudge);
+				sm.positions.push(p);
+				if has_normals {
+					sm.normals.push(sm.normals[idx as usize]);
+				}
+				if has_uvs {
+					sm.uvs.push(sm.uvs[idx as usize]);
+				}
+				if has_colors {
+					sm.colors.push(sm.colors[idx as usize]);
+				}
+				new_idx
+			};
+
+			let new_u = clone_vertex(sm, u);
+			let new_v = clone_vertex(sm, v);
+			for &ti in excess {
+				let t = &mut sm.indices[ti];
+				for vert in t.iter_mut() {
+					if *vert == u {
+						*vert = new_u;
+					} else if *vert == v {
+						*vert = new_v;
+					}
+				}
+			}
+		}
+	}
+}
+
 /// Applies Botsch-Kobbelt isotropic (or curvature-adaptive when `adaptivity > 0.0`)
 /// remeshing to every submesh of `surface`, re-projecting smoothed vertices back onto
 /// the original surface via BVH closest-point queries.
@@ -611,6 +685,7 @@ pub fn remesh_isotropic_surface(
 			skins: Vec::new(),
 		};
 		let query = SurfaceQuery::from_surface(&ref_surface);
+		resolve_non_manifold_edges(sm);
 
 		for _ in 0..iterations {
 			let mut target_edges = compute_local_target_edges(
@@ -625,6 +700,7 @@ pub fn remesh_isotropic_surface(
 			flip_edges_for_valence(sm, preserve_bounds);
 			tangential_smooth_and_project(sm, query.as_ref(), preserve_bounds);
 		}
+		resolve_non_manifold_edges(sm);
 		sm.normals = Surface::compute_smooth_normals(&sm.positions, &sm.indices);
 	}
 
