@@ -412,56 +412,165 @@ fn scalis_segment(point: Vec3, a: Vec3, b: Vec3, r_a: float, r_b: float) -> floa
     }
 }
 
+// Arc-length parameterized SCALIS integral along a circular arc in 3D.
+// Evaluates exact arc center/basis (u_axis, v_axis) from `center`, sweeping angle
+// from `angle_start` to `angle_end` with radius `arc_radius` and linearly tapered
+// SCALIS tube radius `r_start -> r_end` using composite 8-point Gauss-Legendre quadrature.
+fn scalis_arc_node(
+    point: Vec3,
+    center: Vec3,
+    u_axis: Vec3,
+    v_axis: Vec3,
+    arc_radius: float,
+    angle_start: float,
+    angle_end: float,
+    r_start: float,
+    r_end: float,
+    t: float,
+    w: float,
+) -> float {
+    ang = lerp(angle_start, angle_end, t);
+    ca = cos(ang);
+    sa = sin(ang);
+    sx = center.x + (u_axis.x * ca + v_axis.x * sa) * arc_radius;
+    sy = center.y + (u_axis.y * ca + v_axis.y * sa) * arc_radius;
+    sz = center.z + (u_axis.z * ca + v_axis.z * sa) * arc_radius;
+    r = max_f(0.002, lerp(r_start, r_end, t));
+    dx = point.x - sx;
+    dy = point.y - sy;
+    dz = point.z - sz;
+    q = sqrt(dx * dx + dy * dy + dz * dz) / r;
+    if q >= scalis_support {
+        0.0
+    } else {
+        (w / r) * scalis_kernel(q)
+    }
+}
+
+fn scalis_arc(
+    point: Vec3,
+    center: Vec3,
+    u_axis: Vec3,
+    v_axis: Vec3,
+    arc_radius: float,
+    angle_start: float,
+    angle_end: float,
+    r_start: float,
+    r_end: float,
+) -> float {
+    r_max = max_f(0.002, max_f(r_start, r_end));
+    bound = arc_radius + scalis_support * r_max;
+    dx = point.x - center.x;
+    dy = point.y - center.y;
+    dz = point.z - center.z;
+    // Fast spherical bounding reject for compact support
+    if dx * dx + dy * dy + dz * dz >= bound * bound {
+        0.0
+    } else {
+        arc_len = arc_radius * abs(angle_end - angle_start);
+        // 2-panel composite 8-point Gauss-Legendre (16 nodes) for smooth arc integration
+        sum_a = (scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 * 0.019855, 0.050614)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 * 0.101667, 0.111191)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 * 0.237234, 0.156853)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 * 0.408283, 0.181342)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 * 0.591717, 0.181342)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 * 0.762766, 0.156853)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 * 0.898333, 0.111191)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 * 0.980145, 0.050614)) * 0.5;
+        sum_b = (scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 + 0.5 * 0.019855, 0.050614)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 + 0.5 * 0.101667, 0.111191)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 + 0.5 * 0.237234, 0.156853)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 + 0.5 * 0.408283, 0.181342)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 + 0.5 * 0.591717, 0.181342)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 + 0.5 * 0.762766, 0.156853)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 + 0.5 * 0.898333, 0.111191)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 + 0.5 * 0.980145, 0.050614)) * 0.5;
+        (sum_a + sum_b) * arc_len * scalis_inv_cyl
+    }
+}
+
 fn skin_scalis_field(point: Vec3) -> float {
     ax = abs(point.x);
     p = v3(ax, point.y, point.z);
 
-    // 1. Head & neck (exact radii from skull + brow/nose soft-tissue profile)
-    head = scalis_point(p, v3(0.0, 1.654, -0.006), 0.091)
-        + scalis_segment(p, v3(0.0, 1.540, 0.022), v3(0.0, 1.618, 0.014), 0.060, 0.074)
-        + scalis_segment(p, v3(0.0, 1.622, 0.072), v3(0.0, 1.592, 0.098), 0.018, 0.013)
-        + scalis_point(p, v3(0.024, 1.632, 0.068), 0.022)
-        + scalis_segment(p, v3(0.0, 1.448, -0.008), v3(0.0, 1.564, -0.004), 0.062, 0.050);
+    // 1. Head & neck: continuous line/segment chain (no discrete spheres!)
+    //    C0 radius match at neck-to-head (0.052) and smooth brow/nose ridge segments.
+    neck = scalis_segment(p, v3(0.0, 1.448, -0.008), v3(0.0, 1.564, -0.004), 0.062, 0.052);
+    head_vault = scalis_segment(p, v3(0.0, 1.564, -0.004), v3(0.0, 1.662, -0.008), 0.052, 0.088);
+    jaw_line = scalis_segment(p, v3(0.0, 1.542, 0.022), v3(0.0, 1.618, 0.014), 0.058, 0.072);
+    nose_ridge = scalis_segment(p, v3(0.0, 1.624, 0.072), v3(0.0, 1.592, 0.098), 0.018, 0.013);
+    brow_ridge = scalis_segment(p, v3(0.0, 1.630, 0.072), v3(0.034, 1.632, 0.064), 0.020, 0.018);
+    head = neck + head_vault + jaw_line + nose_ridge + brow_ridge;
 
-    // 2. Torso core (chest, ribcage flanks, waist, pelvis, clavicles, glutes)
+    // 2. Torso core: continuous segment chain with C0 matches at clavicle->shoulder (0.052)
+    //    and curved posterior gluteal arc into upper thigh (0.078).
     chest = scalis_segment(p, v3(0.0, 1.280, 0.012), v3(0.0, 1.416, 0.006), 0.118, 0.122);
     rib_side = scalis_segment(p, v3(0.078, 1.258, 0.008), v3(0.098, 1.396, 0.006), 0.074, 0.080);
     waist = scalis_segment(p, v3(0.0, 1.045, 0.014), v3(0.0, 1.248, 0.016), 0.098, 0.106);
-    pelvis = scalis_segment(p, v3(0.0, 0.948, -0.006), v3(0.112, 0.962, -0.006), 0.092, 0.082);
-    clavicle = scalis_segment(p, v3(0.022, 1.434, 0.036), v3(0.194, 1.428, -0.002), 0.042, 0.048);
-    glute = scalis_point(p, v3(0.072, 0.916, -0.052), 0.078);
+    pelvis = scalis_segment(p, v3(0.0, 0.948, -0.006), v3(0.104, 0.908, 0.008), 0.090, 0.078);
+    clavicle = scalis_segment(p, v3(0.022, 1.434, 0.036), v3(0.194, 1.418, -0.002), 0.044, 0.052);
+    glute_arc = scalis_arc(
+        p,
+        v3(0.056, 0.922, 0.012),
+        v3(0.68, 0.0, -0.73),
+        v3(0.0, 1.0, 0.0),
+        0.078,
+        -0.55,
+        0.65,
+        0.068,
+        0.064,
+    );
 
-    // 3. Upper limbs (shoulder, humerus, forearm, palm, and individual fingers!)
-    shoulder = scalis_point(p, v3(0.194, 1.418, -0.002), 0.062);
-    upper_arm = scalis_segment(p, v3(0.198, 1.404, -0.002), v3(0.268, 1.118, 0.008), 0.052, 0.040);
-    forearm = scalis_segment(p, v3(0.268, 1.118, 0.008), v3(0.306, 0.858, 0.048), 0.041, 0.026);
-    palm = scalis_segment(p, v3(0.306, 0.848, 0.050), v3(0.306, 0.788, 0.060), 0.026, 0.024);
+    // 3. Upper limbs: exact C0 radius continuity across shoulder(0.052) -> elbow(0.040) -> wrist(0.026)
+    upper_arm = scalis_segment(p, v3(0.194, 1.418, -0.002), v3(0.268, 1.118, 0.008), 0.052, 0.040);
+    forearm = scalis_segment(p, v3(0.268, 1.118, 0.008), v3(0.306, 0.858, 0.048), 0.040, 0.026);
+    palm = scalis_segment(p, v3(0.306, 0.858, 0.048), v3(0.306, 0.788, 0.060), 0.026, 0.024);
     fingers = scalis_segment(p, v3(0.289, 0.786, 0.060), v3(0.278, 0.732, 0.078), 0.0085, 0.0062)
         + scalis_segment(p, v3(0.300, 0.782, 0.062), v3(0.290, 0.718, 0.084), 0.0090, 0.0066)
         + scalis_segment(p, v3(0.312, 0.780, 0.063), v3(0.304, 0.712, 0.086), 0.0092, 0.0068)
         + scalis_segment(p, v3(0.324, 0.784, 0.062), v3(0.316, 0.722, 0.082), 0.0088, 0.0065)
         + scalis_segment(p, v3(0.322, 0.822, 0.064), v3(0.306, 0.778, 0.094), 0.0105, 0.0075);
 
-    // 4. Lower limbs (thigh, knee, calf, Achilles, heel, arch, and individual toes!)
-    thigh = scalis_segment(p, v3(0.104, 0.908, 0.008), v3(0.072, 0.474, 0.008), 0.078, 0.050);
-    calf = scalis_segment(p, v3(0.072, 0.474, 0.000), v3(0.072, 0.068, -0.012), 0.048, 0.032);
-    calf_belly = scalis_point(p, v3(0.072, 0.342, -0.026), 0.056);
-    foot_arch = scalis_segment(p, v3(0.070, 0.036, -0.044), v3(0.074, 0.026, 0.118), 0.036, 0.038);
+    // 4. Lower limbs: exact C0 radius continuity across hip(0.078) -> knee(0.050) -> ankle(0.034)
+    //    Posterior calf curve uses a circular arc (eliminating the discrete calf_belly sphere!).
+    thigh = scalis_segment(p, v3(0.104, 0.908, 0.008), v3(0.072, 0.474, 0.006), 0.078, 0.050);
+    calf_arc = scalis_arc(
+        p,
+        v3(0.072, 0.271, 0.432),
+        v3(0.0, 0.0, -1.0),
+        v3(0.0, 1.0, 0.0),
+        0.472,
+        -0.44,
+        0.44,
+        0.034,
+        0.050,
+    );
+    foot_arch = scalis_segment(p, v3(0.072, 0.068, -0.012), v3(0.074, 0.026, 0.118), 0.034, 0.038);
     toes = scalis_segment(p, v3(0.050, 0.016, 0.118), v3(0.048, 0.011, 0.176), 0.0130, 0.0105)
         + scalis_segment(p, v3(0.066, 0.014, 0.122), v3(0.065, 0.010, 0.170), 0.0100, 0.0080)
         + scalis_segment(p, v3(0.081, 0.013, 0.118), v3(0.081, 0.009, 0.162), 0.0095, 0.0076)
         + scalis_segment(p, v3(0.095, 0.012, 0.112), v3(0.096, 0.009, 0.152), 0.0090, 0.0072)
         + scalis_segment(p, v3(0.108, 0.011, 0.102), v3(0.110, 0.008, 0.136), 0.0085, 0.0068);
 
-    // Cross-midline mirror only for torso/hip segments that reach across x = 0
+    // Cross-midline mirror only for torso/hip segments reaching across x = 0
     pm = v3(-ax, point.y, point.z);
     mirror_rib = scalis_segment(pm, v3(0.078, 1.258, 0.008), v3(0.098, 1.396, 0.006), 0.074, 0.080);
-    mirror_pelvis = scalis_segment(pm, v3(0.0, 0.948, -0.006), v3(0.112, 0.962, -0.006), 0.092, 0.082);
-    mirror_glute = scalis_point(pm, v3(0.072, 0.916, -0.052), 0.078);
+    mirror_pelvis = scalis_segment(pm, v3(0.0, 0.948, -0.006), v3(0.104, 0.908, 0.008), 0.090, 0.078);
+    mirror_glute = scalis_arc(
+        pm,
+        v3(0.056, 0.922, 0.012),
+        v3(0.68, 0.0, -0.73),
+        v3(0.0, 1.0, 0.0),
+        0.078,
+        -0.55,
+        0.65,
+        0.068,
+        0.064,
+    );
 
-    head + chest + rib_side + waist + pelvis + clavicle + glute
-        + shoulder + upper_arm + forearm + palm + fingers
-        + thigh + calf + calf_belly + foot_arch + toes
+    head + chest + rib_side + waist + pelvis + clavicle + glute_arc
+        + upper_arm + forearm + palm + fingers
+        + thigh + calf_arc + foot_arch + toes
         + mirror_rib + mirror_pelvis + mirror_glute
 }
 
@@ -501,20 +610,257 @@ fn build_translucent_skin(skin_res: int, skin_transmission: float) -> Surface {
         |> with_texture(skin_tex, mode: "merge")
 }
 
+// --- Realistic Subcutaneous Fat Bridging & Sliding Fascia (between muscles and SCALIS skin) ---
+// Models the continuous hypodermis (panniculus adiposus) bridging anatomical hollows rather than
+// isolated floating pads: neck->jaw->cheek, deltoid->axilla->chest, sternum->abs->inguinal->thigh,
+// scapula->lats->lumbar->glute->hamstring, lateral IT band, joint fold cushions, and soles/palms.
+// Uses continuous SCALIS line/arc primitives with matched C0 endpoint radii (zero discrete spheres).
+
+fn fascia_fat_field(point: Vec3) -> float {
+    ax = abs(point.x);
+    p = v3(ax, point.y, point.z);
+
+    // 1. Facial & submental neck fascia (cheekbone -> buccal -> jawline -> anterior neck)
+    malar_buccal = scalis_segment(p, v3(0.052, 1.610, 0.048), v3(0.052, 1.564, 0.030), 0.018, 0.018);
+    jaw_submental = scalis_segment(p, v3(0.052, 1.564, 0.030), v3(0.0, 1.522, 0.048), 0.018, 0.022);
+    neck_platysma = scalis_segment(p, v3(0.0, 1.522, 0.048), v3(0.0, 1.448, 0.058), 0.022, 0.030);
+
+    // 2. Anterior trunk bridge (pectoral border -> costal arch -> abs -> inguinal -> pubic symphysis)
+    pec_bridge = scalis_segment(p, v3(0.024, 1.386, 0.104), v3(0.148, 1.372, 0.048), 0.032, 0.028);
+    ab_upper = scalis_segment(p, v3(0.0, 1.318, 0.104), v3(0.0, 1.148, 0.100), 0.064, 0.060);
+    ab_lower = scalis_segment(p, v3(0.0, 1.148, 0.100), v3(0.0, 0.902, 0.072), 0.060, 0.048);
+    inguinal_bridge = scalis_segment(p, v3(0.0, 0.902, 0.072), v3(0.104, 0.952, 0.042), 0.044, 0.038);
+
+    // 3. Lateral flank & axilla bridges (shoulder/deltoid -> armpit -> oblique -> iliac crest -> hip)
+    axilla_bridge = scalis_arc(
+        p,
+        v3(0.146, 1.368, 0.008),
+        v3(0.0, 0.0, 1.0),
+        v3(1.0, 0.0, 0.0),
+        0.044,
+        -1.25,
+        1.25,
+        0.026,
+        0.026,
+    );
+    flank_bridge = scalis_segment(p, v3(0.120, 1.248, 0.018), v3(0.118, 1.018, 0.016), 0.038, 0.044);
+    iliac_hip = scalis_arc(
+        p,
+        v3(0.088, 0.992, 0.002),
+        v3(0.55, 0.0, 0.84),
+        v3(0.0, 1.0, 0.0),
+        0.068,
+        -0.85,
+        0.85,
+        0.040,
+        0.042,
+    );
+
+    // 4. Posterior trunk bridge (scapula/lats -> thoracolumbar diamond -> sacral triangle -> glute -> hamstring)
+    back_upper = scalis_segment(p, v3(0.056, 1.356, -0.094), v3(0.148, 1.356, -0.028), 0.032, 0.028);
+    lumbar_sheet = scalis_segment(p, v3(0.0, 1.280, -0.086), v3(0.0, 0.968, -0.072), 0.062, 0.060);
+    glute_bridge = scalis_arc(
+        p,
+        v3(0.050, 0.908, -0.008),
+        v3(0.68, 0.0, -0.73),
+        v3(0.0, 1.0, 0.0),
+        0.078,
+        -0.78,
+        0.72,
+        0.052,
+        0.046,
+    );
+    infraglute_ham = scalis_segment(p, v3(0.084, 0.842, -0.046), v3(0.080, 0.692, -0.032), 0.044, 0.034);
+
+    // 5. Continuous lateral limb fascia (hip/IT band -> knee -> calf; shoulder -> elbow -> forearm)
+    it_band = scalis_segment(p, v3(0.118, 1.018, 0.016), v3(0.086, 0.476, 0.004), 0.042, 0.028);
+    popliteal_bridge = scalis_segment(p, v3(0.072, 0.512, -0.018), v3(0.072, 0.422, -0.024), 0.030, 0.028);
+    elbow_bridge = scalis_segment(p, v3(0.262, 1.158, 0.016), v3(0.274, 1.074, 0.024), 0.022, 0.020);
+
+    // 6. Load-bearing palmar & plantar fat pads
+    palm_pad = scalis_segment(p, v3(0.306, 0.846, 0.054), v3(0.306, 0.782, 0.064), 0.022, 0.020);
+    heel_pad = scalis_segment(p, v3(0.070, 0.020, -0.046), v3(0.070, 0.018, -0.012), 0.026, 0.024);
+    arch_pad = scalis_segment(p, v3(0.070, 0.018, -0.012), v3(0.076, 0.014, 0.110), 0.022, 0.020);
+    ball_pad = scalis_segment(p, v3(0.052, 0.012, 0.114), v3(0.100, 0.010, 0.104), 0.019, 0.016);
+
+    // Cross-midline mirror for bilateral torso/hip/glute/jaw bridges
+    pm = v3(-ax, point.y, point.z);
+    mirror_jaw = scalis_segment(pm, v3(0.052, 1.564, 0.030), v3(0.0, 1.522, 0.048), 0.018, 0.022);
+    mirror_ing = scalis_segment(pm, v3(0.0, 0.902, 0.072), v3(0.104, 0.952, 0.042), 0.044, 0.038);
+    mirror_iliac = scalis_arc(
+        pm,
+        v3(0.088, 0.992, 0.002),
+        v3(0.55, 0.0, 0.84),
+        v3(0.0, 1.0, 0.0),
+        0.068,
+        -0.85,
+        0.85,
+        0.040,
+        0.042,
+    );
+    mirror_glute = scalis_arc(
+        pm,
+        v3(0.050, 0.908, -0.008),
+        v3(0.68, 0.0, -0.73),
+        v3(0.0, 1.0, 0.0),
+        0.078,
+        -0.78,
+        0.72,
+        0.052,
+        0.046,
+    );
+
+    malar_buccal + jaw_submental + neck_platysma
+        + pec_bridge + ab_upper + ab_lower + inguinal_bridge
+        + axilla_bridge + flank_bridge + iliac_hip
+        + back_upper + lumbar_sheet + glute_bridge + infraglute_ham
+        + it_band + popliteal_bridge + elbow_bridge
+        + palm_pad + heel_pad + arch_pad + ball_pad
+        + mirror_jaw + mirror_ing + mirror_iliac + mirror_glute
+}
+
+fn fascia_fat_sdf(point: Vec3) -> float {
+    iso_threshold = 1.0;
+    d = (iso_threshold - fascia_fat_field(point)) * 0.036;
+    // Keep plantar fat pads flat on y = 0.0
+    smax(d, -(point.y + 0.001), 0.006)
+}
+
+fn build_fascia_fat(fascia_res: int, fascia_opacity: float) -> Surface {
+    alpha_val = clamp(fascia_opacity, 0.18, 0.82);
+    // Subtle cellular adipose marbling in warm pale amber / pearlescent fascia
+    fascia_tex = texture(width: 64, height: 64, eval: fn(u: float, v: float) -> (color: Color, alpha: float) {
+        cell = worley(37, u * 10.0, v * 10.0, 0.0);
+        lobule = smoothstep(0.05, 0.65, cell.d1);
+        fibrous = 0.5 + 0.5 * noise(53, u * 16.0, v * 16.0, 0.0);
+        fat_gold = rgb(0.92, 0.78, 0.44);
+        fascia_pearl = rgb(0.94, 0.90, 0.82);
+        color = lerp_color(fat_gold, fascia_pearl, clamp(lobule * 0.55 + fibrous * 0.25, 0.0, 1.0));
+        (color: color, alpha: clamp(alpha_val * (0.78 + 0.32 * lobule), 0.15, 0.88))
+    });
+
+    sdf_mesh(
+        min: v3(-0.340, -0.012, -0.148),
+        max: v3(0.340, 1.640, 0.175),
+        res_x: int(fascia_res * 0.85),
+        res_y: int(fascia_res * 1.90),
+        res_z: int(fascia_res * 0.48),
+        eval_sdf: fascia_fat_sdf,
+        shade: fn(p: Vec3, n: Vec3) -> Color {
+            rgb(0.92, 0.81, 0.54)
+        },
+    )
+        |> smooth_mesh(iterations: 2, strength: 0.40)
+        |> unwrap_box_uvs(gutter: 0.02)
+        |> material(
+            roughness: 0.34,
+            metallic: 0.0,
+            alpha_mode: "BLEND",
+            name: "fascia",
+        )
+        |> with_texture(fascia_tex, mode: "merge")
+}
+
+// --- Tangential-Sliding Fascia Skinning Rig (for posing in glbviewer) ---
+// Bone parts stay rigid; muscles blend moderately across spanning joints;
+// fascia/fat & outer skin use wider soft dual-joint falloff so tissue glides
+// smoothly over underlying bone/muscle instead of pinching rigidly at joints.
+
+fn skeleton_joints() -> [(name: string, parent: int, position: Vec3, radius: float)] {
+    [
+        (name: "pelvis",     parent: -1, position: v3(0.0,    0.940, -0.008), radius: 0.12),
+        (name: "spine",      parent:  0, position: v3(0.0,    1.140, -0.024), radius: 0.11),
+        (name: "chest",      parent:  1, position: v3(0.0,    1.360, -0.016), radius: 0.14),
+        (name: "neck",       parent:  2, position: v3(0.0,    1.485, -0.012), radius: 0.06),
+        (name: "head",       parent:  3, position: v3(0.0,    1.610,  0.000), radius: 0.10),
+        (name: "shoulder_l", parent:  2, position: v3( 0.194, 1.418, -0.002), radius: 0.06),
+        (name: "elbow_l",    parent:  5, position: v3( 0.268, 1.118,  0.008), radius: 0.05),
+        (name: "wrist_l",    parent:  6, position: v3( 0.306, 0.858,  0.048), radius: 0.04),
+        (name: "shoulder_r", parent:  2, position: v3(-0.194, 1.418, -0.002), radius: 0.06),
+        (name: "elbow_r",    parent:  8, position: v3(-0.268, 1.118,  0.008), radius: 0.05),
+        (name: "wrist_r",    parent:  9, position: v3(-0.306, 0.858,  0.048), radius: 0.04),
+        (name: "hip_l",      parent:  0, position: v3( 0.104, 0.908,  0.008), radius: 0.08),
+        (name: "knee_l",     parent: 11, position: v3( 0.072, 0.474,  0.006), radius: 0.06),
+        (name: "ankle_l",    parent: 12, position: v3( 0.072, 0.068, -0.012), radius: 0.05),
+        (name: "hip_r",      parent:  0, position: v3(-0.104, 0.908,  0.008), radius: 0.08),
+        (name: "knee_r",     parent: 14, position: v3(-0.072, 0.474,  0.006), radius: 0.06),
+        (name: "ankle_r",    parent: 15, position: v3(-0.072, 0.068, -0.012), radius: 0.05),
+    ]
+}
+
+fn apply_sliding_skin_weights(surface: Surface, joints: [(name: string, parent: int, position: Vec3, radius: float)]) -> Surface {
+    surface |> skin_weights(
+        joints,
+        field: fn(pos: Vec3, part: string, _zone: string) -> [(joint: string, weight: float)] {
+            if part == "cranium" || part == "mandible" || part == "upper_teeth" || part == "lower_teeth" {
+                [(joint: "head", weight: 1.0)]
+            } else if part == "pelvis" {
+                [(joint: "pelvis", weight: 1.0)]
+            } else if part == "sternum" || part == "ribcage" || part == "clavicles" || part == "scapulae" {
+                [(joint: "chest", weight: 1.0)]
+            } else {
+                // Region-consistent anatomical skinning so arms/legs/feet/hands never leak pelvis(0),
+                // with wider smooth blends on `fascia` & `skin` for tangential sliding over bone.
+                slide = if part == "fascia" || part == "skin" { 1.0 } else { 0.45 };
+                if pos.y > 1.44 && abs(pos.x) < 0.12 {
+                    t = smoothstep(1.44 - 0.03 * slide, 1.59 + 0.02 * slide, pos.y);
+                    [(joint: "neck", weight: 1.0 - t), (joint: "head", weight: t)]
+                } else if pos.y > 0.72 && abs(pos.x) >= 0.155 {
+                    is_left = pos.x >= 0.0;
+                    j_sh = if is_left { "shoulder_l" } else { "shoulder_r" };
+                    j_el = if is_left { "elbow_l" } else { "elbow_r" };
+                    j_wr = if is_left { "wrist_l" } else { "wrist_r" };
+                    if pos.y > 1.15 {
+                        t = smoothstep(1.24 + 0.06 * slide, 1.08 - 0.04 * slide, pos.y);
+                        [(joint: j_sh, weight: 1.0 - t), (joint: j_el, weight: t)]
+                    } else if pos.y > 0.88 {
+                        t = smoothstep(0.95 + 0.05 * slide, 0.84 - 0.03 * slide, pos.y);
+                        [(joint: j_el, weight: 1.0 - t), (joint: j_wr, weight: t)]
+                    } else {
+                        [(joint: j_wr, weight: 1.0)]
+                    }
+                } else if pos.y <= 0.86 {
+                    is_left = pos.x >= 0.0;
+                    j_hp = if is_left { "hip_l" } else { "hip_r" };
+                    j_kn = if is_left { "knee_l" } else { "knee_r" };
+                    j_an = if is_left { "ankle_l" } else { "ankle_r" };
+                    if pos.y > 0.50 {
+                        t = smoothstep(0.56 + 0.06 * slide, 0.43 - 0.04 * slide, pos.y);
+                        [(joint: j_hp, weight: 1.0 - t), (joint: j_kn, weight: t)]
+                    } else if pos.y > 0.10 {
+                        t = smoothstep(0.18 + 0.05 * slide, 0.06 - 0.02 * slide, pos.y);
+                        [(joint: j_kn, weight: 1.0 - t), (joint: j_an, weight: t)]
+                    } else {
+                        [(joint: j_an, weight: 1.0)]
+                    }
+                } else {
+                    t = smoothstep(0.92 - 0.04 * slide, 1.32 + 0.04 * slide, pos.y);
+                    [(joint: "pelvis", weight: 1.0 - t), (joint: "chest", weight: t)]
+                }
+            }
+        },
+        sharpness: 3.2,
+    )
+}
+
 // --- Main Entry (shadows skeleton.ulam's main) ---
 
 fn main(
     include_skeleton: bool = true,
     include_muscles: bool = true,
+    include_fascia: bool = true,
     include_skin: bool = true,
+    include_rig: bool = true,
+    fascia_opacity: float = 0.44,
     skin_transmission: float = 0.72,
+    fascia_res: int = 64,
     skin_res: int = 96,
     cranium_res: int = 72,
     mandible_res: int = 52,
     ao_steps: int = 14,
 ) -> Surface {
-    skel = if include_skeleton {
-        [combine([
+    skel_parts = if include_skeleton {
+        [
             build_placed_skull(cranium_res, mandible_res, ao_steps),
             build_spine(),
             build_sternum(),
@@ -524,28 +870,43 @@ fn main(
             build_pelvis(),
             build_arms(),
             build_legs(),
-        ])]
+        ]
     } else {
         []
     };
 
-    musc = if include_muscles { [build_muscles()] } else { [] };
-    skin = if include_skin { [build_translucent_skin(skin_res, skin_transmission)] } else { [] };
+    musc_parts = if include_muscles { [build_muscles()] } else { [] };
+    fascia_parts = if include_fascia { [build_fascia_fat(fascia_res, fascia_opacity)] } else { [] };
+    skin_parts = if include_skin { [build_translucent_skin(skin_res, skin_transmission)] } else { [] };
 
-    // Assemble enabled layers
-    if include_skeleton && include_muscles && include_skin {
-        combine([skel[0], musc[0], skin[0]])
-    } else if include_skeleton && include_muscles {
-        combine([skel[0], musc[0]])
-    } else if include_muscles && include_skin {
-        combine([musc[0], skin[0]])
-    } else if include_skeleton && include_skin {
-        combine([skel[0], skin[0]])
+    all_parts = if include_skeleton {
+        combine([
+            combine(skel_parts),
+            if include_muscles { musc_parts[0] } else { combine([]) },
+            if include_fascia { fascia_parts[0] } else { combine([]) },
+            if include_skin { skin_parts[0] } else { combine([]) },
+        ])
     } else if include_muscles {
-        musc[0]
-    } else if include_skin {
-        skin[0]
+        combine([
+            musc_parts[0],
+            if include_fascia { fascia_parts[0] } else { combine([]) },
+            if include_skin { skin_parts[0] } else { combine([]) },
+        ])
+    } else if include_fascia {
+        combine([
+            fascia_parts[0],
+            if include_skin { skin_parts[0] } else { combine([]) },
+        ])
     } else {
-        skel[0]
+        skin_parts[0]
+    };
+
+    if include_rig {
+        joints = skeleton_joints();
+        all_parts
+            |> apply_sliding_skin_weights(joints)
+            |> skin(joints, sharpness: 3.2)
+    } else {
+        all_parts
     }
 }
