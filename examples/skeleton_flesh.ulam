@@ -918,10 +918,12 @@ fn fascia_fat_field(point: Vec3) -> float {
     ax = abs(point.x);
     p = v3(ax, point.y, point.z);
 
-    // 1. Facial & submental neck fascia (cheekbone -> buccal -> jawline -> anterior neck)
-    malar_buccal = scalis_segment(p, v3(0.052, 1.672, 0.048), v3(0.052, 1.629, 0.030), 0.018, 0.018);
-    jaw_submental = scalis_segment(p, v3(0.052, 1.629, 0.030), v3(0.000, 1.584, 0.048), 0.018, 0.022);
-    neck_platysma = scalis_segment(p, v3(0.000, 1.584, 0.048), v3(0.000, 1.503, 0.058), 0.022, 0.030);
+    // 1. Facial & submental neck fascia (cheekbone -> buccal -> jawline -> anterior neck + deep facial/cranial core)
+    malar_buccal = scalis_segment(p, v3(0.052, 1.672, 0.048), v3(0.052, 1.629, 0.030), 0.022, 0.022);
+    jaw_submental = scalis_segment(p, v3(0.052, 1.629, 0.030), v3(0.000, 1.584, 0.048), 0.022, 0.026);
+    cranium_core = scalis_segment_aniso(p, v3(0.000, 1.652, 0.000), v3(0.000, 1.742, -0.004), 0.068, 0.088, 0.072, 0.098, 1.75);
+    jaw_floor = scalis_segment_aniso(p, v3(0.000, 1.584, 0.036), v3(0.000, 1.646, 0.028), 0.052, 0.048, 0.062, 0.054, 1.75);
+    neck_platysma = scalis_segment(p, v3(0.000, 1.584, 0.048), v3(0.000, 1.503, 0.058), 0.024, 0.030);
     // Deep neck/trapezius filler sealing the triangle between neck, clavicle, and upper trapezius
     neck_trap_fill = scalis_segment(p, v3(0.000, 1.502, -0.020), v3(0.000, 1.622, -0.016), 0.052, 0.046)
         + scalis_segment(p, v3(0.028, 1.548, -0.018), v3(0.118, 1.498, -0.010), 0.038, 0.032);
@@ -1013,7 +1015,7 @@ fn fascia_fat_field(point: Vec3) -> float {
         0.046,
     );
 
-    malar_buccal + jaw_submental + neck_platysma + neck_trap_fill
+    malar_buccal + jaw_submental + cranium_core + jaw_floor + neck_platysma + neck_trap_fill
         + pec_bridge + ab_upper + ab_lower + ab_oblique_fill + inguinal_bridge
         + axilla_bridge + flank_bridge + iliac_hip
         + back_upper + lumbar_sheet + glute_bridge + infraglute_ham

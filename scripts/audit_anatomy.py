@@ -69,12 +69,55 @@ def load_parts(glb_path: str) -> tuple[trimesh.Trimesh, dict[str, trimesh.Trimes
     return skin, parts
 
 
+def points_inside_ray_parity(skin: trimesh.Trimesh, query_pts: np.ndarray) -> np.ndarray:
+    """Fast, exact +X ray-parity inside/outside test (immune to flipped triangle normals)."""
+    tris = skin.triangles  # (F, 3, 3)
+    v0, v1, v2 = tris[:, 0, :], tris[:, 1, :], tris[:, 2, :]
+    ymin = np.minimum(np.minimum(v0[:, 1], v1[:, 1]), v2[:, 1])
+    ymax = np.maximum(np.maximum(v0[:, 1], v1[:, 1]), v2[:, 1])
+    zmin = np.minimum(np.minimum(v0[:, 2], v1[:, 2]), v2[:, 2])
+    zmax = np.maximum(np.maximum(v0[:, 2], v1[:, 2]), v2[:, 2])
+
+    inside = np.zeros(len(query_pts), dtype=bool)
+    # Use tiny irrational offset to avoid grazing triangle edges/vertices exactly
+    oy = 1.37e-6
+    oz = 2.91e-6
+    for i, (qx, qy, qz) in enumerate(query_pts):
+        py = qy + oy
+        pz = qz + oz
+        cand = (ymin <= py) & (ymax >= py) & (zmin <= pz) & (zmax >= pz)
+        if not np.any(cand):
+            continue
+        a, b, c = v0[cand], v1[cand], v2[cand]
+        dy1 = b[:, 1] - a[:, 1]
+        dz1 = b[:, 2] - a[:, 2]
+        dy2 = c[:, 1] - a[:, 1]
+        dz2 = c[:, 2] - a[:, 2]
+        det = dy1 * dz2 - dy2 * dz1
+        valid = np.abs(det) > 1e-12
+        if not np.any(valid):
+            continue
+        inv_det = 1.0 / det[valid]
+        ry = py - a[valid, 1]
+        rz = pz - a[valid, 2]
+        u = (ry * dz2[valid] - dy2[valid] * rz) * inv_det
+        v = (dy1[valid] * rz - ry * dz1[valid]) * inv_det
+        hit = (u >= 0.0) & (v >= 0.0) & (u + v <= 1.0)
+        if not np.any(hit):
+            continue
+        ax = a[valid, 0][hit]
+        bx = b[valid, 0][hit]
+        cx = c[valid, 0][hit]
+        hx = ax + u[hit] * (bx - ax) + v[hit] * (cx - ax)
+        inside[i] = (int(np.sum(hx > qx)) % 2) == 1
+    return inside
+
+
 def signed_distance_fast(skin: trimesh.Trimesh, query_pts: np.ndarray) -> np.ndarray:
-    """Fast signed distance approximation (< 0 inside, > 0 outside) using closest point + normal dot."""
-    closest, dists, tri_ids = trimesh.proximity.closest_point(skin, query_pts)
-    normals = skin.face_normals[tri_ids]
-    dots = np.einsum("ij,ij->i", query_pts - closest, normals)
-    signs = np.where(dots >= 0.0, 1.0, -1.0)
+    """Exact signed distance (< 0 inside, > 0 outside) via closest point + +X ray parity."""
+    _, dists, _ = trimesh.proximity.closest_point(skin, query_pts)
+    inside = points_inside_ray_parity(skin, query_pts)
+    signs = np.where(inside, -1.0, 1.0)
     return dists * signs
 
 
