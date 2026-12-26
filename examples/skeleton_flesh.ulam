@@ -928,8 +928,10 @@ fn fascia_fat_field(point: Vec3) -> float {
 
     // 2. Anterior trunk bridge (pectoral border -> costal arch -> abs -> inguinal -> pubic symphysis)
     pec_bridge = scalis_segment(p, v3(0.024, 1.437, 0.104), v3(0.147, 1.422, 0.048), 0.032, 0.028);
-    ab_upper = scalis_segment(p, v3(0.000, 1.366, 0.096), v3(0.000, 1.190, 0.092), 0.046, 0.044);
-    ab_lower = scalis_segment(p, v3(0.000, 1.190, 0.092), v3(0.000, 0.970, 0.072), 0.044, 0.048);
+    ab_upper = scalis_segment(p, v3(0.000, 1.366, 0.096), v3(0.000, 1.190, 0.092), 0.056, 0.054);
+    ab_lower = scalis_segment(p, v3(0.000, 1.190, 0.092), v3(0.000, 0.970, 0.072), 0.054, 0.050);
+    // Lateral rectus-to-oblique wall filler preventing anterior abdominal slits at r_bridge=0.024
+    ab_oblique_fill = scalis_segment(p, v3(0.064, 1.320, 0.068), v3(0.072, 1.045, 0.060), 0.038, 0.042);
     inguinal_bridge = scalis_segment(p, v3(0.000, 0.970, 0.072), v3(0.104, 1.011, 0.042), 0.044, 0.038);
 
     // 3. Lateral flank & axilla bridges (shoulder/deltoid -> armpit -> oblique -> iliac crest -> hip)
@@ -1012,7 +1014,7 @@ fn fascia_fat_field(point: Vec3) -> float {
     );
 
     malar_buccal + jaw_submental + neck_platysma + neck_trap_fill
-        + pec_bridge + ab_upper + ab_lower + inguinal_bridge
+        + pec_bridge + ab_upper + ab_lower + ab_oblique_fill + inguinal_bridge
         + axilla_bridge + flank_bridge + iliac_hip
         + back_upper + lumbar_sheet + glute_bridge + infraglute_ham
         + it_band + popliteal_bridge + elbow_bridge
@@ -1154,7 +1156,7 @@ fn main(
     include_rig: bool = true,
     fascia_opacity: float = 0.44,
     skin_transmission: float = 0.72,
-    r_bridge_body: float = 0.018,
+    r_bridge_body: float = 0.024,
     t_skin: float = 0.005,
     fat_glute: float = 0.010,
     fat_abdomen: float = 0.006,
