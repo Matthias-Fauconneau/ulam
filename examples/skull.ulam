@@ -194,13 +194,13 @@ fn cranium_sdf(point: Vec3) -> float {
     ax = abs(point.x);
     p = v3(ax, point.y, point.z);
 
-    // 1. Neurocranium vault (egg shaped, slightly wider posteriorly at parietal bosses)
+    // 1. Neurocranium vault (matched to Visible Human Male CT breadth ~137.5 mm)
     vault_t = smoothstep(0.05, -0.06, p.z);
-    vault_rx = lerp(0.059, 0.0685, vault_t);
+    vault_rx = lerp(0.055, 0.064, vault_t);
     vault_main = sd_ellipsoid(p, v3(0.0, 0.030, -0.017), v3(vault_rx, 0.079, 0.090));
 
     // Parietal eminence fullness (upper back-sides, gently balanced)
-    parietal = sd_ellipsoid(p, v3(0.033, 0.049, -0.032), v3(0.037, 0.044, 0.050));
+    parietal = sd_ellipsoid(p, v3(0.030, 0.049, -0.032), v3(0.035, 0.044, 0.050));
     vault = smin(vault_main, parietal, 0.022);
 
     // Occipital dome (closed, smooth rear vault curve)
@@ -434,16 +434,16 @@ fn mandible_sdf(point: Vec3) -> float {
     alv_front = sd_tapered_capsule(p, v3(0.023, -0.077, 0.055), v3(0.0, -0.078, 0.066), 0.0074, 0.0070);
     mandible = smin(smin(ramus, body, 0.015), smin(alv_rear, alv_front, 0.010), 0.013);
 
-    // Subtle, sculptural mental protuberance (chin) — blended smoothly without bulbous side bumps
-    chin_center = sd_ellipsoid(p, v3(0.0, -0.095, 0.071), v3(0.0165, 0.0125, 0.0110));
+    // Subtle, sculptural mental protuberance (chin, matched to VH Male CT mandible height ~105 mm)
+    chin_center = sd_ellipsoid(p, v3(0.0, -0.100, 0.071), v3(0.0165, 0.0145, 0.0110));
     mandible = smin(mandible, chin_center, 0.011);
 
     // Gentle labiomental sulcus above the chin
-    labio_cut = sd_ellipsoid(p, v3(0.0, -0.082, 0.078), v3(0.018, 0.0052, 0.0062));
+    labio_cut = sd_ellipsoid(p, v3(0.0, -0.084, 0.078), v3(0.018, 0.0052, 0.0062));
     mandible = smax(mandible, -labio_cut, 0.005);
 
     // Subtle mental foramen dimple on lateral body
-    foramen_m = sd_sphere(p, v3(0.027, -0.086, 0.063), 0.0028);
+    foramen_m = sd_sphere(p, v3(0.027, -0.088, 0.063), 0.0028);
     mandible = smax(mandible, -foramen_m, 0.0018);
 
     // Clean inner ramus hollowing
@@ -451,7 +451,7 @@ fn mandible_sdf(point: Vec3) -> float {
     mandible = smax(mandible, -inner_hollow, 0.004);
 
     // Clean sloped lower jawline plane (eliminates wavy bottom bumps!)
-    jaw_plane_y = -0.104 + 0.34 * max_f(0.0, 0.068 - p.z);
+    jaw_plane_y = -0.112 + 0.34 * max_f(0.0, 0.068 - p.z);
     mandible = smax(mandible, jaw_plane_y - p.y, 0.005);
 
     mandible
@@ -608,7 +608,7 @@ fn main(
         |> allow_contact("mandible", max_depth: -1.0, reason: "temporomandibular joint articulation");
 
     mandible = sdf_mesh(
-        min: v3(-0.074, -0.118, -0.022),
+        min: v3(-0.074, -0.124, -0.022),
         max: v3(0.074, 0.002, 0.092),
         res_x: mandible_res,
         res_y: int(mandible_res * 0.82),

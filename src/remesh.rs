@@ -270,9 +270,42 @@ fn collapse_short_edges(sm: &mut SubMesh, target_edges: &[f32], preserve_bounds:
 		let pv = sm.positions[vi];
 		let mid = scale3(add3(pu, pv), 0.5);
 
-		// Check that collapsing u and v to midpoint does not flip any incident non-degenerate triangle
+		// Check link condition (manifoldness guard) and that collapsing u and v to midpoint
+		// does not flip any incident non-degenerate triangle.
 		let mut flips = false;
 		let mut shared_count = 0usize;
+		let mut neighbors_u: HashSet<u32> = HashSet::new();
+		let mut neighbors_v: HashSet<u32> = HashSet::new();
+		let mut live_u = 0usize;
+		let mut live_v = 0usize;
+		for &ti in &vert_tris[ui] {
+			if dead_tri[ti] {
+				continue;
+			}
+			live_u += 1;
+			let tri = sm.indices[ti];
+			for &w in &tri {
+				if w != u {
+					neighbors_u.insert(w);
+				}
+			}
+		}
+		for &ti in &vert_tris[vi] {
+			if dead_tri[ti] {
+				continue;
+			}
+			live_v += 1;
+			let tri = sm.indices[ti];
+			for &w in &tri {
+				if w != v {
+					neighbors_v.insert(w);
+				}
+			}
+		}
+		let shared_neighbors = neighbors_u.intersection(&neighbors_v).count();
+		if shared_neighbors != 2 || live_u + live_v <= 6 {
+			continue;
+		}
 		for &ti in vert_tris[ui].iter().chain(vert_tris[vi].iter()) {
 			if dead_tri[ti] {
 				continue;
@@ -301,7 +334,8 @@ fn collapse_short_edges(sm: &mut SubMesh, target_edges: &[f32], preserve_bounds:
 				break;
 			}
 		}
-		if flips || shared_count == 0 {
+		// Each shared triangle appears twice in the chained iterator (once in vert_tris[u], once in vert_tris[v]).
+		if flips || shared_count != 4 {
 			continue;
 		}
 
