@@ -1,0 +1,630 @@
+#!/usr/bin/env -S ulam common.ulam skull.ulam
+// Anatomically Realistic Adult Human Skull
+// Canonical object-space coordinates (meters): +Y up, +Z forward, +X skull-left.
+// Total height ~0.22 m (y in [-0.109, +0.111]), width ~0.148 m, depth ~0.194 m.
+
+// --- SDF Primitive Helpers (smin/smax reused from common.ulam) ---
+
+fn sd_ellipsoid(point: Vec3, center: Vec3, radii: Vec3) -> float {
+    qx = (point.x - center.x) / radii.x;
+    qy = (point.y - center.y) / radii.y;
+    qz = (point.z - center.z) / radii.z;
+    k0 = sqrt(qx * qx + qy * qy + qz * qz);
+    if k0 < 0.000001 {
+        -min_f(radii.x, min_f(radii.y, radii.z))
+    } else {
+        rx2 = qx / radii.x;
+        ry2 = qy / radii.y;
+        rz2 = qz / radii.z;
+        k1 = sqrt(rx2 * rx2 + ry2 * ry2 + rz2 * rz2);
+        k0 * (k0 - 1.0) / k1
+    }
+}
+
+fn sd_capsule(point: Vec3, a: Vec3, b: Vec3, radius: float) -> float {
+    pax = point.x - a.x;
+    pay = point.y - a.y;
+    paz = point.z - a.z;
+    bax = b.x - a.x;
+    bay = b.y - a.y;
+    baz = b.z - a.z;
+    denom = bax * bax + bay * bay + baz * baz;
+    t = if denom < 0.00000001 {
+        0.0
+    } else {
+        clamp((pax * bax + pay * bay + paz * baz) / denom, 0.0, 1.0)
+    };
+    dx = pax - bax * t;
+    dy = pay - bay * t;
+    dz = paz - baz * t;
+    sqrt(dx * dx + dy * dy + dz * dz) - radius
+}
+
+fn sd_tapered_capsule(point: Vec3, a: Vec3, b: Vec3, radius_a: float, radius_b: float) -> float {
+    pax = point.x - a.x;
+    pay = point.y - a.y;
+    paz = point.z - a.z;
+    bax = b.x - a.x;
+    bay = b.y - a.y;
+    baz = b.z - a.z;
+    denom = bax * bax + bay * bay + baz * baz;
+    t = if denom < 0.00000001 {
+        0.0
+    } else {
+        clamp((pax * bax + pay * bay + paz * baz) / denom, 0.0, 1.0)
+    };
+    dx = pax - bax * t;
+    dy = pay - bay * t;
+    dz = paz - baz * t;
+    sqrt(dx * dx + dy * dy + dz * dz) - lerp(radius_a, radius_b, t)
+}
+
+fn sd_round_box(point: Vec3, center: Vec3, half_size: Vec3, radius: float) -> float {
+    qx = abs(point.x - center.x) - half_size.x + radius;
+    qy = abs(point.y - center.y) - half_size.y + radius;
+    qz = abs(point.z - center.z) - half_size.z + radius;
+    ox = max_f(qx, 0.0);
+    oy = max_f(qy, 0.0);
+    oz = max_f(qz, 0.0);
+    sqrt(ox * ox + oy * oy + oz * oz) + min_f(max_f(qx, max_f(qy, qz)), 0.0) - radius
+}
+
+fn sd_sphere(point: Vec3, center: Vec3, radius: float) -> float {
+    dx = point.x - center.x;
+    dy = point.y - center.y;
+    dz = point.z - center.z;
+    sqrt(dx * dx + dy * dy + dz * dz) - radius
+}
+
+fn rotate_xy(point: Vec3, cx: float, cy: float, angle: float) -> Vec3 {
+    c = cos(angle);
+    s = sin(angle);
+    dx = point.x - cx;
+    dy = point.y - cy;
+    v3(cx + dx * c - dy * s, cy + dx * s + dy * c, point.z)
+}
+
+// --- Bone Color & Cranial Suture Shading ---
+
+fn bone_suture_mask(point: Vec3) -> float {
+    ax = abs(point.x);
+    wiggle_hi = noise(17, point.x * 115.0, point.y * 115.0, point.z * 115.0) * 0.0042;
+    wiggle_lo = noise(43, point.x * 48.0, point.y * 48.0, point.z * 48.0) * 0.0028;
+    wiggle = wiggle_hi + wiggle_lo;
+
+    // Coronal suture (arches laterally across top-front of vault)
+    coronal_z = 0.024 - 0.018 * smoothstep(0.0, 0.072, ax) + wiggle;
+    coronal_on = smoothstep(0.005, 0.025, point.y) * smoothstep(0.068, 0.056, ax);
+    coronal = (1.0 - smoothstep(0.0007, 0.0022, abs(point.z - coronal_z))) * coronal_on;
+
+    // Sagittal suture (midline from coronal back to lambdoid)
+    sagittal_on = smoothstep(0.020, 0.032, point.y)
+        * smoothstep(0.026, 0.018, point.z)
+        * smoothstep(-0.074, -0.062, point.z);
+    sagittal = (1.0 - smoothstep(0.0006, 0.0020, abs(point.x - wiggle * 0.85))) * sagittal_on;
+
+    // Lambdoid suture (inverted V over the rear occipital)
+    lambdoid_z = -0.068 - 0.010 * ax / 0.055 + 0.018 * smoothstep(0.0, 0.06, ax) + wiggle;
+    lambdoid_y_target = 0.072 - ax * 1.10 + wiggle * 0.7;
+    lambdoid_on = smoothstep(-0.040, -0.060, point.z) * smoothstep(-0.005, 0.018, point.y);
+    lambdoid = (1.0 - smoothstep(0.0007, 0.0024, abs(point.y - lambdoid_y_target))) * lambdoid_on;
+    lambdoid = lambdoid * (1.0 - smoothstep(0.025, 0.045, abs(point.z - lambdoid_z)));
+
+    // Squamous suture (curved arc on each side temple above ear)
+    sq_dy = (point.y - (0.002 + 0.024 * (1.0 - clamp(((point.z + 0.004) / 0.046) * ((point.z + 0.004) / 0.046), 0.0, 1.0)))) + wiggle * 0.65;
+    sq_on = smoothstep(0.046, 0.058, ax) * smoothstep(-0.046, -0.032, point.z) * smoothstep(0.042, 0.028, point.z);
+    squamous = (1.0 - smoothstep(0.0006, 0.0019, abs(sq_dy))) * sq_on;
+
+    // Nasofrontal suture at bridge of nose
+    nf_on = smoothstep(0.016, 0.008, ax) * smoothstep(0.064, 0.072, point.z);
+    nasofrontal = (1.0 - smoothstep(0.0006, 0.0018, abs(point.y - (0.015 + wiggle * 0.3)))) * nf_on;
+
+    // Faint internasal suture down midline of nasal bridge
+    in_on = smoothstep(0.072, 0.079, point.z) * smoothstep(0.016, 0.011, point.y) * smoothstep(-0.005, 0.001, point.y);
+    internasal = (1.0 - smoothstep(0.0005, 0.0015, abs(point.x))) * in_on;
+
+    max_f(max_f(coronal, sagittal), max_f(max_f(lambdoid, squamous), max_f(nasofrontal, internasal)))
+}
+
+fn shade_bone(point: Vec3, normal: Vec3) -> Color {
+    // Linear RGB aged ivory / museum bone palette
+    ivory_light = rgb(0.75, 0.67, 0.52);
+    ivory_base = rgb(0.64, 0.55, 0.41);
+    bone_aged = rgb(0.47, 0.38, 0.27);
+    cavity_dark = rgb(0.11, 0.075, 0.05);
+    suture_dark = rgb(0.20, 0.14, 0.09);
+
+    macro_n = noise(7, point.x * 26.0, point.y * 26.0, point.z * 26.0);
+    mid_n = noise(19, point.x * 72.0, point.y * 72.0, point.z * 72.0);
+    fine_n = noise(31, point.x * 165.0, point.y * 165.0, point.z * 165.0);
+    grain = macro_n * 0.5 + mid_n * 0.32 + fine_n * 0.18;
+
+    // Subtle vertical patina & upper highlight
+    up_warm = smoothstep(-0.3, 0.85, normal.y);
+    color = lerp_color(ivory_base, ivory_light, up_warm * 0.48 + clamp(grain * 0.26, -0.15, 0.22));
+    color = lerp_color(color, bone_aged, smoothstep(0.0, 0.72, -macro_n) * 0.36);
+
+    // Subtle pores / mineral mottling
+    cell = worley(11, point.x * 95.0, point.y * 95.0, point.z * 95.0);
+    pore = smoothstep(0.18, 0.02, cell.d1) * 0.08;
+    color = lerp_color(color, bone_aged, pore);
+
+    // Darken deep recesses: eye sockets, nasal cavity, ear canal, cranial base
+    ax = abs(point.x);
+
+    // Orbital recess darkening (deeper inside socket)
+    orb_dx = (ax - 0.032) / 0.021;
+    orb_dy = (point.y - 0.005) / 0.018;
+    orb_r = sqrt(orb_dx * orb_dx + orb_dy * orb_dy);
+    orb_depth = smoothstep(0.072, 0.030, point.z) * smoothstep(1.12, 0.35, orb_r) * smoothstep(0.015, 0.055, point.z);
+    color = lerp_color(color, cavity_dark, orb_depth * 0.86);
+
+    // Nasal cavity darkening
+    nasal_dx = ax / 0.016;
+    nasal_dy = (point.y + 0.018) / 0.022;
+    nasal_r = sqrt(nasal_dx * nasal_dx + nasal_dy * nasal_dy);
+    nasal_depth = smoothstep(0.082, 0.050, point.z) * smoothstep(1.15, 0.45, nasal_r) * smoothstep(0.035, 0.068, point.z);
+    color = lerp_color(color, cavity_dark, nasal_depth * 0.90);
+
+    // Ear canal darkening
+    ear_dy = point.y + 0.019;
+    ear_dz = point.z + 0.013;
+    ear_r = sqrt(ear_dy * ear_dy + ear_dz * ear_dz);
+    ear_dark = smoothstep(0.009, 0.003, ear_r) * smoothstep(0.068, 0.050, ax) * smoothstep(0.044, 0.056, ax);
+    color = lerp_color(color, cavity_dark, ear_dark * 0.82);
+
+    // Slight darkening on cranial underside and temporal fossa
+    under = smoothstep(-0.15, -0.85, normal.y) * smoothstep(0.01, -0.055, point.y);
+    color = lerp_color(color, bone_aged, under * 0.42);
+
+    // Cranial sutures
+    suture = bone_suture_mask(point);
+    color = lerp_color(color, suture_dark, suture * 0.72);
+
+    // Slight age darkening right along alveolar gumline / teeth roots
+    alv_band = smoothstep(-0.042, -0.058, point.y) * smoothstep(-0.088, -0.068, point.y) * smoothstep(0.03, 0.075, point.z);
+    color = lerp_color(color, bone_aged, alv_band * 0.25);
+
+    color
+}
+
+// --- Cranium + Facial Skeleton + Zygomatic Arches SDF ---
+
+fn cranium_sdf(point: Vec3) -> float {
+    ax = abs(point.x);
+    p = v3(ax, point.y, point.z);
+
+    // 1. Neurocranium vault (egg shaped, slightly wider posteriorly at parietal bosses)
+    vault_t = smoothstep(0.05, -0.06, p.z);
+    vault_rx = lerp(0.059, 0.0685, vault_t);
+    vault_main = sd_ellipsoid(p, v3(0.0, 0.030, -0.017), v3(vault_rx, 0.079, 0.090));
+
+    // Parietal eminence fullness (upper back-sides, gently balanced)
+    parietal = sd_ellipsoid(p, v3(0.033, 0.049, -0.032), v3(0.037, 0.044, 0.050));
+    vault = smin(vault_main, parietal, 0.022);
+
+    // Occipital dome (closed, smooth rear vault curve)
+    occipital = sd_ellipsoid(p, v3(0.0, 0.018, -0.056), v3(0.052, 0.050, 0.047));
+    vault = smin(vault, occipital, 0.024);
+
+    // External occipital protuberance & gentle nuchal ridge
+    occ_bump = sd_ellipsoid(p, v3(0.0, -0.016, -0.093), v3(0.014, 0.008, 0.010));
+    nuchal = sd_capsule(p, v3(0.0, -0.018, -0.090), v3(0.036, -0.026, -0.067), 0.008);
+    vault = smin(vault, min_f(occ_bump, nuchal), 0.012);
+
+    // Frontal bone / noble continuous forehead contour (no saddle dip on side profile)
+    forehead = sd_ellipsoid(p, v3(0.0, 0.049, 0.025), v3(0.056, 0.056, 0.060));
+    vault = smin(vault, forehead, 0.026);
+
+    // Subtle temporal fossa concavity (softer so it doesn't pinch the brow-temple transition)
+    temp_fossa = sd_ellipsoid(p, v3(0.065, 0.004, 0.024), v3(0.014, 0.027, 0.028));
+    vault = smax(vault, -temp_fossa, 0.014);
+
+    // Flat cut/tuck under posterior skull base (nuchal plane)
+    base_cut = sd_ellipsoid(p, v3(0.0, -0.073, -0.042), v3(0.066, 0.033, 0.054));
+    vault = smax(vault, -base_cut, 0.016);
+
+    // 2. Superciliary brow ridge & glabella
+    glabella = sd_ellipsoid(p, v3(0.0, 0.027, 0.077), v3(0.018, 0.011, 0.014));
+    brow_arch = sd_tapered_capsule(
+        p,
+        v3(0.008, 0.029, 0.079),
+        v3(0.047, 0.022, 0.062),
+        0.011,
+        0.0095,
+    );
+    skull = smin(vault, smin(glabella, brow_arch, 0.008), 0.011);
+
+    // 3. Facial mass / upper maxilla wedge
+    face_core = sd_ellipsoid(p, v3(0.0, -0.012, 0.044), v3(0.050, 0.044, 0.043));
+    skull = smin(skull, face_core, 0.014);
+
+    // Cheekbone / zygomatic body (malar eminence)
+    cheek = sd_ellipsoid(p, v3(0.047, -0.015, 0.052), v3(0.019, 0.016, 0.020));
+    skull = smin(skull, cheek, 0.010);
+
+    // Lateral orbital pillar (connects brow ridge down to cheekbone)
+    orb_pillar = sd_tapered_capsule(
+        p,
+        v3(0.049, 0.020, 0.059),
+        v3(0.052, -0.012, 0.055),
+        0.0075,
+        0.0095,
+    );
+    skull = smin(skull, orb_pillar, 0.007);
+
+    // Zygomatic arch (bridges cheekbone back to temporal bone above ear with real hollow tunnel!)
+    zyg_arch_1 = sd_tapered_capsule(
+        p,
+        v3(0.052, -0.016, 0.050),
+        v3(0.066, -0.015, 0.024),
+        0.0068,
+        0.0052,
+    );
+    zyg_arch_2 = sd_tapered_capsule(
+        p,
+        v3(0.066, -0.015, 0.024),
+        v3(0.063, -0.013, -0.010),
+        0.0052,
+        0.0062,
+    );
+    zyg_arch = smin(zyg_arch_1, zyg_arch_2, 0.005);
+    skull = smin(skull, zyg_arch, 0.005);
+
+    // Keep temporal gap cleanly open underneath/behind the zygomatic arch
+    arch_tunnel = sd_ellipsoid(p, v3(0.051, -0.021, 0.023), v3(0.011, 0.024, 0.023));
+    skull = smax(skull, -arch_tunnel, 0.003);
+
+    // Mastoid process (behind & below ear hole)
+    mastoid = sd_tapered_capsule(
+        p,
+        v3(0.056, -0.024, -0.024),
+        v3(0.050, -0.044, -0.026),
+        0.013,
+        0.0085,
+    );
+    skull = smin(skull, mastoid, 0.009);
+
+    // Subtle ear ridge / suprameatal crest
+    ear_boss = sd_ellipsoid(p, v3(0.061, -0.013, -0.013), v3(0.008, 0.010, 0.012));
+    skull = smin(skull, ear_boss, 0.006);
+
+    // 4. Maxilla & alveolar horseshoe arch (holds upper teeth)
+    max_body = sd_ellipsoid(p, v3(0.0, -0.036, 0.058), v3(0.034, 0.024, 0.031));
+    skull = smin(skull, max_body, 0.012);
+
+    // Horseshoe alveolar ridge sweeping back to upper molars
+    alv_front = sd_tapered_capsule(p, v3(0.0, -0.051, 0.078), v3(0.017, -0.050, 0.073), 0.0105, 0.010);
+    alv_mid = sd_tapered_capsule(p, v3(0.017, -0.050, 0.073), v3(0.028, -0.048, 0.058), 0.010, 0.010);
+    alv_back = sd_tapered_capsule(p, v3(0.028, -0.048, 0.058), v3(0.031, -0.046, 0.036), 0.010, 0.0095);
+    alv_arch = smin(alv_front, smin(alv_mid, alv_back, 0.006), 0.006);
+    skull = smin(skull, alv_arch, 0.007);
+
+    // Slight canine fossa hollow on anterior maxilla below infraorbital rim
+    canine_fossa = sd_ellipsoid(p, v3(0.028, -0.027, 0.072), v3(0.012, 0.010, 0.010));
+    skull = smax(skull, -canine_fossa, 0.006);
+
+    // 5. Projecting Nasal Bridge & Anterior Nasal Spine
+    nasal_bridge = sd_tapered_capsule(
+        p,
+        v3(0.0, 0.018, 0.075),
+        v3(0.0, -0.002, 0.090),
+        0.0085,
+        0.0055,
+    );
+    nasal_flare = sd_tapered_capsule(
+        p,
+        v3(0.006, 0.010, 0.074),
+        v3(0.012, -0.010, 0.078),
+        0.0062,
+        0.0050,
+    );
+    skull = smin(skull, smin(nasal_bridge, nasal_flare, 0.004), 0.005);
+
+    // Anterior nasal spine
+    nasal_spine = sd_tapered_capsule(
+        p,
+        v3(0.0, -0.031, 0.078),
+        v3(0.0, -0.034, 0.087),
+        0.0038,
+        0.0022,
+    );
+    skull = smin(skull, nasal_spine, 0.003);
+
+    // Flatten the bottom of the upper alveolar arch slightly for crisp tooth seating
+    alv_bottom = -(p.y + 0.0545);
+    alv_zone = smoothstep(0.026, 0.052, p.z) * smoothstep(0.042, 0.032, p.x);
+    skull = if alv_zone > 0.001 {
+        smax(skull, alv_bottom * alv_zone - (1.0 - alv_zone) * 0.05, 0.0035)
+    } else {
+        skull
+    };
+
+    // --- Carvings (Deep Cavities) ---
+
+    // 6. Orbital Cavities (rounded-rectangular superellipse tilted outward & down)
+    op = rotate_xy(v3(ax, p.y, p.z), 0.032, 0.006, -0.18);
+    // Socket opening + deep cone receding smoothly toward optic canal
+    orb_depth_t = clamp((0.078 - op.z) / 0.046, 0.0, 1.0);
+    orb_hw = lerp(0.0192, 0.009, orb_depth_t);
+    orb_hh = lerp(0.0168, 0.008, orb_depth_t);
+    orb_box = sd_round_box(op, v3(0.032, 0.006, 0.062), v3(orb_hw, orb_hh, 0.032), 0.0095);
+    skull = smax(skull, -orb_box, 0.0045);
+
+    // Slight defined supraorbital notch / rim sharpness
+    orb_rim_lip = sd_tapered_capsule(
+        p,
+        v3(0.014, -0.013, 0.073),
+        v3(0.046, -0.013, 0.062),
+        0.0045,
+        0.0052,
+    );
+    skull = smin(skull, orb_rim_lip, 0.005);
+
+    // 7. Piriform Nasal Aperture (pear-shaped: narrow top, wide rounded bottom)
+    nasal_y_t = clamp((-0.001 - p.y) / 0.029, 0.0, 1.0);
+    nasal_w = lerp(0.0052, 0.0142, sqrt(nasal_y_t)) * (1.0 - 0.16 * max_f(0.0, nasal_y_t - 0.80) / 0.20);
+    nasal_cut = sd_round_box(
+        p,
+        v3(0.0, -0.017, 0.071),
+        v3(max_f(0.003, nasal_w), 0.0175, 0.028),
+        0.0045,
+    );
+    skull = smax(skull, -nasal_cut, 0.0022);
+
+    // Restore thin recessed nasal septum (vomer) deep inside the aperture
+    septum = sd_round_box(p, v3(0.0, -0.019, 0.059), v3(0.0018, 0.016, 0.019), 0.0008);
+    skull = min_f(skull, septum);
+
+    // 8. External Acoustic Meatus (ear canal)
+    ear_hole = sd_capsule(p, v3(0.069, -0.019, -0.013), v3(0.042, -0.019, -0.013), 0.0058);
+    skull = smax(skull, -ear_hole, 0.0018);
+
+    // 9. Hard Palate / Roof of Mouth cavity inside upper dental arch
+    palate_cut = sd_ellipsoid(p, v3(0.0, -0.059, 0.048), v3(0.021, 0.021, 0.026));
+    skull = smax(skull, -palate_cut, 0.004);
+
+    // 10. Foramen Magnum (oval base opening recessed cleanly on underside) + Occipital Condyles
+    foramen = sd_ellipsoid(p, v3(0.0, -0.051, -0.036), v3(0.0135, 0.014, 0.0155));
+    skull = smax(skull, -foramen, 0.004);
+
+    condyle = sd_ellipsoid(p, v3(0.018, -0.049, -0.034), v3(0.0055, 0.006, 0.0095));
+    skull = smin(skull, condyle, 0.006);
+
+    // Subtle infratemporal recess behind maxilla
+    infratemp = sd_ellipsoid(p, v3(0.036, -0.036, 0.016), v3(0.016, 0.018, 0.020));
+    skull = smax(skull, -infratemp, 0.006);
+
+    skull
+}
+
+// --- Mandible (Lower Jaw) SDF ---
+
+fn mandible_sdf(point: Vec3) -> float {
+    ax = abs(point.x);
+    p = v3(ax, point.y, point.z);
+
+    // Condyle (TMJ head articulating under temporal bone near ear)
+    condyle = sd_ellipsoid(p, v3(0.054, -0.022, -0.006), v3(0.0092, 0.0054, 0.0060));
+    neck = sd_tapered_capsule(p, v3(0.053, -0.023, -0.006), v3(0.050, -0.041, -0.003), 0.0050, 0.0066);
+
+    // Coronoid process (clean upward blade anterior to mandibular notch)
+    coronoid = sd_tapered_capsule(p, v3(0.046, -0.046, 0.022), v3(0.044, -0.013, 0.017), 0.0072, 0.0036);
+
+    // Mandibular ramus (clean broad vertical plate connecting condyle/coronoid down to gonial angle)
+    ramus_back = sd_tapered_capsule(p, v3(0.050, -0.038, -0.003), v3(0.048, -0.072, 0.006), 0.0076, 0.0082);
+    ramus_front = sd_tapered_capsule(p, v3(0.046, -0.042, 0.020), v3(0.044, -0.072, 0.026), 0.0072, 0.0082);
+    ramus_web = sd_tapered_capsule(p, v3(0.047, -0.055, 0.009), v3(0.045, -0.068, 0.018), 0.0115, 0.0115);
+    ramus = smin(smin(ramus_back, ramus_front, 0.012), ramus_web, 0.012);
+    ramus = smin(ramus, smin(condyle, neck, 0.005), 0.007);
+    ramus = smin(ramus, coronoid, 0.007);
+
+    // Carve mandibular notch (U-shaped saddle between coronoid & condyle)
+    notch = sd_ellipsoid(p, v3(0.049, -0.025, 0.006), v3(0.018, 0.011, 0.0085));
+    ramus = smax(ramus, -notch, 0.0035);
+
+    // Crisp continuous mandibular body horseshoe (blended smoothly so lower jaw border is clean!)
+    body_rear = sd_tapered_capsule(p, v3(0.048, -0.075, 0.007), v3(0.038, -0.084, 0.035), 0.0095, 0.0108);
+    body_mid = sd_tapered_capsule(p, v3(0.038, -0.084, 0.035), v3(0.022, -0.090, 0.061), 0.0108, 0.0114);
+    body_front = sd_tapered_capsule(p, v3(0.022, -0.090, 0.061), v3(0.0, -0.092, 0.070), 0.0114, 0.0118);
+    body = smin(body_rear, smin(body_mid, body_front, 0.016), 0.016);
+
+    // Upper alveolar crest of mandible (clean flat ridge holding lower teeth flush)
+    alv_rear = sd_tapered_capsule(p, v3(0.032, -0.075, 0.033), v3(0.023, -0.077, 0.055), 0.0078, 0.0074);
+    alv_front = sd_tapered_capsule(p, v3(0.023, -0.077, 0.055), v3(0.0, -0.078, 0.066), 0.0074, 0.0070);
+    mandible = smin(smin(ramus, body, 0.015), smin(alv_rear, alv_front, 0.010), 0.013);
+
+    // Subtle, sculptural mental protuberance (chin) — blended smoothly without bulbous side bumps
+    chin_center = sd_ellipsoid(p, v3(0.0, -0.095, 0.071), v3(0.0165, 0.0125, 0.0110));
+    mandible = smin(mandible, chin_center, 0.011);
+
+    // Gentle labiomental sulcus above the chin
+    labio_cut = sd_ellipsoid(p, v3(0.0, -0.082, 0.078), v3(0.018, 0.0052, 0.0062));
+    mandible = smax(mandible, -labio_cut, 0.005);
+
+    // Subtle mental foramen dimple on lateral body
+    foramen_m = sd_sphere(p, v3(0.027, -0.086, 0.063), 0.0028);
+    mandible = smax(mandible, -foramen_m, 0.0018);
+
+    // Clean inner ramus hollowing
+    inner_hollow = sd_ellipsoid(p, v3(0.032, -0.048, 0.010), v3(0.010, 0.024, 0.018));
+    mandible = smax(mandible, -inner_hollow, 0.004);
+
+    // Clean sloped lower jawline plane (eliminates wavy bottom bumps!)
+    jaw_plane_y = -0.104 + 0.34 * max_f(0.0, 0.068 - p.z);
+    mandible = smax(mandible, jaw_plane_y - p.y, 0.005);
+
+    mandible
+}
+
+// --- Teeth (Anatomical Upper & Lower Arches) ---
+
+fn make_tooth(
+    crown_width: float,
+    crown_depth: float,
+    crown_height: float,
+    is_upper: bool,
+    is_molar: bool,
+    is_canine: bool,
+) -> Surface {
+    dir = if is_upper { -1.0 } else { 1.0 };
+    root_embed = 0.0032;
+    base_enamel = rgb(0.86, 0.80, 0.67);
+    collar_tint = rgb(0.50, 0.40, 0.26);
+    tip_enamel = rgb(0.93, 0.89, 0.80);
+
+    // Build tooth directly with gridmesh: closed pole at occlusal tip, rooted inside alveolar bone.
+    // v=0 -> root neck inside socket, v=0.88 -> crown edge, v=1.0 -> closed occlusal center.
+    tooth_field = fn(u: float, t: float) -> Vertex {
+        angle = u * 2.0 * pi;
+        // Smooth radial profile with closed cap at t=1.0
+        cap_close = smoothstep(1.0, 0.86, t);
+        bulge = if is_molar {
+            0.84 + 0.20 * sin(clamp(t / 0.88, 0.0, 1.0) * pi * 0.88)
+        } else if is_canine {
+            0.78 + 0.24 * sin(clamp(t / 0.88, 0.0, 1.0) * pi * 0.75) - 0.34 * smoothstep(0.52, 0.90, t)
+        } else {
+            0.76 + 0.24 * sin(clamp(t / 0.88, 0.0, 1.0) * pi * 0.82) - 0.14 * smoothstep(0.68, 0.90, t)
+        };
+        radius = max_f(0.0, bulge * cap_close);
+
+        // Labial/lingual flattening for incisors & subtle rounded box for molars
+        depth_flatten = if is_molar {
+            0.96 + 0.08 * cos(angle * 4.0)
+        } else if is_canine {
+            0.86 + 0.14 * sin(angle)
+        } else {
+            0.58 + 0.32 * smoothstep(0.88, 0.05, t)
+        };
+
+        sx = cos(angle) * crown_width * 0.52 * radius;
+        sz = sin(angle) * crown_depth * 0.52 * radius * depth_flatten;
+
+        // Vertical height from root neck embedded in socket to occlusal surface
+        t_height = min_f(1.0, t / 0.88);
+        cusp = if is_molar {
+            (0.5 + 0.5 * cos(angle * 2.0) * cos(angle * 2.0)) * smoothstep(0.68, 0.92, t) * 0.0016
+        } else if is_canine {
+            smoothstep(0.75, 1.0, t) * 0.0016
+        } else {
+            0.0
+        };
+        py = -dir * root_embed + dir * (t_height * (crown_height + root_embed) + cusp);
+
+        // Enamel shading: dark amber root collar transitioning to bright ivory enamel
+        enamel_t = smoothstep(0.18, 0.44, t);
+        tip_t = smoothstep(0.62, 0.92, t);
+        color = lerp_color(collar_tint, base_enamel, enamel_t);
+        color = lerp_color(color, tip_enamel, tip_t * 0.28);
+        (position: v3(sx, py, sz), color: color)
+    };
+
+    gridmesh(tooth_field, 16, 12)
+}
+
+fn arch_point(u: float, width: float, depth: float, z_front: float, y_base: float, curve_drop: float) -> Vec3 {
+    au = abs(u);
+    px = u * width;
+    pz = z_front - depth * pow(au, 1.80);
+    py = y_base + curve_drop * au * au;
+    v3(px, py, pz)
+}
+
+fn build_dental_arch(is_upper: bool) -> Surface {
+    width = if is_upper { 0.0294 } else { 0.0258 };
+    depth = if is_upper { 0.039 } else { 0.0345 };
+    z_front = if is_upper { 0.0772 } else { 0.0685 };
+    y_base = if is_upper { -0.0558 } else { -0.0750 };
+    curve_drop = if is_upper { 0.0042 } else { 0.0036 };
+    dir = if is_upper { -1.0 } else { 1.0 };
+
+    // 7 teeth per side (central incisor, lateral, canine, 2 premolars, 2 molars) = 28 total
+    specs = [
+        (u: 0.095, w: 0.0082, d: 0.0058, h: 0.0112, molar: false, canine: false),
+        (u: 0.255, w: 0.0068, d: 0.0056, h: 0.0102, molar: false, canine: false),
+        (u: 0.410, w: 0.0074, d: 0.0070, h: 0.0118, molar: false, canine: true),
+        (u: 0.560, w: 0.0072, d: 0.0078, h: 0.0096, molar: false, canine: false),
+        (u: 0.705, w: 0.0074, d: 0.0082, h: 0.0092, molar: false, canine: false),
+        (u: 0.855, w: 0.0094, d: 0.0098, h: 0.0090, molar: true,  canine: false),
+        (u: 1.000, w: 0.0088, d: 0.0094, h: 0.0084, molar: true,  canine: false),
+    ];
+
+    build_side = fn(sign: float) -> [Surface] {
+        specs |>> fn(spec: (u: float, w: float, d: float, h: float, molar: bool, canine: bool)) -> Surface {
+            su = sign * spec.u;
+            pos = arch_point(su, width, depth, z_front, y_base, curve_drop);
+            eps = 0.015;
+            p_prev = arch_point(su - eps, width, depth, z_front, y_base, curve_drop);
+            p_next = arch_point(su + eps, width, depth, z_front, y_base, curve_drop);
+            tangent = norm3(sub3(p_next, p_prev));
+            up = v3(0.0, 1.0, 0.0);
+            forward = norm3(cross3(tangent, up));
+            tilt = if is_upper { (1.0 - spec.u) * 0.10 } else { (1.0 - spec.u) * 0.05 };
+            tilted_fwd = norm3(add3(forward, scale3(up, dir * tilt)));
+            tilted_up = norm3(cross3(tilted_fwd, tangent));
+            right = norm3(tangent);
+            frame = (
+                position: pos,
+                up: tilted_up,
+                right: right,
+                forward: tilted_fwd,
+                scale: v3(1.0, 1.0, 1.0),
+            );
+            width_scale = if !is_upper && !spec.molar && !spec.canine && spec.u < 0.35 { 0.74 } else { 1.0 };
+            tooth = make_tooth(spec.w * width_scale, spec.d, spec.h, is_upper, spec.molar, spec.canine);
+            place(tooth, on: frame)
+        }
+    };
+
+    left_teeth = combine(build_side(1.0));
+    right_teeth = combine(build_side(-1.0));
+    merged = combine([left_teeth, right_teeth]) |> merge_submeshes(name: if is_upper { "upper_teeth" } else { "lower_teeth" });
+    merged
+        |> material(roughness: 0.24, metallic: 0.0, clearcoat: 0.35, clearcoat_roughness: 0.28, name: if is_upper { "upper_teeth" } else { "lower_teeth" })
+        |> allow_contact(if is_upper { "cranium" } else { "mandible" }, max_depth: -1.0, reason: "tooth roots seated inside alveolar sockets")
+}
+
+// --- Main Entry ---
+
+fn main(
+    cranium_res: int = 88,
+    mandible_res: int = 64,
+    ao_steps: int = 20,
+) -> Surface {
+    cranium = sdf_mesh(
+        min: v3(-0.088, -0.072, -0.124),
+        max: v3(0.088, 0.122, 0.106),
+        res_x: cranium_res,
+        res_y: int(cranium_res * 1.12),
+        res_z: int(cranium_res * 1.32),
+        eval_sdf: cranium_sdf,
+        shade: shade_bone,
+        ao_steps: ao_steps,
+        ao_radius: 0.048,
+        ao_strength: 0.85,
+    )
+        |> material(roughness: 0.62, metallic: 0.0, name: "cranium")
+        |> allow_contact("upper_teeth", max_depth: -1.0, reason: "alveolar sockets hold upper teeth")
+        |> allow_contact("mandible", max_depth: -1.0, reason: "temporomandibular joint articulation");
+
+    mandible = sdf_mesh(
+        min: v3(-0.074, -0.118, -0.022),
+        max: v3(0.074, 0.002, 0.092),
+        res_x: mandible_res,
+        res_y: int(mandible_res * 0.82),
+        res_z: int(mandible_res * 0.80),
+        eval_sdf: mandible_sdf,
+        shade: shade_bone,
+        ao_steps: ao_steps,
+        ao_radius: 0.045,
+        ao_strength: 0.82,
+    )
+        |> material(roughness: 0.62, metallic: 0.0, name: "mandible")
+        |> allow_contact("lower_teeth", max_depth: -1.0, reason: "alveolar sockets hold lower teeth")
+        |> allow_contact("cranium", max_depth: -1.0, reason: "temporomandibular joint articulation");
+
+    upper_teeth = build_dental_arch(true);
+    lower_teeth = build_dental_arch(false);
+
+    combine([cranium, mandible, upper_teeth, lower_teeth])
+}

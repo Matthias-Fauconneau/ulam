@@ -1,0 +1,855 @@
+#!/usr/bin/env -S ulam common.ulam galleon.ulam
+// Procedural 16th-Century Spanish Galleon
+// Canonical object-space coordinates:
+//   +Z = bow (forward), -Z = stern (aft)
+//   +Y = up (waterline at y = 0.0)
+//   +X = starboard, -X = port (symmetric across x = 0)
+// Scale: ~1 unit = 1 meter (~41 m overall incl. bowsprit, 8.4 m beam).
+
+// --- Color Palette (Linear RGB PBR Albedo) ---
+let oak_dark      = rgb(0.11, 0.062, 0.032);
+let oak_hull      = rgb(0.19, 0.105, 0.052);
+let oak_warm      = rgb(0.31, 0.175, 0.082);
+let teak_deck     = rgb(0.34, 0.225, 0.125);
+let pine_spar     = rgb(0.42, 0.285, 0.150);
+let trim_ochre    = rgb(0.62, 0.420, 0.145);
+let trim_crimson  = rgb(0.46, 0.075, 0.055);
+let iron_dark     = rgb(0.08, 0.082, 0.090);
+let bronze_gun    = rgb(0.28, 0.205, 0.105);
+let brass_gold    = rgb(0.76, 0.560, 0.170);
+let rope_tar      = rgb(0.09, 0.070, 0.050);
+let canvas_sail   = rgb(0.78, 0.725, 0.605);
+let canvas_shadow = rgb(0.62, 0.555, 0.440);
+let glass_warm    = rgb(0.95, 0.680, 0.280);
+let flag_red      = rgb(0.58, 0.065, 0.048);
+let flag_gold     = rgb(0.84, 0.610, 0.140);
+
+// --- Geometry Primitives ---
+
+fn rope_segment(p0: Vec3, p1: Vec3, radius: float, color: Color, segs: int = 6) -> Surface {
+    dir = sub3(p1, p0);
+    unit = norm3(dir);
+    ref = if abs(unit.y) < 0.9 { v3(0.0, 1.0, 0.0) } else { v3(1.0, 0.0, 0.0) };
+    u_axis = norm3(cross3(unit, ref));
+    v_axis = norm3(cross3(unit, u_axis));
+    cyl(p0, p1, u_axis, v_axis, radius, radius, segs, color)
+}
+
+fn tapered_spar(p0: Vec3, p1: Vec3, r0: float, r1: float, color: Color, segs: int = 14) -> Surface {
+    dir = sub3(p1, p0);
+    unit = norm3(dir);
+    ref = if abs(unit.y) < 0.9 { v3(0.0, 1.0, 0.0) } else { v3(1.0, 0.0, 0.0) };
+    u_axis = norm3(cross3(unit, ref));
+    v_axis = norm3(cross3(unit, u_axis));
+    cyl(p0, p1, u_axis, v_axis, r0, r1, segs, color)
+}
+
+fn swept_tube_tapered(curve: CubicPath, r0: float, r1: float, res_u: int, res_v: int, color: Color) -> Surface {
+    gridmesh(res_u: res_u, res_v: res_v, field: fn(u: float, t: float) -> Vertex {
+        f = eval_frame(curve, u);
+        a = t * 2.0 * pi;
+        r = lerp(r0, r1, u);
+        offset = add3(
+            scale3(f.right, cos(a) * r),
+            scale3(f.forward, sin(a) * r),
+        );
+        (position: add3(f.position, offset), color: color)
+    })
+}
+
+fn catenary_rope(p0: Vec3, p1: Vec3, sag: float, radius: float, color: Color, res_u: int = 14) -> Surface {
+    mid = lerp3(p0, p1, 0.5);
+    curve = catmull_rom([
+        p0,
+        v3(lerp(p0.x, p1.x, 0.25), lerp(p0.y, p1.y, 0.25) - sag * 0.72, lerp(p0.z, p1.z, 0.25)),
+        v3(mid.x, mid.y - sag, mid.z),
+        v3(lerp(p0.x, p1.x, 0.75), lerp(p0.y, p1.y, 0.75) - sag * 0.72, lerp(p0.z, p1.z, 0.75)),
+        p1,
+    ]);
+    swept_tube_tapered(curve, radius, radius, res_u, 6, color)
+}
+
+// --- Parametric Galleon Hull Profile Functions ---
+// Longitudinal domain: z in [-13.2, 13.0]
+
+fn hull_keel_y(z: float) -> float {
+    // Deep flat keel midships, sweeping smoothly upward into stem at bow and subtle stern run aft
+    bow_lift = smoothstep(8.2, 13.0, z);
+    stern_lift = smoothstep(-9.8, -13.2, z);
+    -2.25 + bow_lift * bow_lift * 6.55 + stern_lift * stern_lift * 1.45
+}
+
+fn hull_sheer_y(z: float) -> float {
+    // Waist baseline with subtle concave sheer curve
+    t_norm = clamp((z + 13.2) / 26.2, 0.0, 1.0);
+    waist = 4.25 + 0.55 * pow((t_norm - 0.58) * 2.0, 2.0);
+    // Raised quarterdeck & poop deck aft
+    quarter = 1.95 * smoothstep(-1.8, -5.6, z);
+    poop = 1.65 * smoothstep(-7.6, -11.6, z);
+    // Raised forecastle forward
+    forecastle = 1.35 * smoothstep(6.2, 9.2, z) * (1.0 - 0.14 * smoothstep(11.4, 13.0, z));
+    waist + quarter + poop + forecastle
+}
+
+fn hull_deck_y(z: float) -> float {
+    hull_sheer_y(z) - 0.72
+}
+
+fn hull_max_half_beam(z: float) -> float {
+    // Full forward shoulders, widest slightly forward of midships, tapered transom aft
+    aft_width = 2.65;
+    if z >= 0.0 {
+        u = clamp(z / 13.0, 0.0, 1.0);
+        // Fuller bow curve (power < 2 near midships, sharp pinch at stem)
+        4.20 * sqrt(max_f(0.0, 1.0 - pow(u, 2.25)))
+    } else {
+        u = clamp(-z / 13.2, 0.0, 1.0);
+        lerp(4.20, aft_width, pow(u, 1.55))
+    }
+}
+
+fn hull_half_beam_at(z: float, v: float) -> float {
+    // v = 0.0 at keel, v = 1.0 at gunwale sheer
+    base = hull_max_half_beam(z);
+    // Underwater fullness: classic round bilge flaring quickly out from keel
+    bilge = pow(clamp(v / 0.44, 0.0, 1.0), 0.52);
+    // Pronounced tumblehome above the waterline belt, stronger at the stern castle
+    aft_factor = smoothstep(2.0, -13.0, z);
+    tumble_amt = lerp(0.14, 0.30, aft_factor);
+    tumble = 1.0 - tumble_amt * pow(smoothstep(0.44, 1.0, v), 1.45);
+    // Slight pinch right at the bow stem tip
+    bow_pinch = 1.0 - 0.92 * smoothstep(12.2, 13.0, z);
+    half_b = base * bilge * tumble * bow_pinch;
+    max_f(0.055 * (1.0 - 0.5 * smoothstep(12.4, 13.0, z)), half_b)
+}
+
+fn hull_point(z: float, v: float, side: float) -> Vec3 {
+    ky = hull_keel_y(z);
+    sy = hull_sheer_y(z);
+    // Mild upward bow flare in y mapping for cleaner plank lines
+    y = lerp(ky, sy, v);
+    x = hull_half_beam_at(z, v) * side;
+    // Slight backward rake of the stern transom as it rises
+    z_out = if z < -9.5 {
+        z - (smoothstep(-9.5, -13.2, z) * v * 1.15)
+    } else {
+        z
+    };
+    v3(x, y, z_out)
+}
+
+fn hull_plank_color(z: float, v: float, y: float, seed: int) -> Color {
+    // Waterline coppered/darkened bottom
+    underwater = 1.0 - smoothstep(0.1, 0.55, y);
+    // Horizontal plank seams
+    plank_phase = sin(v * 28.0 * pi);
+    seam = smoothstep(0.90, 0.99, plank_phase);
+    // Longitudinal wood grain noise
+    g = noise(seed + 7, z * 0.45, v * 14.0, 0.0);
+    base_oak = lerp_color(oak_hull, oak_warm, g * 0.55);
+    // Upper decorative sheer bands (ochre band + crimson gunwale cap)
+    ochre_band = smoothstep(0.68, 0.72, v) * (1.0 - smoothstep(0.84, 0.87, v));
+    crimson_band = smoothstep(0.88, 0.91, v) * smoothstep(-13.5, -11.5, z) * (1.0 - smoothstep(11.6, 12.6, z));
+    c_mid = lerp_color(base_oak, trim_ochre, ochre_band * 0.82);
+    c_top = lerp_color(c_mid, trim_crimson, crimson_band * 0.85);
+    // Darken keel/underwater region and plank grooves
+    c_wet = lerp_color(c_top, oak_dark, underwater * 0.65);
+    scale_f = 1.0 - seam * 0.24;
+    rgb(c_wet.r * scale_f, c_wet.g * scale_f, c_wet.b * scale_f)
+}
+
+// --- Hull Shell, Wales, Keel, Rudder, and Transom ---
+
+fn build_hull_shell(seed: int) -> Surface {
+    side_shell = fn(side: float) -> Surface {
+        gridmesh(res_u: 58, res_v: 26, field: fn(u: float, t: float) -> Vertex {
+            z = lerp(-13.2, 13.0, u);
+            v = t;
+            p = hull_point(z, v, side);
+            c = hull_plank_color(z, v, p.y, seed);
+            (position: p, color: c)
+        })
+    };
+
+    // Inner bulwark lining so open top decks never look paper-thin
+    inner_side = fn(side: float) -> Surface {
+        gridmesh(res_u: 52, res_v: 8, field: fn(u: float, t: float) -> Vertex {
+            z = lerp(-13.2, 12.8, u);
+            v = lerp(0.76, 1.0, t);
+            p_out = hull_point(z, v, side);
+            inset = min_f(0.24, abs(p_out.x) * 0.45);
+            p = v3(p_out.x - side * inset, p_out.y, p_out.z);
+            (position: p, color: oak_dark)
+        })
+    };
+
+    // Cap rail along the gunwale bridging outer & inner hull walls
+    cap_rail = fn(side: float) -> Surface {
+        gridmesh(res_u: 54, res_v: 4, field: fn(u: float, t: float) -> Vertex {
+            z = lerp(-13.2, 12.9, u);
+            p_out = hull_point(z, 1.0, side);
+            inset = min_f(0.26, abs(p_out.x) * 0.5);
+            x = lerp(p_out.x + side * 0.04, p_out.x - side * inset, t);
+            (position: v3(x, p_out.y + 0.06, p_out.z), color: oak_dark)
+        })
+    };
+
+    // Squared-off raked stern transom closing the aft end
+    transom = gridmesh(res_u: 20, res_v: 20, field: fn(u: float, t: float) -> Vertex {
+        side_t = lerp(-1.0, 1.0, u);
+        v = t;
+        p_side = hull_point(-13.2, v, 1.0);
+        x = p_side.x * side_t;
+        // Subtle convex stern camber
+        camber = (1.0 - side_t * side_t) * 0.28;
+        c_base = hull_plank_color(-13.2, v, p_side.y, seed + 23);
+        band = smoothstep(0.68, 0.72, v) * (1.0 - smoothstep(0.78, 0.82, v));
+        c = lerp_color(c_base, brass_gold, band * 0.55);
+        (position: v3(x, p_side.y, p_side.z - camber), color: c)
+    });
+
+    // Raised longitudinal wales (thick dark timber strakes along the hull sides)
+    wale_levels = [0.40, 0.56, 0.72, 0.87];
+    wales = combine(wale_levels |>> fn(v_level: float) -> Surface {
+        build_one = fn(side: float) -> Surface {
+            gridmesh(res_u: 48, res_v: 6, field: fn(u: float, t: float) -> Vertex {
+                z = lerp(-13.2, 12.6, u);
+                p = hull_point(z, v_level, side);
+                a = t * 2.0 * pi;
+                out = 0.09 + 0.055 * cos(a);
+                dy = 0.14 * sin(a);
+                (position: v3(p.x + side * out, p.y + dy, p.z), color: oak_dark)
+            })
+        };
+        combine([build_one(1.0), build_one(-1.0)])
+    });
+
+    // Keel timber along centerline
+    keel = box_mesh(-0.22, 0.22, -2.75, -2.05, -12.6, 10.6, oak_dark);
+
+    // Sternpost & tapered hinged rudder blade with iron pintles
+    sternpost = tapered_spar(v3(0.0, -2.55, -12.4), v3(0.0, 2.25, -13.1), 0.24, 0.20, oak_dark, 10);
+    rudder = gridmesh(res_u: 6, res_v: 6, field: fn(u: float, t: float) -> Vertex {
+        y = lerp(-2.48, 2.15, t);
+        z_back = lerp(-14.25, -13.62, t);
+        z_front = lerp(-12.70, -13.05, t);
+        z = lerp(z_front, z_back, u);
+        x = if u < 0.01 || u > 0.99 { 0.0 } else { 0.14 };
+        (position: v3(x, y, z), color: oak_hull)
+    });
+    rudder_mirror = gridmesh(res_u: 6, res_v: 6, field: fn(u: float, t: float) -> Vertex {
+        y = lerp(-2.48, 2.15, t);
+        z_back = lerp(-14.25, -13.62, t);
+        z_front = lerp(-12.70, -13.05, t);
+        z = lerp(z_front, z_back, u);
+        x = if u < 0.01 || u > 0.99 { 0.0 } else { -0.14 };
+        (position: v3(x, y, z), color: oak_hull)
+    });
+    pintles = combine([0, 1, 2, 3] |>> fn(i: int) -> Surface {
+        t = i / 3.0;
+        y = lerp(-1.85, 1.35, t);
+        z_back = lerp(-14.12, -13.65, t);
+        box_mesh(-0.18, 0.18, y - 0.06, y + 0.06, z_back, -12.68, iron_dark)
+    });
+
+    // Curved stempost at the bow
+    stem_curve = catmull_rom([
+        v3(0.0, -2.45, 10.0),
+        v3(0.0, -0.75, 11.7),
+        v3(0.0, 1.55, 12.85),
+        v3(0.0, 4.45, 13.45),
+    ]);
+    stempost = swept_tube_tapered(stem_curve, 0.24, 0.16, 18, 8, oak_dark);
+
+    hull_wood = combine([
+        side_shell(1.0), side_shell(-1.0),
+        inner_side(1.0), inner_side(-1.0),
+        cap_rail(1.0), cap_rail(-1.0),
+        transom, wales, keel, sternpost, rudder, rudder_mirror, stempost,
+    ]) |> material(name: "hull_oak", roughness: 0.78, metallic: 0.04);
+
+    iron_parts = pintles |> material(name: "hull_iron", roughness: 0.45, metallic: 0.85);
+
+    combine([hull_wood, iron_parts])
+}
+
+// --- Planked Decks, Bulkheads, and Railings ---
+
+fn build_deck_patch(z0: float, z1: float, y_base: float, camber: float, res_u: int, seed: int) -> Surface {
+    gridmesh(res_u: res_u, res_v: 12, field: fn(u: float, t: float) -> Vertex {
+        z = lerp(z0, z1, u);
+        side_t = lerp(-1.0, 1.0, t);
+        // Compute deck width matching hull interior at y_base
+        ky = hull_keel_y(z);
+        sy = hull_sheer_y(z);
+        v = clamp((y_base - ky) / max_f(0.2, sy - ky), 0.1, 0.99);
+        hw = max_f(0.08, hull_half_beam_at(z, v) - 0.12);
+        x = side_t * hw;
+        y = y_base + camber * (1.0 - side_t * side_t);
+        // Subtle plank stripe variation
+        stripe = smoothstep(0.88, 0.99, sin(x * 11.0 * pi));
+        grain = noise(seed + 19, x * 2.2, z * 0.4, 0.0);
+        c = lerp_color(teak_deck, oak_warm, grain * 0.35);
+        scale_f = 1.0 - stripe * 0.20;
+        (position: v3(x, y, z), color: rgb(c.r * scale_f, c.g * scale_f, c.b * scale_f))
+    })
+}
+
+fn build_bulkhead(z: float, y_bot: float, y_top: float, color: Color) -> Surface {
+    hw = hull_half_beam_at(z, 0.92) - 0.08;
+    wall = box_mesh(-hw, hw, y_bot, y_top, z - 0.14, z + 0.14, color);
+    // Double arched cabin door inset in the bulkhead
+    door_l = box_mesh(-0.78, -0.06, y_bot, y_bot + 1.45, z + 0.12, z + 0.22, oak_dark);
+    door_r = box_mesh(0.06, 0.78, y_bot, y_bot + 1.45, z + 0.12, z + 0.22, oak_dark);
+    trim = box_mesh(-hw, hw, y_top - 0.10, y_top + 0.08, z - 0.18, z + 0.20, trim_ochre);
+    combine([wall, door_l, door_r, trim])
+}
+
+fn build_railing_run(p0: Vec3, p1: Vec3, height: float, posts: int) -> Surface {
+    top = rope_segment(v3(p0.x, p0.y + height, p0.z), v3(p1.x, p1.y + height, p1.z), 0.065, oak_dark, 8);
+    balusters = combine(range(0, posts) |>> fn(i: int) -> Surface {
+        t = if posts > 1 { i / (posts - 1.0) } else { 0.5 };
+        base = lerp3(p0, p1, t);
+        tapered_spar(base, v3(base.x, base.y + height, base.z), 0.045, 0.038, oak_warm, 6)
+    });
+    combine([top, balusters])
+}
+
+fn build_decks_and_superstructure(seed: int) -> Surface {
+    // Main waist deck, forecastle deck, quarterdeck, poop deck
+    waist_deck = build_deck_patch(-3.6, 8.8, 3.65, 0.22, 22, seed);
+    forecastle_deck = build_deck_patch(7.8, 12.6, 5.15, 0.16, 12, seed + 5);
+    quarter_deck = build_deck_patch(-10.2, -3.4, 5.72, 0.20, 14, seed + 9);
+    poop_deck = build_deck_patch(-14.2, -8.8, 7.65, 0.16, 12, seed + 13);
+
+    // Transverse bulkheads separating waist / forecastle / quarterdeck / poop
+    bh_quarter = build_bulkhead(-3.4, 3.6, 5.78, oak_hull);
+    bh_poop = build_bulkhead(-8.8, 5.65, 7.70, oak_hull);
+    bh_fore = build_bulkhead(7.8, 3.6, 5.20, oak_hull);
+
+    // Decorative railings across the break of each deck
+    rail_quarter = build_railing_run(v3(-2.95, 5.78, -3.4), v3(2.95, 5.78, -3.4), 0.78, 12);
+    rail_poop_front = build_railing_run(v3(-2.55, 7.70, -8.8), v3(2.55, 7.70, -8.8), 0.75, 10);
+    rail_poop_aft = build_railing_run(v3(-1.95, 7.80, -14.2), v3(1.95, 7.80, -14.2), 0.85, 9);
+    rail_fore_aft = build_railing_run(v3(-2.55, 5.20, 7.8), v3(2.55, 5.20, 7.8), 0.72, 10);
+
+    // Cargo grating hatch amidships
+    grating_frame = box_mesh(-1.25, 1.25, 3.80, 4.02, 1.8, 5.2, oak_dark);
+    grating_bars = combine(range(0, 7) |>> fn(i: int) -> Surface {
+        z = lerp(2.0, 5.0, i / 6.0);
+        box_mesh(-1.12, 1.12, 3.98, 4.08, z - 0.05, z + 0.05, oak_warm)
+    });
+    grating_cross = combine(range(0, 5) |>> fn(i: int) -> Surface {
+        x = lerp(-1.0, 1.0, i / 4.0);
+        box_mesh(x - 0.05, x + 0.05, 3.98, 4.08, 1.9, 5.1, oak_warm)
+    });
+
+    // Capstan on main deck forward of mainmast
+    capstan_drum = cyl_y(0.0, 3.82, 4.75, 3.5, 0.34, 0.28, 12, oak_dark);
+    capstan_head = cyl_y(0.0, 4.72, 4.92, 3.5, 0.44, 0.44, 12, oak_warm);
+
+    // Ship's helm wheel on the quarterdeck
+    wheel_center = v3(0.0, 6.72, -6.2);
+    wheel_post = box_mesh(-0.18, 0.18, 5.82, 6.68, -6.45, -6.05, oak_dark);
+    wheel_rim = gridmesh(res_u: 24, res_v: 8, field: fn(u: float, t: float) -> Vertex {
+        a = u * 2.0 * pi;
+        b = t * 2.0 * pi;
+        r_maj = 0.62;
+        r_min = 0.055;
+        x = (r_maj + r_min * cos(b)) * cos(a);
+        y = (r_maj + r_min * cos(b)) * sin(a);
+        z = r_min * sin(b);
+        (position: add3(wheel_center, v3(x, y, z)), color: oak_warm)
+    });
+    wheel_spokes = combine(range(0, 8) |>> fn(i: int) -> Surface {
+        a = i * (2.0 * pi / 8.0);
+        p_out = add3(wheel_center, v3(cos(a) * 0.78, sin(a) * 0.78, 0.0));
+        rope_segment(wheel_center, p_out, 0.035, oak_warm, 6)
+    });
+
+    wood_decks = combine([
+        waist_deck, forecastle_deck, quarter_deck, poop_deck,
+        bh_quarter, bh_poop, bh_fore,
+        rail_quarter, rail_poop_front, rail_poop_aft, rail_fore_aft,
+        grating_frame, grating_bars, grating_cross,
+        capstan_drum, capstan_head, wheel_post, wheel_rim, wheel_spokes,
+    ]) |> material(name: "decks_wood", roughness: 0.80, metallic: 0.02);
+
+    wood_decks
+}
+
+// --- Stern Galleries, Leaded Windows, Lanterns, and Beakhead Figurehead ---
+
+fn build_stern_ornaments() -> Surface {
+    // Two rows of glowing leaded stern cabin windows along the raked transom
+    frames_lower = combine(range(0, 5) |>> fn(i: int) -> Surface {
+        x = lerp(-1.65, 1.65, i / 4.0);
+        camber = (1.0 - (x / 2.4) * (x / 2.4)) * 0.28;
+        z = -13.92 - camber;
+        box_mesh(x - 0.28, x + 0.28, 4.75, 5.90, z - 0.14, z + 0.08, brass_gold)
+    });
+    panes_lower = combine(range(0, 5) |>> fn(i: int) -> Surface {
+        x = lerp(-1.65, 1.65, i / 4.0);
+        camber = (1.0 - (x / 2.4) * (x / 2.4)) * 0.28;
+        z = -13.96 - camber;
+        box_mesh(x - 0.21, x + 0.21, 4.86, 5.79, z - 0.15, z + 0.02, glass_warm)
+    });
+    frames_upper = combine(range(0, 3) |>> fn(i: int) -> Surface {
+        x = lerp(-1.05, 1.05, i / 2.0);
+        camber = (1.0 - (x / 2.2) * (x / 2.2)) * 0.25;
+        z = -14.12 - camber;
+        box_mesh(x - 0.30, x + 0.30, 6.45, 7.38, z - 0.14, z + 0.08, brass_gold)
+    });
+    panes_upper = combine(range(0, 3) |>> fn(i: int) -> Surface {
+        x = lerp(-1.05, 1.05, i / 2.0);
+        camber = (1.0 - (x / 2.2) * (x / 2.2)) * 0.25;
+        z = -14.16 - camber;
+        box_mesh(x - 0.22, x + 0.22, 6.56, 7.27, z - 0.15, z + 0.02, glass_warm)
+    });
+
+    // Ornate carved horizontal balcony moldings across the transom
+    balcony_low = box_mesh(-2.45, 2.45, 4.48, 4.68, -14.32, -13.78, brass_gold);
+    balcony_mid = box_mesh(-2.22, 2.22, 6.10, 6.30, -14.48, -13.95, brass_gold);
+    balcony_top = box_mesh(-2.05, 2.05, 7.62, 7.86, -14.58, -14.08, brass_gold);
+
+    // Projecting quarter galleries on port & starboard stern corners
+    gallery = fn(side: float) -> Surface {
+        x_in = 1.92 * side;
+        x_out = 2.68 * side;
+        x0 = min_f(x_in, x_out);
+        x1 = max_f(x_in, x_out);
+        body = box_mesh(x0, x1, 4.65, 6.95, -13.95, -11.35, oak_hull);
+        roof = cyl_y(side * 2.25, 6.95, 7.65, -12.65, 0.52, 0.10, 12, brass_gold);
+        corbel = cyl_y(side * 2.25, 4.05, 4.65, -12.65, 0.14, 0.50, 12, brass_gold);
+        combine([body, roof, corbel])
+    };
+
+    // Three classic stern lanterns mounted on the taffrail (center tallest)
+    lantern = fn(x: float, y_base: float, z: float, scale_v: float) -> (metal: Surface, glow: Surface) {
+        stem = cyl_y(x, y_base, y_base + 0.55 * scale_v, z, 0.08 * scale_v, 0.06 * scale_v, 10, brass_gold);
+        cap_bot = cyl_y(x, y_base + 0.52 * scale_v, y_base + 0.72 * scale_v, z, 0.16 * scale_v, 0.34 * scale_v, 8, brass_gold);
+        glass = cyl_y(x, y_base + 0.72 * scale_v, y_base + 1.48 * scale_v, z, 0.30 * scale_v, 0.36 * scale_v, 8, glass_warm);
+        cap_top = cyl_y(x, y_base + 1.48 * scale_v, y_base + 1.95 * scale_v, z, 0.38 * scale_v, 0.08 * scale_v, 8, brass_gold);
+        (metal: combine([stem, cap_bot, cap_top]), glow: glass)
+    };
+    l_mid = lantern(0.0, 8.20, -14.52, 1.05);
+    l_stbd = lantern(1.45, 8.05, -14.32, 0.76);
+    l_port = lantern(-1.45, 8.05, -14.32, 0.76);
+
+    gold_parts = combine([
+        frames_lower, frames_upper,
+        balcony_low, balcony_mid, balcony_top,
+        gallery(1.0), gallery(-1.0),
+        l_mid.metal, l_stbd.metal, l_port.metal,
+    ]) |> material(name: "ornate_gold", roughness: 0.28, metallic: 0.86);
+
+    glow_parts = combine([
+        panes_lower, panes_upper,
+        l_mid.glow, l_stbd.glow, l_port.glow,
+    ]) |> material(name: "lantern_glass", roughness: 0.15, metallic: 0.05, emissive: glass_warm, emissive_strength: 0.90);
+
+    combine([gold_parts, glow_parts])
+}
+
+// --- Beakhead Platform, Headrails, and Gilded Figurehead ---
+
+fn build_beakhead() -> Surface {
+    // Tapered triangular beakhead grating deck jutting forward of the stem
+    deck = gridmesh(res_u: 14, res_v: 8, field: fn(u: float, t: float) -> Vertex {
+        z = lerp(12.2, 18.8, u);
+        y = lerp(3.45, 4.35, u) + 0.10 * sin(u * pi);
+        hw = lerp(1.55, 0.18, pow(u, 0.85));
+        x = lerp(-hw, hw, t);
+        (position: v3(x, y, z), color: oak_dark)
+    });
+
+    // Sweeping curved headrails port & starboard
+    rail_pair = fn(side: float) -> Surface {
+        upper_c = catmull_rom([
+            v3(side * 2.15, 5.25, 11.4),
+            v3(side * 1.45, 4.55, 14.0),
+            v3(side * 0.78, 4.35, 16.5),
+            v3(side * 0.18, 4.72, 18.85),
+        ]);
+        lower_c = catmull_rom([
+            v3(side * 2.05, 4.05, 11.8),
+            v3(side * 1.25, 3.60, 14.2),
+            v3(side * 0.62, 3.68, 16.6),
+            v3(side * 0.16, 4.30, 18.75),
+        ]);
+        combine([
+            swept_tube_tapered(upper_c, 0.11, 0.11, 20, 6, oak_warm),
+            swept_tube_tapered(lower_c, 0.095, 0.095, 20, 6, oak_warm),
+        ])
+    };
+
+    // Gilded carved figurehead (stylized rearing sea-lion / dragon prow)
+    fig_curve = catmull_rom([
+        v3(0.0, 4.05, 18.3),
+        v3(0.0, 4.75, 19.35),
+        v3(0.0, 5.45, 19.95),
+        v3(0.0, 5.95, 20.55),
+    ]);
+    figurehead = swept_tube_tapered(fig_curve, 0.30, 0.14, 18, 10, brass_gold)
+        |> material(name: "figurehead_gold", roughness: 0.26, metallic: 0.88);
+
+    wood = combine([deck, rail_pair(1.0), rail_pair(-1.0)])
+        |> material(name: "beakhead_wood", roughness: 0.78, metallic: 0.04);
+
+    combine([wood, figurehead])
+}
+
+// --- Gunports, Cannons, and Bow Anchors ---
+
+fn build_broadside_artillery() -> Surface {
+    // Lower gun deck: 6 ports per side with red-painted raised lids & protruding bronze cannons
+    lower_z = [-6.2, -3.7, -1.2, 1.3, 3.8, 6.3];
+    upper_z = [-4.8, -1.6, 1.6, 4.8];
+
+    build_port = fn(z: float, v_level: float, side: float, has_lid: bool) -> (wood: Surface, red: Surface, gun: Surface) {
+        p = hull_point(z, v_level, side);
+        port_x = p.x + side * 0.08;
+        dark_hole = box_mesh(
+            min_f(port_x - side * 0.16, port_x + side * 0.08),
+            max_f(port_x - side * 0.16, port_x + side * 0.08),
+            p.y - 0.34, p.y + 0.34, z - 0.36, z + 0.36, oak_dark
+        );
+        lid = if has_lid {
+            hinge_y = p.y + 0.38;
+            out_x = port_x + side * 0.62;
+            box_mesh(
+                min_f(port_x, out_x), max_f(port_x, out_x),
+                hinge_y - 0.06, hinge_y + 0.10, z - 0.38, z + 0.38, trim_crimson
+            )
+        } else {
+            box_mesh(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, oak_dark)
+        };
+        barrel = cyl_x(
+            port_x - side * 0.10, port_x + side * 0.88,
+            p.y - 0.06, z, 0.17, 0.115, 10, bronze_gun
+        );
+        muzzle_ring = cyl_x(
+            port_x + side * 0.78, port_x + side * 0.90,
+            p.y - 0.06, z, 0.14, 0.13, 10, bronze_gun
+        );
+        (wood: dark_hole, red: lid, gun: combine([barrel, muzzle_ring]))
+    };
+
+    all_holes = combine(lower_z |>> fn(z: float) -> Surface {
+        combine([(build_port(z, 0.48, 1.0, true)).wood, (build_port(z, 0.48, -1.0, true)).wood])
+    });
+    all_lids = combine(lower_z |>> fn(z: float) -> Surface {
+        combine([(build_port(z, 0.48, 1.0, true)).red, (build_port(z, 0.48, -1.0, true)).red])
+    });
+    lower_guns = combine(lower_z |>> fn(z: float) -> Surface {
+        combine([(build_port(z, 0.48, 1.0, true)).gun, (build_port(z, 0.48, -1.0, true)).gun])
+    });
+    upper_holes = combine(upper_z |>> fn(z: float) -> Surface {
+        combine([(build_port(z, 0.79, 1.0, false)).wood, (build_port(z, 0.79, -1.0, false)).wood])
+    });
+    upper_guns = combine(upper_z |>> fn(z: float) -> Surface {
+        combine([(build_port(z, 0.79, 1.0, false)).gun, (build_port(z, 0.79, -1.0, false)).gun])
+    });
+
+    // Stowed Admiralty anchors port & starboard seated flush against bow shoulders
+    build_anchor = fn(side: float) -> Surface {
+        z = 9.45;
+        x = side * (hull_half_beam_at(z, 0.72) + 0.18);
+        y_top = 4.65;
+        shank = tapered_spar(v3(x, y_top, z), v3(x, y_top - 2.35, z), 0.10, 0.12, iron_dark, 8);
+        stock = box_mesh(x - 0.12, x + 0.12, y_top - 0.35, y_top - 0.15, z - 0.95, z + 0.95, oak_dark);
+        arm_curve = catmull_rom([
+            v3(x, y_top - 1.75, z - 0.95),
+            v3(x, y_top - 2.45, z - 0.45),
+            v3(x, y_top - 2.52, z),
+            v3(x, y_top - 2.45, z + 0.45),
+            v3(x, y_top - 1.75, z + 0.95),
+        ]);
+        arms = swept_tube_tapered(arm_curve, 0.12, 0.12, 14, 6, iron_dark);
+        combine([shank, stock, arms])
+    };
+
+    holes_m = combine([all_holes, upper_holes]) |> material(name: "gunport_inside", roughness: 0.92, metallic: 0.0);
+    lids_m = all_lids |> material(name: "gunport_lids", roughness: 0.68, metallic: 0.05);
+    guns_m = combine([lower_guns, upper_guns]) |> material(name: "cannons_bronze", roughness: 0.38, metallic: 0.82);
+    anchors_m = combine([build_anchor(1.0), build_anchor(-1.0)]) |> material(name: "anchors_iron", roughness: 0.50, metallic: 0.85);
+
+    combine([holes_m, lids_m, guns_m, anchors_m])
+}
+
+// --- Masts, Crow's Nests, Yards, and Bowsprit ---
+
+fn build_crows_nest(x: float, y: float, z: float, r_base: float, r_top: float, height: float) -> Surface {
+    floor = cyl_y(x, y - 0.14, y, z, r_base, r_base * 1.04, 18, oak_dark);
+    rim = gridmesh(res_u: 24, res_v: 6, field: fn(u: float, t: float) -> Vertex {
+        a = u * 2.0 * pi;
+        r = lerp(r_base, r_top, t);
+        yy = lerp(y, y + height, t);
+        (position: v3(x + cos(a) * r, yy, z + sin(a) * r), color: oak_hull)
+    });
+    cap = gridmesh(res_u: 24, res_v: 4, field: fn(u: float, t: float) -> Vertex {
+        a = u * 2.0 * pi;
+        r = lerp(r_top - 0.08, r_top + 0.08, t);
+        (position: v3(x + cos(a) * r, y + height + 0.05, z + sin(a) * r), color: oak_dark)
+    });
+    combine([floor, rim, cap])
+}
+
+fn build_yard_with_sail(
+    center: Vec3,
+    half_width: float,
+    sail_height: float,
+    belly: float,
+    yaw: float,
+    yard_r: float,
+    has_cross: bool,
+    seed: int,
+) -> (yard: Surface, sail: Surface) {
+    dir_x = v3(cos(yaw), 0.0, -sin(yaw));
+    wind_dir = v3(sin(yaw), 0.0, cos(yaw));
+
+    p_left = sub3(center, scale3(dir_x, half_width * 1.08));
+    p_right = add3(center, scale3(dir_x, half_width * 1.08));
+    yard_mid = tapered_spar(p_left, center, yard_r * 0.48, yard_r, pine_spar, 10);
+    yard_end = tapered_spar(center, p_right, yard_r, yard_r * 0.48, pine_spar, 10);
+    yard = combine([yard_mid, yard_end]);
+
+    // Billowing square sail with arched foot and faint vertical seam shading
+    sail = gridmesh(res_u: 28, res_v: 18, field: fn(u: float, t: float) -> Vertex {
+        // u across width [-1, 1], t from yard (0.0) down to foot (1.0)
+        sx = lerp(-1.0, 1.0, u);
+        // Classic galleon square sails flare slightly wider at the foot
+        w = half_width * lerp(0.95, 1.08, t);
+        // Slight arched curve along the bottom edge (clews hang lower than center)
+        foot_arch = 0.22 * (1.0 - sx * sx) * t;
+        y = center.y - 0.12 - t * sail_height + foot_arch;
+        // Full rounded billow in wind direction, pinned tightly at yard and tapering at leeches
+        billow_u = cos(sx * pi * 0.48);
+        billow_v = sin(t * pi * 0.88 + 0.12);
+        push = belly * billow_u * pow(billow_v, 0.78);
+        // Subtle wind flutter
+        flutter = 0.08 * sin(sx * 7.0 + t * 5.0 + seed * 0.5) * t;
+
+        pos = add3(
+            add3(v3(center.x, y, center.z), scale3(dir_x, sx * w)),
+            scale3(wind_dir, push + flutter),
+        );
+
+        // Seam lines + warm canvas shading
+        seam = smoothstep(0.90, 0.99, sin(u * 16.0 * pi));
+        c_base = lerp_color(canvas_shadow, canvas_sail, 0.35 + 0.65 * billow_v);
+
+        // Heraldic crimson Spanish cross on main and fore sails
+        cross_v = smoothstep(0.11, 0.09, abs(sx)) * smoothstep(0.18, 0.22, t) * (1.0 - smoothstep(0.76, 0.80, t));
+        cross_h = smoothstep(0.12, 0.10, abs(t - 0.47)) * smoothstep(0.42, 0.38, abs(sx));
+        cross_mask = if has_cross { max_f(cross_v, cross_h) } else { 0.0 };
+        c_cross = lerp_color(c_base, flag_red, cross_mask * 0.86);
+        shade = 1.0 - seam * 0.11;
+        (position: pos, color: rgb(c_cross.r * shade, c_cross.g * shade, c_cross.b * shade))
+    });
+
+    (yard: yard, sail: sail)
+}
+
+fn build_lateen_sail(mast_z: float, attach_y: float, yaw: float) -> (yard: Surface, sail: Surface) {
+    dir_fwd = v3(sin(yaw), 0.0, cos(yaw));
+    dir_side = v3(cos(yaw), 0.0, -sin(yaw));
+
+    p_low = add3(v3(0.0, attach_y - 4.2, mast_z), scale3(dir_fwd, 4.4));
+    p_high = add3(v3(0.0, attach_y + 5.6, mast_z), scale3(dir_fwd, -6.2));
+    yard = tapered_spar(p_low, p_high, 0.11, 0.08, pine_spar, 10);
+
+    // Corner on the stern railing (clew)
+    p_clew = add3(v3(0.0, attach_y - 4.6, mast_z), scale3(dir_fwd, -5.2));
+
+    sail = gridmesh(res_u: 22, res_v: 16, field: fn(u: float, t: float) -> Vertex {
+        // u along the diagonal yard from p_low to p_high, t toward p_clew
+        p_yard = lerp3(p_low, p_high, u);
+        // Triangle collapse near tips
+        p_base = lerp3(p_yard, p_clew, t);
+        billow = 1.45 * sin(u * pi) * sin(t * pi * 0.92);
+        pos = add3(p_base, scale3(dir_side, billow));
+        c = lerp_color(canvas_shadow, canvas_sail, 0.4 + 0.6 * (1.0 - t * 0.5));
+        (position: pos, color: c)
+    });
+
+    (yard: yard, sail: sail)
+}
+
+fn build_pennant(base: Vec3, length: float, width: float, seed: int) -> Surface {
+    gridmesh(res_u: 22, res_v: 6, field: fn(u: float, t: float) -> Vertex {
+        z = base.z - u * length;
+        x = base.x + sin(u * 9.5 + seed) * 0.42 * u + 0.18 * u;
+        half_w = width * 0.5 * (1.0 - u * 0.78);
+        y = base.y + lerp(-half_w, half_w, t) - u * u * 0.35;
+        // Gold center stripe on red pennant
+        stripe = smoothstep(0.28, 0.36, t) * (1.0 - smoothstep(0.64, 0.72, t));
+        c = lerp_color(flag_red, flag_gold, stripe * 0.85);
+        (position: v3(x, y, z), color: c)
+    })
+}
+
+fn build_masts_and_sails(seed: int) -> Surface {
+    yard_yaw = 0.22; // Slight dynamic angle catching a starboard quartering wind
+
+    // --- Bowsprit ---
+    bs_base = v3(0.0, 4.75, 11.4);
+    bs_tip = v3(0.0, 9.85, 25.8);
+    bowsprit = tapered_spar(bs_base, bs_tip, 0.36, 0.15, pine_spar, 14);
+    bs_yard_pos = lerp3(bs_base, bs_tip, 0.62);
+    bs_s = build_yard_with_sail(v3(bs_yard_pos.x, bs_yard_pos.y - 0.16, bs_yard_pos.z), 3.0, 2.7, 0.85, yard_yaw * 0.8, 0.105, false, seed + 1);
+
+    // --- Foremast (z = +7.8) ---
+    fore_z = 7.8;
+    fore_lower = cyl_y(0.0, 3.4, 12.6, fore_z, 0.42, 0.30, 14, pine_spar);
+    fore_top = build_crows_nest(0.0, 12.6, fore_z, 1.05, 1.38, 0.95);
+    fore_mid = cyl_y(0.0, 12.5, 18.2, fore_z - 0.15, 0.26, 0.18, 12, pine_spar);
+    fore_upper = cyl_y(0.0, 18.1, 21.8, fore_z - 0.25, 0.16, 0.09, 10, pine_spar);
+    fore_s1 = build_yard_with_sail(v3(0.0, 11.4, fore_z + 0.35), 5.6, 5.2, 1.55, yard_yaw, 0.16, true, seed + 3);
+    fore_s2 = build_yard_with_sail(v3(0.0, 17.4, fore_z + 0.20), 4.2, 4.1, 1.18, yard_yaw, 0.125, false, seed + 4);
+    fore_s3 = build_yard_with_sail(v3(0.0, 20.9, fore_z + 0.05), 2.5, 2.2, 0.65, yard_yaw, 0.09, false, seed + 5);
+
+    // --- Mainmast (z = -0.4, tallest) ---
+    main_z = -0.4;
+    main_lower = cyl_y(0.0, 3.4, 14.2, main_z, 0.50, 0.36, 16, pine_spar);
+    main_top = build_crows_nest(0.0, 14.2, main_z, 1.25, 1.62, 1.05);
+    main_mid = cyl_y(0.0, 14.1, 21.0, main_z - 0.18, 0.30, 0.21, 12, pine_spar);
+    main_upper = cyl_y(0.0, 20.9, 25.4, main_z - 0.28, 0.18, 0.10, 10, pine_spar);
+    main_s1 = build_yard_with_sail(v3(0.0, 12.9, main_z + 0.42), 7.2, 6.6, 1.95, yard_yaw, 0.19, true, seed + 7);
+    main_s2 = build_yard_with_sail(v3(0.0, 20.1, main_z + 0.22), 5.3, 5.1, 1.48, yard_yaw, 0.145, true, seed + 8);
+    main_s3 = build_yard_with_sail(v3(0.0, 24.3, main_z + 0.05), 3.2, 2.6, 0.80, yard_yaw, 0.10, false, seed + 9);
+
+    // --- Mizzenmast (z = -8.6) ---
+    miz_z = -8.6;
+    miz_lower = cyl_y(0.0, 5.4, 12.8, miz_z, 0.32, 0.22, 12, pine_spar);
+    miz_top = build_crows_nest(0.0, 12.8, miz_z, 0.82, 1.08, 0.82);
+    miz_upper = cyl_y(0.0, 12.7, 18.8, miz_z - 0.12, 0.19, 0.10, 10, pine_spar);
+    miz_lat = build_lateen_sail(miz_z, 11.8, 0.18);
+
+    // Golden masthead finials
+    finials = combine([
+        cyl_y(0.0, 21.8, 22.35, fore_z - 0.25, 0.13, 0.04, 10, brass_gold),
+        cyl_y(0.0, 25.4, 26.15, main_z - 0.28, 0.16, 0.05, 10, brass_gold),
+        cyl_y(0.0, 18.8, 19.35, miz_z - 0.12, 0.12, 0.04, 10, brass_gold),
+    ]) |> material(name: "masthead_gold", roughness: 0.26, metallic: 0.88);
+
+    // Flowing masthead pennants & stern ensign (raised cleanly above center lantern)
+    flags = combine([
+        build_pennant(v3(0.0, 21.55, fore_z - 0.30), 4.8, 0.58, 1),
+        build_pennant(v3(0.0, 25.10, main_z - 0.35), 6.2, 0.72, 2),
+        build_pennant(v3(0.0, 18.55, miz_z - 0.18), 4.2, 0.52, 3),
+        build_pennant(v3(0.0, 10.65, -15.35), 3.8, 1.25, 4),
+    ]) |> material(name: "flags_cloth", roughness: 0.85, metallic: 0.0, sheen_color: flag_red, sheen_roughness: 0.65);
+
+    // Flagstaff at the stern
+    flagstaff = tapered_spar(v3(0.0, 7.65, -14.2), v3(0.0, 11.35, -15.55), 0.085, 0.048, pine_spar, 8);
+
+    spars = combine([
+        bowsprit, bs_s.yard,
+        fore_lower, fore_top, fore_mid, fore_upper, fore_s1.yard, fore_s2.yard, fore_s3.yard,
+        main_lower, main_top, main_mid, main_upper, main_s1.yard, main_s2.yard, main_s3.yard,
+        miz_lower, miz_top, miz_upper, miz_lat.yard,
+        flagstaff,
+    ]) |> material(name: "masts_spars", roughness: 0.72, metallic: 0.03);
+
+    sails = combine([
+        bs_s.sail,
+        fore_s1.sail, fore_s2.sail, fore_s3.sail,
+        main_s1.sail, main_s2.sail, main_s3.sail,
+        miz_lat.sail,
+    ]) |> material(name: "sails_canvas", roughness: 0.88, metallic: 0.0, sheen_color: canvas_sail, sheen_roughness: 0.7);
+
+    combine([spars, sails, finials, flags])
+}
+
+// --- Rigging: Shrouds, Ratlines, Channels, and Standing Stays ---
+
+fn build_rigging() -> Surface {
+    // Channel ledges projecting outside hull sides for shroud deadeyes
+    channels = fn(side: float) -> Surface {
+        fore_ch = box_mesh(min_f(side * 3.1, side * 3.95), max_f(side * 3.1, side * 3.95), 4.02, 4.22, 5.2, 8.2, oak_dark);
+        main_ch = box_mesh(min_f(side * 3.55, side * 4.45), max_f(side * 3.55, side * 4.45), 3.92, 4.12, -2.9, 0.6, oak_dark);
+        miz_ch = box_mesh(min_f(side * 2.55, side * 3.35), max_f(side * 2.55, side * 3.35), 5.62, 5.82, -10.3, -7.8, oak_dark);
+        combine([fore_ch, main_ch, miz_ch])
+    };
+
+    // Shroud fan + horizontal ratlines for one mast & one side
+    shroud_fan = fn(mast_z: float, top_y: float, top_r: float, ch_x: float, ch_y: float, z_lo: float, z_hi: float, count: int, side: float) -> Surface {
+        lines = combine(range(0, count) |>> fn(i: int) -> Surface {
+            t = if count > 1 { i / (count - 1.0) } else { 0.5 };
+            p_bot = v3(side * ch_x, ch_y, lerp(z_lo, z_hi, t));
+            p_top = v3(side * top_r * 0.62, top_y, mast_z + lerp(-0.35, 0.35, t));
+            rope_segment(p_bot, p_top, 0.032, rope_tar, 5)
+        });
+        // Horizontal ratline rungs
+        rungs = combine(range(1, 9) |>> fn(j: int) -> Surface {
+            vt = j / 9.0;
+            p_a = lerp3(v3(side * ch_x, ch_y, z_lo), v3(side * top_r * 0.62, top_y, mast_z - 0.35), vt);
+            p_b = lerp3(v3(side * ch_x, ch_y, z_hi), v3(side * top_r * 0.62, top_y, mast_z + 0.35), vt);
+            rope_segment(p_a, p_b, 0.018, rope_tar, 4)
+        });
+        combine([lines, rungs])
+    };
+
+    all_shrouds = combine([
+        shroud_fan(7.8, 12.6, 0.95, 3.85, 4.18, 5.4, 8.0, 5, 1.0),
+        shroud_fan(7.8, 12.6, 0.95, 3.85, 4.18, 5.4, 8.0, 5, -1.0),
+        shroud_fan(-0.4, 14.2, 1.15, 4.35, 4.08, -2.7, 0.4, 6, 1.0),
+        shroud_fan(-0.4, 14.2, 1.15, 4.35, 4.08, -2.7, 0.4, 6, -1.0),
+        shroud_fan(-8.6, 12.8, 0.78, 3.25, 5.78, -10.1, -8.0, 4, 1.0),
+        shroud_fan(-8.6, 12.8, 0.78, 3.25, 5.78, -10.1, -8.0, 4, -1.0),
+    ]);
+
+    // Standing longitudinal stays between bowsprit, foremast, mainmast, and mizzenmast
+    stays = combine([
+        catenary_rope(v3(0.0, 9.65, 25.0), v3(0.0, 21.1, 7.6), 0.35, 0.036, rope_tar, 14),
+        catenary_rope(v3(0.0, 7.95, 20.4), v3(0.0, 17.8, 7.7), 0.25, 0.042, rope_tar, 14),
+        catenary_rope(v3(0.0, 5.20, 13.0), v3(0.0, 12.6, 7.8), 0.18, 0.055, rope_tar, 12),
+        catenary_rope(v3(0.0, 12.6, 7.8), v3(0.0, 14.2, -0.4), 0.30, 0.052, rope_tar, 14),
+        catenary_rope(v3(0.0, 17.9, 7.7), v3(0.0, 20.7, -0.55), 0.32, 0.038, rope_tar, 14),
+        catenary_rope(v3(0.0, 21.2, 7.55), v3(0.0, 24.8, -0.65), 0.34, 0.030, rope_tar, 14),
+        catenary_rope(v3(0.0, 14.2, -0.4), v3(0.0, 12.8, -8.6), 0.26, 0.044, rope_tar, 12),
+        catenary_rope(v3(0.0, 20.7, -0.55), v3(0.0, 18.5, -8.7), 0.28, 0.034, rope_tar, 12),
+        // Stern backstay from mizzenmast head to taffrail
+        catenary_rope(v3(0.0, 18.5, -8.7), v3(0.0, 7.85, -14.2), 0.22, 0.034, rope_tar, 12),
+        // Bowsprit bobstay anchoring bowsprit to the stempost
+        rope_segment(v3(0.0, 1.85, 13.0), v3(0.0, 6.35, 16.5), 0.048, rope_tar, 6),
+    ]);
+
+    // Yard lift lines suspending major yards from mastheads above
+    yard_lifts = fn(center: Vec3, half_width: float, yaw: float, head: Vec3) -> Surface {
+        dx = v3(cos(yaw), 0.0, -sin(yaw));
+        p_l = sub3(center, scale3(dx, half_width * 0.96));
+        p_r = add3(center, scale3(dx, half_width * 0.96));
+        combine([
+            rope_segment(p_l, head, 0.020, rope_tar, 4),
+            rope_segment(p_r, head, 0.020, rope_tar, 4),
+        ])
+    };
+    lifts = combine([
+        yard_lifts(v3(0.0, 11.4, 8.15), 5.6, 0.22, v3(0.0, 12.6, 7.8)),
+        yard_lifts(v3(0.0, 17.4, 8.00), 4.2, 0.22, v3(0.0, 18.3, 7.65)),
+        yard_lifts(v3(0.0, 12.9, 0.02), 7.2, 0.22, v3(0.0, 14.2, -0.4)),
+        yard_lifts(v3(0.0, 20.1, -0.18), 5.3, 0.22, v3(0.0, 21.1, -0.55)),
+        yard_lifts(v3(0.0, 24.3, -0.35), 3.2, 0.22, v3(0.0, 25.4, -0.68)),
+    ]);
+
+    ch_m = combine([channels(1.0), channels(-1.0)]) |> material(name: "rigging_channels", roughness: 0.80, metallic: 0.03);
+    ropes_m = combine([all_shrouds, stays, lifts]) |> material(name: "rigging_ropes", roughness: 0.90, metallic: 0.0);
+
+    combine([ch_m, ropes_m])
+}
+
+// --- Entry Point ---
+
+fn main(seed: int = 42) -> Surface {
+    hull = build_hull_shell(seed);
+    decks = build_decks_and_superstructure(seed + 101);
+    ornaments = build_stern_ornaments();
+    beakhead = build_beakhead();
+    artillery = build_broadside_artillery();
+    rig_and_sails = build_masts_and_sails(seed + 202);
+    rigging = build_rigging();
+
+    combine([hull, decks, ornaments, beakhead, artillery, rig_and_sails, rigging])
+}
