@@ -403,6 +403,7 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 
 	/// Applies `iterations` passes of volume-preserving Taubin smoothing (`strength` in `0..0.8`)
 	/// to each submesh of `surface`, pinning open boundary vertices and recomputing smooth normals.
+	/// Optional `weight(pos) -> float` (`0..1`) scales smoothing per vertex (e.g. to pin bony landmarks).
 	register(
 		env,
 		"smooth_mesh",
@@ -422,13 +423,59 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 				ty: nospan(f32::expected_type()),
 				default: Some(nospan(crate::ast::Expr::Float(0.5))),
 			},
+			Parameter {
+				name: nospan("weight"),
+				ty: nospan(Type::anonymous(TypeKind::Function {
+					parameter_types: vec![nospan(vec3::expected_type())],
+					return_type: Box::new(nospan(f32::expected_type())),
+				})),
+				default: Some(nospan(crate::ast::Expr::Bool(false))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
-		|_, args: &mut Args| {
+		|env, args: &mut Args| {
 			let surface = args.get::<Rc<Surface>>("surface")?;
 			let iterations = args.get_or::<i64>("iterations", 2)?.clamp(0, 64) as usize;
 			let strength = args.get_or("strength", 0.5f32)?;
-			let out = crate::sculpt::smooth_surface(&surface, iterations, strength);
+			let weight_fn = args
+				.named::<Value>("weight")?
+				.filter(|v| !matches!(v, Value::Bool(false)));
+			let out = if let Some(weight_fn) = weight_fn {
+				let span = args.call_span;
+				let make_vec3 = |v: [f32; 3]| {
+					Value::Record(Rc::new(vec![
+						("x", Value::Float(v[0])),
+						("y", Value::Float(v[1])),
+						("z", Value::Float(v[2])),
+					]))
+				};
+				let mut weights_all: Vec<Vec<f32>> = Vec::with_capacity(surface.submeshes.len());
+				for sm in &surface.submeshes {
+					let mut ws = Vec::with_capacity(sm.positions.len());
+					for &pos in &sm.positions {
+						let call_args = [crate::eval::EvaluatedArg {
+							name: None,
+							value: Spanned::new(make_vec3(pos), span),
+							span,
+						}];
+						let res = env.invoke_callable(
+							Spanned::new(weight_fn.clone(), span),
+							&call_args,
+							span,
+						)?;
+						ws.push(f32::from_value(&res, span)?.clamp(0.0, 1.0));
+					}
+					weights_all.push(ws);
+				}
+				crate::sculpt::smooth_surface_weighted(
+					&surface,
+					iterations,
+					strength,
+					Some(&weights_all),
+				)
+			} else {
+				crate::sculpt::smooth_surface(&surface, iterations, strength)
+			};
 			Ok(Value::Surface(Rc::new(out)))
 		},
 	);

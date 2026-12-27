@@ -332,6 +332,15 @@ fn recompute_submesh_normals(sm: &mut crate::surface::SubMesh) {
 /// normals relative to its closest signed distance so closed 3D volumes (such as
 /// eyebrows, straps, or armor plates) retain their thickness instead of flattening.
 pub fn smooth_surface(surface: &Surface, iterations: usize, strength: f32) -> Surface {
+	smooth_surface_weighted(surface, iterations, strength, None)
+}
+
+pub fn smooth_surface_weighted(
+	surface: &Surface,
+	iterations: usize,
+	strength: f32,
+	weights_per_submesh: Option<&[Vec<f32>]>,
+) -> Surface {
 	let mut out = surface.clone();
 	if iterations == 0 || strength <= 0.0 {
 		return out;
@@ -339,11 +348,12 @@ pub fn smooth_surface(surface: &Surface, iterations: usize, strength: f32) -> Su
 	let lambda = strength.clamp(0.0, 0.8);
 	// Classic Taubin negative pass coefficient (mu < -lambda) prevents volume shrinkage.
 	let mu = -lambda * 1.04;
-	for sm in &mut out.submeshes {
+	for (sm_idx, sm) in out.submeshes.iter_mut().enumerate() {
 		let nv = sm.positions.len();
 		if nv == 0 || sm.indices.is_empty() {
 			continue;
 		}
+		let sm_weights = weights_per_submesh.and_then(|list| list.get(sm_idx));
 		let mut neighbors: Vec<Vec<usize>> = vec![Vec::new(); nv];
 		let mut edge_count: std::collections::HashMap<(usize, usize), usize> =
 			std::collections::HashMap::with_capacity(sm.indices.len() * 2);
@@ -381,6 +391,14 @@ pub fn smooth_surface(surface: &Surface, iterations: usize, strength: f32) -> Su
 						next_positions[vi] = sm.positions[vi];
 						continue;
 					}
+					let w = sm_weights
+						.and_then(|ws| ws.get(vi).copied())
+						.unwrap_or(1.0)
+						.clamp(0.0, 1.0);
+					if w <= 1e-5 {
+						next_positions[vi] = sm.positions[vi];
+						continue;
+					}
 					let p = sm.positions[vi];
 					let mut avg = [0.0f32; 3];
 					for &ni in &neighbors[vi] {
@@ -389,10 +407,11 @@ pub fn smooth_surface(surface: &Surface, iterations: usize, strength: f32) -> Su
 						avg[2] += sm.positions[ni][2];
 					}
 					let inv = 1.0 / neighbors[vi].len() as f32;
+					let scaled_factor = factor * w;
 					next_positions[vi] = [
-						p[0] + factor * (avg[0] * inv - p[0]),
-						p[1] + factor * (avg[1] * inv - p[1]),
-						p[2] + factor * (avg[2] * inv - p[2]),
+						p[0] + scaled_factor * (avg[0] * inv - p[0]),
+						p[1] + scaled_factor * (avg[1] * inv - p[1]),
+						p[2] + scaled_factor * (avg[2] * inv - p[2]),
 					];
 				}
 				std::mem::swap(&mut sm.positions, &mut next_positions);
