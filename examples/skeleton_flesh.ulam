@@ -945,8 +945,8 @@ fn fascia_fat_field(point: Vec3) -> float {
         0.078,
         -0.78,
         0.72,
-        0.0562,
-        0.0497,
+        0.0462,
+        0.0397,
     );
     infraglute_ham = scalis_segment(p, v3(0.088, 0.928, -0.056), v3(0.098, 0.760, -0.046), 0.0475, 0.0367);
 
@@ -989,8 +989,8 @@ fn fascia_fat_field(point: Vec3) -> float {
         0.078,
         -0.78,
         0.72,
-        0.0562,
-        0.0497,
+        0.0462,
+        0.0397,
     );
 
     neck_platysma + neck_trap_fill
@@ -1251,10 +1251,10 @@ fn apply_regional_soft_tissue_fit(surface: Surface) -> Surface {
             ax = abs(px);
             sign = if px >= 0.0 { 1.0 } else { -1.0 };
 
-            // Neck: neck_rad_scale = 1.037 (0.96 * 1.080), neck_z_off = -0.010 (-0.004 - 0.006)
+            // Neck: neck_rad_scale = 0.954 (1.037 * 0.920), neck_z_off = -0.010 (kept flush with occiput)
             w_neck = smoothstep(1.48, 1.52, py) * smoothstep(1.66, 1.62, py) * smoothstep(0.14, 0.09, ax);
-            nx1 = if w_neck > 0.0 { lerp(px, px * 1.037, w_neck) } else { px };
-            nz1 = if w_neck > 0.0 { lerp(pz, -0.020 + (pz + 0.020) * 1.037 - 0.010, w_neck) } else { pz };
+            nx1 = if w_neck > 0.0 { lerp(px, px * 0.954, w_neck) } else { px };
+            nz1 = if w_neck > 0.0 { lerp(pz, -0.020 + (pz + 0.020) * 0.954 - 0.010, w_neck) } else { pz };
 
             // Upper arm: upper_arm_rad_scale = 1.058
             w_uarm = smoothstep(1.22, 1.28, py) * smoothstep(1.52, 1.46, py) * smoothstep(0.18, 0.22, ax) * smoothstep(0.45, 0.40, ax);
@@ -1272,9 +1272,9 @@ fn apply_regional_soft_tissue_fit(surface: Surface) -> Surface {
             nx3 = if w_calf > 0.0 { lerp(nx2, ca_x + (nx2 - ca_x) * 1.164, w_calf) } else { nx2 };
             nz3 = if w_calf > 0.0 { lerp(nz2, ca_z + (nz2 - ca_z) * 1.164, w_calf) } else { nz2 };
 
-            // Pelvis: pelvis_scale_x = 0.882 (0.84 * 1.050), front_z = +0.010, back_z = -0.014
+            // Pelvis: pelvis_scale_x = 0.926 (0.882 * 1.050), front_z = +0.010, back_z = -0.014
             w_pelv = smoothstep(0.88, 0.94, py) * smoothstep(1.14, 1.08, py) * smoothstep(0.24, 0.17, ax);
-            nx4 = if w_pelv > 0.0 { nx3 * lerp(1.0, 0.882, w_pelv) } else { nx3 };
+            nx4 = if w_pelv > 0.0 { nx3 * lerp(1.0, 0.926, w_pelv) } else { nx3 };
             nz4 = if w_pelv > 0.0 {
                 nz3 + (0.010 * smoothstep(-0.02, 0.05, nz3) - 0.014 * smoothstep(0.02, -0.05, nz3)) * w_pelv
             } else {
