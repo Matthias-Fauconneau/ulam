@@ -111,9 +111,9 @@ fn build_head_neck_muscles() -> Surface {
         );
         // Upper trapezius anchored into lower occipital / upper cervical spine down to acromion
         trap_up = make_muscle(
-            v3(sign * 0.014, 1.640, -0.044),
+            v3(sign * 0.012, 1.616, -0.034),
             v3(sign * 0.184, 1.502, -0.036),
-            0.0125, 0.0090, 0.010, 0.012, 0.58, -0.006, -sign * 0.012, 0.14, 0.14,
+            0.0125, 0.0090, 0.010, 0.012, 0.58, -0.006, -sign * 0.008, 0.14, 0.14,
             v3(0.0, 0.0, -1.0), 12,
         );
         // Subtle masseter (jaw muscle pad, seated on refitted mandibular ramus)
@@ -649,36 +649,28 @@ fn build_neck_collar_bridge(
     loop_bot = sample_neck_loop(body_only, y: y_bot, center_z: -0.018, res_u: res_u);
     loop_top = sample_neck_loop(head_upper, y: y_top, center_z: -0.006, res_u: res_u);
 
-    vertices = range(0, res_v * res_u) |>> fn(vi: int) -> Vec3 {
-        iv = int(floor(vi / res_u));
-        iu = vi - iv * res_u;
-        t = iv / (res_v - 1);
-        p0 = loop_bot.points[iu].position;
-        p1 = loop_top.points[iu].position;
-        n0 = loop_bot.points[iu].normal;
-        n1 = loop_top.points[iu].normal;
+    field = fn(u: float, t: float) -> Vertex {
+        idx_f = clamp(u, 0.0, 1.0) * res_u;
+        i0 = int(floor(idx_f)) % res_u;
+        i1 = (i0 + 1) % res_u;
+        frac = idx_f - floor(idx_f);
+        p0 = lerp3(loop_bot.points[i0].position, loop_bot.points[i1].position, frac);
+        p1 = lerp3(loop_top.points[i0].position, loop_top.points[i1].position, frac);
+        n0 = norm3(lerp3(loop_bot.points[i0].normal, loop_bot.points[i1].normal, frac));
+        n1 = norm3(lerp3(loop_top.points[i0].normal, loop_top.points[i1].normal, frac));
 
-        // Smooth S-curve easing along Y with 0.8 mm overlap tucked into both rings
         st = smoothstep(0.0, 1.0, t);
         pos_raw = lerp3(p0, p1, st);
         n_blend = norm3(lerp3(n0, n1, st));
-        end_tuck = (smoothstep(0.14, 0.0, t) + smoothstep(0.86, 1.0, t)) * 0.0008;
-        v3(
-            pos_raw.x - n_blend.x * end_tuck,
+        swell = sin(t * pi) * 0.0045;
+        pos = v3(
+            pos_raw.x + n_blend.x * swell,
             pos_raw.y,
-            pos_raw.z - n_blend.z * end_tuck,
-        )
+            pos_raw.z + n_blend.z * swell,
+        );
+        (position: pos, color: skin_color)
     };
-    quads = range(0, (res_v - 1) * res_u) |>> fn(qi: int) -> Quad {
-        iv = int(floor(qi / res_u));
-        iu = qi - iv * res_u;
-        iu_next = (iu + 1) % res_u;
-        r0 = iv * res_u;
-        r1 = (iv + 1) * res_u;
-        quad(r0 + iu, r0 + iu_next, r1 + iu_next, r1 + iu)
-    };
-    quad_mesh(vertices, quads, loops: [], subdivide: 1, color: skin_color, name: "neck_collar")
-        |> orient_outward()
+    gridmesh(field, res_u, res_v)
 }
 
 fn build_translucent_skin(
@@ -711,9 +703,11 @@ fn build_translucent_skin(
     // - Head + face + ears use the true-3D sculpted Catmull-Clark + smooth_union head from `head.ulam`
     //   (`build_crisp_head_skin`), with real sculpted ears, wrapped eyelids, alar/nostril cavities,
     //   and conformal Cupid's-bow lips.
-    // - Both halves are sliced cleanly at `neck_cut_y = 1.608` with `cut_by_field` to eliminate
-    //   sawtooth jagged triangle seams.
-    neck_cut_y = 1.608;
+    // - Both halves are sliced cleanly below the chin (`body_cut_y = 1.600`, `head_cut_y = 1.608`)
+    //   and bridged by `build_neck_collar_bridge` + `ensure_clearance` so the chin stays intact
+    //   and neither `trap_up` nor `scm` pokes through the collar.
+    body_cut_y = 1.600;
+    head_cut_y = 1.608;
     head_core = build_head_envelope(head_cage_scale, head_cage_y_off, head_cage_z_off, t_skin);
     body_mesh = morph_wrap_mesh(
         combine([ecorche_body, head_core]),
@@ -764,10 +758,10 @@ fn build_translucent_skin(
         )
         |> smooth_mesh(iterations: 8, strength: 0.52, weight: soft_weight)
         |> cut_by_field(field: fn(pos: Vec3) -> float {
-            pos.y - neck_cut_y
+            pos.y - body_cut_y
         }, threshold: 0.0)
         |> split_by_region(region: fn(pos: Vec3) -> string {
-            if pos.y > neck_cut_y && abs(pos.x) < 0.125 {
+            if pos.y > body_cut_y && abs(pos.x) < 0.125 {
                 "hidden_head"
             } else {
                 "body"
@@ -781,17 +775,17 @@ fn build_translucent_skin(
         head_cage_y_off,
         head_cage_z_off,
         skin_color,
-        neck_cut_y,
+        head_cut_y,
     );
     neck_collar = build_neck_collar_bridge(
         body_only,
         head_skin,
         skin_color,
-        y_bot: 1.592,
-        y_top: 1.634,
+        y_bot: body_cut_y - 0.004,
+        y_top: head_cut_y + 0.008,
         res_u: 64,
-        res_v: 10,
-    );
+        res_v: 12,
+    ) |> ensure_clearance(ecorche_body, clearance: 0.006, max_dist: 0.06);
     mesh = combine([body_only, neck_collar, head_skin])
         |> merge_submeshes(name: "skin");
     if is_opaque {
