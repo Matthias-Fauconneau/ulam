@@ -474,7 +474,24 @@ fn build_scapulae() -> Surface {
 
         glenoid = make_sphere_bone(v3(sign * 0.188, 1.488, -0.022), 0.018, 0.022, 0.018, 10, 8, -0.10);
 
-        combine([gridmesh(blade, 12, 12), spine, glenoid])
+        // Coracoid process projecting anteriorly-medially beneath the lateral clavicle
+        // (origin/insertion anchor for pectoralis minor and short head of biceps).
+        coracoid = make_long_bone(
+            v3(sign * 0.168, 1.498, -0.036),
+            v3(sign * 0.144, 1.474, -0.004),
+            0.006,
+            0.007,
+            0.008,
+            0.55,
+            1.20,
+            0.0,
+            v3(0.0, 1.0, 0.0),
+            8,
+            8,
+            0.06,
+        );
+
+        combine([gridmesh(blade, 12, 12), spine, glenoid, coracoid])
     };
     combine([build_side(1.0), build_side(-1.0)])
         |> merge_submeshes(name: "scapulae")

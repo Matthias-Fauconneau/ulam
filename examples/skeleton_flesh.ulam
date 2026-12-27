@@ -134,24 +134,76 @@ fn build_head_neck_muscles() -> Surface {
 
 fn build_torso_muscles() -> Surface {
     build_side = fn(sign: float) -> Surface {
-        // Pectoralis major (sweeping flush to human.usdc shoulder x=0.203, z=-0.022)
+        // Pectoralis major: broad clavicular head + overlapping sternocostal fan
+        // Uses hint_fwd=(0,0,1) so rx_belly = vertical strap width and rz_belly = flat AP thickness,
+        // sweeping flush to human.usdc shoulder (x=0.203, z=-0.022) without a hollow under the clavicle.
+        pec_clav_med = make_muscle(
+            v3(sign * 0.022, 1.490, 0.028),
+            v3(sign * 0.188, 1.442, -0.002),
+            0.032, 0.015, 0.020, 0.013, 0.34, 0.012, 0.0, 0.10, 0.22,
+            v3(0.0, 0.0, 1.0), 20, 14, 14,
+        );
+        pec_clav_lat = make_muscle(
+            v3(sign * 0.088, 1.492, 0.012),
+            v3(sign * 0.186, 1.446, -0.006),
+            0.030, 0.014, 0.019, 0.012, 0.36, 0.010, 0.0, 0.10, 0.22,
+            v3(0.0, 0.0, 1.0), 35, 14, 14,
+        );
         pec_up = make_muscle(
-            v3(sign * 0.016, 1.494, 0.045),
-            v3(sign * 0.192, 1.438, -0.001),
-            0.0302, 0.0134, 0.018, 0.012, 0.36, 0.012, 0.0, 0.10, 0.22,
-            v3(0.0, 1.0, 0.0), 20, 14, 14,
+            v3(sign * 0.016, 1.466, 0.044),
+            v3(sign * 0.192, 1.436, -0.001),
+            0.034, 0.016, 0.022, 0.013, 0.36, 0.014, 0.0, 0.10, 0.22,
+            v3(0.0, 0.0, 1.0), 36, 14, 14,
         );
         pec_mid = make_muscle(
-            v3(sign * 0.014, 1.442, 0.061),
-            v3(sign * 0.193, 1.428, -0.005),
-            0.0353, 0.0151, 0.020, 0.012, 0.34, 0.016, 0.0, 0.08, 0.22,
-            v3(0.0, 1.0, 0.0), 21, 14, 14,
+            v3(sign * 0.014, 1.432, 0.056),
+            v3(sign * 0.193, 1.426, -0.005),
+            0.038, 0.017, 0.024, 0.013, 0.34, 0.016, 0.0, 0.08, 0.22,
+            v3(0.0, 0.0, 1.0), 21, 14, 14,
         );
         pec_low = make_muscle(
-            v3(sign * 0.020, 1.390, 0.067),
-            v3(sign * 0.192, 1.418, -0.007),
-            0.0302, 0.0134, 0.018, 0.012, 0.34, 0.014, 0.0, 0.08, 0.24,
-            v3(0.0, 1.0, 0.0), 22, 14, 14,
+            v3(sign * 0.020, 1.390, 0.060),
+            v3(sign * 0.192, 1.416, -0.007),
+            0.033, 0.015, 0.021, 0.012, 0.34, 0.014, 0.0, 0.08, 0.24,
+            v3(0.0, 0.0, 1.0), 22, 14, 14,
+        );
+
+        // Deep anterior chest stabilizers: subclavius, pectoralis minor, and upper intercostal fill
+        subclavius = make_muscle(
+            v3(sign * 0.028, 1.484, 0.014),
+            v3(sign * 0.156, 1.490, -0.018),
+            0.014, 0.011, 0.009, 0.008, 0.48, 0.004, 0.0, 0.12, 0.14,
+            v3(0.0, 0.0, 1.0), 37, 10, 10,
+        );
+        pec_minor_a = make_muscle(
+            v3(sign * 0.064, 1.404, 0.038),
+            v3(sign * 0.144, 1.474, -0.004),
+            0.022, 0.011, 0.015, 0.009, 0.44, 0.006, 0.0, 0.10, 0.18,
+            v3(0.0, 0.0, 1.0), 38, 12, 12,
+        );
+        pec_minor_b = make_muscle(
+            v3(sign * 0.086, 1.384, 0.030),
+            v3(sign * 0.144, 1.474, -0.004),
+            0.018, 0.010, 0.013, 0.008, 0.44, 0.005, 0.0, 0.10, 0.18,
+            v3(0.0, 0.0, 1.0), 39, 10, 12,
+        );
+        intercostal_1 = make_muscle(
+            v3(sign * 0.024, 1.476, 0.020),
+            v3(sign * 0.108, 1.464, -0.002),
+            0.018, 0.009, 0.013, 0.011, 0.50, 0.006, 0.0, 0.08, 0.08,
+            v3(0.0, 0.0, 1.0), 62, 10, 10,
+        );
+        intercostal_2 = make_muscle(
+            v3(sign * 0.024, 1.442, 0.034),
+            v3(sign * 0.122, 1.428, 0.002),
+            0.020, 0.010, 0.014, 0.012, 0.50, 0.008, 0.0, 0.08, 0.08,
+            v3(0.0, 0.0, 1.0), 63, 10, 10,
+        );
+        intercostal_3 = make_muscle(
+            v3(sign * 0.026, 1.404, 0.044),
+            v3(sign * 0.128, 1.392, 0.006),
+            0.020, 0.010, 0.014, 0.012, 0.50, 0.008, 0.0, 0.08, 0.08,
+            v3(0.0, 0.0, 1.0), 64, 10, 10,
         );
 
         // Rectus abdominis (tucked inward to match human.usdc tapered chest-to-waist profile)
@@ -218,7 +270,7 @@ fn build_torso_muscles() -> Surface {
             v3(0.0, 0.0, -1.0), 34, 12, 10,
         );
 
-        combine([pec_up, pec_mid, pec_low, ab1, ab2, ab3, ab4, oblique_a, oblique_b, lat_up, lat_low, trap_mid, trap_low, erector, infra])
+        combine([pec_clav_med, pec_clav_lat, pec_up, pec_mid, pec_low, subclavius, pec_minor_a, pec_minor_b, intercostal_1, intercostal_2, intercostal_3, ab1, ab2, ab3, ab4, oblique_a, oblique_b, lat_up, lat_low, trap_mid, trap_low, erector, infra])
     };
     combine([build_side(1.0), build_side(-1.0)])
 }
@@ -228,7 +280,8 @@ fn build_torso_muscles() -> Surface {
 fn build_arm_muscles() -> Surface {
     build_side = fn(sign: float) -> Surface {
         // Aligned to examples/human.usdc A-pose: shoulder (±0.203,1.484,-0.022) -> elbow (±0.398,1.269,-0.015) -> wrist (±0.532,1.139,0.176)
-        delt_ant = make_muscle(v3(sign * 0.178, 1.518, 0.002), v3(sign * 0.282, 1.396, -0.012), 0.0269, 0.0250, 0.016, 0.010, 0.38, 0.012, sign * 0.012, 0.12, 0.20, v3(0.0, 0.0, 1.0), 40);
+        // Anterior deltoid originates along the lateral third of the clavicle, meeting pec_clav across a shallow deltopectoral groove.
+        delt_ant = make_muscle(v3(sign * 0.138, 1.500, -0.014), v3(sign * 0.278, 1.396, -0.012), 0.0275, 0.0255, 0.016, 0.010, 0.38, 0.014, sign * 0.010, 0.12, 0.20, v3(0.0, 0.0, 1.0), 40);
         delt_lat = make_muscle(v3(sign * 0.203, 1.526, -0.022), v3(sign * 0.288, 1.392, -0.016), 0.0326, 0.0307, 0.018, 0.011, 0.34, 0.0, sign * 0.022, 0.10, 0.22, v3(0.0, 0.0, 1.0), 41);
         delt_post = make_muscle(v3(sign * 0.186, 1.512, -0.056), v3(sign * 0.282, 1.398, -0.022), 0.0269, 0.0250, 0.016, 0.010, 0.38, -0.012, sign * 0.012, 0.12, 0.20, v3(0.0, 0.0, 1.0), 42);
 
@@ -329,37 +382,17 @@ fn bony_anchor_pin(pos: Vec3) -> float {
     clamp(max_f(max_f(max_f(p_head, p_clav), max_f(p_stern, p_iliac)), max_f(max_f(p_knee, p_shin), p_spine)), 0.0, 1.0)
 }
 
-fn apply_pinned_tension_drape(surface: Surface) -> Surface {
-    surface
-        |> map_vertices(
-            recompute_normals: true,
-            field: fn(pos: Vec3, norm: Vec3, _uv: uv, color: Color) -> (position: Vec3, color: Color) {
-                pin = bony_anchor_pin(pos);
-                free = 1.0 - pin;
-                ax = abs(pos.x);
-
-                // Soft-tissue regions carry slightly more organic drape weight
-                is_soft_ab = smoothstep(0.88, 0.96, pos.y) * smoothstep(1.22, 1.10, pos.y) * smoothstep(0.11, 0.03, ax) * smoothstep(0.02, 0.09, pos.z);
-                is_soft_glute = bump(pos.y, 0.895, 0.068) * smoothstep(-0.02, -0.09, pos.z) * bump(ax, 0.072, 0.055);
-                is_soft_pec = bump(pos.y, 1.352, 0.052) * smoothstep(0.04, 0.11, pos.z) * bump(ax, 0.085, 0.055);
-                is_soft_calf = bump(pos.y, 0.320, 0.085) * smoothstep(-0.01, -0.06, pos.z) * bump(ax, 0.072, 0.040);
-
-                // Mild gravity settle (1.2 - 3.6 mm max, never pushes sole below y = 0)
-                foot_lock = smoothstep(0.02, 0.08, pos.y);
-                gravity_drop = (0.0009 + 0.0026 * (is_soft_ab + is_soft_glute + is_soft_pec * 0.7 + is_soft_calf * 0.6)) * free * foot_lock;
-
-                // Subtle inward taut tension between bony anchors
-                tension_pull = 0.0014 * free * foot_lock;
-
-                new_pos = v3(
-                    pos.x - norm.x * tension_pull,
-                    max_f(0.0, pos.y - gravity_drop - norm.y * tension_pull * 0.5),
-                    pos.z - norm.z * tension_pull,
-                );
-                (position: new_pos, color: color)
-            },
-        )
-        |> smooth_mesh(iterations: 2, strength: 0.35)
+fn soft_transition_weight(pos: Vec3) -> float {
+    ax = abs(pos.x);
+    free = 1.0 - bony_anchor_pin(pos);
+    // Boost relaxation over soft muscle/fascia blend seams while leaving bony ridges crisp.
+    flanks = smoothstep(1.06, 1.12, pos.y) * smoothstep(1.36, 1.30, pos.y) * smoothstep(0.06, 0.12, ax) * smoothstep(0.22, 0.16, ax);
+    rectus_obliques = smoothstep(1.02, 1.08, pos.y) * smoothstep(1.36, 1.30, pos.y) * smoothstep(0.01, 0.05, pos.z) * smoothstep(0.16, 0.08, ax);
+    anterior_thigh = smoothstep(0.56, 0.64, pos.y) * smoothstep(0.98, 0.90, pos.y) * smoothstep(-0.02, 0.04, pos.z);
+    delt_pec_seam = bump(pos.y, 1.445, 0.055) * smoothstep(-0.02, 0.05, pos.z) * bump(ax, 0.165, 0.055);
+    neck_trap = smoothstep(1.48, 1.52, pos.y) * smoothstep(1.66, 1.60, pos.y) * smoothstep(0.20, 0.06, ax);
+    zone_boost = clamp(max_f(max_f(max_f(flanks, rectus_obliques), max_f(anterior_thigh, delt_pec_seam)), neck_trap), 0.0, 1.0);
+    clamp(free * (0.30 + 0.70 * zone_boost), 0.0, 1.0)
 }
 
 fn build_translucent_skin(
@@ -370,7 +403,6 @@ fn build_translucent_skin(
     t_skin: float,
     fat_glute: float,
     fat_abdomen: float,
-    skin_tension: float,
 ) -> Surface {
     is_opaque = skin_transmission <= 0.01;
     alpha_val = if is_opaque { 1.0 } else { clamp(1.0 - skin_transmission, 0.18, 0.72) };
@@ -429,15 +461,8 @@ fn build_translucent_skin(
                 )
             },
         )
-        // Sparse cotangent-weighted Bi-Laplacian ARAP vacuum drape pinned to bony landmarks
-        |> arap_tension(
-            pin: bony_anchor_pin,
-            iterations: 4,
-            tension: skin_tension,
-            gravity: v3(0.0, -0.0025, 0.0),
-            bi_laplacian: 0.32,
-            floor_y: 0.0,
-        );
+        // Relax heavily over soft muscle/fascia blend seams while pinning crisp bony ridges
+        |> smooth_mesh(iterations: 8, strength: 0.52, weight: soft_transition_weight);
     if is_opaque {
         mesh |> material(roughness: 0.48, metallic: 0.0, alpha_mode: "OPAQUE", name: "skin")
     } else {
@@ -468,6 +493,8 @@ fn fascia_fat_field(point: Vec3) -> float {
         + scalis_segment(p, v3(0.028, 1.564, -0.036), v3(0.132, 1.512, -0.028), 0.0289, 0.0243);
 
     // 2. Anterior trunk bridge (tucked back to match human.usdc waist taper)
+    infraclav_bridge = scalis_segment(p, v3(0.022, 1.486, 0.018), v3(0.162, 1.486, -0.012), 0.0230, 0.0205);
+    deltopec_bridge = scalis_segment(p, v3(0.118, 1.484, 0.002), v3(0.174, 1.436, -0.004), 0.0220, 0.0215);
     pec_bridge = scalis_segment(p, v3(0.024, 1.442, 0.038), v3(0.168, 1.430, 0.004), 0.0288, 0.0250);
     ab_upper = scalis_segment(p, v3(0.000, 1.376, 0.030), v3(0.000, 1.202, 0.026), 0.0595, 0.0546);
     ab_lower = scalis_segment(p, v3(0.000, 1.202, 0.026), v3(0.000, 0.990, 0.016), 0.0546, 0.0521);
@@ -554,7 +581,7 @@ fn fascia_fat_field(point: Vec3) -> float {
     );
 
     malar_buccal + jaw_submental + cranium_core + jaw_floor + neck_platysma + neck_trap_fill
-        + pec_bridge + ab_upper + ab_lower + ab_oblique_fill + inguinal_bridge
+        + infraclav_bridge + deltopec_bridge + pec_bridge + ab_upper + ab_lower + ab_oblique_fill + inguinal_bridge
         + axilla_bridge + flank_bridge + iliac_hip
         + back_upper + lumbar_sheet + glute_bridge + infraglute_ham
         + it_band + popliteal_bridge + elbow_bridge
@@ -775,7 +802,6 @@ fn main(
     t_skin: float = 0.0060,
     fat_glute: float = 0.008,
     fat_abdomen: float = 0.002,
-    skin_tension: float = 0.24,
     fascia_res: int = 64,
     skin_res: int = 128,
     cranium_res: int = 72,
@@ -815,7 +841,6 @@ fn main(
             t_skin,
             fat_glute,
             fat_abdomen,
-            skin_tension,
         )
     } else {
         combine([])

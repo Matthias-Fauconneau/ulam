@@ -35,6 +35,11 @@ name = "fit_anatomy"
 path = "src/bin/fit_anatomy.rs"
 required-features = ["fit"]
 
+[[bin]]
+name = "find_missing_anatomy"
+path = "src/bin/find_missing_anatomy.rs"
+required-features = ["fit"]
+
 [dependencies]
 chumsky = '*'
 ariadne = '*'
