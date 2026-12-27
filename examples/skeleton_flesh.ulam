@@ -240,37 +240,55 @@ fn build_torso_muscles() -> Surface {
             v3(0.0, 0.0, -1.0), 30, 14, 14,
         );
 
-        // Mid/lower trapezius diamond across upper back
+        // Mid/lower trapezius diamond across upper back (hint_fwd=(0,0,-1) keeps trap_mid broad in Y and flat in Z)
         trap_mid = make_muscle(
-            v3(sign * 0.018, 1.500, -0.104),
-            v3(sign * 0.172, 1.482, -0.082),
-            0.034, 0.014, 0.016, 0.012, 0.45, -0.018, 0.0, 0.14, 0.16,
-            v3(0.0, 1.0, 0.0), 31, 12, 10,
+            v3(sign * 0.018, 1.498, -0.100),
+            v3(sign * 0.178, 1.486, -0.068),
+            0.036, 0.014, 0.018, 0.013, 0.44, 0.008, 0.0, 0.12, 0.16,
+            v3(0.0, 0.0, -1.0), 31, 12, 10,
         );
         trap_low = make_muscle(
-            v3(sign * 0.014, 1.280, -0.102),
-            v3(sign * 0.128, 1.462, -0.118),
-            0.028, 0.014, 0.010, 0.014, 0.55, -0.018, 0.0, 0.18, 0.16,
+            v3(sign * 0.014, 1.280, -0.096),
+            v3(sign * 0.128, 1.464, -0.104),
+            0.032, 0.014, 0.012, 0.016, 0.54, 0.006, 0.0, 0.16, 0.16,
             v3(0.0, 0.0, -1.0), 32, 12, 12,
         );
 
         // Erector spinae column flanking spine
         erector = make_muscle(
-            v3(sign * 0.034, 1.096, -0.084),
-            v3(sign * 0.028, 1.480, -0.106),
-            0.024, 0.020, 0.016, 0.014, 0.45, -0.014, 0.0, 0.14, 0.16,
+            v3(sign * 0.034, 1.096, -0.080),
+            v3(sign * 0.028, 1.480, -0.098),
+            0.024, 0.018, 0.016, 0.014, 0.45, -0.010, 0.0, 0.14, 0.16,
             v3(0.0, 0.0, -1.0), 33, 12, 16,
         );
 
-        // Posterior scapular belly (infraspinatus)
+        // Posterior scapular muscles filling the upper-back & posterior-shoulder hollow
+        rhomboid = make_muscle(
+            v3(sign * 0.018, 1.456, -0.094),
+            v3(sign * 0.092, 1.410, -0.102),
+            0.026, 0.012, 0.016, 0.014, 0.48, 0.004, 0.0, 0.10, 0.14,
+            v3(0.0, 0.0, -1.0), 65, 10, 10,
+        );
+        supraspinatus = make_muscle(
+            v3(sign * 0.072, 1.504, -0.094),
+            v3(sign * 0.184, 1.498, -0.038),
+            0.020, 0.014, 0.013, 0.011, 0.46, 0.006, 0.0, 0.10, 0.16,
+            v3(0.0, 0.0, -1.0), 66, 10, 10,
+        );
         infra = make_muscle(
-            v3(sign * 0.092, 1.400, -0.120),
-            v3(sign * 0.188, 1.480, -0.040),
-            0.032, 0.016, 0.014, 0.011, 0.46, -0.010, 0.0, 0.12, 0.22,
+            v3(sign * 0.088, 1.418, -0.108),
+            v3(sign * 0.192, 1.472, -0.056),
+            0.036, 0.017, 0.018, 0.013, 0.46, 0.008, 0.0, 0.10, 0.18,
             v3(0.0, 0.0, -1.0), 34, 12, 10,
         );
+        teres_major = make_muscle(
+            v3(sign * 0.104, 1.372, -0.102),
+            v3(sign * 0.198, 1.434, -0.048),
+            0.026, 0.017, 0.014, 0.012, 0.46, 0.010, 0.0, 0.10, 0.18,
+            v3(0.0, 0.0, -1.0), 67, 10, 10,
+        );
 
-        combine([pec_clav_med, pec_clav_lat, pec_up, pec_mid, pec_low, subclavius, pec_minor_a, pec_minor_b, intercostal_1, intercostal_2, intercostal_3, ab1, ab2, ab3, ab4, oblique_a, oblique_b, lat_up, lat_low, trap_mid, trap_low, erector, infra])
+        combine([pec_clav_med, pec_clav_lat, pec_up, pec_mid, pec_low, subclavius, pec_minor_a, pec_minor_b, intercostal_1, intercostal_2, intercostal_3, ab1, ab2, ab3, ab4, oblique_a, oblique_b, lat_up, lat_low, trap_mid, trap_low, erector, rhomboid, supraspinatus, infra, teres_major])
     };
     combine([build_side(1.0), build_side(-1.0)])
 }
@@ -283,7 +301,7 @@ fn build_arm_muscles() -> Surface {
         // Anterior deltoid originates along the lateral third of the clavicle, meeting pec_clav across a shallow deltopectoral groove.
         delt_ant = make_muscle(v3(sign * 0.138, 1.500, -0.014), v3(sign * 0.278, 1.396, -0.012), 0.0275, 0.0255, 0.016, 0.010, 0.38, 0.014, sign * 0.010, 0.12, 0.20, v3(0.0, 0.0, 1.0), 40);
         delt_lat = make_muscle(v3(sign * 0.203, 1.526, -0.022), v3(sign * 0.288, 1.392, -0.016), 0.0326, 0.0307, 0.018, 0.011, 0.34, 0.0, sign * 0.022, 0.10, 0.22, v3(0.0, 0.0, 1.0), 41);
-        delt_post = make_muscle(v3(sign * 0.186, 1.512, -0.056), v3(sign * 0.282, 1.398, -0.022), 0.0269, 0.0250, 0.016, 0.010, 0.38, -0.012, sign * 0.012, 0.12, 0.20, v3(0.0, 0.0, 1.0), 42);
+        delt_post = make_muscle(v3(sign * 0.168, 1.506, -0.068), v3(sign * 0.280, 1.396, -0.024), 0.030, 0.028, 0.018, 0.011, 0.38, -0.016, sign * 0.012, 0.12, 0.20, v3(0.0, 0.0, 1.0), 42);
 
         // Biceps brachii (anterior upper arm flexor)
         bicep = make_muscle(v3(sign * 0.214, 1.456, -0.004), v3(sign * 0.394, 1.274, 0.000), 0.0185, 0.0218, 0.009, 0.007, 0.52, 0.014, 0.0, 0.18, 0.20, v3(0.0, 0.0, 1.0), 43);
@@ -328,17 +346,17 @@ fn build_leg_muscles() -> Surface {
         // Medial adductors filling inner thigh cleanly
         adductor = make_muscle(v3(sign * 0.048, 0.938, 0.014), v3(sign * 0.138, 0.620, -0.008), 0.035, 0.038, 0.018, 0.012, 0.40, 0.008, -sign * 0.012, 0.12, 0.22, v3(0.0, 0.0, 1.0), 55, 14, 14);
 
-        // Hamstrings
-        ham_lat = make_muscle(v3(sign * 0.092, 0.930, -0.050), v3(sign * 0.180, 0.496, -0.028), 0.033, 0.035, 0.014, 0.009, 0.46, -0.024, sign * 0.006, 0.14, 0.26, v3(0.0, 0.0, 1.0), 56, 14, 16);
-        ham_med = make_muscle(v3(sign * 0.080, 0.924, -0.052), v3(sign * 0.136, 0.504, -0.030), 0.032, 0.033, 0.014, 0.009, 0.44, -0.024, -sign * 0.006, 0.14, 0.26, v3(0.0, 0.0, 1.0), 57, 14, 16);
+        // Hamstrings (fuller medial belly to match human.usdc posterior thigh)
+        ham_lat = make_muscle(v3(sign * 0.092, 0.930, -0.050), v3(sign * 0.180, 0.496, -0.028), 0.034, 0.036, 0.014, 0.009, 0.46, -0.026, sign * 0.006, 0.14, 0.26, v3(0.0, 0.0, 1.0), 56, 14, 16);
+        ham_med = make_muscle(v3(sign * 0.078, 0.924, -0.054), v3(sign * 0.136, 0.504, -0.030), 0.038, 0.038, 0.016, 0.010, 0.44, -0.032, -sign * 0.008, 0.14, 0.26, v3(0.0, 0.0, 1.0), 57, 14, 16);
 
-        // Gastrocnemius + Soleus (aligned along human.usdc knee -> ankle)
-        gastroc_l = make_muscle(v3(sign * 0.174, 0.534, -0.018), v3(sign * 0.210, 0.058, -0.058), 0.0243, 0.0274, 0.012, 0.008, 0.28, -0.040, sign * 0.012, 0.10, 0.38, v3(0.0, 0.0, 1.0), 58, 14, 16);
-        gastroc_m = make_muscle(v3(sign * 0.138, 0.534, -0.018), v3(sign * 0.206, 0.058, -0.058), 0.0258, 0.0289, 0.012, 0.008, 0.29, -0.042, -sign * 0.012, 0.10, 0.38, v3(0.0, 0.0, 1.0), 59, 14, 16);
-        soleus = make_muscle(v3(sign * 0.162, 0.480, -0.016), v3(sign * 0.208, 0.076, -0.050), 0.0319, 0.0243, 0.016, 0.009, 0.22, -0.024, 0.0, 0.10, 0.34, v3(0.0, 0.0, 1.0), 61, 14, 14);
+        // Gastrocnemius + Soleus (aligned slightly higher/more posterior to human.usdc calf curve)
+        gastroc_l = make_muscle(v3(sign * 0.182, 0.534, -0.024), v3(sign * 0.214, 0.062, -0.062), 0.025, 0.028, 0.012, 0.008, 0.30, -0.044, sign * 0.012, 0.10, 0.38, v3(0.0, 0.0, 1.0), 58, 14, 16);
+        gastroc_m = make_muscle(v3(sign * 0.146, 0.534, -0.024), v3(sign * 0.210, 0.062, -0.062), 0.026, 0.029, 0.012, 0.008, 0.31, -0.046, -sign * 0.010, 0.10, 0.38, v3(0.0, 0.0, 1.0), 59, 14, 16);
+        soleus = make_muscle(v3(sign * 0.170, 0.480, -0.022), v3(sign * 0.212, 0.078, -0.056), 0.032, 0.025, 0.016, 0.009, 0.24, -0.028, 0.0, 0.10, 0.34, v3(0.0, 0.0, 1.0), 61, 14, 14);
 
-        // Tibialis anterior hugging lateral shinbone
-        tib_ant = make_muscle(v3(sign * 0.182, 0.488, -0.002), v3(sign * 0.208, 0.082, -0.004), 0.0137, 0.0167, 0.010, 0.006, 0.34, 0.012, sign * 0.006, 0.10, 0.34, v3(0.0, 0.0, 1.0), 60, 12, 14);
+        // Tibialis anterior tucked back along lateral shinbone
+        tib_ant = make_muscle(v3(sign * 0.184, 0.488, -0.014), v3(sign * 0.208, 0.082, -0.018), 0.013, 0.013, 0.009, 0.006, 0.34, 0.006, sign * 0.004, 0.10, 0.34, v3(0.0, 0.0, 1.0), 60, 12, 14);
 
         combine([glute_max, glute_med, rectus, vast_lat, vast_med, adductor, ham_lat, ham_med, gastroc_l, gastroc_m, soleus, tib_ant])
     };
@@ -522,13 +540,15 @@ fn fascia_fat_field(point: Vec3) -> float {
         0.068,
         -0.85,
         0.85,
-        0.040,
-        0.042,
+        0.026,
+        0.028,
     );
 
     // 4. Posterior trunk bridge
-    back_upper = scalis_segment(p, v3(0.060, 1.422, -0.096), v3(0.168, 1.422, -0.034), 0.0294, 0.0258);
-    lumbar_sheet = scalis_segment(p, v3(0.000, 1.342, -0.082), v3(0.000, 1.044, -0.076), 0.0423, 0.0442);
+    back_upper = scalis_segment(p, v3(0.060, 1.422, -0.092), v3(0.186, 1.434, -0.060), 0.030, 0.028);
+    scap_post_bridge = scalis_segment(p, v3(0.088, 1.474, -0.092), v3(0.192, 1.462, -0.064), 0.026, 0.026);
+    lumbar_sheet = scalis_segment(p, v3(0.000, 1.342, -0.075), v3(0.000, 1.044, -0.070), 0.034, 0.036);
+    lumbar_lat = scalis_segment(p, v3(0.058, 1.320, -0.078), v3(0.066, 1.150, -0.072), 0.028, 0.026);
     glute_bridge = scalis_arc(
         p,
         v3(0.052, 0.996, -0.018),
@@ -565,8 +585,8 @@ fn fascia_fat_field(point: Vec3) -> float {
         0.068,
         -0.85,
         0.85,
-        0.040,
-        0.042,
+        0.026,
+        0.028,
     );
     mirror_glute = scalis_arc(
         pm,
@@ -583,7 +603,7 @@ fn fascia_fat_field(point: Vec3) -> float {
     malar_buccal + jaw_submental + cranium_core + jaw_floor + neck_platysma + neck_trap_fill
         + infraclav_bridge + deltopec_bridge + pec_bridge + ab_upper + ab_lower + ab_oblique_fill + inguinal_bridge
         + axilla_bridge + flank_bridge + iliac_hip
-        + back_upper + lumbar_sheet + glute_bridge + infraglute_ham
+        + back_upper + scap_post_bridge + lumbar_sheet + lumbar_lat + glute_bridge + infraglute_ham
         + it_band + popliteal_bridge + elbow_bridge
         + palm_pad + heel_pad + arch_pad + ball_pad
         + mirror_jaw + mirror_ing + mirror_iliac + mirror_glute

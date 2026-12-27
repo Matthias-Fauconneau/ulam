@@ -896,6 +896,21 @@ fn run() -> Result<(), String> {
 		}
 		println!("\nTop inward deficit clusters (vs {}):", cmp_path.display());
 		let mut matched_prev = vec![false; prev_clusters.len()];
+		// Match against all current clusters so clusters ranked below --top are not falsely flagged as resolved.
+		for c in &clusters {
+			let mut best = None;
+			let mut best_d = 0.08f32;
+			for (pi, pc) in prev_clusters.iter().enumerate() {
+				let d = dist_sq(c.centroid, pc.centroid).sqrt();
+				if d < best_d {
+					best_d = d;
+					best = Some(pi);
+				}
+			}
+			if let Some(pi) = best {
+				matched_prev[pi] = true;
+			}
+		}
 		for (idx, c) in shown.iter().enumerate() {
 			let mut best = None;
 			let mut best_d = 0.08f32;
@@ -907,7 +922,6 @@ fn run() -> Result<(), String> {
 				}
 			}
 			let delta_tag = if let Some(pi) = best {
-				matched_prev[pi] = true;
 				format!(
 					"delta peak={:+.1} mm, mean={:+.1} mm",
 					c.peak_mm - prev_clusters[pi].peak_mm,
