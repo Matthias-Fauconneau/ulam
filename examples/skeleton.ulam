@@ -645,8 +645,8 @@ fn build_legs() -> Surface {
             (x_knuckle: 0.176, z_knuckle: 0.116, len_t1: 0.024, len_t2: 0.015, r: 0.0076), // big toe (medial)
             (x_knuckle: 0.198, z_knuckle: 0.118, len_t1: 0.022, len_t2: 0.013, r: 0.0052),
             (x_knuckle: 0.216, z_knuckle: 0.114, len_t1: 0.020, len_t2: 0.012, r: 0.0048),
-            (x_knuckle: 0.231, z_knuckle: 0.106, len_t1: 0.017, len_t2: 0.011, r: 0.0045),
-            (x_knuckle: 0.242, z_knuckle: 0.100, len_t1: 0.014, len_t2: 0.009, r: 0.0042), // pinky toe (lateral)
+            (x_knuckle: 0.231, z_knuckle: 0.106, len_t1: 0.017, len_t2: 0.011, r: 0.0043),
+            (x_knuckle: 0.246, z_knuckle: 0.100, len_t1: 0.014, len_t2: 0.009, r: 0.0039), // pinky toe (lateral)
         ];
 
         toes = toe_specs |>> fn(spec: (x_knuckle: float, z_knuckle: float, len_t1: float, len_t2: float, r: float)) -> Surface {
