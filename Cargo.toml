@@ -19,11 +19,21 @@ full = [
 	"dep:uvunwrap",
 	"dep:meshoptimizer-rs",
 ]
+fit = [
+	"full",
+	"dep:openusd",
+	"dep:openusd-schemas",
+]
 
 [[bin]]
 name = "ulam"
 path = "src/main.rs"
 required-features = ["full"]
+
+[[bin]]
+name = "fit_anatomy"
+path = "src/bin/fit_anatomy.rs"
+required-features = ["fit"]
 
 [dependencies]
 chumsky = '*'
@@ -41,6 +51,8 @@ rayon = '*'
 uvunwrap = { version = '*', optional = true }
 meshoptimizer-rs = { version = '*', optional = true, features = ["parallel"] }
 parry3d = "0.31.1"
+openusd = { version = "0.9", optional = true }
+openusd-schemas = { version = "0.9", optional = true, features = ["geom"] }
 
 [profile.profile]
 inherits = "release"
