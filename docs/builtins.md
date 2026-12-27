@@ -146,11 +146,12 @@ fn merge_submeshes(surface: Surface, name: string = "") -> Surface
 /// negating positions, normals, and tangents along that axis, negating tangent handedness,
 /// and flipping triangle winding to preserve outward-facing normals.
 fn mirror(surface: Surface, axis: string = "x") -> Surface
-/// Wraps any triangle mesh (watertight or not) with a morphological closing on a 3D grid:
-/// dilates by `r_bridge`, erodes back by `r_bridge - thickness` using an exact separable 3D EDT,
-/// guarantees `sd <= d_mesh - thickness` inside the narrow band, and extracts a clean mesh
-/// via Naive Surface Nets with topological non-manifold edge repair.
-fn morph_wrap_mesh(surface: Surface, min: vec3, max: vec3, res_x: int = 96, res_y: int = 210, res_z: int = 56, r_bridge: float = 0.018, thickness: float = 0.004, floor_y: float = -1000000.0, color: rgb3 = (r: 0.92, g: 0.74, b: 0.64)) -> Surface
+/// Wraps any triangle mesh (watertight or not) with a morphological closing on a 3D rectilinear grid:
+/// dilates by `r_bridge` (optionally overridden inside axis-aligned `r_bridge_zones` with smooth falloff),
+/// erodes back by `r_local - thickness` using an exact separable 3D EDT, supports optional local
+/// refinement boxes (`refine`, matching `sdf_mesh`), guarantees `sd <= d_mesh - thickness_local`,
+/// and extracts a single watertight mesh via Naive Surface Nets with topological non-manifold edge repair.
+fn morph_wrap_mesh(surface: Surface, min: vec3, max: vec3, res_x: int = 96, res_y: int = 210, res_z: int = 56, r_bridge: float = 0.018, thickness: float = 0.004, floor_y: float = -1000000.0, color: rgb3 = (r: 0.92, g: 0.74, b: 0.64), refine: [(min: vec3, max: vec3, scale: int)] = [], r_bridge_zones: [(min: vec3, max: vec3, r_bridge: float)] = []) -> Surface
 fn noise(seed: int, x: float, y: float, z: float = 0.0) -> float
 /// Ensures each closed submesh in `surface` has outward-facing triangle winding
 /// by flipping indices and negating vertex normals/tangent handedness when its

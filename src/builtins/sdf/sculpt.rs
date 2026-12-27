@@ -545,10 +545,11 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 		},
 	);
 
-	/// Wraps any triangle mesh (watertight or not) with a morphological closing on a 3D grid:
-	/// dilates by `r_bridge`, erodes back by `r_bridge - thickness` using an exact separable 3D EDT,
-	/// guarantees `sd <= d_mesh - thickness` inside the narrow band, and extracts a clean mesh
-	/// via Naive Surface Nets with topological non-manifold edge repair.
+	/// Wraps any triangle mesh (watertight or not) with a morphological closing on a 3D rectilinear grid:
+	/// dilates by `r_bridge` (optionally overridden inside axis-aligned `r_bridge_zones` with smooth falloff),
+	/// erodes back by `r_local - thickness` using an exact separable 3D EDT, supports optional local
+	/// refinement boxes (`refine`, matching `sdf_mesh`), guarantees `sd <= d_mesh - thickness_local`,
+	/// and extracts a single watertight mesh via Naive Surface Nets with topological non-manifold edge repair.
 	register(
 		env,
 		"morph_wrap_mesh",
@@ -607,6 +608,28 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 					("b", nospan(crate::ast::Expr::Float(0.64))),
 				]))),
 			},
+			Parameter {
+				name: nospan("refine"),
+				ty: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(Type::anonymous(
+					TypeKind::Record(vec![
+						("min", nospan(vec3::expected_type())),
+						("max", nospan(vec3::expected_type())),
+						("scale", nospan(usize::expected_type())),
+					]),
+				)))))),
+				default: Some(nospan(crate::ast::Expr::List(Vec::new()))),
+			},
+			Parameter {
+				name: nospan("r_bridge_zones"),
+				ty: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(Type::anonymous(
+					TypeKind::Record(vec![
+						("min", nospan(vec3::expected_type())),
+						("max", nospan(vec3::expected_type())),
+						("r_bridge", nospan(f32::expected_type())),
+					]),
+				)))))),
+				default: Some(nospan(crate::ast::Expr::List(Vec::new()))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_, args: &mut Args| {
@@ -625,7 +648,65 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 				None
 			};
 			let rgb3(color) = args.get_or("color", rgb3([0.92, 0.74, 0.64]))?;
-			let out = crate::morph_wrap::morph_wrap_surface(
+			let refine_vals = args.get_or("refine", Vec::<Value>::new())?;
+			let zone_vals = args.get_or("r_bridge_zones", Vec::<Value>::new())?;
+			let span = args.call_span;
+
+			let mut refine_boxes = Vec::with_capacity(refine_vals.len());
+			for rv in &refine_vals {
+				if let Value::Record(fields) = rv {
+					let min_v = fields.iter().find(|(k, _)| *k == "min").map(|(_, v)| v);
+					let max_v = fields.iter().find(|(k, _)| *k == "max").map(|(_, v)| v);
+					let scale_v = fields.iter().find(|(k, _)| *k == "scale").map(|(_, v)| v);
+					if let (Some(mnv), Some(mxv)) = (min_v, max_v) {
+						let vec3(r_min) = vec3::from_value(mnv, span)?;
+						let vec3(r_max) = vec3::from_value(mxv, span)?;
+						let scale = match scale_v {
+							Some(sv) => usize::from_value(sv, span)?,
+							None => 2,
+						};
+						refine_boxes.push(crate::sdf::SdfRefineBox {
+							min: r_min,
+							max: r_max,
+							scale,
+						});
+					}
+				}
+			}
+
+			let mut zones = Vec::with_capacity(zone_vals.len());
+			for zv in &zone_vals {
+				if let Value::Record(fields) = zv {
+					let min_v = fields.iter().find(|(k, _)| *k == "min").map(|(_, v)| v);
+					let max_v = fields.iter().find(|(k, _)| *k == "max").map(|(_, v)| v);
+					let rb_v = fields.iter().find(|(k, _)| *k == "r_bridge").map(|(_, v)| v);
+					if let (Some(mnv), Some(mxv), Some(rbv)) = (min_v, max_v, rb_v) {
+						let vec3(z_min) = vec3::from_value(mnv, span)?;
+						let vec3(z_max) = vec3::from_value(mxv, span)?;
+						let z_rb = f32::from_value(rbv, span)?.max(0.002);
+						zones.push((z_min, z_max, z_rb));
+					}
+				}
+			}
+
+			let feather = 0.020f32;
+			let r_bridge_eval = |p: [f32; 3]| -> f32 {
+				let mut val = r_bridge;
+				for &(zmin, zmax, zrb) in &zones {
+					let dx = (zmin[0] - p[0]).max(p[0] - zmax[0]).max(0.0);
+					let dy = (zmin[1] - p[1]).max(p[1] - zmax[1]).max(0.0);
+					let dz = (zmin[2] - p[2]).max(p[2] - zmax[2]).max(0.0);
+					let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+					if dist < feather {
+						let t = 1.0 - (dist / feather).clamp(0.0, 1.0);
+						let s = t * t * (3.0 - 2.0 * t);
+						val = val.min(r_bridge + (zrb - r_bridge) * s);
+					}
+				}
+				val
+			};
+
+			let out = crate::morph_wrap::morph_wrap_surface_adaptive(
 				&surface,
 				min,
 				max,
@@ -634,6 +715,12 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 				thickness,
 				floor_y,
 				color,
+				&refine_boxes,
+				if zones.is_empty() {
+					None
+				} else {
+					Some(&r_bridge_eval)
+				},
 			);
 			Ok(Value::Surface(Rc::new(out)))
 		},

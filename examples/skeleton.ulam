@@ -484,9 +484,9 @@ fn build_scapulae() -> Surface {
 // --- Pelvis + Sacrum (Sculpted SDF Mesh for true iliac crests, obturator foramina & acetabula) ---
 
 fn pelvis_sdf(point: Vec3) -> float {
-    // Shifted +0.088 m upward, -0.024 m backward, scaled slightly inward to fit inside human.usdc waist/pelvis
-    ax = abs(point.x) * 1.12;
-    p = v3(ax, point.y - 0.088, (point.z + 0.024) * 1.24);
+    // Aligned inside human.usdc waist/pelvis (clears pubic symphysis & posterior iliac crests)
+    ax = abs(point.x) * 1.14;
+    p = v3(ax, point.y - 0.102, (point.z + 0.028) * 1.32);
 
     // Iliac wings (broad flaring hip blades)
     ilium_main = sd_ellipsoid(p, v3(0.104, 0.985, -0.016), v3(0.056, 0.086, 0.080));
@@ -575,10 +575,11 @@ fn build_arms() -> Surface {
         carpals = make_sphere_bone(add3(wrist, v3(sign * 0.016, -0.014, 0.016)), 0.022, 0.014, 0.014, 10, 7, -0.10);
 
         finger_chains = [
-            (base: v3(sign * 0.556, 1.106, 0.196), k: v3(sign * 0.578, 1.072, 0.222), p1: v3(sign * 0.582, 1.054, 0.231), p2: v3(sign * 0.583, 1.040, 0.238), tip: v3(sign * 0.583, 1.028, 0.244), r: 0.0034), // pinky
-            (base: v3(sign * 0.556, 1.106, 0.196), k: v3(sign * 0.576, 1.080, 0.243), p1: v3(sign * 0.584, 1.058, 0.258), p2: v3(sign * 0.587, 1.038, 0.272), tip: v3(sign * 0.587, 1.024, 0.282), r: 0.0038), // ring
-            (base: v3(sign * 0.545, 1.122, 0.208), k: v3(sign * 0.572, 1.086, 0.262), p1: v3(sign * 0.579, 1.062, 0.284), p2: v3(sign * 0.581, 1.042, 0.301), tip: v3(sign * 0.581, 1.026, 0.314), r: 0.0040), // middle
-            (base: v3(sign * 0.545, 1.122, 0.208), k: v3(sign * 0.558, 1.098, 0.282), p1: v3(sign * 0.562, 1.084, 0.302), p2: v3(sign * 0.562, 1.068, 0.319), tip: v3(sign * 0.560, 1.056, 0.330), r: 0.0039), // index
+            // Exact human.usdc finger joint centerlines (slightly slenderized to clear skin wall)
+            (base: v3(sign * 0.558, 1.105, 0.197), k: v3(sign * 0.592, 1.063, 0.225), p1: v3(sign * 0.599, 1.042, 0.235), p2: v3(sign * 0.601, 1.026, 0.242), tip: v3(sign * 0.602, 1.015, 0.247), r: 0.0031), // pinky
+            (base: v3(sign * 0.558, 1.105, 0.197), k: v3(sign * 0.590, 1.074, 0.247), p1: v3(sign * 0.601, 1.047, 0.264), p2: v3(sign * 0.606, 1.024, 0.279), tip: v3(sign * 0.607, 1.009, 0.289), r: 0.0035), // ring
+            (base: v3(sign * 0.545, 1.122, 0.208), k: v3(sign * 0.581, 1.083, 0.266), p1: v3(sign * 0.590, 1.055, 0.291), p2: v3(sign * 0.593, 1.032, 0.311), tip: v3(sign * 0.594, 1.016, 0.323), r: 0.0037), // middle
+            (base: v3(sign * 0.545, 1.122, 0.208), k: v3(sign * 0.563, 1.097, 0.286), p1: v3(sign * 0.567, 1.081, 0.310), p2: v3(sign * 0.567, 1.063, 0.330), tip: v3(sign * 0.566, 1.051, 0.339), r: 0.0036), // index
         ];
 
         fingers = finger_chains |>> fn(f: (base: Vec3, k: Vec3, p1: Vec3, p2: Vec3, tip: Vec3, r: float)) -> Surface {
@@ -616,8 +617,8 @@ fn build_legs() -> Surface {
         // Aligned to examples/human.usdc skeleton joints (torso centered on Z = 0)
         hip_head = v3(sign * 0.110, 1.005, -0.036);
         troch = v3(sign * 0.132, 0.986, -0.032);
-        knee = v3(sign * 0.156, 0.538, -0.006);
-        ankle = v3(sign * 0.210, 0.078, -0.034);
+        knee = v3(sign * 0.162, 0.538, -0.008);
+        ankle = v3(sign * 0.212, 0.078, -0.040);
 
         // Femoral head, neck, greater trochanter, bowed shaft aligned to human.usdc
         f_head = make_sphere_bone(hip_head, 0.0225, 0.0225, 0.0225, 12, 8, -0.08);
@@ -631,8 +632,8 @@ fn build_legs() -> Surface {
         patella = make_sphere_bone(v3(sign * 0.156, 0.548, 0.026), 0.018, 0.021, 0.010, 10, 7, 0.08);
 
         // Tibia & Fibula connecting human.usdc knee -> ankle
-        tibia = make_long_bone(v3(sign * 0.156, 0.518, -0.010), ankle, 0.026, 0.0135, 0.018, 1.20, 0.88, 0.003, v3(0.0, 0.0, 1.0), 14, 16);
-        fibula = make_long_bone(v3(sign * 0.184, 0.502, -0.020), v3(sign * 0.228, 0.066, -0.038), 0.010, 0.0056, 0.0090, 1.0, 1.15, 0.0, v3(0.0, 0.0, 1.0), 9, 12);
+        tibia = make_long_bone(v3(sign * 0.162, 0.518, -0.012), ankle, 0.025, 0.0130, 0.017, 1.18, 0.86, 0.002, v3(0.0, 0.0, 1.0), 14, 16);
+        fibula = make_long_bone(v3(sign * 0.190, 0.502, -0.020), v3(sign * 0.230, 0.066, -0.042), 0.010, 0.0056, 0.0090, 1.0, 1.15, 0.0, v3(0.0, 0.0, 1.0), 9, 12);
 
         // Foot grounded cleanly at y = 0.0 beneath human.usdc ankle (x = +-0.205, z = -0.037)
         talus = make_sphere_bone(v3(sign * 0.205, 0.054, -0.036), 0.020, 0.018, 0.022, 10, 7, -0.08);
@@ -649,10 +650,10 @@ fn build_legs() -> Surface {
         ];
 
         toes = toe_specs |>> fn(spec: (x_knuckle: float, z_knuckle: float, len_t1: float, len_t2: float, r: float)) -> Surface {
-            t_start = v3(sign * lerp(0.205, spec.x_knuckle, 0.50), 0.036, -0.020);
-            m_head = v3(sign * spec.x_knuckle, spec.r + 0.010, spec.z_knuckle);
-            p1_end = v3(m_head.x, spec.r * 0.90 + 0.008, m_head.z + spec.len_t1);
-            p2_end = v3(p1_end.x, spec.r * 0.78 + 0.007, p1_end.z + spec.len_t2);
+            t_start = v3(sign * lerp(0.208, spec.x_knuckle, 0.50), 0.036, -0.022);
+            m_head = v3(sign * spec.x_knuckle, spec.r + 0.014, spec.z_knuckle);
+            p1_end = v3(m_head.x, spec.r * 0.90 + 0.012, m_head.z + spec.len_t1);
+            p2_end = v3(p1_end.x, spec.r * 0.78 + 0.011, p1_end.z + spec.len_t2);
             combine([
                 make_long_bone(t_start, m_head, spec.r * 1.18, spec.r * 0.78, spec.r * 1.15, 1.0, 1.0, 0.0, v3(0.0, 1.0, 0.0), 8, 6, 0.14),
                 make_long_bone(m_head, p1_end, spec.r * 0.92, spec.r * 0.74, spec.r * 0.82, 1.0, 1.0, 0.0, v3(0.0, 1.0, 0.0), 7, 4, 0.14),

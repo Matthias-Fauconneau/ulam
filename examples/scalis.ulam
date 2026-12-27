@@ -1,0 +1,481 @@
+// SCALIS (Scale-Invariant Integral Surfaces, Zanni et al. 2013) & Analytic Skin Field
+// Reusable compact-support C2 primitives + optional analytic skin SDF (kept separate from
+// skeleton_flesh.ulam's active morph_wrap_mesh skin pipeline).
+// Dependencies: common.ulam, skeleton.ulam (for frame_between).
+
+// --- Translucent Skin Shell (SCALIS: Scale-Invariant Integral Surfaces, Zanni et al. 2013) ---
+// Uses compact-support C2 polynomial kernel K(q) = (1 - (q / R)^2)^3 for q < R, exact 0 outside.
+// Every point/tapered-segment primitive is normalized so its iso-surface at T = 1.0 lies at
+// EXACT prescribed radius r(t) across all scales (from 12 cm chest down to 6 mm fingers & toes),
+// with zero infinite tail and zero unwanted webbing across armpits or thighs.
+
+let scalis_support: float = 1.65;
+// Exact normalization constants for R = 1.65:
+//   h^2 = R^2 - 1 = 1.7225, K(1) = (h^2 / R^2)^3 = 0.253304
+//   I_cyl(1) = (32 / 35) * h^7 / R^6 = 0.304178
+let scalis_inv_k1: float = 3.94783;
+let scalis_inv_cyl: float = 3.28755;
+
+// Exact I_cyl(1) normalization factor for a given support multiplier R > 1
+fn scalis_inv_cyl_for(support: float) -> float {
+    r2 = support * support;
+    h2 = max_f(0.01, r2 - 1.0);
+    h = sqrt(h2);
+    h7 = h2 * h2 * h2 * h;
+    r6 = r2 * r2 * r2;
+    i_cyl = (32.0 / 35.0) * (h7 / r6);
+    1.0 / max_f(0.0001, i_cyl)
+}
+
+fn scalis_kernel_r(q: float, support: float) -> float {
+    if q >= support {
+        0.0
+    } else {
+        u = q / support;
+        t = 1.0 - u * u;
+        t * t * t
+    }
+}
+
+fn scalis_kernel(q: float) -> float {
+    scalis_kernel_r(q, scalis_support)
+}
+
+fn scalis_point(point: Vec3, center: Vec3, radius: float) -> float {
+    dx = point.x - center.x;
+    dy = point.y - center.y;
+    dz = point.z - center.z;
+    r = max_f(0.002, radius);
+    max_d = scalis_support * r;
+    d2 = dx * dx + dy * dy + dz * dz;
+    if d2 >= max_d * max_d {
+        0.0
+    } else {
+        scalis_kernel(sqrt(d2) / r) * scalis_inv_k1
+    }
+}
+
+fn scalis_node_r(
+    px: float, py: float, pz: float,
+    vx: float, vy: float, vz: float,
+    r_a: float, r_b: float,
+    t: float, w: float,
+    support: float,
+) -> float {
+    r = max_f(0.002, lerp(r_a, r_b, t));
+    dx = px - vx * t;
+    dy = py - vy * t;
+    dz = pz - vz * t;
+    q = sqrt(dx * dx + dy * dy + dz * dz) / r;
+    if q >= support {
+        0.0
+    } else {
+        (w / r) * scalis_kernel_r(q, support)
+    }
+}
+
+fn scalis_gl8_r(
+    px: float, py: float, pz: float,
+    vx: float, vy: float, vz: float,
+    r_a: float, r_b: float,
+    t0: float, t1: float,
+    support: float,
+) -> float {
+    span = t1 - t0;
+    (scalis_node_r(px, py, pz, vx, vy, vz, r_a, r_b, t0 + span * 0.019855, 0.050614, support)
+        + scalis_node_r(px, py, pz, vx, vy, vz, r_a, r_b, t0 + span * 0.101667, 0.111191, support)
+        + scalis_node_r(px, py, pz, vx, vy, vz, r_a, r_b, t0 + span * 0.237234, 0.156853, support)
+        + scalis_node_r(px, py, pz, vx, vy, vz, r_a, r_b, t0 + span * 0.408283, 0.181342, support)
+        + scalis_node_r(px, py, pz, vx, vy, vz, r_a, r_b, t0 + span * 0.591717, 0.181342, support)
+        + scalis_node_r(px, py, pz, vx, vy, vz, r_a, r_b, t0 + span * 0.762766, 0.156853, support)
+        + scalis_node_r(px, py, pz, vx, vy, vz, r_a, r_b, t0 + span * 0.898333, 0.111191, support)
+        + scalis_node_r(px, py, pz, vx, vy, vz, r_a, r_b, t0 + span * 0.980145, 0.050614, support)) * span
+}
+
+// Tunable-support SCALIS segment (higher `support` = softer/broader blending across creases)
+fn scalis_segment_r(point: Vec3, a: Vec3, b: Vec3, r_a: float, r_b: float, support: float) -> float {
+    vx = b.x - a.x;
+    vy = b.y - a.y;
+    vz = b.z - a.z;
+    len_sq = vx * vx + vy * vy + vz * vz;
+    if len_sq < 0.0000001 {
+        scalis_point(point, a, 0.5 * (r_a + r_b))
+    } else {
+        r_max = max_f(0.002, max_f(r_a, r_b));
+        bound = support * r_max;
+        px = point.x - a.x;
+        py = point.y - a.y;
+        pz = point.z - a.z;
+        t_proj = clamp((px * vx + py * vy + pz * vz) / len_sq, 0.0, 1.0);
+        cx = px - vx * t_proj;
+        cy = py - vy * t_proj;
+        cz = pz - vz * t_proj;
+        if cx * cx + cy * cy + cz * cz >= bound * bound {
+            0.0
+        } else {
+            length = sqrt(len_sq);
+            r_min = max_f(0.002, min_f(r_a, r_b));
+            sum = if length > 5.0 * r_min {
+                scalis_gl8_r(px, py, pz, vx, vy, vz, r_a, r_b, 0.0, 0.2, support)
+                    + scalis_gl8_r(px, py, pz, vx, vy, vz, r_a, r_b, 0.2, 0.4, support)
+                    + scalis_gl8_r(px, py, pz, vx, vy, vz, r_a, r_b, 0.4, 0.6, support)
+                    + scalis_gl8_r(px, py, pz, vx, vy, vz, r_a, r_b, 0.6, 0.8, support)
+                    + scalis_gl8_r(px, py, pz, vx, vy, vz, r_a, r_b, 0.8, 1.0, support)
+            } else if length > 2.2 * r_min {
+                scalis_gl8_r(px, py, pz, vx, vy, vz, r_a, r_b, 0.0, 0.333333, support)
+                    + scalis_gl8_r(px, py, pz, vx, vy, vz, r_a, r_b, 0.333333, 0.666667, support)
+                    + scalis_gl8_r(px, py, pz, vx, vy, vz, r_a, r_b, 0.666667, 1.0, support)
+            } else {
+                scalis_gl8_r(px, py, pz, vx, vy, vz, r_a, r_b, 0.0, 1.0, support)
+            };
+            sum * length * scalis_inv_cyl_for(support)
+        }
+    }
+}
+
+fn scalis_segment(point: Vec3, a: Vec3, b: Vec3, r_a: float, r_b: float) -> float {
+    scalis_segment_r(point, a, b, r_a, r_b, scalis_support)
+}
+
+// Anisotropic (elliptical cross-section) SCALIS segment aligned along `frame_between(a, b, hint)`.
+// Projects `(point - a)` into the local (right, up, forward) basis with linearly interpolated
+// semi-axes `(rx_a, rz_a) -> (rx_b, rz_b)` so torso, pelvis, thigh, and forearm envelopes
+// carry realistic elliptical cross-sections rather than circular tubes.
+fn scalis_aniso_node(
+    lx: float, ly: float, lz: float,
+    length: float,
+    rx_a: float, rz_a: float,
+    rx_b: float, rz_b: float,
+    t: float, w: float,
+    support: float,
+) -> float {
+    rx = max_f(0.002, lerp(rx_a, rx_b, t));
+    rz = max_f(0.002, lerp(rz_a, rz_b, t));
+    r_ref = 0.5 * (rx + rz);
+    nx = lx / rx;
+    ny = (ly - t * length) / r_ref;
+    nz = lz / rz;
+    q = sqrt(nx * nx + ny * ny + nz * nz);
+    if q >= support {
+        0.0
+    } else {
+        (w / r_ref) * scalis_kernel_r(q, support)
+    }
+}
+
+fn scalis_aniso_gl8(
+    lx: float, ly: float, lz: float,
+    length: float,
+    rx_a: float, rz_a: float,
+    rx_b: float, rz_b: float,
+    t0: float, t1: float,
+    support: float,
+) -> float {
+    span = t1 - t0;
+    (scalis_aniso_node(lx, ly, lz, length, rx_a, rz_a, rx_b, rz_b, t0 + span * 0.019855, 0.050614, support)
+        + scalis_aniso_node(lx, ly, lz, length, rx_a, rz_a, rx_b, rz_b, t0 + span * 0.101667, 0.111191, support)
+        + scalis_aniso_node(lx, ly, lz, length, rx_a, rz_a, rx_b, rz_b, t0 + span * 0.237234, 0.156853, support)
+        + scalis_aniso_node(lx, ly, lz, length, rx_a, rz_a, rx_b, rz_b, t0 + span * 0.408283, 0.181342, support)
+        + scalis_aniso_node(lx, ly, lz, length, rx_a, rz_a, rx_b, rz_b, t0 + span * 0.591717, 0.181342, support)
+        + scalis_aniso_node(lx, ly, lz, length, rx_a, rz_a, rx_b, rz_b, t0 + span * 0.762766, 0.156853, support)
+        + scalis_aniso_node(lx, ly, lz, length, rx_a, rz_a, rx_b, rz_b, t0 + span * 0.898333, 0.111191, support)
+        + scalis_aniso_node(lx, ly, lz, length, rx_a, rz_a, rx_b, rz_b, t0 + span * 0.980145, 0.050614, support)) * span
+}
+
+fn scalis_segment_aniso(
+    point: Vec3,
+    a: Vec3,
+    b: Vec3,
+    rx_a: float,
+    rz_a: float,
+    rx_b: float,
+    rz_b: float,
+    support: float,
+) -> float {
+    bf = frame_between(a, b, v3(0.0, 0.0, 1.0));
+    length = bf.length;
+    if length < 0.0003 {
+        r_avg = 0.25 * (rx_a + rz_a + rx_b + rz_b);
+        scalis_point(point, a, r_avg)
+    } else {
+        d = sub3(point, a);
+        lx = dot3(d, bf.frame.right);
+        ly = dot3(d, bf.frame.up);
+        lz = dot3(d, bf.frame.forward);
+
+        r_max = max_f(0.002, max_f(max_f(rx_a, rz_a), max_f(rx_b, rz_b)));
+        bound = support * r_max;
+        clamped_y = clamp(ly, 0.0, length);
+        dy_out = ly - clamped_y;
+        if lx * lx + dy_out * dy_out + lz * lz >= bound * bound {
+            0.0
+        } else {
+            r_min = max_f(0.002, min_f(min_f(rx_a, rz_a), min_f(rx_b, rz_b)));
+            sum = if length > 2.2 * r_min {
+                scalis_aniso_gl8(lx, ly, lz, length, rx_a, rz_a, rx_b, rz_b, 0.0, 0.333333, support)
+                    + scalis_aniso_gl8(lx, ly, lz, length, rx_a, rz_a, rx_b, rz_b, 0.333333, 0.666667, support)
+                    + scalis_aniso_gl8(lx, ly, lz, length, rx_a, rz_a, rx_b, rz_b, 0.666667, 1.0, support)
+            } else {
+                scalis_aniso_gl8(lx, ly, lz, length, rx_a, rz_a, rx_b, rz_b, 0.0, 1.0, support)
+            };
+            sum * length * scalis_inv_cyl_for(support)
+        }
+    }
+}
+
+// Shared fusiform muscle parameter list driving BOTH build_muscles() and skin_deep_field()
+// so internal muscle bellies and outer SCALIS skin envelopes stay 1:1 aligned.
+fn shared_muscle_field(p: Vec3, offset: float, support: float) -> float {
+    // Deltoid lateral, biceps, triceps, pectoralis major, rectus femoris, vastus lat/med, gastrocnemius, soleus, tibialis ant.
+    scalis_segment_aniso(p, v3(0.165, 1.505, -0.002), v3(0.200, 1.347, 0.004), 0.032 + offset, 0.030 + offset, 0.011 + offset, 0.011 + offset, support) * 0.28
+        + scalis_segment_aniso(p, v3(0.178, 1.440, 0.016), v3(0.233, 1.166, 0.020), 0.021 + offset, 0.024 + offset, 0.009 + offset, 0.009 + offset, support) * 0.24
+        + scalis_segment_aniso(p, v3(0.172, 1.444, -0.022), v3(0.232, 1.164, -0.012), 0.022 + offset, 0.024 + offset, 0.010 + offset, 0.010 + offset, support) * 0.24
+        + scalis_segment_aniso(p, v3(0.116, 1.032, 0.044), v3(0.072, 0.492, 0.044), 0.033 + offset, 0.032 + offset, 0.012 + offset, 0.012 + offset, support) * 0.22
+        + scalis_segment_aniso(p, v3(0.136, 0.922, 0.008), v3(0.088, 0.531, 0.034), 0.038 + offset, 0.042 + offset, 0.014 + offset, 0.014 + offset, support) * 0.20
+        + scalis_segment_aniso(p, v3(0.104, 0.881, 0.022), v3(0.056, 0.522, 0.034), 0.032 + offset, 0.034 + offset, 0.015 + offset, 0.015 + offset, support) * 0.18
+        + scalis_segment_aniso(p, v3(0.072, 0.402, -0.014), v3(0.070, 0.052, -0.046), 0.038 + offset, 0.028 + offset, 0.010 + offset, 0.010 + offset, support) * 0.10
+        + scalis_segment_aniso(p, v3(0.096, 0.439, 0.010), v3(0.070, 0.072, 0.016), 0.018 + offset, 0.022 + offset, 0.006 + offset, 0.006 + offset, support) * 0.18
+}
+
+// Arc-length parameterized SCALIS integral along a circular arc in 3D.
+// Evaluates exact arc center/basis (u_axis, v_axis) from `center`, sweeping angle
+// from `angle_start` to `angle_end` with radius `arc_radius` and linearly tapered
+// SCALIS tube radius `r_start -> r_end` using composite 8-point Gauss-Legendre quadrature.
+fn scalis_arc_node(
+    point: Vec3,
+    center: Vec3,
+    u_axis: Vec3,
+    v_axis: Vec3,
+    arc_radius: float,
+    angle_start: float,
+    angle_end: float,
+    r_start: float,
+    r_end: float,
+    t: float,
+    w: float,
+) -> float {
+    ang = lerp(angle_start, angle_end, t);
+    ca = cos(ang);
+    sa = sin(ang);
+    sx = center.x + (u_axis.x * ca + v_axis.x * sa) * arc_radius;
+    sy = center.y + (u_axis.y * ca + v_axis.y * sa) * arc_radius;
+    sz = center.z + (u_axis.z * ca + v_axis.z * sa) * arc_radius;
+    r = max_f(0.002, lerp(r_start, r_end, t));
+    dx = point.x - sx;
+    dy = point.y - sy;
+    dz = point.z - sz;
+    q = sqrt(dx * dx + dy * dy + dz * dz) / r;
+    if q >= scalis_support {
+        0.0
+    } else {
+        (w / r) * scalis_kernel(q)
+    }
+}
+
+fn scalis_arc(
+    point: Vec3,
+    center: Vec3,
+    u_axis: Vec3,
+    v_axis: Vec3,
+    arc_radius: float,
+    angle_start: float,
+    angle_end: float,
+    r_start: float,
+    r_end: float,
+) -> float {
+    r_max = max_f(0.002, max_f(r_start, r_end));
+    bound = arc_radius + scalis_support * r_max;
+    dx = point.x - center.x;
+    dy = point.y - center.y;
+    dz = point.z - center.z;
+    // Fast spherical bounding reject for compact support
+    if dx * dx + dy * dy + dz * dz >= bound * bound {
+        0.0
+    } else {
+        arc_len = arc_radius * abs(angle_end - angle_start);
+        // 2-panel composite 8-point Gauss-Legendre (16 nodes) for smooth arc integration
+        sum_a = (scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 * 0.019855, 0.050614)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 * 0.101667, 0.111191)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 * 0.237234, 0.156853)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 * 0.408283, 0.181342)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 * 0.591717, 0.181342)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 * 0.762766, 0.156853)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 * 0.898333, 0.111191)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 * 0.980145, 0.050614)) * 0.5;
+        sum_b = (scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 + 0.5 * 0.019855, 0.050614)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 + 0.5 * 0.101667, 0.111191)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 + 0.5 * 0.237234, 0.156853)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 + 0.5 * 0.408283, 0.181342)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 + 0.5 * 0.591717, 0.181342)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 + 0.5 * 0.762766, 0.156853)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 + 0.5 * 0.898333, 0.111191)
+            + scalis_arc_node(point, center, u_axis, v_axis, arc_radius, angle_start, angle_end, r_start, r_end, 0.5 + 0.5 * 0.980145, 0.050614)) * 0.5;
+        (sum_a + sum_b) * arc_len * scalis_inv_cyl
+    }
+}
+
+fn skin_deep_field(point: Vec3) -> float {
+    // 1. Adaptive Fascia Bridging:
+    //    Evaluates F_deep with higher SCALIS blend support (R = 2.02, blend ~ 0.60)
+    //    and a 4.5 mm radial offset (skin + superficial fascia thickness) so harsh
+    //    V-shaped creases between muscles fill smoothly while major groups stay readable.
+    blend_support = 2.02;
+    offset = 0.0045;
+    ax = abs(point.x);
+    p = v3(ax, point.y, point.z);
+
+    // Head, face & neck with crisp planar SCALIS primitives (midface enclosed, SCM fused smoothly)
+    head_vault = scalis_segment_aniso(p, v3(0.000, 1.644, -0.014), v3(0.000, 1.780, -0.010), 0.068 + offset, 0.092 + offset, 0.072 + offset, 0.114 + offset, 1.58);
+    occiput_shelf = scalis_segment_r(p, v3(0.000, 1.640, -0.068), v3(0.000, 1.682, -0.056), 0.052 + offset, 0.058 + offset, 1.56);
+    neck = scalis_segment_r(p, v3(0.000, 1.500, -0.024), v3(0.000, 1.635, -0.022), 0.048 + offset, 0.044 + offset, 1.62);
+    scm_strap = scalis_segment_r(p, v3(0.044, 1.628, -0.016), v3(0.016, 1.504, 0.064), 0.014, 0.015, 1.82) * 0.45;
+    maxilla = scalis_segment_aniso(p, v3(0.000, 1.630, 0.042), v3(0.000, 1.668, 0.056), 0.044 + offset, 0.048 + offset, 0.050 + offset, 0.050 + offset, 1.68);
+    jaw_core = scalis_segment_aniso(p, v3(0.000, 1.594, 0.048), v3(0.000, 1.656, 0.036), 0.046 + offset, 0.044 + offset, 0.062 + offset, 0.058 + offset, 1.64);
+    mentum = scalis_point(p, v3(0.000, 1.586, 0.088), 0.015) * 0.72;
+    jaw_ramus = scalis_segment_r(p, v3(0.000, 1.586, 0.088), v3(0.054, 1.632, 0.022), 0.018, 0.022, 1.68) * 0.58;
+    zygoma = scalis_segment_r(p, v3(0.034, 1.674, 0.072), v3(0.058, 1.674, 0.046), 0.018, 0.016, 1.62) * 0.42;
+    nose_ridge = scalis_segment_r(p, v3(0.000, 1.688, 0.084), v3(0.000, 1.654, 0.112), 0.013, 0.010, 1.58) * 0.78;
+    brow_ridge = scalis_segment_r(p, v3(0.000, 1.698, 0.080), v3(0.040, 1.696, 0.072), 0.018, 0.016, 1.62) * 0.58;
+    head = neck + scm_strap + head_vault + occiput_shelf + maxilla + jaw_core + mentum + jaw_ramus + zygoma + nose_ridge + brow_ridge;
+
+    // Torso core (Taubin + silhouette fitted; waist rx held at 0.132 to preserve hip/waist ratio)
+    chest = scalis_segment_aniso(p, v3(0.000, 1.318, -0.003), v3(0.000, 1.496, -0.003), 0.162 + offset, 0.178 + offset, 0.152 + offset, 0.178 + offset, blend_support)
+        + scalis_segment_aniso(p, v3(0.000, 1.475, 0.035), v3(0.000, 1.535, -0.012), 0.115 + offset, 0.095 + offset, 0.064 + offset, 0.052 + offset, 2.05);
+    rib_side = scalis_segment_r(p, v3(0.078, 1.300, 0.014), v3(0.098, 1.454, 0.008), 0.052 + offset, 0.072 + offset, blend_support);
+    waist = scalis_segment_aniso(p, v3(0.000, 1.135, 0.004), v3(0.000, 1.300, 0.008), 0.132 + offset, 0.096 + offset, 0.132 + offset, 0.145 + offset, blend_support);
+    pelvis = scalis_segment_aniso(p, v3(0.000, 0.934, -0.003), v3(0.000, 1.116, -0.009), 0.124 + offset, 0.113 + offset, 0.175 + offset, 0.096 + offset, 1.95);
+    ischial_bridge = scalis_segment_r(p, v3(0.000, 0.922, 0.012), v3(0.062, 0.878, -0.012), 0.038 + offset, 0.034 + offset, 1.85);
+    clavicle = scalis_segment_r(p, v3(0.024, 1.494, 0.078), v3(0.162, 1.496, 0.000), 0.016 + offset, 0.024 + offset, blend_support);
+    glute_arc = scalis_arc(
+        p,
+        v3(0.044, 0.982, -0.018),
+        v3(0.680, 0.000, -0.73),
+        v3(0.0, 1.0, 0.0),
+        0.072,
+        -0.55,
+        0.65,
+        0.068 + offset,
+        0.064 + offset,
+    );
+
+    // Upper limbs (3D-fitted radii + corrected medial thumb position)
+    upper_arm = scalis_segment_r(p, v3(0.170, 1.470, -0.002), v3(0.237, 1.160, 0.009), 0.042 + offset, 0.032 + offset, blend_support);
+    forearm = scalis_segment_aniso(p, v3(0.237, 1.160, 0.009), v3(0.274, 0.922, 0.052), 0.044 + offset, 0.036 + offset, 0.030 + offset, 0.024 + offset, blend_support);
+    palm = scalis_segment_r(p, v3(0.274, 0.922, 0.052), v3(0.274, 0.843, 0.095), 0.028 + offset, 0.032 + offset, 1.65);
+    fingers = scalis_segment(p, v3(0.257, 0.840, 0.070), v3(0.246, 0.779, 0.106), 0.0100, 0.0082)
+        + scalis_segment(p, v3(0.268, 0.836, 0.072), v3(0.258, 0.763, 0.112), 0.0105, 0.0086)
+        + scalis_segment(p, v3(0.280, 0.833, 0.073), v3(0.272, 0.756, 0.114), 0.0105, 0.0086)
+        + scalis_segment(p, v3(0.292, 0.838, 0.072), v3(0.284, 0.768, 0.110), 0.0100, 0.0082)
+        + scalis_segment(p, v3(0.252, 0.880, 0.062), v3(0.236, 0.794, 0.094), 0.0120, 0.0095);
+
+    // Lower limbs: elliptical thigh + 3-segment C0-continuous calf chain (3D-fitted calf peak)
+    thigh = scalis_segment_aniso(p, v3(0.104, 0.975, -0.012), v3(0.072, 0.486, -0.014), 0.086 + offset, 0.094 + offset, 0.056 + offset, 0.064 + offset, blend_support);
+    knee_condyle = scalis_segment_r(p, v3(0.072, 0.486, -0.014), v3(0.072, 0.430, -0.018), 0.056 + offset, 0.048 + offset, blend_support);
+    calf_belly = scalis_segment_r(p, v3(0.072, 0.430, -0.018), v3(0.072, 0.359, -0.053), 0.048 + offset, 0.064 + offset, blend_support);
+    calf_taper = scalis_segment_r(p, v3(0.072, 0.359, -0.053), v3(0.072, 0.068, -0.020), 0.064 + offset, 0.024 + offset, blend_support);
+    foot_arch = scalis_segment_r(p, v3(0.072, 0.068, -0.020), v3(0.074, 0.026, 0.118), 0.024 + offset, 0.040 + offset, 1.75)
+        + scalis_segment_r(p, v3(0.072, 0.032, -0.062), v3(0.074, 0.026, 0.020), 0.028 + offset, 0.030 + offset, 1.75);
+    toes = scalis_segment(p, v3(0.050, 0.016, 0.118), v3(0.048, 0.011, 0.176), 0.0130, 0.0105)
+        + scalis_segment(p, v3(0.066, 0.014, 0.122), v3(0.065, 0.010, 0.170), 0.0100, 0.0080)
+        + scalis_segment(p, v3(0.081, 0.013, 0.118), v3(0.081, 0.009, 0.162), 0.0095, 0.0076)
+        + scalis_segment(p, v3(0.095, 0.012, 0.112), v3(0.100, 0.009, 0.152), 0.0100, 0.0082)
+        + scalis_segment(p, v3(0.112, 0.012, 0.094), v3(0.120, 0.009, 0.138), 0.0100, 0.0085);
+
+    pm = v3(-ax, point.y, point.z);
+    mirror_rib = scalis_segment_r(pm, v3(0.078, 1.300, 0.014), v3(0.098, 1.454, 0.008), 0.052 + offset, 0.072 + offset, blend_support);
+
+    head + chest + rib_side + waist + pelvis + ischial_bridge + clavicle + glute_arc
+        + upper_arm + forearm + palm + fingers
+        + thigh + knee_condyle + calf_belly + calf_taper + foot_arch + toes
+        + shared_muscle_field(p, offset, blend_support)
+        + mirror_rib
+}
+
+fn skin_fat_pads_field(point: Vec3) -> float {
+    // 2. Targeted Subcutaneous Fat Pads (added ONLY to F_skin):
+    //    Broad-radius, high-blend (R = 2.25) SCALIS primitives strictly in accurate fat storage zones:
+    //    gluteal fold, lower abdomen, iliac flanks, medial knee, cheek/buccal pad.
+    //    Kept completely OFF bony landmarks (shin, kneecap, forehead, collarbone).
+    fat_support = 2.25;
+    ax = abs(point.x);
+    p = v3(ax, point.y, point.z);
+
+    gluteal_fold = scalis_segment_r(p, v3(0.032, 0.941, -0.068), v3(0.118, 0.966, -0.052), 0.050, 0.042, fat_support) * 0.22;
+    lower_abdomen = scalis_segment_r(p, v3(0.000, 1.095, 0.104), v3(0.000, 0.925, 0.066), 0.058, 0.042, fat_support) * 0.24;
+    iliac_flank = scalis_segment_r(p, v3(0.098, 1.102, 0.012), v3(0.106, 1.030, 0.004), 0.044, 0.046, fat_support) * 0.12;
+    medial_knee = scalis_segment_r(p, v3(0.046, 0.531, 0.008), v3(0.048, 0.491, 0.004), 0.026, 0.024, fat_support) * 0.22;
+    buccal_cheek = scalis_segment_r(p, v3(0.046, 1.655, 0.048), v3(0.052, 1.629, 0.036), 0.022, 0.018, fat_support) * 0.22;
+
+    gluteal_fold + lower_abdomen + iliac_flank + medial_knee + buccal_cheek
+}
+
+fn skin_valley_carvers_field(point: Vec3) -> float {
+    // 3. Negative-Weight Tendon & Valley Carvers (subtracted from F_skin):
+    //    Thin negative-weight SCALIS segments carving clean natural concavities along
+    //    the vertebral furrow, suprasternal notch, Achilles flanking hollows, and popliteal hollow.
+    carve_support = 2.05;
+    ax = abs(point.x);
+    p = v3(ax, point.y, point.z);
+
+    // Vertebral furrow running down the midline spine (widened and softened for a smooth dorsal curve)
+    vertebral_furrow = scalis_segment_r(p, v3(0.000, 1.494, -0.140), v3(0.000, 1.017, -0.124), 0.026, 0.028, carve_support) * 0.14;
+    // Suprasternal (jugular) notch at base of anterior neck (aligned to shifted chest front)
+    suprasternal_notch = scalis_segment_r(p, v3(0.000, 1.501, 0.158), v3(0.000, 1.481, 0.162), 0.016, 0.014, carve_support) * 0.12;
+    // Subtle anterior linea alba midline groove above navel (aligned to shifted chest/waist front)
+    linea_alba = scalis_segment_r(p, v3(0.000, 1.368, 0.158), v3(0.000, 1.115, 0.148), 0.014, 0.014, carve_support) * 0.10;
+    // Achilles tendon flanking hollows (softened)
+    achilles_in = scalis_segment_r(p, v3(0.056, 0.224, -0.074), v3(0.054, 0.056, -0.074), 0.016, 0.013, carve_support) * 0.10;
+    achilles_out = scalis_segment_r(p, v3(0.090, 0.224, -0.074), v3(0.090, 0.056, -0.074), 0.016, 0.013, carve_support) * 0.10;
+    // Popliteal hollow behind each knee (softened)
+    popliteal_hollow = scalis_segment_r(p, v3(0.072, 0.522, -0.078), v3(0.072, 0.459, -0.082), 0.022, 0.020, carve_support) * 0.08;
+    // Softened submental (under-chin) and nuchal (sub-occipital) neck-head pinches positioned outside the jaw/skull
+    submental_pinch = scalis_segment_r(p, v3(0.000, 1.568, 0.068), v3(0.044, 1.578, 0.046), 0.016, 0.016, carve_support) * 0.14;
+    nuchal_pinch = scalis_segment_r(p, v3(0.000, 1.608, -0.094), v3(0.034, 1.612, -0.088), 0.018, 0.018, carve_support) * 0.12;
+    // Softened negative-weight orbital eye-socket carvers
+    orbital_socket = scalis_segment_r(p, v3(0.026, 1.684, 0.082), v3(0.034, 1.684, 0.080), 0.016, 0.016, 1.72) * 0.16;
+
+    vertebral_furrow + suprasternal_notch + linea_alba + achilles_in + achilles_out + popliteal_hollow + submental_pinch + nuchal_pinch + orbital_socket
+}
+
+fn skin_bony_landmarks_field(point: Vec3) -> float {
+    // 3. Sharp Bony Landmarks (support = 1.50, radii 8-14 mm) summed into F_skin
+    //    so `arap_tension` pulls skin taut over crisp skeletal ridges:
+    //    patella, anterior tibial crest, medial/lateral malleoli, clavicles, acromion, olecranon, iliac crest.
+    bone_support = 1.50;
+    ax = abs(point.x);
+    p = v3(ax, point.y, point.z);
+
+    patella = scalis_segment_r(p, v3(0.072, 0.514, 0.036), v3(0.072, 0.486, 0.038), 0.013, 0.012, bone_support) * 0.34;
+    // 4-segment C0-continuous tibial crest chain (softened support & weight for a smooth anterior shin)
+    tibial_crest = (scalis_segment_r(p, v3(0.072, 0.448, 0.022), v3(0.071, 0.365, 0.021), 0.012, 0.0112, 2.15)
+        + scalis_segment_r(p, v3(0.071, 0.365, 0.021), v3(0.070, 0.283, 0.020), 0.0112, 0.0104, 2.15)
+        + scalis_segment_r(p, v3(0.070, 0.283, 0.020), v3(0.069, 0.200, 0.019), 0.0104, 0.0096, 2.15)
+        + scalis_segment_r(p, v3(0.069, 0.200, 0.019), v3(0.068, 0.118, 0.018), 0.0096, 0.0090, 2.15)) * 0.10;
+    malleolus_med = scalis_segment_r(p, v3(0.048, 0.088, -0.008), v3(0.046, 0.072, -0.008), 0.008, 0.008, bone_support) * 0.18;
+    malleolus_lat = scalis_segment_r(p, v3(0.098, 0.078, -0.018), v3(0.098, 0.062, -0.018), 0.008, 0.008, bone_support) * 0.18;
+    clavicle_ridge = scalis_segment_r(p, v3(0.022, 1.498, 0.092), v3(0.162, 1.504, 0.008), 0.011, 0.0095, bone_support) * 0.18;
+    acromion = scalis_segment_r(p, v3(0.162, 1.504, 0.008), v3(0.178, 1.492, -0.002), 0.013, 0.012, bone_support) * 0.32;
+    olecranon = scalis_segment_r(p, v3(0.236, 1.182, -0.014), v3(0.236, 1.160, -0.016), 0.011, 0.010, bone_support) * 0.30;
+    // 2-segment iliac crest ridge covering posterior ilium -> lateral wing -> ASIS
+    iliac_crest_ridge = (scalis_segment_r(p, v3(0.055, 1.045, -0.075), v3(0.138, 1.040, 0.005), 0.016, 0.016, 1.65)
+        + scalis_segment_r(p, v3(0.138, 1.040, 0.005), v3(0.122, 1.022, 0.058), 0.016, 0.016, 1.65)) * 0.26;
+
+    patella + tibial_crest + malleolus_med + malleolus_lat + clavicle_ridge + acromion + olecranon + iliac_crest_ridge
+}
+
+fn skin_scalis_field(point: Vec3) -> float {
+    skin_deep_field(point)
+        + skin_fat_pads_field(point)
+        + skin_bony_landmarks_field(point)
+        - skin_valley_carvers_field(point)
+}
+
+fn skin_body_sdf(point: Vec3) -> float {
+    // Exact unit iso-threshold thanks to SCALIS normalization!
+    iso_threshold = 1.0;
+    field = skin_scalis_field(point);
+    d = (iso_threshold - field) * 0.042;
+    // Clean flat sole plane at y = -0.002
+    smax(d, -(point.y + 0.002), 0.008)
+}
+

@@ -277,7 +277,7 @@ pub fn isotropic_grid_resolution(min: [f32; 3], max: [f32; 3], res: usize) -> [u
 	]
 }
 
-fn build_axis_coords(
+pub fn build_axis_coords(
 	min: f32,
 	max: f32,
 	base_n: usize,

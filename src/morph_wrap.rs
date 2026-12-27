@@ -9,7 +9,7 @@
 use rayon::prelude::*;
 use crate::{
 	remesh::resolve_non_manifold_edges,
-	sdf::{extract_sdf_mesh_refined, SdfExtractMode},
+	sdf::{build_axis_coords, extract_sdf_mesh_refined, SdfExtractMode, SdfRefineBox},
 	surface::{PbrMaterial, SubMesh, Surface},
 };
 
@@ -83,10 +83,10 @@ fn dist_sq_point_triangle(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) ->
 	dot3(proj, proj)
 }
 
-/// 1D squared Euclidean Distance Transform (Felzenszwalb & Huttenlocher 2012) with spacing `h`.
-fn edt_1d(f: &[f32], h: f32, out: &mut [f32], v: &mut Vec<usize>, z: &mut Vec<f32>) {
+/// 1D squared Euclidean Distance Transform (Felzenszwalb & Huttenlocher 2012)
+/// over arbitrary strictly increasing rectilinear coordinates `coords`.
+fn edt_1d(f: &[f32], coords: &[f32], out: &mut [f32], v: &mut Vec<usize>, z: &mut Vec<f32>) {
 	let n = f.len();
-	let h2 = h * h;
 	v.clear();
 	z.clear();
 
@@ -113,14 +113,14 @@ fn edt_1d(f: &[f32], h: f32, out: &mut [f32], v: &mut Vec<usize>, z: &mut Vec<f3
 		if f[q] >= INF * 0.5 {
 			continue;
 		}
-		let qf = q as f32;
+		let xq = coords[q];
 		let fq = f[q];
 		let mut k = v.len() - 1;
 		let s = loop {
 			let vk = v[k];
-			let vf = vk as f32;
-			let num = (fq + qf * qf * h2) - (f[vk] + vf * vf * h2);
-			let den = 2.0 * (qf - vf) * h2;
+			let xv = coords[vk];
+			let num = (fq + xq * xq) - (f[vk] + xv * xv);
+			let den = 2.0 * (xq - xv);
 			let intersect = num / den;
 			if intersect <= z[k] {
 				if k == 0 {
@@ -149,18 +149,21 @@ fn edt_1d(f: &[f32], h: f32, out: &mut [f32], v: &mut Vec<usize>, z: &mut Vec<f3
 
 	let mut k = 0usize;
 	for q in 0..n {
-		let qf = q as f32;
-		while z[k + 1] < qf {
+		let xq = coords[q];
+		while z[k + 1] < xq {
 			k += 1;
 		}
 		let vk = v[k];
-		let dq = qf - vk as f32;
-		out[q] = dq * dq * h2 + f[vk];
+		let dx = xq - coords[vk];
+		out[q] = dx * dx + f[vk];
 	}
 }
 
-/// Runs an exact separable 3D squared EDT on a grid of size `(nx, ny, nz)` with spacing `(dx, dy, dz)`.
-fn edt_3d(field: &mut [f32], nx: usize, ny: usize, nz: usize, dx: f32, dy: f32, dz: f32) {
+/// Runs an exact separable 3D squared EDT on a rectilinear grid with axis coordinates `(xs, ys, zs)`.
+fn edt_3d(field: &mut [f32], xs: &[f32], ys: &[f32], zs: &[f32]) {
+	let nx = xs.len();
+	let ny = ys.len();
+	let nz = zs.len();
 	let stride_x = ny * nz;
 	let stride_y = nz;
 
@@ -172,7 +175,7 @@ fn edt_3d(field: &mut [f32], nx: usize, ny: usize, nz: usize, dx: f32, dy: f32, 
 		.for_each(|(out_row, in_row)| {
 			let mut v = Vec::with_capacity(nz);
 			let mut z = Vec::with_capacity(nz + 1);
-			edt_1d(in_row, dz, out_row, &mut v, &mut z);
+			edt_1d(in_row, zs, out_row, &mut v, &mut z);
 		});
 
 	// Pass 2: Y axis
@@ -190,7 +193,7 @@ fn edt_3d(field: &mut [f32], nx: usize, ny: usize, nz: usize, dx: f32, dy: f32, 
 				for iy in 0..ny {
 					col_in[iy] = buf_z[base + iy * stride_y + iz];
 				}
-				edt_1d(&col_in, dy, &mut col_out, &mut v, &mut z);
+				edt_1d(&col_in, ys, &mut col_out, &mut v, &mut z);
 				for iy in 0..ny {
 					out_slice[iy * stride_y + iz] = col_out[iy];
 				}
@@ -211,7 +214,7 @@ fn edt_3d(field: &mut [f32], nx: usize, ny: usize, nz: usize, dx: f32, dy: f32, 
 			for ix in 0..nx {
 				col_in[ix] = buf_y[ix * stride_x + yz];
 			}
-			edt_1d(&col_in, dx, &mut col_out, &mut v, &mut z);
+			edt_1d(&col_in, xs, &mut col_out, &mut v, &mut z);
 			(yz, col_out)
 		})
 		.collect();
@@ -223,12 +226,38 @@ fn edt_3d(field: &mut [f32], nx: usize, ny: usize, nz: usize, dx: f32, dy: f32, 
 	field.copy_from_slice(&out_x);
 }
 
-/// Computes a watertight morphologically closed wrap around `surface` on a 3D grid.
+#[inline]
+fn find_span(coords: &[f32], value: f32) -> (usize, f32) {
+	let last = coords.len() - 1;
+	if value <= coords[0] {
+		return (0, 0.0);
+	}
+	if value >= coords[last] {
+		return (last - 1, 1.0);
+	}
+	let idx = coords.partition_point(|&c| c <= value);
+	let i0 = (idx - 1).min(last - 1);
+	let c0 = coords[i0];
+	let c1 = coords[i0 + 1];
+	let t = ((value - c0) / (c1 - c0).max(1e-8)).clamp(0.0, 1.0);
+	(i0, t)
+}
+
+#[inline]
+fn range_indices(coords: &[f32], lo: f32, hi: f32) -> (usize, usize) {
+	let last = coords.len() - 1;
+	let i0 = coords.partition_point(|&c| c < lo).saturating_sub(1);
+	let i1 = coords.partition_point(|&c| c <= hi).min(last);
+	(i0.min(last), i1.min(last))
+}
+
+/// Computes a watertight morphologically closed wrap around `surface` on a 3D rectilinear grid.
 ///
-/// Dilates the input triangle soup by `r_bridge`, erodes back by `r_bridge - thickness`
-/// via exact separable 3D Euclidean Distance Transform, enforces `sd <= d_mesh - thickness`
-/// everywhere inside the dilation band, and extracts the zero-isosurface using Naive Surface Nets
-/// followed by topological non-manifold edge repair.
+/// Dilates the input triangle soup by `r_bridge` (or spatially varying `r_bridge_fn(pos)`),
+/// erodes back by `r_local - thickness` via exact separable 3D Euclidean Distance Transform,
+/// supports optional axis-aligned local refinement boxes (`refine`), enforces
+/// `sd <= d_mesh - thickness_local` everywhere inside the dilation band, and extracts a single
+/// watertight zero-isosurface using Naive Surface Nets with topological non-manifold edge repair.
 pub fn morph_wrap_surface(
 	surface: &Surface,
 	min: [f32; 3],
@@ -239,22 +268,65 @@ pub fn morph_wrap_surface(
 	floor_y: Option<f32>,
 	color: [f32; 3],
 ) -> Surface {
-	let r_bridge = r_bridge.max(0.002);
-	let thickness = thickness.max(0.0005).min(r_bridge * 0.9);
-	let r_erode = r_bridge - thickness;
+	morph_wrap_surface_adaptive(surface, min, max, res, r_bridge, thickness, floor_y, color, &[], None)
+}
 
-	let nx = res[0].max(8) + 1;
-	let ny = res[1].max(8) + 1;
-	let nz = res[2].max(8) + 1;
-	let dx = (max[0] - min[0]).max(1e-4) / (nx - 1) as f32;
-	let dy = (max[1] - min[1]).max(1e-4) / (ny - 1) as f32;
-	let dz = (max[2] - min[2]).max(1e-4) / (nz - 1) as f32;
+/// Adaptive variant of [`morph_wrap_surface`] supporting axis-aligned local refinement boxes
+/// and an optional spatially varying morphological closing radius callback `r_bridge_fn(pos)`.
+#[allow(clippy::too_many_arguments)]
+pub fn morph_wrap_surface_adaptive(
+	surface: &Surface,
+	min: [f32; 3],
+	max: [f32; 3],
+	res: [usize; 3],
+	r_bridge: f32,
+	thickness: f32,
+	floor_y: Option<f32>,
+	color: [f32; 3],
+	refine: &[SdfRefineBox],
+	r_bridge_fn: Option<&dyn Fn([f32; 3]) -> f32>,
+) -> Surface {
+	let r_bridge_default = r_bridge.max(0.002);
+	let thickness_default = thickness.max(0.0005);
+	let base_res = [res[0].max(8), res[1].max(8), res[2].max(8)];
+
+	let (xs, _min_dx, max_dx) = build_axis_coords(min[0], max[0], base_res[0], 0, refine);
+	let (ys, _min_dy, max_dy) = build_axis_coords(min[1], max[1], base_res[1], 1, refine);
+	let (zs, _min_dz, max_dz) = build_axis_coords(min[2], max[2], base_res[2], 2, refine);
+	let nx = xs.len();
+	let ny = ys.len();
+	let nz = zs.len();
 	let stride_x = ny * nz;
 	let stride_y = nz;
 	let total = nx * ny * nz;
 
-	let pad_r = r_bridge + 0.5 * (dx * dx + dy * dy + dz * dz).sqrt();
-	let r_bridge_sq = r_bridge * r_bridge;
+	// Evaluate per-voxel bridge radius when a spatially varying callback is supplied.
+	let (r_local, max_r_bridge): (Option<Vec<f32>>, f32) = if let Some(eval_r) = r_bridge_fn {
+		let mut vals = vec![r_bridge_default; total];
+		let mut r_max = 0.002f32;
+		for ix in 0..nx {
+			let px = xs[ix];
+			let bx = ix * stride_x;
+			for iy in 0..ny {
+				let py = ys[iy];
+				let bxy = bx + iy * stride_y;
+				for iz in 0..nz {
+					let pz = zs[iz];
+					let r = eval_r([px, py, pz]).max(0.002);
+					vals[bxy + iz] = r;
+					if r > r_max {
+						r_max = r;
+					}
+				}
+			}
+		}
+		(Some(vals), r_max)
+	} else {
+		(None, r_bridge_default)
+	};
+
+	let pad_r = max_r_bridge + 0.5 * (max_dx * max_dx + max_dy * max_dy + max_dz * max_dz).sqrt();
+	let r_bridge_default_sq = r_bridge_default * r_bridge_default;
 
 	let mut dilated = vec![false; total];
 	let mut min_d2 = vec![INF; total];
@@ -272,27 +344,30 @@ pub fn morph_wrap_surface(
 			let tmax_y = a[1].max(b[1]).max(c[1]) + pad_r;
 			let tmax_z = a[2].max(b[2]).max(c[2]) + pad_r;
 
-			let ix0 = (((tmin_x - min[0]) / dx).floor() as isize).clamp(0, (nx - 1) as isize) as usize;
-			let iy0 = (((tmin_y - min[1]) / dy).floor() as isize).clamp(0, (ny - 1) as isize) as usize;
-			let iz0 = (((tmin_z - min[2]) / dz).floor() as isize).clamp(0, (nz - 1) as isize) as usize;
-			let ix1 = (((tmax_x - min[0]) / dx).ceil() as isize).clamp(0, (nx - 1) as isize) as usize;
-			let iy1 = (((tmax_y - min[1]) / dy).ceil() as isize).clamp(0, (ny - 1) as isize) as usize;
-			let iz1 = (((tmax_z - min[2]) / dz).ceil() as isize).clamp(0, (nz - 1) as isize) as usize;
+			let (ix0, ix1) = range_indices(&xs, tmin_x, tmax_x);
+			let (iy0, iy1) = range_indices(&ys, tmin_y, tmax_y);
+			let (iz0, iz1) = range_indices(&zs, tmin_z, tmax_z);
 
 			for ix in ix0..=ix1 {
-				let px = min[0] + ix as f32 * dx;
+				let px = xs[ix];
 				let base_x = ix * stride_x;
 				for iy in iy0..=iy1 {
-					let py = min[1] + iy as f32 * dy;
+					let py = ys[iy];
 					let base_xy = base_x + iy * stride_y;
 					for iz in iz0..=iz1 {
-						let pz = min[2] + iz as f32 * dz;
+						let pz = zs[iz];
 						let idx = base_xy + iz;
 						let d2 = dist_sq_point_triangle([px, py, pz], a, b, c);
 						if d2 < min_d2[idx] {
 							min_d2[idx] = d2;
 						}
-						if d2 <= r_bridge_sq {
+						let thresh_sq = if let Some(ref rl) = r_local {
+							let r = rl[idx];
+							r * r
+						} else {
+							r_bridge_default_sq
+						};
+						if d2 <= thresh_sq {
 							dilated[idx] = true;
 						}
 					}
@@ -366,40 +441,37 @@ pub fn morph_wrap_surface(
 
 	// Exterior EDT (distance from each solid voxel to nearest true exterior voxel)
 	let mut d_out_sq: Vec<f32> = dilated.iter().map(|&in_d| if in_d { INF } else { 0.0 }).collect();
-	edt_3d(&mut d_out_sq, nx, ny, nz, dx, dy, dz);
+	edt_3d(&mut d_out_sq, &xs, &ys, &zs);
 
 	// Interior EDT (distance from each exterior voxel to nearest solid voxel)
 	let mut d_in_sq: Vec<f32> = dilated.iter().map(|&in_d| if in_d { 0.0 } else { INF }).collect();
-	edt_3d(&mut d_in_sq, nx, ny, nz, dx, dy, dz);
+	edt_3d(&mut d_in_sq, &xs, &ys, &zs);
 
-	// Combine into exact closed signed distance with guaranteed clearance `sd <= d_mesh - thickness`
+	// Combine into exact closed signed distance with guaranteed clearance `sd <= d_mesh - thickness_local`
 	let mut sd_grid = vec![0.0f32; total];
 	for i in 0..total {
+		let r_b = r_local.as_ref().map(|rl| rl[i]).unwrap_or(r_bridge_default);
+		let thick = thickness_default.min(r_b * 0.9);
+		let r_erode = r_b - thick;
 		let d_to_outside = d_out_sq[i].sqrt();
 		let d_to_dilated = d_in_sq[i].sqrt();
 		let closed_sd = d_to_dilated - d_to_outside + r_erode;
 		let d_mesh = min_d2[i].sqrt();
-		let guaranteed = closed_sd.min(d_mesh - thickness);
+		let guaranteed = closed_sd.min(d_mesh - thick);
 		sd_grid[i] = if let Some(fy) = floor_y {
 			let iy = (i / stride_y) % ny;
-			let py = min[1] + iy as f32 * dy;
+			let py = ys[iy];
 			guaranteed.max(-(py - fy))
 		} else {
 			guaranteed
 		};
 	}
 
-	// Trilinear sample closure for existing SurfaceNets extractor
+	// Trilinear sample closure over exact rectilinear `(xs, ys, zs)` grid
 	let sample_sd = |p: [f32; 3]| -> f32 {
-		let fx = ((p[0] - min[0]) / dx).clamp(0.0, (nx - 1) as f32);
-		let fy = ((p[1] - min[1]) / dy).clamp(0.0, (ny - 1) as f32);
-		let fz = ((p[2] - min[2]) / dz).clamp(0.0, (nz - 1) as f32);
-		let x0 = (fx.floor() as usize).min(nx - 2);
-		let y0 = (fy.floor() as usize).min(ny - 2);
-		let z0 = (fz.floor() as usize).min(nz - 2);
-		let tx = fx - x0 as f32;
-		let ty = fy - y0 as f32;
-		let tz = fz - z0 as f32;
+		let (x0, tx) = find_span(&xs, p[0]);
+		let (y0, ty) = find_span(&ys, p[1]);
+		let (z0, tz) = find_span(&zs, p[2]);
 		let at = |ix: usize, iy: usize, iz: usize| sd_grid[ix * stride_x + iy * stride_y + iz];
 		let c000 = at(x0, y0, z0);
 		let c001 = at(x0, y0, z0 + 1);
@@ -421,8 +493,8 @@ pub fn morph_wrap_surface(
 	let extracted = extract_sdf_mesh_refined(
 		min,
 		max,
-		[res[0].max(8), res[1].max(8), res[2].max(8)],
-		&[],
+		base_res,
+		refine,
 		SdfExtractMode::SurfaceNets,
 		None,
 		sample_sd,
