@@ -396,15 +396,15 @@ fn build_torso_muscles() -> Surface {
             v3(0.0, 0.0, -1.0), 66, 10, 10,
         );
         infra = make_muscle(
-            v3(sign * 0.088, 1.418, -0.108),
-            v3(sign * 0.192, 1.472, -0.056),
-            0.036, 0.017, 0.018, 0.013, 0.46, 0.008, 0.0, 0.10, 0.18,
+            v3(sign * 0.088, 1.418, -0.092),
+            v3(sign * 0.192, 1.472, -0.048),
+            0.034, 0.014, 0.017, 0.012, 0.46, 0.006, 0.0, 0.10, 0.18,
             v3(0.0, 0.0, -1.0), 34, 12, 10,
         );
         teres_major = make_muscle(
-            v3(sign * 0.104, 1.372, -0.102),
-            v3(sign * 0.198, 1.434, -0.048),
-            0.026, 0.017, 0.014, 0.012, 0.46, 0.010, 0.0, 0.10, 0.18,
+            v3(sign * 0.104, 1.372, -0.086),
+            v3(sign * 0.198, 1.434, -0.042),
+            0.024, 0.014, 0.014, 0.011, 0.46, 0.006, 0.0, 0.10, 0.18,
             v3(0.0, 0.0, -1.0), 67, 10, 10,
         );
 
@@ -446,9 +446,9 @@ fn build_leg_muscles() -> Surface {
     build_side = fn(sign: float) -> Surface {
         // Aligned to examples/human.usdc A-pose: hip (±0.110,1.005,-0.036) -> knee (±0.156,0.538,-0.006) -> ankle (±0.210,0.078,-0.034)
         glute_max = make_muscle(
-            v3(sign * 0.032, 1.090, -0.100),
+            v3(sign * 0.032, 1.065, -0.082),
             v3(sign * 0.148, 0.848, -0.038),
-            0.068, 0.052, 0.034, 0.018, 0.44, -0.034, sign * 0.014, 0.12, 0.22,
+            0.064, 0.044, 0.032, 0.018, 0.44, -0.024, sign * 0.014, 0.12, 0.22,
             v3(0.0, 0.0, -1.0), 50, 16, 14,
         );
         glute_med = make_muscle(
@@ -1264,13 +1264,14 @@ fn apply_regional_soft_tissue_fit(surface: Surface) -> Surface {
             nx2 = if w_uarm > 0.0 { lerp(nx1, ua_x + (nx1 - ua_x) * 1.058, w_uarm) } else { nx1 };
             nz2 = if w_uarm > 0.0 { lerp(nz1, ua_z + (nz1 - ua_z) * 1.058, w_uarm) } else { nz1 };
 
-            // Calf: calf_rad_scale = 1.164 (1.078 * 1.080 from fit_anatomy res=88)
+            // Calf: tapered from 1.04 at lower calf/Achilles (y<=0.20) to 1.164 at upper belly (y>=0.34)
             w_calf = smoothstep(0.10, 0.16, py) * smoothstep(0.52, 0.46, py);
             t_calf = clamp((py - 0.538) / (0.078 - 0.538), 0.0, 1.0);
             ca_x = sign * lerp(0.156, 0.210, t_calf);
             ca_z = lerp(-0.006, -0.034, t_calf);
-            nx3 = if w_calf > 0.0 { lerp(nx2, ca_x + (nx2 - ca_x) * 1.164, w_calf) } else { nx2 };
-            nz3 = if w_calf > 0.0 { lerp(nz2, ca_z + (nz2 - ca_z) * 1.164, w_calf) } else { nz2 };
+            calf_s = lerp(1.04, 1.164, smoothstep(0.18, 0.34, py));
+            nx3 = if w_calf > 0.0 { lerp(nx2, ca_x + (nx2 - ca_x) * calf_s, w_calf) } else { nx2 };
+            nz3 = if w_calf > 0.0 { lerp(nz2, ca_z + (nz2 - ca_z) * calf_s, w_calf) } else { nz2 };
 
             // Pelvis: pelvis_scale_x = 0.926 (0.882 * 1.050), front_z = +0.010, back_z = -0.014
             w_pelv = smoothstep(0.88, 0.94, py) * smoothstep(1.14, 1.08, py) * smoothstep(0.24, 0.17, ax);
