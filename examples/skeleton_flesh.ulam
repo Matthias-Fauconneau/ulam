@@ -1,4 +1,4 @@
-#!/usr/bin/env -S ulam common.ulam skull.ulam skeleton.ulam scalis.ulam skeleton_flesh.ulam
+#!/usr/bin/env -S ulam common.ulam skull.ulam skeleton.ulam scalis.ulam cage.ulam human.ulam head_cage.ulam skeleton_flesh.ulam
 // Layered Anatomical Ecorche: Skeleton + Striated Muscle System + Optional Translucent Skin
 // Reuses examples/skull.ulam and examples/skeleton.ulam verbatim.
 // Canonical object-space coordinates (meters): +Y up, +Z forward, +X body-left.
@@ -106,28 +106,63 @@ fn build_head_neck_muscles() -> Surface {
         );
         // Upper trapezius (flatter, lower slope matching human.usdc collar-to-neck curve)
         trap_up = make_muscle(
-            v3(sign * 0.034, 1.622, -0.056),
+            v3(sign * 0.034, 1.622, -0.048),
             v3(sign * 0.184, 1.502, -0.036),
-            0.0168, 0.0118, 0.014, 0.015, 0.54, -0.004, 0.0, 0.12, 0.14,
+            0.0145, 0.0108, 0.012, 0.014, 0.54, -0.004, 0.0, 0.12, 0.14,
             v3(0.0, 0.0, -1.0), 12,
         );
-        // Subtle masseter (jaw muscle pad)
+        // Subtle masseter (jaw muscle pad, flattened against mandibular ramus)
         masseter = make_muscle(
-            v3(sign * 0.058, 1.706, 0.032),
-            v3(sign * 0.052, 1.652, 0.020),
-            0.009, 0.015, 0.006, 0.007, 0.52, 0.004, sign * 0.003, 0.15, 0.15,
+            v3(sign * 0.054, 1.704, 0.030),
+            v3(sign * 0.048, 1.652, 0.020),
+            0.006, 0.013, 0.005, 0.006, 0.52, 0.002, 0.0, 0.15, 0.15,
             v3(0.0, 0.0, 1.0), 13, 10, 10,
         );
-        // Subtle temporalis fan inside temporal fossa
+        // Subtle temporalis fan flat inside temporal fossa (rx = broad AP fan, rz = thin ML thickness)
         temporalis = make_muscle(
-            v3(sign * 0.064, 1.760, 0.018),
-            v3(sign * 0.052, 1.702, 0.028),
-            0.007, 0.024, 0.005, 0.006, 0.44, 0.004, 0.002, 0.14, 0.22,
+            v3(sign * 0.060, 1.760, 0.018),
+            v3(sign * 0.049, 1.702, 0.028),
+            0.022, 0.005, 0.004, 0.005, 0.44, 0.0, 0.0, 0.14, 0.22,
             v3(sign, 0.0, 0.0), 14, 10, 10,
         );
         combine([scm_stern, scm_clav, trap_up, masseter, temporalis])
     };
     combine([build_side(1.0), build_side(-1.0)])
+}
+
+fn build_eyeballs() -> Surface {
+    make_eye = fn(sign: float) -> Surface {
+        // Centered inside skull.ulam orbital cavity (+ (0.0, 1.724, 0.008) placement offset)
+        center = v3(sign * 0.032, 1.730, 0.072);
+        radius = 0.0124;
+        gridmesh(
+            fn(u: float, t: float) -> Vertex {
+                theta = u * 2.0 * pi;
+                phi = t * pi;
+                sin_p = sin(phi);
+                dir = v3(sin_p * cos(theta), sin_p * sin(theta), cos(phi));
+                pos = v3(
+                    center.x + dir.x * radius,
+                    center.y + dir.y * radius,
+                    center.z + dir.z * radius,
+                );
+                // Sclera with dark iris & pupil along +Z pole
+                front_t = dir.z;
+                iris_t = smoothstep(0.87, 0.90, front_t);
+                pupil_t = smoothstep(0.96, 0.975, front_t);
+                sclera = rgb(0.84, 0.80, 0.78);
+                iris = rgb(0.11, 0.16, 0.22);
+                pupil = rgb(0.015, 0.015, 0.02);
+                c = lerp_color(lerp_color(sclera, iris, iris_t), pupil, pupil_t);
+                (position: pos, color: c)
+            },
+            20,
+            14,
+        )
+    };
+    combine([make_eye(1.0), make_eye(-1.0)])
+        |> merge_submeshes(name: "eyeballs")
+        |> material(roughness: 0.10, metallic: 0.0, clearcoat: 0.85, clearcoat_roughness: 0.08, name: "eyeballs")
 }
 
 // --- Torso Muscles (Pectorals, Abs, Obliques, Lats, Trapezius, Erector Spinae) ---
@@ -380,10 +415,96 @@ fn build_muscles() -> Surface {
 // (lower abdomen, glutes, pectorals, upper arms, calves, buccal cheeks) to settle gently
 // under mild gravity and inward surface tension.
 
-fn bony_anchor_pin(pos: Vec3) -> float {
+fn head_envelope_y(y: float, head_cage_scale: float, head_cage_y_off: float) -> float {
+    pivot_y = 1.660;
+    pivot_y + (y - pivot_y) * head_cage_scale + head_cage_y_off
+}
+
+fn head_envelope_z(z: float, head_cage_scale: float, head_cage_z_off: float) -> float {
+    z * head_cage_scale + head_cage_z_off
+}
+
+fn facial_feature_pin(
+    pos: Vec3,
+    head_cage_scale: float,
+    head_cage_y_off: float,
+    head_cage_z_off: float,
+) -> float {
     ax = abs(pos.x);
-    // Forehead / cranial vault & brow
-    p_head = smoothstep(1.65, 1.72, pos.y) * smoothstep(0.11, 0.04, ax);
+    s = head_cage_scale;
+    // Transform canonical head_cage.ulam sagittal landmarks directly into world space
+    y_menton = head_envelope_y(1.5765, s, head_cage_y_off);
+    y_pogonion = head_envelope_y(1.5870, s, head_cage_y_off);
+    z_pogonion = head_envelope_z(0.0910, s, head_cage_z_off);
+    y_upper_lip = head_envelope_y(1.6235, s, head_cage_y_off);
+    y_subnasale = head_envelope_y(1.6295, s, head_cage_y_off);
+    z_subnasale = head_envelope_z(0.0984, s, head_cage_z_off);
+    y_tip = head_envelope_y(1.6479, s, head_cage_y_off);
+    z_tip = head_envelope_z(0.1153, s, head_cage_z_off);
+    y_nasion = head_envelope_y(1.6904, s, head_cage_y_off);
+    z_nasion = head_envelope_z(0.0924, s, head_cage_z_off);
+    y_glabella = head_envelope_y(1.7026, s, head_cage_y_off);
+    z_glabella = head_envelope_z(0.0974, s, head_cage_z_off);
+
+    // Superciliary brow ridge & glabella
+    p_brow = bump(pos.y, y_glabella, 0.016 * s)
+        * smoothstep(0.068 * s, 0.044 * s, ax)
+        * smoothstep(z_nasion - 0.044 * s, z_nasion - 0.018 * s, pos.z);
+
+    // Nasal ridge & columella/tip (spans subnasale -> tip -> nasion -> glabella)
+    p_nose_y = smoothstep(y_subnasale - 0.006 * s, y_subnasale + 0.002 * s, pos.y)
+        * smoothstep(y_glabella + 0.010 * s, y_nasion + 0.002 * s, pos.y);
+    p_nose_z_ref = if pos.y < y_tip {
+        lerp(z_subnasale, z_tip, clamp((pos.y - y_subnasale) / max_f(0.0001, y_tip - y_subnasale), 0.0, 1.0))
+    } else {
+        lerp(z_tip, z_nasion, clamp((pos.y - y_tip) / max_f(0.0001, y_nasion - y_tip), 0.0, 1.0))
+    };
+    p_nose = p_nose_y
+        * smoothstep(0.030 * s, 0.014 * s, ax)
+        * smoothstep(p_nose_z_ref - 0.028 * s, p_nose_z_ref - 0.010 * s, pos.z);
+
+    // Philtrum & upper-lip Cupid's bow (between upper lip and subnasale)
+    p_philtrum = smoothstep(y_upper_lip - 0.008 * s, y_upper_lip - 0.001 * s, pos.y)
+        * smoothstep(y_subnasale + 0.008 * s, y_subnasale + 0.001 * s, pos.y)
+        * smoothstep(0.026 * s, 0.011 * s, ax)
+        * smoothstep(z_subnasale - 0.028 * s, z_subnasale - 0.010 * s, pos.z);
+
+    // Mandibular border & chin (tracks menton/pogonion back along the jawline horseshoe)
+    jaw_front_z = z_pogonion;
+    jaw_y = y_pogonion + 0.34 * max_f(0.0, jaw_front_z - pos.z);
+    jaw_target_ax = clamp((jaw_front_z - pos.z) * 0.72, 0.0, 0.056 * s);
+    p_jaw = bump(pos.y, jaw_y, 0.014 * s)
+        * bump(ax, jaw_target_ax, 0.022 * s)
+        * smoothstep(jaw_front_z - 0.088 * s, jaw_front_z - 0.068 * s, pos.z)
+        * smoothstep(jaw_front_z + 0.022 * s, jaw_front_z + 0.004 * s, pos.z)
+        * smoothstep(y_menton - 0.022 * s, y_menton - 0.006 * s, pos.y);
+
+    // Keep nasal ridge, philtrum, and mandible border near-zero smoothing weight
+    p_profile = max_f(max_f(p_nose, p_philtrum), p_jaw);
+    clamp(max_f(p_profile, 0.90 * p_brow), 0.0, 1.0)
+}
+
+fn pre_smooth_weight(
+    pos: Vec3,
+    head_cage_scale: float,
+    head_cage_y_off: float,
+    head_cage_z_off: float,
+) -> float {
+    // Keep voxel/muscle pre-smoothing near zero along crisp facial profile landmarks; full elsewhere.
+    clamp(1.0 - 0.98 * facial_feature_pin(pos, head_cage_scale, head_cage_y_off, head_cage_z_off), 0.0, 1.0)
+}
+
+fn bony_anchor_pin(
+    pos: Vec3,
+    head_cage_scale: float,
+    head_cage_y_off: float,
+    head_cage_z_off: float,
+) -> float {
+    ax = abs(pos.x);
+    // Upper cranial vault (leaves cheeks & temples free for smoothing)
+    p_head = smoothstep(1.76, 1.81, pos.y) * smoothstep(0.095, 0.045, ax);
+    // Crisp facial landmarks (brow, nose bridge, philtrum, jaw border) pinned near zero
+    p_face = 0.98 * facial_feature_pin(pos, head_cage_scale, head_cage_y_off, head_cage_z_off);
     // Clavicles (anterior upper chest ridge)
     p_clav = bump(pos.y, 1.494, 0.028) * smoothstep(-0.02, 0.04, pos.z) * smoothstep(0.22, 0.02, ax);
     // Sternum (anterior midline)
@@ -397,20 +518,35 @@ fn bony_anchor_pin(pos: Vec3) -> float {
     // Midline spine / sacrum
     p_spine = smoothstep(0.95, 1.05, pos.y) * smoothstep(1.52, 1.44, pos.y) * smoothstep(0.045, 0.010, ax) * smoothstep(-0.04, -0.11, pos.z);
 
-    clamp(max_f(max_f(max_f(p_head, p_clav), max_f(p_stern, p_iliac)), max_f(max_f(p_knee, p_shin), p_spine)), 0.0, 1.0)
+    clamp(max_f(max_f(max_f(max_f(p_head, p_face), p_clav), max_f(p_stern, p_iliac)), max_f(max_f(p_knee, p_shin), p_spine)), 0.0, 1.0)
 }
 
-fn soft_transition_weight(pos: Vec3) -> float {
+fn soft_transition_weight(
+    pos: Vec3,
+    head_cage_scale: float,
+    head_cage_y_off: float,
+    head_cage_z_off: float,
+) -> float {
     ax = abs(pos.x);
-    free = 1.0 - bony_anchor_pin(pos);
+    free = 1.0 - bony_anchor_pin(pos, head_cage_scale, head_cage_y_off, head_cage_z_off);
     // Boost relaxation over soft muscle/fascia blend seams while leaving bony ridges crisp.
     flanks = smoothstep(1.06, 1.12, pos.y) * smoothstep(1.36, 1.30, pos.y) * smoothstep(0.06, 0.12, ax) * smoothstep(0.22, 0.16, ax);
     rectus_obliques = smoothstep(1.02, 1.08, pos.y) * smoothstep(1.36, 1.30, pos.y) * smoothstep(0.01, 0.05, pos.z) * smoothstep(0.16, 0.08, ax);
     anterior_thigh = smoothstep(0.56, 0.64, pos.y) * smoothstep(0.98, 0.90, pos.y) * smoothstep(-0.02, 0.04, pos.z);
     delt_pec_seam = bump(pos.y, 1.445, 0.055) * smoothstep(-0.02, 0.05, pos.z) * bump(ax, 0.165, 0.055);
     neck_trap = smoothstep(1.48, 1.52, pos.y) * smoothstep(1.66, 1.60, pos.y) * smoothstep(0.20, 0.06, ax);
-    zone_boost = clamp(max_f(max_f(max_f(flanks, rectus_obliques), max_f(anterior_thigh, delt_pec_seam)), neck_trap), 0.0, 1.0);
-    clamp(free * (0.30 + 0.70 * zone_boost), 0.0, 1.0)
+    cheeks = smoothstep(1.662, 1.682, pos.y) * smoothstep(1.738, 1.720, pos.y)
+        * smoothstep(0.024, 0.042, ax) * smoothstep(0.092, 0.072, ax)
+        * smoothstep(0.002, 0.024, pos.z);
+    temples = smoothstep(1.724, 1.742, pos.y) * smoothstep(1.805, 1.785, pos.y)
+        * smoothstep(0.048, 0.064, ax) * smoothstep(0.098, 0.078, ax)
+        * smoothstep(-0.030, -0.004, pos.z) * smoothstep(0.076, 0.054, pos.z);
+    face_soft = max_f(cheeks, temples);
+    zone_boost = clamp(max_f(max_f(max_f(flanks, rectus_obliques), max_f(anterior_thigh, delt_pec_seam)), max_f(neck_trap, face_soft)), 0.0, 1.0);
+    // Keep non-boosted facial regions low while applying heavier smoothing on cheeks, temples, and neck.
+    in_head = smoothstep(1.62, 1.65, pos.y) * smoothstep(0.115, 0.085, ax);
+    base_floor = lerp(0.30, 0.08, in_head);
+    clamp(free * (base_floor + (1.0 - base_floor) * zone_boost), 0.0, 1.0)
 }
 
 fn build_translucent_skin(
@@ -418,10 +554,20 @@ fn build_translucent_skin(
     skin_res: int,
     skin_transmission: float,
     r_bridge_body: float,
+    r_bridge_head: float,
+    head_cage_scale: float,
+    head_cage_y_off: float,
+    head_cage_z_off: float,
     t_skin: float,
     fat_glute: float,
     fat_abdomen: float,
 ) -> Surface {
+    pre_weight = fn(pos: Vec3) -> float {
+        pre_smooth_weight(pos, head_cage_scale, head_cage_y_off, head_cage_z_off)
+    };
+    soft_weight = fn(pos: Vec3) -> float {
+        soft_transition_weight(pos, head_cage_scale, head_cage_y_off, head_cage_z_off)
+    };
     is_opaque = skin_transmission <= 0.01;
     alpha_val = if is_opaque { 1.0 } else { clamp(1.0 - skin_transmission, 0.18, 0.72) };
     skin_tex = texture(width: 16, height: 16, eval: fn(u: float, v: float) -> (color: Color, alpha: float) {
@@ -439,6 +585,8 @@ fn build_translucent_skin(
         floor_y: 0.0,
         color: rgb(0.92, 0.74, 0.64),
         refine: [
+            // Head & face (nose bridge, brow, philtrum, lips, jaw)
+            (min: v3(-0.105, 1.595, -0.125), max: v3(0.105, 1.860, 0.130), scale: 3),
             // Hands (fingers)
             (min: v3(0.490, 0.990, 0.180), max: v3(0.635, 1.180, 0.365), scale: 4),
             (min: v3(-0.635, 0.990, 0.180), max: v3(-0.490, 1.180, 0.365), scale: 4),
@@ -447,6 +595,8 @@ fn build_translucent_skin(
             (min: v3(-0.270, -0.010, 0.080), max: v3(-0.150, 0.065, 0.180), scale: 4),
         ],
         r_bridge_zones: [
+            // Head & face (preserve eye sockets, nose bridge, lips, jaw border, and occipital-neck hollow)
+            (min: v3(-0.105, 1.595, -0.125), max: v3(0.105, 1.860, 0.130), r_bridge: r_bridge_head),
             // Fingers distal to knuckles
             (min: v3(0.485, 0.990, 0.215), max: v3(0.635, 1.160, 0.365), r_bridge: 0.0045),
             (min: v3(-0.635, 0.990, 0.215), max: v3(-0.485, 1.160, 0.365), r_bridge: 0.0045),
@@ -455,8 +605,8 @@ fn build_translucent_skin(
             (min: v3(-0.270, -0.010, 0.088), max: v3(-0.150, 0.060, 0.180), r_bridge: 0.0045),
         ],
     )
-        // Smooth away fine muscle-fiber flutes & voxel stair-stepping while preserving silhouette
-        |> smooth_mesh(iterations: 6, strength: 0.42)
+        // Smooth away fine muscle-fiber flutes & voxel stair-stepping while keeping facial landmarks crisp
+        |> smooth_mesh(iterations: 6, strength: 0.42, weight: pre_weight)
         // True Botsch-Kobbelt curvature-adaptive isotropic remeshing (dense on face, hands, feet)
         |> remesh_isotropic(target_edge: 0.009, iterations: 2, adaptivity: 0.85, preserve_bounds: true)
         // Subtle subcutaneous fat pads (glute, lower abdomen) and soft dorsal furrow
@@ -480,7 +630,7 @@ fn build_translucent_skin(
             },
         )
         // Relax heavily over soft muscle/fascia blend seams while pinning crisp bony ridges
-        |> smooth_mesh(iterations: 8, strength: 0.52, weight: soft_transition_weight);
+        |> smooth_mesh(iterations: 8, strength: 0.52, weight: soft_weight);
     if is_opaque {
         mesh |> material(roughness: 0.48, metallic: 0.0, alpha_mode: "OPAQUE", name: "skin")
     } else {
@@ -501,14 +651,9 @@ fn fascia_fat_field(point: Vec3) -> float {
     ax = abs(point.x);
     p = v3(ax, point.y, point.z);
 
-    // 1. Facial & submental neck fascia (aligned to examples/human.usdc)
-    malar_buccal = scalis_segment(p, v3(0.052, 1.720, 0.044), v3(0.052, 1.678, 0.026), 0.022, 0.022);
-    jaw_submental = scalis_segment(p, v3(0.052, 1.678, 0.026), v3(0.000, 1.630, 0.044), 0.022, 0.026);
-    midface_pad = scalis_segment(p, v3(0.000, 1.722, 0.072), v3(0.000, 1.652, 0.078), 0.030, 0.026);
-    cranium_core = scalis_segment_aniso(p, v3(0.000, 1.700, -0.004), v3(0.000, 1.792, -0.008), 0.068, 0.088, 0.072, 0.098, 1.75);
-    jaw_floor = scalis_segment_aniso(p, v3(0.000, 1.630, 0.032), v3(0.000, 1.694, 0.024), 0.052, 0.048, 0.062, 0.054, 1.75);
+    // 1. Neck fascia (facial envelope now provided by smooth Catmull-Clark `build_head_envelope`)
     neck_platysma = scalis_segment(p, v3(0.000, 1.630, 0.040), v3(0.000, 1.512, 0.020), 0.0182, 0.0228);
-    neck_trap_fill = scalis_segment(p, v3(0.000, 1.514, -0.040), v3(0.000, 1.662, -0.028), 0.0395, 0.0350)
+    neck_trap_fill = scalis_segment(p, v3(0.000, 1.514, -0.040), v3(0.000, 1.658, -0.022), 0.0385, 0.0320)
         + scalis_segment(p, v3(0.028, 1.564, -0.036), v3(0.132, 1.512, -0.028), 0.0289, 0.0243);
 
     // 2. Anterior trunk bridge (tucked back to match human.usdc waist taper)
@@ -578,9 +723,8 @@ fn fascia_fat_field(point: Vec3) -> float {
     arch_pad = scalis_segment(p, v3(0.205, 0.018, -0.032), v3(0.206, 0.014, 0.092), 0.022, 0.020);
     ball_pad = scalis_segment(p, v3(0.180, 0.012, 0.100), v3(0.236, 0.010, 0.088), 0.019, 0.016);
 
-    // Cross-midline mirror for bilateral torso/hip/glute/jaw bridges
+    // Cross-midline mirror for bilateral torso/hip/glute bridges
     pm = v3(-ax, point.y, point.z);
-    mirror_jaw = scalis_segment(pm, v3(0.052, 1.678, 0.026), v3(0.000, 1.630, 0.044), 0.018, 0.022);
     mirror_ing = scalis_segment(pm, v3(0.000, 0.990, 0.030), v3(0.091, 1.032, 0.010), 0.0334, 0.0289);
     mirror_iliac = scalis_arc(
         pm,
@@ -605,13 +749,36 @@ fn fascia_fat_field(point: Vec3) -> float {
         0.0497,
     );
 
-    malar_buccal + jaw_submental + midface_pad + cranium_core + jaw_floor + neck_platysma + neck_trap_fill
+    neck_platysma + neck_trap_fill
         + infraclav_bridge + deltopec_bridge + pec_bridge + ab_upper + ab_lower + ab_oblique_fill + inguinal_bridge
         + axilla_bridge + flank_bridge + iliac_hip
         + back_upper + scap_post_bridge + lumbar_sheet + lumbar_lat + glute_bridge + infraglute_ham
         + it_band + ant_thigh_bridge + popliteal_bridge + elbow_bridge
         + palm_pad + ankle_bridge + achilles_bridge + instep_pad + heel_pad + arch_pad + ball_pad
-        + mirror_jaw + mirror_ing + mirror_iliac + mirror_glute
+        + mirror_ing + mirror_iliac + mirror_glute
+}
+
+fn build_head_envelope(
+    head_cage_scale: float,
+    head_cage_y_off: float,
+    head_cage_z_off: float,
+) -> Surface {
+    build_head_cage_surface(subdivide: 2, include_local_loops: true)
+        |> map_vertices(
+            recompute_normals: true,
+            field: fn(pos: Vec3, _norm: Vec3, _uv: uv, color: Color) -> (position: Vec3, color: Color) {
+                (
+                    position: v3(
+                        pos.x * head_cage_scale,
+                        head_envelope_y(pos.y, head_cage_scale, head_cage_y_off),
+                        head_envelope_z(pos.z, head_cage_scale, head_cage_z_off),
+                    ),
+                    color: color,
+                )
+            },
+        )
+        |> merge_submeshes(name: "head_envelope")
+        |> material(roughness: 0.34, metallic: 0.0, alpha_mode: "OPAQUE", name: "head_envelope")
 }
 
 fn fascia_fat_sdf(point: Vec3) -> float {
@@ -824,6 +991,10 @@ fn main(
     fascia_opacity: float = 0.44,
     skin_transmission: float = 0.72,
     r_bridge_body: float = 0.0190,
+    r_bridge_head: float = 0.0095,
+    head_cage_scale: float = 1.00,
+    head_cage_y_off: float = 0.042,
+    head_cage_z_off: float = 0.018,
     t_skin: float = 0.0060,
     fat_glute: float = 0.008,
     fat_abdomen: float = 0.002,
@@ -841,6 +1012,7 @@ fn main(
     skel_surface = if need_skel {
         combine([
             build_placed_skull(cranium_res, mandible_res, ao_steps),
+            build_eyeballs(),
             build_spine(),
             build_sternum(),
             build_ribcage(),
@@ -856,13 +1028,18 @@ fn main(
 
     musc_surface = if need_musc { apply_regional_soft_tissue_fit(build_muscles()) } else { combine([]) };
     fascia_surface = if need_fascia { apply_regional_soft_tissue_fit(build_fascia_fat(fascia_res, fascia_opacity)) } else { combine([]) };
+    head_envelope = if need_fascia { build_head_envelope(head_cage_scale, head_cage_y_off, head_cage_z_off) } else { combine([]) };
     skin_surface = if include_skin {
-        ecorche = combine([skel_surface, musc_surface, fascia_surface]);
+        ecorche = combine([skel_surface, musc_surface, fascia_surface, head_envelope]);
         build_translucent_skin(
             ecorche,
             skin_res,
             skin_transmission,
             r_bridge_body,
+            r_bridge_head,
+            head_cage_scale,
+            head_cage_y_off,
+            head_cage_z_off,
             t_skin,
             fat_glute,
             fat_abdomen,
@@ -875,6 +1052,7 @@ fn main(
         if include_skeleton { skel_surface } else { combine([]) },
         if include_muscles { musc_surface } else { combine([]) },
         if include_fascia { fascia_surface } else { combine([]) },
+        if include_fascia { head_envelope } else { combine([]) },
         if include_skin { skin_surface } else { combine([]) },
     ]);
 

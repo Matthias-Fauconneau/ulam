@@ -783,7 +783,7 @@ fn deform_skeleton(base: &Surface, p: &[f32]) -> Surface {
 		for pos in &mut sm.positions {
 			let sign = if pos[0] >= 0.0 { 1.0 } else { -1.0 };
 			match name {
-				"cranium" | "mandible" | "upper_teeth" | "lower_teeth" => {
+				"cranium" | "mandible" | "upper_teeth" | "lower_teeth" | "eyeballs" => {
 					let pivot = [0.0, 1.71, 0.005];
 					pos[0] = pivot[0] + (pos[0] - pivot[0]) * head_scale;
 					pos[1] = pivot[1] + (pos[1] - pivot[1]) * head_scale + head_y;
@@ -1184,6 +1184,7 @@ fn fascia_param_specs() -> Vec<ParamSpec> {
 		ParamSpec::new("fat_thigh_scale", 1.0, 0.65, 1.40, 0.08),
 		ParamSpec::new("fat_thigh_z_off", 0.0, -0.020, 0.020, 0.005),
 		ParamSpec::new("r_bridge_body", 0.024, 0.012, 0.042, 0.004),
+		ParamSpec::new("r_bridge_head", 0.0115, 0.006, 0.024, 0.002),
 		ParamSpec::new("t_skin", 0.005, 0.004, 0.014, 0.002),
 	]
 }
@@ -1201,9 +1202,10 @@ fn combine_surfaces(parts: &[&Surface]) -> Surface {
 	}
 }
 
-fn wrap_skin(skel: &Surface, musc: &Surface, fascia: &Surface, skin_res: usize, r_bridge_body: f32, t_skin: f32) -> Surface {
+fn wrap_skin(skel: &Surface, musc: &Surface, fascia: &Surface, skin_res: usize, r_bridge_body: f32, r_bridge_head: f32, t_skin: f32) -> Surface {
 	let ecorche = combine_surfaces(&[skel, musc, fascia]);
 	let refine = [
+		SdfRefineBox { min: [-0.105, 1.595, -0.125], max: [0.105, 1.860, 0.130], scale: 2 },
 		SdfRefineBox { min: [0.490, 0.990, 0.180], max: [0.635, 1.180, 0.365], scale: 2 },
 		SdfRefineBox { min: [-0.635, 0.990, 0.180], max: [-0.490, 1.180, 0.365], scale: 2 },
 		SdfRefineBox { min: [0.150, -0.010, 0.080], max: [0.270, 0.065, 0.180], scale: 2 },
@@ -1211,9 +1213,16 @@ fn wrap_skin(skel: &Surface, musc: &Surface, fascia: &Surface, skin_res: usize, 
 	];
 	let r_bridge_fn = |pos: [f32; 3]| -> f32 {
 		let ax = pos[0].abs();
+		let in_head = ax <= 0.105 && pos[1] >= 1.595 && pos[1] <= 1.860 && pos[2] >= -0.125 && pos[2] <= 0.130;
 		let in_hand = ax >= 0.485 && ax <= 0.635 && pos[1] >= 0.990 && pos[1] <= 1.160 && pos[2] >= 0.215 && pos[2] <= 0.365;
 		let in_toe = ax >= 0.150 && ax <= 0.270 && pos[1] >= -0.010 && pos[1] <= 0.060 && pos[2] >= 0.088 && pos[2] <= 0.180;
-		if in_hand || in_toe { 0.0045 } else { r_bridge_body }
+		if in_hand || in_toe {
+			0.0045
+		} else if in_head {
+			r_bridge_head
+		} else {
+			r_bridge_body
+		}
 	};
 	let res = [
 		((skin_res as f32) * 1.15) as usize,
@@ -1716,7 +1725,8 @@ fn apply_to_ulam_model(path: &Path, mp: &[f32], fp: &[f32]) -> Result<(), String
 	let thigh_s = fp[14];
 	let thigh_z = fp[15];
 	let r_bridge_body = fp[16];
-	let t_skin = fp[17];
+	let r_bridge_head = fp[17];
+	let t_skin = fp[18];
 
 	// Patch main() defaults for morph_wrap_mesh
 	replace_exact_once(
@@ -1724,6 +1734,12 @@ fn apply_to_ulam_model(path: &Path, mp: &[f32], fp: &[f32]) -> Result<(), String
 		"r_bridge_body: float = 0.024,",
 		&format!("r_bridge_body: float = {r_bridge_body:.4},"),
 		"r_bridge_body",
+	)?;
+	replace_exact_once(
+		&mut content,
+		"r_bridge_head: float = 0.0115,",
+		&format!("r_bridge_head: float = {r_bridge_head:.4},"),
+		"r_bridge_head",
 	)?;
 	replace_exact_once(
 		&mut content,
@@ -1951,6 +1967,7 @@ fn main() -> ExitCode {
 		&layers.fascia,
 		args.final_res,
 		0.019,
+		0.0115,
 		0.006,
 	);
 	let base_bone_samples = collect_bone_samples(&base_skel, 180);
@@ -2021,6 +2038,7 @@ fn main() -> ExitCode {
 		ParamSpec::new("thigh_scale_z", 1.0, 0.82, 1.20, 0.05),
 		ParamSpec::new("r_bridge_body", 0.019, 0.016, 0.034, 0.003),
 		ParamSpec::new("t_skin", 0.006, 0.004, 0.010, 0.001),
+		ParamSpec::new("r_bridge_head", 0.0115, 0.006, 0.024, 0.002),
 	];
 	let regional_x0: Vec<f32> = regional_specs.iter().map(|s| s.init).collect();
 
@@ -2138,7 +2156,7 @@ fn main() -> ExitCode {
 			|x| {
 				let musc_d = apply_regional(&fitted_musc, x);
 				let fascia_d = apply_regional(&layers.fascia, x);
-				let skin = wrap_skin(&fitted_skel, &musc_d, &fascia_d, args.coarse_res, x[15], x[16]);
+				let skin = wrap_skin(&fitted_skel, &musc_d, &fascia_d, args.coarse_res, x[15], x[17], x[16]);
 				let reg: f32 = x
 					.iter()
 					.zip(regional_specs.iter())
@@ -2165,6 +2183,7 @@ fn main() -> ExitCode {
 		&fitted_fascia,
 		args.final_res,
 		regional_x[15],
+		regional_x[17],
 		regional_x[16],
 	);
 	let after_metrics = match evaluate_skin(&fitted_skin, &target, &fitted_bone_samples, args.bone_margin_mm) {

@@ -7,12 +7,12 @@
 //! and optionally saves/diffs JSON snapshots across edits.
 //!
 //! Usage:
-//!   cargo run --release --features fit --bin find_missing_anatomy -- \
+//!   cargo run --release --features fit --bin diagnose_anatomy -- \
 //!     --target examples/human.usdc \
 //!     --ulam-model examples/skeleton_flesh.ulam \
 //!     --save-json /tmp/anatomy_baseline.json
 //!
-//!   cargo run --release --features fit --bin find_missing_anatomy -- \
+//!   cargo run --release --features fit --bin diagnose_anatomy -- \
 //!     --compare /tmp/anatomy_baseline.json
 
 use std::{
@@ -108,7 +108,7 @@ fn parse_args() -> Result<CliConfig, String> {
 			}
 			"-h" | "--help" => {
 				println!(
-					"Usage: find_missing_anatomy [OPTIONS]\n\
+					"Usage: diagnose_anatomy [OPTIONS]\n\
 					  --target PATH           OpenUSD target mesh (default: examples/human.usdc)\n\
 					  --ulam-model PATH       Layered .ulam model (default: examples/skeleton_flesh.ulam)\n\
 					  --threshold-mm FLOAT    Minimum error in mm to cluster (default: 12.0)\n\
