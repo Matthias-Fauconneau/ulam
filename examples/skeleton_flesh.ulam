@@ -177,7 +177,7 @@ fn build_eyeballs(
         gridmesh(
             fn(u: float, t: float) -> Vertex {
                 theta = u * 2.0 * pi;
-                phi = t * pi;
+                phi = (1.0 - t) * pi;
                 sin_p = sin(phi);
                 dir = v3(sin_p * cos(theta), sin_p * sin(theta), cos(phi));
                 pos = v3(
@@ -200,7 +200,7 @@ fn build_eyeballs(
         )
     };
     combine([make_eye(1.0), make_eye(-1.0)])
-        |> merge_submeshes(name: "eyeballs")
+        |> merge_submeshes(name: "eyeballs", weld_epsilon: 0.0001)
         |> material(roughness: 0.10, metallic: 0.0, clearcoat: 0.85, clearcoat_roughness: 0.08, name: "eyeballs")
 }
 
@@ -635,19 +635,79 @@ fn soft_transition_weight(
     clamp(free * (base_floor + (1.0 - base_floor) * zone_boost), 0.0, 1.0)
 }
 
-/// Smoothly bridges the lower `morph_wrap` body neck rim to the sculpted `head_upper` neck cylinder,
-/// eliminating the horizontal cut step and hiding underlying `trap_up` muscle insertions.
+/// Finds the largest closed boundary loop on `surface` whose average Y is within `y_tol` of `target_y`.
+fn find_horizontal_boundary_loop(surface: Surface, target_y: float, y_tol: float = 0.015) -> Loop {
+    loops = boundary_loops(surface);
+    fallback = (points: [], closed: false);
+    if len(loops) == 0 {
+        fallback
+    } else {
+        best = fold(loops, (best: fallback, best_len: 0), fn(acc: (best: Loop, best_len: int), lp: Loop) -> (best: Loop, best_len: int) {
+            n = len(lp.points);
+            if n < 8 || !lp.closed {
+                acc
+            } else {
+                y_sum = fold(lp.points, 0.0, fn(s: float, pt: (position: Vec3, normal: Vec3, uv: uv)) -> float {
+                    s + pt.position.y
+                });
+                y_avg = y_sum / n;
+                if abs(y_avg - target_y) <= y_tol && n > acc.best_len {
+                    (best: lp, best_len: n)
+                } else {
+                    acc
+                }
+            }
+        });
+        best.best
+    }
+}
+
+/// Resamples a closed boundary loop to `res_u` evenly spaced polar-angle samples around its XZ centroid.
+fn resample_loop_by_angle(lp: Loop, res_u: int) -> [(position: Vec3, normal: Vec3, uv: uv)] {
+    n = len(lp.points);
+    nf = n * 1.0;
+    cx = fold(lp.points, 0.0, fn(s: float, pt: (position: Vec3, normal: Vec3, uv: uv)) -> float { s + pt.position.x }) / max_f(1.0, nf);
+    cz = fold(lp.points, 0.0, fn(s: float, pt: (position: Vec3, normal: Vec3, uv: uv)) -> float { s + pt.position.z }) / max_f(1.0, nf);
+    range(0, res_u) |>> fn(i: int) -> (position: Vec3, normal: Vec3, uv: uv) {
+        u = i / res_u;
+        // Clockwise viewed from +Y so gridmesh (d/du x d/dt=+Y) faces outward.
+        target_ang = pi - u * 2.0 * pi;
+        best = fold(lp.points, (pt: lp.points[0], err: 100.0), fn(acc: (pt: (position: Vec3, normal: Vec3, uv: uv), err: float), pt: (position: Vec3, normal: Vec3, uv: uv)) -> (pt: (position: Vec3, normal: Vec3, uv: uv), err: float) {
+            ang = atan2(pt.position.z - cz, pt.position.x - cx);
+            d0 = abs(ang - target_ang);
+            d = min_f(d0, 2.0 * pi - d0);
+            if d < acc.err { (pt: pt, err: d) } else { acc }
+        });
+        best.pt
+    }
+}
+
+/// Smoothly bridges the lower `morph_wrap` body neck rim to the sculpted `head_upper` neck cylinder
+/// using exact topology-derived `boundary_loops` and cubic Hermite tangent interpolation so the
+/// collar enters both rims with C1 normal continuity.
 fn build_neck_collar_bridge(
     body_only: Surface,
     head_upper: Surface,
     skin_color: Color,
-    y_bot: float = 1.592,
-    y_top: float = 1.634,
-    res_u: int = 64,
-    res_v: int = 10,
+    y_bot: float = 1.578,
+    y_top: float = 1.600,
+    res_u: int = 72,
+    res_v: int = 12,
 ) -> Surface {
-    loop_bot = sample_neck_loop(body_only, y: y_bot, center_z: -0.018, res_u: res_u);
-    loop_top = sample_neck_loop(head_upper, y: y_top, center_z: -0.006, res_u: res_u);
+    raw_bot = find_horizontal_boundary_loop(body_only, y_bot, y_tol: 0.020);
+    raw_top = find_horizontal_boundary_loop(head_upper, y_top, y_tol: 0.020);
+    loop_bot_pts = if len(raw_bot.points) >= 8 {
+        resample_loop_by_angle(raw_bot, res_u)
+    } else {
+        sample_neck_loop(body_only, y: y_bot, center_z: -0.018, res_u: res_u).points
+    };
+    loop_top_pts = if len(raw_top.points) >= 8 {
+        resample_loop_by_angle(raw_top, res_u)
+    } else {
+        sample_neck_loop(head_upper, y: y_top, center_z: -0.006, res_u: res_u).points
+    };
+    loop_bot = (points: loop_bot_pts, closed: true);
+    loop_top = (points: loop_top_pts, closed: true);
 
     field = fn(u: float, t: float) -> Vertex {
         idx_f = clamp(u, 0.0, 1.0) * res_u;
@@ -659,14 +719,30 @@ fn build_neck_collar_bridge(
         n0 = norm3(lerp3(loop_bot.points[i0].normal, loop_bot.points[i1].normal, frac));
         n1 = norm3(lerp3(loop_top.points[i0].normal, loop_top.points[i1].normal, frac));
 
-        st = smoothstep(0.0, 1.0, t);
-        pos_raw = lerp3(p0, p1, st);
-        n_blend = norm3(lerp3(n0, n1, st));
-        swell = sin(t * pi) * 0.0045;
+        cx_v = p1.x - p0.x;
+        cy_v = p1.y - p0.y;
+        cz_v = p1.z - p0.z;
+        // Project chord onto each rim's tangent plane to get C1 Hermite end tangents matching `n0` & `n1`.
+        d0 = cx_v * n0.x + cy_v * n0.y + cz_v * n0.z;
+        d1 = cx_v * n1.x + cy_v * n1.y + cz_v * n1.z;
+        m0x = cx_v - n0.x * d0;
+        m0y = cy_v - n0.y * d0;
+        m0z = cz_v - n0.z * d0;
+        m1x = cx_v - n1.x * d1;
+        m1y = cy_v - n1.y * d1;
+        m1z = cz_v - n1.z * d1;
+
+        t2 = t * t;
+        t3 = t2 * t;
+        h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+        h10 = t3 - 2.0 * t2 + t;
+        h01 = -2.0 * t3 + 3.0 * t2;
+        h11 = t3 - t2;
+
         pos = v3(
-            pos_raw.x + n_blend.x * swell,
-            pos_raw.y,
-            pos_raw.z + n_blend.z * swell,
+            p0.x * h00 + m0x * h10 + p1.x * h01 + m1x * h11,
+            p0.y * h00 + m0y * h10 + p1.y * h01 + m1y * h11,
+            p0.z * h00 + m0z * h10 + p1.z * h01 + m1z * h11,
         );
         (position: pos, color: skin_color)
     };
@@ -700,16 +776,13 @@ fn build_translucent_skin(
     });
     // Hybrid skin pipeline:
     // - Body + lower neck use watertight morph_wrap_mesh (soft-tissue bridging across torso/limbs).
-    // - Head + face + ears use the true-3D sculpted Catmull-Clark + smooth_union head from `head.ulam`
-    //   (`build_crisp_head_skin`), with real sculpted ears, wrapped eyelids, alar/nostril cavities,
-    //   and conformal Cupid's-bow lips.
-    // - Both halves are sliced cleanly below the chin (`body_cut_y = 1.600`, `head_cut_y = 1.608`)
-    //   and bridged by `build_neck_collar_bridge` + `ensure_clearance` so the chin stays intact
-    //   and neither `trap_up` nor `scm` pokes through the collar.
-    body_cut_y = 1.600;
-    head_cut_y = 1.608;
+    // - Head + face + ears use the true-3D sculpted Catmull-Clark + smooth_union head from `head.ulam`,
+    //   with real sculpted ears, wrapped eyelids, alar/nostril cavities, and conformal Cupid's-bow lips.
+    // - Both closed manifolds are fused via localized `smooth_union(..., seam_band: ...)` strictly
+    //   inside the neck AABB so all facial detail and body contours outside the band remain untouched.
+    neck_mid_y = head_envelope_y(human_landmarks.y_neck_mid, head_cage_scale, head_cage_y_off);
     head_core = build_head_envelope(head_cage_scale, head_cage_y_off, head_cage_z_off, t_skin);
-    body_mesh = morph_wrap_mesh(
+    body_closed = morph_wrap_mesh(
         combine([ecorche_body, head_core]),
         min: v3(-0.640, -0.016, -0.180),
         max: v3(0.640, 1.900, 0.370),
@@ -757,36 +830,45 @@ fn build_translucent_skin(
             },
         )
         |> smooth_mesh(iterations: 8, strength: 0.52, weight: soft_weight)
-        |> cut_by_field(field: fn(pos: Vec3) -> float {
-            pos.y - body_cut_y
-        }, threshold: 0.0)
-        |> split_by_region(region: fn(pos: Vec3) -> string {
-            if pos.y > body_cut_y && abs(pos.x) < 0.125 {
-                "hidden_head"
-            } else {
-                "body"
-            }
-        });
-    body_only = combine(parts(body_mesh) |>> fn(p: Surface) -> Surface {
-        if part_name(p) == "body" { p } else { combine([]) }
-    });
-    head_skin = build_crisp_head_skin(
+        |> material(roughness: 0.48, metallic: 0.0, name: "body");
+    head_parts = build_crisp_head_parts(
         head_cage_scale,
         head_cage_y_off,
         head_cage_z_off,
         skin_color,
-        head_cut_y,
     );
-    neck_collar = build_neck_collar_bridge(
-        body_only,
-        head_skin,
-        skin_color,
-        y_bot: body_cut_y - 0.004,
-        y_top: head_cut_y + 0.008,
-        res_u: 64,
-        res_v: 12,
-    ) |> ensure_clearance(ecorche_body, clearance: 0.006, max_dist: 0.06);
-    mesh = combine([body_only, neck_collar, head_skin])
+    neck_fused = smooth_union(
+        [body_closed, head_parts.macro],
+        blend: 0.010,
+        res: 72,
+        seam_band: 0.012,
+        region_min: v3(-0.095, neck_mid_y - 0.036, -0.105),
+        region_max: v3(0.095, neck_mid_y + 0.022, 0.090),
+        color: skin_color,
+        name: "neck_weld",
+    );
+    // Drop the redundant `body` upper head shell hidden inside `head_parts.macro`.
+    trimmed_parts = parts(neck_fused) |>> fn(p: Surface) -> Surface {
+        if part_name(p) == "body" {
+            p_cut = p
+                |> cut_by_field(field: fn(pos: Vec3) -> float {
+                    pos.y - (neck_mid_y + 0.006)
+                }, threshold: 0.0)
+                |> split_by_region(region: fn(pos: Vec3) -> string {
+                    if pos.y > neck_mid_y + 0.006 && abs(pos.x) < 0.125 {
+                        "hidden_head"
+                    } else {
+                        "body_keep"
+                    }
+                });
+            combine(parts(p_cut) |>> fn(sp: Surface) -> Surface {
+                if part_name(sp) == "body_keep" { sp } else { combine([]) }
+            })
+        } else {
+            p
+        }
+    };
+    mesh = combine([combine(trimmed_parts), head_parts.features])
         |> merge_submeshes(name: "skin");
     if is_opaque {
         mesh |> material(roughness: 0.48, metallic: 0.0, alpha_mode: "OPAQUE", name: "skin")
@@ -918,17 +1000,15 @@ fn fascia_fat_field(point: Vec3) -> float {
         + mirror_ing + mirror_iliac + mirror_glute
 }
 
-/// True-3D sculpted head skin reusing `head.ulam`'s `smooth_union` facial sub-assemblies:
-/// crease-free cranial/cheek cage, fused dorsal nose wedge + alar wings + mandibular U-bar,
-/// carved orbital sockets, 7-part sculpted ears, conformal all-quad eyelids, Cupid's-bow lips,
-/// and recessed teardrop nostril cavities. Cleanly sliced at `neck_cut_y` with `cut_by_field`.
-fn build_crisp_head_skin(
+/// True-3D sculpted head skin returning `(macro, features)` separately so callers can fuse
+/// the closed watertight `macro` head onto a body with localized `smooth_union(..., seam_band: ...)`
+/// while keeping ears, eyelids, mouth, and nostrils completely untouched.
+fn build_crisp_head_parts(
     head_cage_scale: float,
     head_cage_y_off: float,
     head_cage_z_off: float,
     skin_color: Color,
-    neck_cut_y: float = 1.608,
-) -> Surface {
+) -> (macro: Surface, features: Surface) {
     s = head_cage_scale;
     // 1. Seamless, crease-free macro head cage (no face-mask perimeter seam, rounded crown dome)
     base_head = build_head_cage_surface(
@@ -963,7 +1043,27 @@ fn build_crisp_head_skin(
         )
     };
 
-    head_xform = tint_and_xform(sculpted, true)
+    macro = tint_and_xform(sculpted, true) |> material(roughness: 0.48, metallic: 0.0, name: "head_macro");
+    features = combine([
+        tint_and_xform(ear_l, true),
+        tint_and_xform(ear_r, true),
+        tint_and_xform(lids_l, true),
+        tint_and_xform(lids_r, true),
+        tint_and_xform(mouth, true),
+        tint_and_xform(nostrils, false),
+    ]);
+    (macro: macro, features: features)
+}
+
+fn build_crisp_head_skin(
+    head_cage_scale: float,
+    head_cage_y_off: float,
+    head_cage_z_off: float,
+    skin_color: Color,
+    neck_cut_y: float = 1.608,
+) -> Surface {
+    hp = build_crisp_head_parts(head_cage_scale, head_cage_y_off, head_cage_z_off, skin_color);
+    head_xform = hp.macro
         |> cut_by_field(field: fn(pos: Vec3) -> float {
             pos.y - neck_cut_y
         }, threshold: 0.0)
@@ -973,16 +1073,7 @@ fn build_crisp_head_skin(
     head_upper = combine(parts(head_xform) |>> fn(p: Surface) -> Surface {
         if part_name(p) == "head_upper" { p } else { combine([]) }
     });
-
-    combine([
-        head_upper,
-        tint_and_xform(ear_l, true),
-        tint_and_xform(ear_r, true),
-        tint_and_xform(lids_l, true),
-        tint_and_xform(lids_r, true),
-        tint_and_xform(mouth, true),
-        tint_and_xform(nostrils, false),
-    ])
+    combine([head_upper, hp.features])
 }
 
 fn build_head_envelope(
@@ -1267,9 +1358,10 @@ fn main(
 
     musc_surface = if need_musc { apply_regional_soft_tissue_fit(build_muscles()) } else { combine([]) };
     fascia_surface = if need_fascia { apply_regional_soft_tissue_fit(build_fascia_fat(fascia_res, fascia_opacity)) } else { combine([]) };
-    head_envelope = if need_fascia {
-        // Light 2 mm dermis clearance under the crisp outer head_skin when skin is shown,
-        // avoiding z-fighting in translucent-skin mode without uniform 6 mm inset pinching.
+    head_envelope = if need_fascia && (!include_skin || skin_transmission > 0.01) {
+        // Light 2 mm dermis clearance under the crisp outer head_skin when skin is translucent,
+        // avoiding z-fighting without uniform 6 mm inset pinching. Omitted when opaque skin is active
+        // so the uncarved envelope never pokes through the carved orbital sockets or nostrils.
         env_inset = if include_skin { 0.002 } else { 0.0 };
         build_head_envelope(head_cage_scale, head_cage_y_off, head_cage_z_off, env_inset)
     } else {

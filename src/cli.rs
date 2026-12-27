@@ -10,7 +10,7 @@ use eval::{Value, Environment, EvaluatedArg};
 
 pub(super) fn print_usage(program: &str) {
 	eprintln!(
-		"Usage: {} [-v|--verbose] [--builtins] [--highlight] [--no-metadata] [--check] [--export-assets [--force]] [--strip [-i|--in-place] [--bundle] [--entry <name>]...] <input.ulam>... [output.glb] [-o <output>] [--<param>[=<value>]]...",
+		"Usage: {} [-v|--verbose] [--builtins] [--highlight] [--no-metadata] [--check] [--keep-submeshes[=<name>]] [--export-assets [--force]] [--strip [-i|--in-place] [--bundle] [--entry <name>]...] <input.ulam>... [output.glb] [-o <output>] [--<param>[=<value>]]...",
 		program
 	);
 }
@@ -38,6 +38,7 @@ pub(super) struct CliArgs {
 	pub(super) in_place: bool,
 	pub(super) bundle: bool,
 	pub(super) entries: Vec<String>,
+	pub(super) keep_submeshes: Option<Vec<String>>,
 }
 
 fn is_script_or_output_path(arg: &str) -> bool {
@@ -77,6 +78,7 @@ where
 	let mut in_place = false;
 	let mut bundle = false;
 	let mut entries: Vec<String> = Vec::new();
+	let mut keep_submeshes: Option<Vec<String>> = None;
 
 	while let Some(arg) = iter.next() {
 		if arg == "--" {
@@ -92,6 +94,20 @@ where
 			metadata = false;
 		} else if arg == "--check" {
 			check = true;
+		} else if arg == "--keep-submeshes" {
+			let list = keep_submeshes.get_or_insert_with(Vec::new);
+			if let Some(next) = iter.peek() {
+				if should_consume_param_value(next) {
+					list.push(iter.next().expect("peeked"));
+				}
+			}
+		} else if let Some(filter) = arg.strip_prefix("--keep-submeshes=") {
+			let list = keep_submeshes.get_or_insert_with(Vec::new);
+			if !filter.is_empty() {
+				for part in filter.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+					list.push(part.to_string());
+				}
+			}
 		} else if arg == "--export-assets" {
 			export_assets = true;
 		} else if arg == "--force" {
@@ -184,6 +200,7 @@ where
 			in_place,
 			bundle,
 			entries,
+			keep_submeshes,
 		});
 	}
 
@@ -222,6 +239,7 @@ where
 		in_place,
 		bundle,
 		entries,
+		keep_submeshes,
 	})
 }
 

@@ -38,6 +38,7 @@ fn main() -> ExitCode {
 		in_place,
 		bundle,
 		entries,
+		keep_submeshes,
 	} = match parse_args(args.clone()) {
 		Ok(parsed) => parsed,
 		Err(err) => {
@@ -49,6 +50,7 @@ fn main() -> ExitCode {
 	if verbose {
 		eval::trace::set_verbose(true);
 	}
+	eval::trace::set_keep_submeshes(keep_submeshes);
 
 	if builtins {
 		print!("{}", builtins::format_builtins_markdown());

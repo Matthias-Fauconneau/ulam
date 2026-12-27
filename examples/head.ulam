@@ -779,13 +779,16 @@ fn sculpt_head_cage_features(base_surf: Surface) -> Surface {
         p_sym = v3(ax, y, z);
 
         // --- Bony orbital socket cavity + supraorbital brow ridge + medial canthus clearance ---
-        // Guards midline dorsal bridge (ax < 0.011) so the nose ridge is completely untouched.
-        orbit_guard = smoothstep(0.010, 0.016, ax) * smoothstep(0.042, 0.066, z);
-        orbit_bowl = kernel_ellipsoid_3d(p_sym, v3(cp.eye_x - 0.002, p.y_eye_eff + 0.001, 0.066), v3(0.025, 0.018, 0.034));
-        medial_recess = kernel_ellipsoid_3d(p_sym, v3(0.0215, p.y_eye_eff, 0.068), v3(0.0175, 0.0160, 0.036));
-        brow_ridge = kernel_ellipsoid_3d(p_sym, v3(cp.eye_x - 0.001, p.y_eye_eff + 0.018, 0.082), v3(0.025, 0.0090, 0.018));
-        tear_trough = kernel_ellipsoid_3d(p_sym, v3(cp.eye_x - 0.002, p.y_eye_eff - 0.0155, 0.079), v3(0.018, 0.0060, 0.018));
-        orbit_dz = (-0.0135 * orbit_bowl - 0.0085 * medial_recess + 0.0028 * brow_ridge - 0.0012 * tear_trough) * orbit_guard;
+        // Guards midline dorsal bridge (ax < 0.007) so the nose ridge is completely untouched.
+        // Anchored to `p.z_brow - cp.socket_clearance` so `wendland_c2` peaks on the actual orbital surface,
+        // and displaced along the full 3D `normal` so the medial nasal wall carves away from the canthus.
+        orbit_z = p.z_brow - cp.socket_clearance + 0.008;
+        orbit_guard = smoothstep(0.007, 0.013, ax) * smoothstep(orbit_z - 0.036, orbit_z - 0.010, z);
+        orbit_bowl = kernel_ellipsoid_3d(p_sym, v3(cp.eye_x - 0.002, p.y_eye_eff + 0.001, orbit_z), v3(0.024, 0.017, 0.028));
+        medial_recess = kernel_ellipsoid_3d(p_sym, v3(0.0195, p.y_eye_eff, orbit_z), v3(0.0175, 0.0155, 0.028));
+        brow_ridge = kernel_ellipsoid_3d(p_sym, v3(cp.eye_x - 0.001, p.y_eye_eff + 0.018, orbit_z + 0.006), v3(0.025, 0.0090, 0.018));
+        tear_trough = kernel_ellipsoid_3d(p_sym, v3(cp.eye_x - 0.002, p.y_eye_eff - 0.0155, orbit_z + 0.003), v3(0.018, 0.0060, 0.018));
+        orbit_disp = (-0.0110 * orbit_bowl - 0.0095 * medial_recess + 0.0028 * brow_ridge - 0.0012 * tear_trough) * orbit_guard;
 
         // --- Gentle nostril hollow sockets + soft alar-facial sulcus ---
         // Fine nostril rim definition and symmetrical recessed cavities live in `build_nostrils`.
@@ -801,9 +804,9 @@ fn sculpt_head_cage_features(base_surf: Surface) -> Surface {
         // High-frequency philtrum, lip borders, stomion, and sulcus are sculpted cleanly in `build_mouth(target)`
         // on a smooth high-res conformal all-quad patch (strictly proud of `target`, zero poke-through).
         v3(
-            0.0,
-            nostril_carve * 0.45,
-            -nostril_carve - sulcus_carve + orbit_dz,
+            normal.x * orbit_disp,
+            normal.y * orbit_disp + nostril_carve * 0.45,
+            normal.z * orbit_disp - nostril_carve - sulcus_carve,
         )
     }) |> material(name: "clay", roughness: 0.78, metallic: 0.0)
 }

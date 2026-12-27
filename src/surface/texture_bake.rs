@@ -1299,11 +1299,19 @@ impl Surface {
 		let att_d = attenuation_distance.map(|v| v.max(1e-4));
 		let irid = iridescence.map(|v| v.clamp(0.0, 1.0));
 		let irid_ior = iridescence_ior.map(|v| v.max(1.0));
+		let keep_names = self.submeshes.len() > 1
+			&& crate::eval::trace::should_keep_submeshes(name.as_deref());
 		Self {
 			submeshes: self
 				.submeshes
 				.iter()
-				.map(|sm| SubMesh {
+				.map(|sm| {
+					let mat_name = if keep_names {
+						sm.material.name.clone().or_else(|| name.clone())
+					} else {
+						name.clone()
+					};
+					SubMesh {
 					positions: sm.positions.clone(),
 					normals: sm.normals.clone(),
 					tangents: sm.tangents.clone(),
@@ -1315,7 +1323,7 @@ impl Surface {
 					skin_index: sm.skin_index,
 					indices: sm.indices.clone(),
 					material: PbrMaterial {
-						name: name.clone(),
+						name: mat_name,
 						roughness: r,
 						metallic: m,
 						alpha_cutoff: ac,
@@ -1347,6 +1355,7 @@ impl Surface {
 					instance_joints: sm.instance_joints.clone(),
 					instance_weights: sm.instance_weights.clone(),
 					zones: sm.zones.clone(),
+				}
 				})
 				.collect(),
 			joints: self.joints.clone(),

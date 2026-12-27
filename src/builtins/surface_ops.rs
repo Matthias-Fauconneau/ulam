@@ -558,6 +558,9 @@ pub(super) fn register_surface_ops<'t>(env: &mut Environment<'t>) {
 	/// Collapses all submeshes of `surface` into a single submesh (one GLB draw call/material)
 	/// while preserving split vertices, seam normals, vertex attributes, and per-triangle `zone` tags.
 	/// Keeps the first submesh's material and texture, overriding `name` when non-empty.
+	/// When `weld_epsilon > 0`, coincident vertices within Euclidean distance `weld_epsilon` are
+	/// welded together, degenerate triangles are dropped, and welded seam vertices receive smooth
+	/// area-weighted normals averaged across all incident triangles.
 	register(
 		env,
 		"merge_submeshes",
@@ -572,13 +575,26 @@ pub(super) fn register_surface_ops<'t>(env: &mut Environment<'t>) {
 				ty: nospan(String::expected_type()),
 				default: Some(nospan(crate::ast::Expr::String("".to_string()))),
 			},
+			Parameter {
+				name: nospan("weld_epsilon"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.0))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_, args: &mut Args| {
 			let surface = args.get::<Rc<Surface>>("surface")?;
 			let name = args.get_or::<String>("name", String::new())?;
+			let weld_epsilon = args.get_or::<f32>("weld_epsilon", 0.0)?.max(0.0);
 			let name_opt = if name.is_empty() { None } else { Some(name) };
-			Ok(Value::Surface(Rc::new(surface.merge_submeshes(name_opt))))
+			if crate::eval::trace::should_keep_submeshes(name_opt.as_deref()) {
+				if crate::eval::trace::verbose_enabled() {
+					let label = name_opt.as_deref().unwrap_or("<unnamed>");
+					eprintln!("[keep-submeshes] skipping merge_submeshes({label}) ({} submeshes kept)", surface.submeshes.len());
+				}
+				return Ok(Value::Surface(surface));
+			}
+			Ok(Value::Surface(Rc::new(surface.merge_submeshes(name_opt, weld_epsilon))))
 		},
 	);
 
@@ -1184,6 +1200,11 @@ pub(super) fn register_surface_ops<'t>(env: &mut Environment<'t>) {
 				ty: nospan(Type::anonymous(TypeKind::Bool)),
 				default: Some(nospan(crate::ast::Expr::Bool(false))),
 			},
+			Parameter {
+				name: nospan("max_push"),
+				ty: nospan(Type::anonymous(TypeKind::Float)),
+				default: Some(nospan(crate::ast::Expr::Float(-1.0))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_, args: &mut Args| {
@@ -1218,20 +1239,42 @@ pub(super) fn register_surface_ops<'t>(env: &mut Environment<'t>) {
 			let hinge_axis = args.get_or::<vec3>("hinge_axis", vec3([0.0, 0.0, 0.0]))?.0;
 			let inside = args.get_or::<bool>("inside", false)?;
 			let front_only = args.get_or::<bool>("front_only", false)?;
+			let max_push_arg = args.get_or::<f32>("max_push", -1.0)?;
+			let max_push_limit = (max_push_arg >= 0.0).then_some(max_push_arg);
 			let thickness_margin = args.get_or::<f32>("thickness_margin", 0.0)?.max(0.0);
 			let effective_clearance = clearance + thickness_margin;
 			let axis_len_sq = hinge_axis[0] * hinge_axis[0] + hinge_axis[1] * hinge_axis[1] + hinge_axis[2] * hinge_axis[2];
 			let hinge = (axis_len_sq > 1e-12).then_some((hinge_origin, hinge_axis));
 			let filter = if part.is_empty() { None } else { Some(part.as_str()) };
-			let (result, (total, moved, max_push)) =
-				surface.ensure_clearance_against(&base_refs, effective_clearance, max_dist, filter, rigid, hinge, inside, front_only);
+			let (result, stats) =
+				surface.ensure_clearance_against(&base_refs, effective_clearance, max_dist, filter, rigid, hinge, inside, front_only, max_push_limit);
 			if verbose {
 				let label = if part.is_empty() { "" } else { part.as_str() };
-				if label.is_empty() {
-					eprintln!("[ensure_clearance] moved {moved}/{total} vertices (max_push={max_push:.5})");
+				let prefix = if label.is_empty() {
+					"[ensure_clearance]".to_string()
 				} else {
+					format!("[ensure_clearance part={label}]")
+				};
+				let worst_part = if stats.worst_target_part.is_empty() {
+					"<unnamed>"
+				} else {
+					stats.worst_target_part.as_str()
+				};
+				eprintln!(
+					"{prefix} moved {}/{} vertices (p95={:.5}, max={:.5}, clamped={}, worst_target={}, worst_vert={})",
+					stats.moved_vertices,
+					stats.total_vertices,
+					stats.p95_push,
+					stats.max_push,
+					stats.clamped_vertices,
+					worst_part,
+					stats.worst_vertex_index,
+				);
+				if effective_clearance > 0.0 && stats.max_push > effective_clearance * 2.0 {
 					eprintln!(
-						"[ensure_clearance part={label}] moved {moved}/{total} vertices (max_push={max_push:.5})"
+						"{prefix} WARNING: max push ({:.5}) exceeds 2x clearance ({:.5}) — target may be pinched or mis-matched",
+						stats.max_push,
+						effective_clearance * 2.0,
 					);
 				}
 			}

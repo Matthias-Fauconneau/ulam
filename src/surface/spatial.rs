@@ -1,5 +1,17 @@
 use super::*;
 
+/// Displacement diagnostics returned by [`Surface::ensure_clearance_against`].
+#[derive(Debug, Clone, Default)]
+pub struct EnsureClearanceStats {
+	pub total_vertices: usize,
+	pub moved_vertices: usize,
+	pub max_push: f32,
+	pub p95_push: f32,
+	pub clamped_vertices: usize,
+	pub worst_target_part: String,
+	pub worst_vertex_index: usize,
+}
+
 impl Surface {
 	#[cfg(not(feature = "full"))]
 	pub fn simplify(
@@ -726,7 +738,7 @@ impl Surface {
 		max_dist: f32,
 		part_filter: Option<&str>,
 	) -> Self {
-		self.ensure_clearance_against(&[base], clearance, max_dist, part_filter, false, None, false, false).0
+		self.ensure_clearance_against(&[base], clearance, max_dist, part_filter, false, None, false, false, None).0
 	}
 
 	/// Recomputes vertex normals per submesh, splitting vertices across edges whose
@@ -903,7 +915,7 @@ impl Surface {
 	/// Pushes any vertex of `self` that lies inside or closer than `clearance` along the
 	/// closest triangle normal across `bases` (within `max_dist`) outward to `hit_pos + normal * clearance`.
 	/// Optionally restricts base triangles to a named material/part (`part_filter`).
-	/// Returns the adjusted surface together with `(total_vertices, moved_vertices, max_push)`.
+	/// Returns the adjusted surface together with [`EnsureClearanceStats`].
 	pub fn ensure_clearance_against(
 		&self,
 		bases: &[&Surface],
@@ -914,11 +926,21 @@ impl Surface {
 		hinge: Option<([f32; 3], [f32; 3])>,
 		inside: bool,
 		front_only: bool,
-	) -> (Self, (usize, usize, f32)) {
+		max_push_limit: Option<f32>,
+	) -> (Self, EnsureClearanceStats) {
 		let total_vertices: usize = self.submeshes.iter().map(|sm| sm.positions.len()).sum();
+		let empty_stats = EnsureClearanceStats {
+			total_vertices,
+			moved_vertices: 0,
+			max_push: 0.0,
+			p95_push: 0.0,
+			clamped_vertices: 0,
+			worst_target_part: String::new(),
+			worst_vertex_index: 0,
+		};
 		let max_d = max_dist.max(0.0);
 		if max_d <= 1e-7 || bases.is_empty() {
-			return (self.clone(), (total_vertices, 0, 0.0));
+			return (self.clone(), empty_stats);
 		}
 		let max_d_sq = max_d * max_d;
 		let dot = |a: [f32; 3], b: [f32; 3]| -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] };
@@ -987,7 +1009,9 @@ impl Surface {
 			na: [f32; 3],
 			nb: [f32; 3],
 			nc: [f32; 3],
+			part_index: u32,
 		}
+		let mut base_part_names: Vec<String> = Vec::new();
 		let mut base_tris: Vec<BaseTri> = Vec::new();
 		for base in bases {
 			for sm in &base.submeshes {
@@ -996,6 +1020,8 @@ impl Surface {
 						continue;
 					}
 				}
+				let part_index = base_part_names.len() as u32;
+				base_part_names.push(sm.material.name.clone().unwrap_or_default());
 				let has_n = sm.normals.len() == sm.positions.len();
 				for tri in &sm.indices {
 					let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
@@ -1019,12 +1045,12 @@ impl Surface {
 						a[1].max(b[1]).max(c[1]),
 						a[2].max(b[2]).max(c[2]),
 					];
-					base_tris.push(BaseTri { min, max, a, b, c, na, nb, nc });
+					base_tris.push(BaseTri { min, max, a, b, c, na, nb, nc, part_index });
 				}
 			}
 		}
 		if base_tris.is_empty() {
-			return (self.clone(), (total_vertices, 0, 0.0));
+			return (self.clone(), empty_stats);
 		}
 
 		struct BvhNode {
@@ -1086,12 +1112,17 @@ impl Surface {
 		let mut out_submeshes = Vec::with_capacity(self.submeshes.len());
 		let mut stack: Vec<u32> = Vec::with_capacity(64);
 		let mut moved_vertices: usize = 0;
+		let mut clamped_vertices: usize = 0;
 		let mut max_push: f32 = 0.0;
+		let mut worst_target_part_idx: Option<u32> = None;
+		let mut worst_vertex_index: usize = 0;
+		let mut pushes: Vec<f32> = Vec::new();
 		let mut rigid_deltas: Vec<[f32; 3]> = Vec::new();
 		let mut rigid_sum = [0.0f32; 3];
 		let mut hinge_hits: Vec<([f32; 3], [f32; 3], f32)> = Vec::new();
 		let hinge_axis = hinge.map(|(o, a)| (o, norm(a)));
 		let use_hinge = hinge_axis.is_some();
+		let push_cap = max_push_limit.filter(|v| *v >= 0.0);
 		for sm in &self.submeshes {
 			let mut positions = sm.positions.clone();
 			let has_sm_normals = sm.normals.len() == sm.positions.len();
@@ -1102,7 +1133,7 @@ impl Surface {
 					None
 				};
 				let mut best_sq = max_d_sq;
-				let mut best_hit: Option<([f32; 3], [f32; 3])> = None;
+				let mut best_hit: Option<([f32; 3], [f32; 3], u32)> = None;
 				stack.clear();
 				if aabb_dist_sq(*p, nodes[root as usize].min, nodes[root as usize].max) <= best_sq {
 					stack.push(root);
@@ -1137,7 +1168,7 @@ impl Surface {
 									}
 								}
 								best_sq = d_sq;
-								best_hit = Some((q, n));
+								best_hit = Some((q, n, bt.part_index));
 							}
 						}
 					} else {
@@ -1153,12 +1184,12 @@ impl Surface {
 						}
 					}
 				}
-				if let Some((q, n)) = best_hit {
+				if let Some((q, n, target_part_idx)) = best_hit {
 					let eff_n = if inside { scale(n, -1.0) } else { n };
 					let signed_dist = dot(sub(*p, q), eff_n);
 					if signed_dist < clearance {
 						let next_p = add(q, scale(eff_n, clearance));
-						let delta = sub(next_p, *p);
+						let mut delta = sub(next_p, *p);
 						if use_hinge {
 							let needed = clearance - signed_dist;
 							hinge_hits.push((*p, eff_n, needed));
@@ -1166,12 +1197,22 @@ impl Surface {
 							rigid_sum = add(rigid_sum, delta);
 							rigid_deltas.push(delta);
 						} else {
-							let push = dot(delta, delta).sqrt();
+							let mut push = dot(delta, delta).sqrt();
+							if let Some(cap) = push_cap {
+								if push > cap && push > 1e-8 {
+									delta = scale(delta, cap / push);
+									push = cap;
+									clamped_vertices += 1;
+								}
+							}
 							if push > max_push {
 								max_push = push;
+								worst_target_part_idx = Some(target_part_idx);
+								worst_vertex_index = vi;
 							}
+							pushes.push(push);
 							moved_vertices += 1;
-							*p = next_p;
+							*p = add(*p, delta);
 						}
 					}
 				}
@@ -1250,6 +1291,17 @@ impl Surface {
 			}
 		}
 
+		let p95_push = if pushes.is_empty() {
+			max_push
+		} else {
+			pushes.sort_by(f32::total_cmp);
+			pushes[((pushes.len() - 1) as f32 * 0.95).round() as usize]
+		};
+		let worst_target_part = worst_target_part_idx
+			.and_then(|idx| base_part_names.get(idx as usize))
+			.cloned()
+			.unwrap_or_default();
+
 		(
 			Surface {
 				submeshes: out_submeshes,
@@ -1257,7 +1309,15 @@ impl Surface {
 				skins: self.skins.clone(),
 				placements: self.placements.clone(),
 			},
-			(total_vertices, moved_vertices, max_push),
+			EnsureClearanceStats {
+				total_vertices,
+				moved_vertices,
+				max_push,
+				p95_push,
+				clamped_vertices,
+				worst_target_part,
+				worst_vertex_index,
+			},
 		)
 	}
 

@@ -20,10 +20,37 @@ use std::{
 
 static VERBOSE_FLAG: AtomicBool = AtomicBool::new(false);
 static ASSET_DEPTH: AtomicUsize = AtomicUsize::new(0);
+static KEEP_SUBMESHES: OnceLock<std::sync::Mutex<Option<Vec<String>>>> = OnceLock::new();
 
 /// Enables live verbose progress output (called from CLI `-v` / `--verbose`).
 pub fn set_verbose(verbose: bool) {
 	VERBOSE_FLAG.store(verbose, Ordering::Relaxed);
+}
+
+/// Configures `--keep-submeshes` debug bypass for `merge_submeshes`:
+/// - `None`: merge normally.
+/// - `Some(empty)`: skip all `merge_submeshes` calls.
+/// - `Some(names)`: skip `merge_submeshes` only when its target `name` matches one of `names`.
+pub fn set_keep_submeshes(filter: Option<Vec<String>>) {
+	let cell = KEEP_SUBMESHES.get_or_init(|| std::sync::Mutex::new(None));
+	if let Ok(mut guard) = cell.lock() {
+		*guard = filter;
+	}
+}
+
+/// Returns `true` when `merge_submeshes(surface, name)` should preserve submeshes instead of merging.
+pub fn should_keep_submeshes(name: Option<&str>) -> bool {
+	let Some(cell) = KEEP_SUBMESHES.get() else {
+		return false;
+	};
+	let Ok(guard) = cell.lock() else {
+		return false;
+	};
+	match guard.as_ref() {
+		None => false,
+		Some(names) if names.is_empty() => true,
+		Some(names) => name.is_some_and(|target| names.iter().any(|item| item == target)),
+	}
 }
 
 pub fn enabled() -> bool {

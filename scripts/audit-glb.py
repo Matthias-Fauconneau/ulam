@@ -910,6 +910,190 @@ def audit_glb(
     return 0
 
 
+def _load_glb(glb_path: Path) -> tuple[dict, bytes]:
+    raw_bytes = glb_path.read_bytes()
+    if len(raw_bytes) < GLB_HEADER_LENGTH + GLB_CHUNK_HEADER_LENGTH:
+        raise ValueError(f"{glb_path}: file too small to be a valid GLB")
+    magic, _version, _length = struct.unpack_from("<4sII", raw_bytes, 0)
+    if magic != GLB_MAGIC:
+        raise ValueError(f"{glb_path}: invalid GLB magic")
+    json_len, _json_type = struct.unpack_from("<II", raw_bytes, GLB_HEADER_LENGTH)
+    json_start = GLB_HEADER_LENGTH + GLB_CHUNK_HEADER_LENGTH
+    gltf = json.loads(raw_bytes[json_start : json_start + json_len].decode("utf-8"))
+    binary = extract_binary_chunk(raw_bytes, json_len)
+    if binary is None:
+        raise ValueError(f"{glb_path}: missing BIN chunk")
+    return gltf, binary
+
+
+def _collect_primitives(gltf: dict, binary: bytes, part_filter: str | None = None) -> list[dict]:
+    accessors = gltf.get("accessors", [])
+    buffer_views = gltf.get("bufferViews", [])
+    materials = gltf.get("materials", [])
+    out: list[dict] = []
+    for mi, mesh in enumerate(gltf.get("meshes", [])):
+        mesh_name = mesh.get("name", "")
+        for pi, prim in enumerate(mesh.get("primitives", [])):
+            mat_idx = prim.get("material")
+            mat_name = materials[mat_idx].get("name", "") if isinstance(mat_idx, int) and 0 <= mat_idx < len(materials) else ""
+            label = mat_name or mesh_name or f"mesh{mi}_prim{pi}"
+            if part_filter is not None and label != part_filter and mesh_name != part_filter:
+                continue
+            attrs = prim.get("attributes", {})
+            positions = read_accessor(attrs.get("POSITION"), accessors, buffer_views, binary) or []
+            normals = read_accessor(attrs.get("NORMAL"), accessors, buffer_views, binary) or []
+            idx_rows = read_accessor(prim.get("indices"), accessors, buffer_views, binary) or []
+            tri_count = (len(idx_rows) // 3) if idx_rows else (len(positions) // 3)
+            out.append({
+                "name": label,
+                "mesh_index": mi,
+                "prim_index": pi,
+                "positions": positions,
+                "normals": normals,
+                "tri_count": tri_count,
+            })
+    return out
+
+
+def _parse_slice(spec: str) -> tuple[int, float]:
+    axis_map = {"x": 0, "y": 1, "z": 2}
+    if "=" not in spec:
+        raise ValueError(f"--slice expects AXIS=VALUE (e.g. y=1.608), got: {spec!r}")
+    axis_raw, val_raw = spec.split("=", 1)
+    axis_key = axis_raw.strip().lower()
+    if axis_key not in axis_map:
+        raise ValueError(f"--slice axis must be x, y, or z, got: {axis_raw!r}")
+    return axis_map[axis_key], float(val_raw.strip())
+
+
+def inspect_glb(
+    glb_path: Path,
+    part_filter: str | None,
+    slice_spec: str | None,
+    slice_tol: float,
+    max_rows: int,
+    diff_path: Path | None,
+) -> int:
+    try:
+        gltf, binary = _load_glb(glb_path)
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    prims = _collect_primitives(gltf, binary, part_filter)
+    if not prims:
+        available = [p["name"] for p in _collect_primitives(gltf, binary, None)]
+        print(f"ERROR: part {part_filter!r} not found. Available: {', '.join(available)}", file=sys.stderr)
+        return 1
+
+    if diff_path is not None:
+        try:
+            other_gltf, other_binary = _load_glb(diff_path)
+        except Exception as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        other_prims = {p["name"]: p for p in _collect_primitives(other_gltf, other_binary, part_filter)}
+        for prim in prims:
+            name = prim["name"]
+            if name not in other_prims:
+                print(f"[{name}] missing in {diff_path}")
+                continue
+            pos_a = prim["positions"]
+            pos_b = other_prims[name]["positions"]
+            if len(pos_a) != len(pos_b):
+                print(f"[{name}] vertex count mismatch: {len(pos_a)} vs {len(pos_b)}")
+                continue
+            if not pos_a:
+                print(f"[{name}] empty")
+                continue
+            dists = []
+            for i, (a, b) in enumerate(zip(pos_a, pos_b)):
+                dx, dy, dz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+                d = math.sqrt(dx * dx + dy * dy + dz * dz)
+                dists.append((d, i, a, b, (dx, dy, dz)))
+            dists_sorted = sorted(dists, key=lambda item: item[0])
+            n = len(dists_sorted)
+            mean_d = sum(item[0] for item in dists_sorted) / n
+            p95_d = dists_sorted[min(n - 1, int(0.95 * (n - 1)))][0]
+            max_d = dists_sorted[-1][0]
+            moved = sum(1 for item in dists_sorted if item[0] > 1e-6)
+            print(
+                f"[{name}] diff {glb_path.name} -> {diff_path.name}: "
+                f"verts={n}, moved={moved}, mean={mean_d*1000:.3f} mm, p95={p95_d*1000:.3f} mm, max={max_d*1000:.3f} mm"
+            )
+            limit = n if max_rows <= 0 else min(max_rows, n)
+            worst = list(reversed(dists_sorted[-limit:]))
+            for d, i, a, b, delta in worst:
+                if d <= 1e-6:
+                    break
+                print(
+                    f"  [{i:6d}] dist={d*1000:7.3f} mm  "
+                    f"a=({a[0]:+.4f}, {a[1]:+.4f}, {a[2]:+.4f}) -> "
+                    f"b=({b[0]:+.4f}, {b[1]:+.4f}, {b[2]:+.4f})  "
+                    f"d=({delta[0]:+.4f}, {delta[1]:+.4f}, {delta[2]:+.4f})"
+                )
+        return 0
+
+    slice_axis: int | None = None
+    slice_value: float = 0.0
+    if slice_spec is not None:
+        try:
+            slice_axis, slice_value = _parse_slice(slice_spec)
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+
+    axis_names = ("x", "y", "z")
+    for prim in prims:
+        pos = prim["positions"]
+        nrm = prim["normals"]
+        if not pos:
+            print(f"[{prim['name']}] verts=0 tris={prim['tri_count']}")
+            continue
+        xs = [p[0] for p in pos]
+        ys = [p[1] for p in pos]
+        zs = [p[2] for p in pos]
+        cx, cy, cz = sum(xs) / len(xs), sum(ys) / len(ys), sum(zs) / len(zs)
+        print(
+            f"[{prim['name']}] verts={len(pos)} tris={prim['tri_count']} "
+            f"x=[{min(xs):.4f}, {max(xs):.4f}] y=[{min(ys):.4f}, {max(ys):.4f}] z=[{min(zs):.4f}, {max(zs):.4f}] "
+            f"centroid=({cx:+.4f}, {cy:+.4f}, {cz:+.4f})"
+        )
+        if slice_axis is not None:
+            plane_axes = [a for a in (0, 1, 2) if a != slice_axis]
+            hits = [
+                (i, p, nrm[i] if i < len(nrm) else None)
+                for i, p in enumerate(pos)
+                if abs(p[slice_axis] - slice_value) <= slice_tol
+            ]
+            if not hits:
+                print(f"  slice {axis_names[slice_axis]}={slice_value:.4f} ± {slice_tol:.4f}: 0 vertices")
+                continue
+            ca = sum(p[plane_axes[0]] for _, p, _ in hits) / len(hits)
+            cb = sum(p[plane_axes[1]] for _, p, _ in hits) / len(hits)
+            hits_sorted = sorted(
+                hits,
+                key=lambda item: math.atan2(item[1][plane_axes[1]] - cb, item[1][plane_axes[0]] - ca),
+            )
+            print(
+                f"  slice {axis_names[slice_axis]}={slice_value:.4f} ± {slice_tol:.4f}: "
+                f"{len(hits_sorted)} vertices (sorted by angle around {axis_names[plane_axes[0]]}={ca:+.4f}, {axis_names[plane_axes[1]]}={cb:+.4f})"
+            )
+            limit = len(hits_sorted) if max_rows <= 0 else min(max_rows, len(hits_sorted))
+            for i, p, n in hits_sorted[:limit]:
+                ang = math.degrees(math.atan2(p[plane_axes[1]] - cb, p[plane_axes[0]] - ca))
+                rad = math.hypot(p[plane_axes[0]] - ca, p[plane_axes[1]] - cb)
+                n_str = f" n=({n[0]:+.3f}, {n[1]:+.3f}, {n[2]:+.3f})" if n is not None else ""
+                print(f"    [{i:6d}] ang={ang:+7.2f}° r={rad:.4f} p=({p[0]:+.4f}, {p[1]:+.4f}, {p[2]:+.4f}){n_str}")
+        elif part_filter is not None and max_rows != 0:
+            limit = len(pos) if max_rows < 0 else min(max_rows, len(pos))
+            for i in range(limit):
+                p = pos[i]
+                n_str = f" n=({nrm[i][0]:+.3f}, {nrm[i][1]:+.3f}, {nrm[i][2]:+.3f})" if i < len(nrm) else ""
+                print(f"    [{i:6d}] p=({p[0]:+.4f}, {p[1]:+.4f}, {p[2]:+.4f}){n_str}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", type=Path, help="Path to .glb model")
@@ -922,6 +1106,41 @@ def main() -> int:
         "--strict",
         action="store_true",
         help="Exit non-zero on soft warnings (missing TANGENT/NORMAL, texture dimension mismatch, unused TEXCOORD_0)",
+    )
+    parser.add_argument(
+        "--part",
+        type=str,
+        default=None,
+        metavar="NAME",
+        help="Inspect a single named primitive/material (bounds, centroid, optional vertex dump)",
+    )
+    parser.add_argument(
+        "--slice",
+        type=str,
+        default=None,
+        metavar="AXIS=VALUE",
+        help="Dump vertices near an axis-aligned plane (e.g. y=1.608), sorted by angle around centroid",
+    )
+    parser.add_argument(
+        "--slice-tol",
+        type=float,
+        default=0.002,
+        metavar="EPS",
+        help="Half-thickness tolerance for --slice (default: 0.002)",
+    )
+    parser.add_argument(
+        "--max-rows",
+        type=int,
+        default=32,
+        metavar="N",
+        help="Maximum rows to print for --part/--slice/--diff (0 = all for --slice/--diff; -1 = all for --part)",
+    )
+    parser.add_argument(
+        "--diff",
+        type=Path,
+        default=None,
+        metavar="OTHER.GLB",
+        help="Compare vertex positions against OTHER.GLB (mean/p95/max displacement and worst-moved vertices)",
     )
     parser.add_argument(
         "--check-overlap",
@@ -945,6 +1164,15 @@ def main() -> int:
         help="Cell radius for detecting radically different skin bindings on nearby vertices (default: 0.025)",
     )
     args = parser.parse_args()
+    if args.part is not None or args.slice is not None or args.diff is not None:
+        return inspect_glb(
+            args.model,
+            part_filter=args.part,
+            slice_spec=args.slice,
+            slice_tol=args.slice_tol,
+            max_rows=args.max_rows,
+            diff_path=args.diff,
+        )
     overlap_pairs: list[tuple[str, str]] = []
     for raw_pair in args.check_overlap:
         parts = [part.strip() for part in raw_pair.split(",")]

@@ -574,11 +574,14 @@ impl Surface {
 
 	/// Collapses all submeshes into a single submesh (one GLB draw call/material)
 	/// while preserving split vertices, seam normals, attributes, and per-triangle zones.
-	pub fn merge_submeshes(&self, name: Option<String>) -> Self {
+	/// When `weld_epsilon > 0`, coincident vertices within Euclidean distance `weld_epsilon`
+	/// are welded together (union-find on a spatial hash grid), degenerate triangles are dropped,
+	/// and welded vertices receive averaged smooth normals from all incident triangles.
+	pub fn merge_submeshes(&self, name: Option<String>, weld_epsilon: f32) -> Self {
 		let Some(first) = self.submeshes.first() else {
 			return self.clone();
 		};
-		if self.submeshes.len() == 1 {
+		if self.submeshes.len() == 1 && weld_epsilon <= 0.0 {
 			let mut out = self.clone();
 			if let Some(n) = name.filter(|s| !s.is_empty()) {
 				out.submeshes[0].material.name = Some(n);
@@ -681,13 +684,171 @@ impl Surface {
 			}
 		}
 
-		let zones = zone_map
+		let mut zones = zone_map
 			.into_iter()
 			.map(|(zname, ranges)| ZoneRange { name: zname, ranges })
-			.collect();
+			.collect::<Vec<_>>();
 		let mut material = first.material.clone();
 		if let Some(n) = name.filter(|s| !s.is_empty()) {
 			material.name = Some(n);
+		}
+		if weld_epsilon > 0.0 && !positions.is_empty() {
+			let inv_eps = 1.0 / weld_epsilon;
+			let eps_sq = weld_epsilon * weld_epsilon;
+			let n_verts = positions.len();
+			let mut parent: Vec<usize> = (0..n_verts).collect();
+			fn uf_find(parent: &mut [usize], mut x: usize) -> usize {
+				while parent[x] != x {
+					parent[x] = parent[parent[x]];
+					x = parent[x];
+				}
+				x
+			}
+			let mut grid: std::collections::HashMap<(i64, i64, i64), Vec<usize>> =
+				std::collections::HashMap::with_capacity(n_verts);
+			for (i, p) in positions.iter().enumerate() {
+				let cx = (p[0] * inv_eps).floor() as i64;
+				let cy = (p[1] * inv_eps).floor() as i64;
+				let cz = (p[2] * inv_eps).floor() as i64;
+				for dx in -1..=1 {
+					for dy in -1..=1 {
+						for dz in -1..=1 {
+							if let Some(bucket) = grid.get(&(cx + dx, cy + dy, cz + dz)) {
+								for &j in bucket {
+									let q = positions[j];
+									let ddx = p[0] - q[0];
+									let ddy = p[1] - q[1];
+									let ddz = p[2] - q[2];
+									if ddx * ddx + ddy * ddy + ddz * ddz <= eps_sq {
+										let ri = uf_find(&mut parent, i);
+										let rj = uf_find(&mut parent, j);
+										if ri != rj {
+											if ri < rj {
+												parent[rj] = ri;
+											} else {
+												parent[ri] = rj;
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+				grid.entry((cx, cy, cz)).or_default().push(i);
+			}
+			let mut cluster_size = vec![0usize; n_verts];
+			for i in 0..n_verts {
+				let r = uf_find(&mut parent, i);
+				cluster_size[r] += 1;
+			}
+			let mut remap = vec![u32::MAX; n_verts];
+			let mut new_positions = Vec::with_capacity(n_verts);
+			let mut new_normals = if any_normals { Vec::with_capacity(n_verts) } else { Vec::new() };
+			let mut new_tangents = if any_tangents { Vec::with_capacity(n_verts) } else { Vec::new() };
+			let mut new_colors = if any_colors { Vec::with_capacity(n_verts) } else { Vec::new() };
+			let mut new_uvs = if any_uvs { Vec::with_capacity(n_verts) } else { Vec::new() };
+			let mut new_biomes = if any_biomes { Vec::with_capacity(n_verts) } else { Vec::new() };
+			let mut new_joints = if any_joints { Vec::with_capacity(n_verts) } else { Vec::new() };
+			let mut new_weights = if any_weights { Vec::with_capacity(n_verts) } else { Vec::new() };
+			let mut is_welded = Vec::with_capacity(n_verts);
+
+			for i in 0..n_verts {
+				let r = uf_find(&mut parent, i);
+				if remap[r] == u32::MAX {
+					let id = new_positions.len() as u32;
+					remap[r] = id;
+					new_positions.push(positions[r]);
+					if any_normals { new_normals.push(normals[r]); }
+					if any_tangents { new_tangents.push(tangents[r]); }
+					if any_colors { new_colors.push(colors[r]); }
+					if any_uvs { new_uvs.push(uvs[r]); }
+					if any_biomes { new_biomes.push(biome_weights[r]); }
+					if any_joints { new_joints.push(joints[r]); }
+					if any_weights { new_weights.push(weights[r]); }
+					is_welded.push(cluster_size[r] > 1);
+				}
+				remap[i] = remap[r];
+			}
+
+			let mut new_indices = Vec::with_capacity(indices.len());
+			let mut tri_remap = Vec::with_capacity(indices.len());
+			let mut accum_normals = vec![[0.0f32; 3]; new_positions.len()];
+			for tri in &indices {
+				let a = remap[tri[0] as usize];
+				let b = remap[tri[1] as usize];
+				let c = remap[tri[2] as usize];
+				if a == b || b == c || c == a {
+					tri_remap.push(None);
+					continue;
+				}
+				tri_remap.push(Some(new_indices.len()));
+				new_indices.push([a, b, c]);
+				let pa = new_positions[a as usize];
+				let pb = new_positions[b as usize];
+				let pc = new_positions[c as usize];
+				let e1 = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+				let e2 = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+				let fn_dir = [
+					e1[1] * e2[2] - e1[2] * e2[1],
+					e1[2] * e2[0] - e1[0] * e2[2],
+					e1[0] * e2[1] - e1[1] * e2[0],
+				];
+				for idx in [a as usize, b as usize, c as usize] {
+					accum_normals[idx][0] += fn_dir[0];
+					accum_normals[idx][1] += fn_dir[1];
+					accum_normals[idx][2] += fn_dir[2];
+				}
+			}
+			let dropped_any = new_indices.len() != indices.len();
+			zones = if dropped_any {
+				zones
+					.into_iter()
+					.filter_map(|z| {
+						let mut remapped_ranges: Vec<[usize; 2]> = Vec::new();
+						for [s, e] in z.ranges {
+							for old_ti in s..e.min(tri_remap.len()) {
+								if let Some(new_ti) = tri_remap[old_ti] {
+									if let Some(last) = remapped_ranges.last_mut() {
+										if last[1] == new_ti {
+											last[1] = new_ti + 1;
+											continue;
+										}
+									}
+									remapped_ranges.push([new_ti, new_ti + 1]);
+								}
+							}
+						}
+						if remapped_ranges.is_empty() {
+							None
+						} else {
+							Some(ZoneRange { name: z.name, ranges: remapped_ranges })
+						}
+					})
+					.collect()
+			} else {
+				zones
+			};
+			if !any_normals {
+				new_normals = vec![[0.0, 1.0, 0.0]; new_positions.len()];
+			}
+			for (idx, acc) in accum_normals.iter().enumerate() {
+				if is_welded[idx] || !any_normals {
+					let len = (acc[0] * acc[0] + acc[1] * acc[1] + acc[2] * acc[2]).sqrt();
+					if len > 1e-8 {
+						new_normals[idx] = [acc[0] / len, acc[1] / len, acc[2] / len];
+					}
+				}
+			}
+			positions = new_positions;
+			normals = new_normals;
+			tangents = new_tangents;
+			colors = new_colors;
+			uvs = new_uvs;
+			biome_weights = new_biomes;
+			joints = new_joints;
+			weights = new_weights;
+			indices = new_indices;
 		}
 		Self {
 			submeshes: vec![SubMesh {

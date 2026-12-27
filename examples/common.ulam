@@ -552,3 +552,47 @@ fn facet_by_region(
     target_name = if merge_name != "" { merge_name } else { original_name };
     if target_name == "" { combined } else { merge_submeshes(combined, name: target_name) }
 }
+
+/// Computes geometric sanity diagnostics for a sampled loop of `(position, ...)` points:
+/// vertex count, vertical span, radial min/max around the XZ centroid, max adjacent step length,
+/// and whether the XZ polar angle progresses strictly monotonically (ignoring one wrap seam).
+fn loop_stats(points: [Vec3]) -> (count: int, y_min: float, y_max: float, r_min: float, r_max: float, max_step: float, monotonic_angle: bool) {
+    n = len(points);
+    if n == 0 {
+        (count: 0, y_min: 0.0, y_max: 0.0, r_min: 0.0, r_max: 0.0, max_step: 0.0, monotonic_angle: true)
+    } else {
+        inv_n = 1.0 / n;
+        cx = fold(points, 0.0, fn(acc: float, p: Vec3) -> float { acc + p.x }) * inv_n;
+        cz = fold(points, 0.0, fn(acc: float, p: Vec3) -> float { acc + p.z }) * inv_n;
+        ys = points |>> fn(p: Vec3) -> float { p.y };
+        rs = points |>> fn(p: Vec3) -> float {
+            dx = p.x - cx;
+            dz = p.z - cz;
+            sqrt(dx * dx + dz * dz)
+        };
+        steps = range(0, n) |>> fn(i: int) -> float {
+            a = points[i];
+            b = points[(i + 1) % n];
+            len3(sub3(b, a))
+        };
+        angles = points |>> fn(p: Vec3) -> float {
+            atan2(p.z - cz, p.x - cx)
+        };
+        signs = range(0, n) |>> fn(i: int) -> int {
+            da = angles[(i + 1) % n] - angles[i];
+            wrapped = if da > pi { da - 2.0 * pi } else if da < -pi { da + 2.0 * pi } else { da };
+            if wrapped > 0.00001 { 1 } else if wrapped < -0.00001 { -1 } else { 0 }
+        };
+        pos_steps = fold(signs, 0, fn(acc: int, s: int) -> int { if s > 0 { acc + 1 } else { acc } });
+        neg_steps = fold(signs, 0, fn(acc: int, s: int) -> int { if s < 0 { acc + 1 } else { acc } });
+        (
+            count: n,
+            y_min: fold(ys, ys[0], fn(acc: float, v: float) -> float { min_f(acc, v) }),
+            y_max: fold(ys, ys[0], fn(acc: float, v: float) -> float { max_f(acc, v) }),
+            r_min: fold(rs, rs[0], fn(acc: float, v: float) -> float { min_f(acc, v) }),
+            r_max: fold(rs, rs[0], fn(acc: float, v: float) -> float { max_f(acc, v) }),
+            max_step: fold(steps, 0.0, fn(acc: float, v: float) -> float { max_f(acc, v) }),
+            monotonic_angle: pos_steps == 0 || neg_steps == 0,
+        )
+    }
+}

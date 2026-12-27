@@ -70,9 +70,9 @@ struct Cli {
     /// Optional part name(s) to frame without highlighting via --frame-part
     #[arg(long)]
     frame_part: Option<String>,
-    /// Optional part name(s) to hide via viewer --hide-part
+    /// Optional part name(s) to hide via viewer --hide
     #[arg(long)]
-    hide_part: Option<String>,
+    hide: Option<String>,
     /// Rigging pose JOINT=YAW,PITCH[,ROLL] (repeatable)
     #[arg(long)]
     pose: Vec<String>,
@@ -1278,8 +1278,8 @@ fn build_reference_comparison(
     if let Some(ref frame_part) = cli.frame_part {
         common.extend(["--frame-part".to_string(), frame_part.clone()]);
     }
-    if let Some(ref hide_part) = cli.hide_part {
-        common.extend(["--hide-part".to_string(), hide_part.clone()]);
+    if let Some(ref hide) = cli.hide {
+        common.extend(["--hide".to_string(), hide.clone()]);
     }
     for pose in poses {
         common.extend(["--pose".to_string(), pose.clone()]);
@@ -1838,8 +1838,8 @@ fn build_contact_sheet_with_refs(
     if let Some(ref frame_part) = cli.frame_part {
         common.extend(["--frame-part".to_string(), frame_part.clone()]);
     }
-    if let Some(ref hide_part) = cli.hide_part {
-        common.extend(["--hide-part".to_string(), hide_part.clone()]);
+    if let Some(ref hide) = cli.hide {
+        common.extend(["--hide".to_string(), hide.clone()]);
     }
     for pose in poses {
         common.extend(["--pose".to_string(), pose.clone()]);
@@ -2183,8 +2183,8 @@ fn run() -> Result<i32, String> {
             if let Some(ref frame_part) = cli.frame_part {
                 args.extend(["--frame-part".to_string(), frame_part.clone()]);
             }
-            if let Some(ref hide_part) = cli.hide_part {
-                args.extend(["--hide-part".to_string(), hide_part.clone()]);
+            if let Some(ref hide) = cli.hide {
+                args.extend(["--hide".to_string(), hide.clone()]);
             }
             for pose in &poses {
                 args.extend(["--pose".to_string(), pose.clone()]);

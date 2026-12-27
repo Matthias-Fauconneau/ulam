@@ -1751,3 +1751,41 @@ fn main() -> Surface {
 		// Ridge 0.08 + profile top 0.03 + offset 0.01 = 0.12 (minus tiny tilt).
 		assert!(max_z > 0.10, "expected ridge to raise center spine above 0.10, got {max_z}");
 	}
+
+	#[test]
+	fn test_smooth_union_seam_band_preserves_outer_detail() {
+		let src = r#"
+fn make_sphere(cx: float, r: float, name: string) -> Surface {
+    res_u = 20;
+    res_v = 12;
+    ([(field: fn(u: float, t: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+        theta = u * 2.0 * 3.14159265;
+        phi = (1.0 - t) * 3.14159265;
+        sp = sin(phi);
+        (
+            position: (x: cx + sp * cos(theta) * r, y: cos(phi) * r, z: sp * sin(theta) * r),
+            color: (r: 0.7, g: 0.6, b: 0.5),
+        )
+    }, res_v: res_v, v0: 0.0, v1: 1.0, crease: false, u_closed: true)]
+        |> bandmesh(res_u: res_u)).surface
+        |> material(roughness: 0.5, metallic: 0.0, name: name)
+}
+
+fn main() -> Surface {
+    a = make_sphere(-0.6, 1.0, "left");
+    b = make_sphere(0.6, 1.0, "right");
+    smooth_union([a, b], blend: 0.18, res: 24, seam_band: 0.25)
+}
+"#;
+		let surf = eval_surface(src);
+		let names: Vec<Option<&str>> = surf.submeshes.iter().map(|s| s.material.name.as_deref()).collect();
+		assert!(names.contains(&Some("left")), "expected kept 'left' submesh, got {names:?}");
+		assert!(names.contains(&Some("right")), "expected kept 'right' submesh, got {names:?}");
+		assert!(names.contains(&Some("seam_blend")), "expected 'seam_blend' fillet submesh, got {names:?}");
+		let blend_sm = surf.submeshes.iter().find(|s| s.material.name.as_deref() == Some("seam_blend")).unwrap();
+		assert!(!blend_sm.indices.is_empty(), "seam_blend patch should have triangles");
+		let blend_max_x = blend_sm.positions.iter().map(|p| p[0].abs()).fold(0.0f32, f32::max);
+		assert!(blend_max_x < 1.35, "seam_blend should stay localized near overlap, got max |x|={blend_max_x}");
+		let (bmin, bmax) = surf.bounds();
+		assert!(bmin[0] < -1.5 && bmax[0] > 1.5, "outer sphere tips should be preserved: {bmin:?}..{bmax:?}");
+	}

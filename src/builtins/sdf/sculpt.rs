@@ -7,6 +7,10 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 	/// Supports isotropic `res` (scaled automatically by bounding-box aspect ratio), optional
 	/// explicit `res_x`/`res_y`/`res_z` overrides, local `refine` boxes, `padding`, uniform `color`,
 	/// and submesh `name`.
+	/// When `seam_band > 0`, runs a localized detail-preserving weld: triangles outside `seam_band`
+	/// (or outside optional `region_min`..`region_max`) are preserved completely untouched with their
+	/// original attributes/normals/UVs, while dual-contouring extracts the smooth `smin` fillet
+	/// strictly inside the tight seam AABB and blends boundary normals smoothly into the kept meshes.
 	register(
 		env,
 		"smooth_union",
@@ -71,6 +75,29 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 				ty: nospan(String::expected_type()),
 				default: Some(nospan(crate::ast::Expr::String(String::new()))),
 			},
+			Parameter {
+				name: nospan("seam_band"),
+				ty: nospan(f32::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Float(0.0))),
+			},
+			Parameter {
+				name: nospan("region_min"),
+				ty: nospan(vec3::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Record(vec![
+					("x", nospan(crate::ast::Expr::Float(0.0))),
+					("y", nospan(crate::ast::Expr::Float(0.0))),
+					("z", nospan(crate::ast::Expr::Float(0.0))),
+				]))),
+			},
+			Parameter {
+				name: nospan("region_max"),
+				ty: nospan(vec3::expected_type()),
+				default: Some(nospan(crate::ast::Expr::Record(vec![
+					("x", nospan(crate::ast::Expr::Float(0.0))),
+					("y", nospan(crate::ast::Expr::Float(0.0))),
+					("z", nospan(crate::ast::Expr::Float(0.0))),
+				]))),
+			},
 		],
 		Rc::<Surface>::expected_type(),
 		|_env, args: &mut Args| {
@@ -84,6 +111,9 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 			let refine_vals = args.get_or("refine", Vec::<Value>::new())?;
 			let rgb3(color_arg) = args.get_or("color", rgb3([-1.0, -1.0, -1.0]))?;
 			let name = args.get_or("name", String::new())?;
+			let seam_band = args.get_or("seam_band", 0.0f32)?.max(0.0);
+			let vec3(region_min) = args.get_or("region_min", vec3([0.0, 0.0, 0.0]))?;
+			let vec3(region_max) = args.get_or("region_max", vec3([0.0, 0.0, 0.0]))?;
 			let span = args.call_span;
 
 			let mut refine_boxes = Vec::with_capacity(refine_vals.len());
@@ -160,6 +190,473 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 					b + (a - b) * h - k * h * (1.0 - h)
 				}
 			};
+
+			// Localized detail-preserving seam-band weld mode.
+			if seam_band > 0.0 && mesh_sdfs.len() >= 2 {
+				let has_region = region_min[0] < region_max[0]
+					&& region_min[1] < region_max[1]
+					&& region_min[2] < region_max[2];
+				let in_region = |p: [f32; 3]| -> bool {
+					!has_region
+						|| (p[0] >= region_min[0]
+							&& p[0] <= region_max[0]
+							&& p[1] >= region_min[1]
+							&& p[1] <= region_max[1]
+							&& p[2] >= region_min[2]
+							&& p[2] <= region_max[2])
+				};
+				let second_dist = |p: [f32; 3]| -> f32 {
+					let mut d1 = f32::INFINITY;
+					let mut d2 = f32::INFINITY;
+					for sdf in &mesh_sdfs {
+						let box_d = aabb_signed_distance(p, sdf.bounds_min, sdf.bounds_max).max(0.0);
+						if box_d >= d2 {
+							continue;
+						}
+						let d = sdf.unsigned_distance(p);
+						if d < d1 {
+							d2 = d1;
+							d1 = d;
+						} else if d < d2 {
+							d2 = d;
+						}
+					}
+					d2
+				};
+				let dist_to_other = |p: [f32; 3], self_idx: usize| -> f32 {
+					let mut best = f32::INFINITY;
+					for (j, sdf) in mesh_sdfs.iter().enumerate() {
+						if j == self_idx {
+							continue;
+						}
+						let box_d = aabb_signed_distance(p, sdf.bounds_min, sdf.bounds_max).max(0.0);
+						if box_d >= best {
+							continue;
+						}
+						let d = sdf.unsigned_distance(p);
+						if d < best {
+							best = d;
+						}
+					}
+					best
+				};
+
+				let mut seam_bmin = [f32::INFINITY; 3];
+				let mut seam_bmax = [f32::NEG_INFINITY; 3];
+				let mut kept_submeshes: Vec<crate::surface::SubMesh> = Vec::new();
+				let mut dropped_any = false;
+
+				for (si, surf) in surfaces.iter().enumerate() {
+					let sdf_idx = si.min(mesh_sdfs.len() - 1);
+					for sm in &surf.submeshes {
+						let n_verts = sm.positions.len();
+						if n_verts == 0 || sm.indices.is_empty() {
+							continue;
+						}
+						let mut v_in_seam = vec![false; n_verts];
+						for (vi, &p) in sm.positions.iter().enumerate() {
+							if in_region(p) && dist_to_other(p, sdf_idx) <= seam_band {
+								v_in_seam[vi] = true;
+							}
+						}
+						let mut kept_tris = Vec::with_capacity(sm.indices.len());
+						for tri in &sm.indices {
+							let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+							if i0 >= n_verts || i1 >= n_verts || i2 >= n_verts {
+								continue;
+							}
+							let in_seam = v_in_seam[i0] || v_in_seam[i1] || v_in_seam[i2];
+							if in_seam {
+								dropped_any = true;
+								for idx in [i0, i1, i2] {
+									let p = sm.positions[idx];
+									for axis in 0..3 {
+										seam_bmin[axis] = seam_bmin[axis].min(p[axis]);
+										seam_bmax[axis] = seam_bmax[axis].max(p[axis]);
+									}
+								}
+							} else {
+								kept_tris.push(*tri);
+							}
+						}
+						if kept_tris.is_empty() {
+							continue;
+						}
+						let mut used = vec![u32::MAX; n_verts];
+						let mut positions = Vec::new();
+						let mut normals = Vec::new();
+						let mut tangents = Vec::new();
+						let mut colors = Vec::new();
+						let mut uvs = Vec::new();
+						let mut biome_weights = Vec::new();
+						let mut joints = Vec::new();
+						let mut weights = Vec::new();
+						let has_n = sm.normals.len() == n_verts;
+						let has_t = sm.tangents.len() == n_verts;
+						let has_c = sm.colors.len() == n_verts;
+						let has_uv = sm.uvs.len() == n_verts;
+						let has_b = sm.biome_weights.len() == n_verts;
+						let has_j = sm.joints.len() == n_verts;
+						let has_w = sm.weights.len() == n_verts;
+						let mut indices = Vec::with_capacity(kept_tris.len());
+						for tri in kept_tris {
+							let mut out_tri = [0u32; 3];
+							for (k, old_i) in tri.iter().enumerate() {
+								let oi = *old_i as usize;
+								if used[oi] == u32::MAX {
+									let ni = positions.len() as u32;
+									used[oi] = ni;
+									positions.push(sm.positions[oi]);
+									if has_n { normals.push(sm.normals[oi]); }
+									if has_t { tangents.push(sm.tangents[oi]); }
+									if has_c { colors.push(sm.colors[oi]); }
+									if has_uv { uvs.push(sm.uvs[oi]); }
+									if has_b { biome_weights.push(sm.biome_weights[oi]); }
+									if has_j { joints.push(sm.joints[oi]); }
+									if has_w { weights.push(sm.weights[oi]); }
+								}
+								out_tri[k] = used[oi];
+							}
+							indices.push(out_tri);
+						}
+						kept_submeshes.push(crate::surface::SubMesh {
+							positions,
+							normals,
+							tangents,
+							colors,
+							uvs,
+							biome_weights,
+							joints,
+							weights,
+							skin_index: sm.skin_index,
+							indices,
+							material: sm.material.clone(),
+							texture: sm.texture.clone(),
+							sdf_info: sm.sdf_info,
+							instance_transforms: sm.instance_transforms.clone(),
+							instance_colors: sm.instance_colors.clone(),
+							instance_normals: sm.instance_normals.clone(),
+							instance_joints: sm.instance_joints.clone(),
+							instance_weights: sm.instance_weights.clone(),
+							zones: Vec::new(),
+						});
+					}
+				}
+
+				if !dropped_any {
+					return Ok(Value::Surface(Rc::new(Surface {
+						submeshes: kept_submeshes,
+						joints: Vec::new(),
+						skins: Vec::new(),
+						placements: Vec::new(),
+					})));
+				}
+
+				let seam_pad = if padding_arg > 0.0 {
+					padding_arg
+				} else {
+					(blend * 1.5 + seam_band * 0.25).max(0.01)
+				};
+				for axis in 0..3 {
+					seam_bmin[axis] -= seam_pad;
+					seam_bmax[axis] += seam_pad;
+					if has_region {
+						seam_bmin[axis] = seam_bmin[axis].max(region_min[axis] - seam_pad);
+						seam_bmax[axis] = seam_bmax[axis].min(region_max[axis] + seam_pad);
+					}
+				}
+				let mut seam_grid = crate::sdf::isotropic_grid_resolution(seam_bmin, seam_bmax, res);
+				if res_x > 0 { seam_grid[0] = res_x.max(4); }
+				if res_y > 0 { seam_grid[1] = res_y.max(4); }
+				if res_z > 0 { seam_grid[2] = res_z.max(4); }
+
+				let dc_mesh = crate::sdf::extract_dual_contouring_refined(
+					seam_bmin,
+					seam_bmax,
+					seam_grid,
+					&refine_boxes,
+					None,
+					|p| {
+						// Smoothly fade the blend radius `k` to 0 at the region/seam-band perimeter
+						// so `smin(a, b, 0) = min(a, b)` matches the un-inflated input surfaces with zero step.
+						let region_t = if has_region {
+							let fade = (blend * 1.5).max(0.008);
+							let mut min_edge = f32::INFINITY;
+							for axis in 0..3 {
+								min_edge = min_edge
+									.min(p[axis] - region_min[axis])
+									.min(region_max[axis] - p[axis]);
+							}
+							(min_edge / fade).clamp(0.0, 1.0)
+						} else {
+							1.0
+						};
+						let smooth_t = region_t * region_t * (3.0 - 2.0 * region_t);
+						let local_blend = blend * smooth_t;
+
+						let mut d = mesh_sdfs[0].signed_distance(p);
+						for sdf in &mesh_sdfs[1..] {
+							let box_d = aabb_signed_distance(p, sdf.bounds_min, sdf.bounds_max);
+							if box_d > d + local_blend {
+								continue;
+							}
+							let di = sdf.signed_distance(p);
+							d = smin_poly(d, di, local_blend);
+						}
+						d
+					},
+				);
+
+				let keep_radius = seam_band + blend * 0.75;
+				let mut dc_keep_v = vec![false; dc_mesh.positions.len()];
+				for (vi, &p) in dc_mesh.positions.iter().enumerate() {
+					let inside_box = !has_region
+						|| (p[0] >= region_min[0] - blend * 0.5
+							&& p[0] <= region_max[0] + blend * 0.5
+							&& p[1] >= region_min[1] - blend * 0.5
+							&& p[1] <= region_max[1] + blend * 0.5
+							&& p[2] >= region_min[2] - blend * 0.5
+							&& p[2] <= region_max[2] + blend * 0.5);
+					if inside_box && second_dist(p) <= keep_radius {
+						dc_keep_v[vi] = true;
+					}
+				}
+				let mut used_dc = vec![u32::MAX; dc_mesh.positions.len()];
+				let mut dc_pos = Vec::new();
+				let mut dc_nrm = Vec::new();
+				let mut dc_idx = Vec::new();
+				for tri in &dc_mesh.indices {
+					let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+					if i0 >= dc_mesh.positions.len()
+						|| i1 >= dc_mesh.positions.len()
+						|| i2 >= dc_mesh.positions.len()
+					{
+						continue;
+					}
+					if !(dc_keep_v[i0] || dc_keep_v[i1] || dc_keep_v[i2]) {
+						continue;
+					}
+					let mut out_tri = [0u32; 3];
+					for (k, oi) in [i0, i1, i2].into_iter().enumerate() {
+						if used_dc[oi] == u32::MAX {
+							let ni = dc_pos.len() as u32;
+							used_dc[oi] = ni;
+							dc_pos.push(dc_mesh.positions[oi]);
+							dc_nrm.push(dc_mesh.normals.get(oi).copied().unwrap_or([0.0, 1.0, 0.0]));
+						}
+						out_tri[k] = used_dc[oi];
+					}
+					dc_idx.push(out_tri);
+				}
+
+				if !dc_idx.is_empty() {
+					let uniform_color = if color_arg[0] >= 0.0 {
+						Some(color_arg)
+					} else {
+						None
+					};
+					let dc_colors: Vec<[f32; 3]> = if let Some(col) = uniform_color {
+						vec![col; dc_pos.len()]
+					} else {
+						let inv_w = 1.0 / blend.max(0.005);
+						dc_pos
+							.iter()
+							.map(|&p| {
+								let mut sum = [0.0f32; 3];
+								let mut w_total = 0.0f32;
+								for sdf in &mesh_sdfs {
+									let d = sdf.unsigned_distance(p);
+									let w = (-d * inv_w).exp();
+									sum[0] += sdf.representative_color[0] * w;
+									sum[1] += sdf.representative_color[1] * w;
+									sum[2] += sdf.representative_color[2] * w;
+									w_total += w;
+								}
+								if w_total > 1e-8 {
+									[sum[0] / w_total, sum[1] / w_total, sum[2] / w_total]
+								} else {
+									mesh_sdfs[0].representative_color
+								}
+							})
+							.collect()
+					};
+
+					// Build boundary mask so light Laplacian polish smooths DC facets inside the band
+					// without pulling the perimeter away from kept input meshes.
+					let mut edge_counts: std::collections::HashMap<(u32, u32), usize> =
+						std::collections::HashMap::new();
+					for tri in &dc_idx {
+						for &(a, b) in &[(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+							let key = if a < b { (a, b) } else { (b, a) };
+							*edge_counts.entry(key).or_insert(0) += 1;
+						}
+					}
+					let mut is_boundary = vec![false; dc_pos.len()];
+					for ((a, b), count) in edge_counts {
+						if count == 1 {
+							is_boundary[a as usize] = true;
+							is_boundary[b as usize] = true;
+						}
+					}
+
+					// Snap boundary vertices cleanly onto the closest input surface and
+					// compute smooth normal blending weights (1.0 at boundary -> 0.0 inside).
+					let mut patch_surf = Surface::from_mesh_with_biome(
+						dc_pos,
+						dc_colors,
+						Vec::new(),
+						dc_idx,
+					);
+					if let Some(sm) = patch_surf.submeshes.first_mut() {
+						sm.normals = dc_nrm;
+						let n_v = sm.positions.len();
+						let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n_v];
+						for tri in &sm.indices {
+							let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+							adj[a].push(b); adj[a].push(c);
+							adj[b].push(a); adj[b].push(c);
+							adj[c].push(a); adj[c].push(b);
+						}
+						// Multi-ring BFS distance from boundary (0 = boundary, 1 = 1-ring, ...)
+						let mut b_ring = vec![usize::MAX; n_v];
+						let mut queue = std::collections::VecDeque::new();
+						for (vi, &b) in is_boundary.iter().enumerate() {
+							if b {
+								b_ring[vi] = 0;
+								queue.push_back(vi);
+							}
+						}
+						while let Some(v) = queue.pop_front() {
+							let next_r = b_ring[v] + 1;
+							if next_r > 4 {
+								continue;
+							}
+							for &nb in &adj[v] {
+								if b_ring[nb] > next_r {
+									b_ring[nb] = next_r;
+									queue.push_back(nb);
+								}
+							}
+						}
+						// Helper to query closest point + outward normal across all original input SDFs.
+						let closest_input = |p: [f32; 3]| -> ([f32; 3], [f32; 3], f32) {
+							let mut best_d = f32::INFINITY;
+							let mut best_pt = p;
+							let mut best_n = [0.0f32, 1.0, 0.0];
+							for sdf in &mesh_sdfs {
+								let (pt, n, d) = sdf.closest_point(p);
+								if d < best_d {
+									best_d = d;
+									best_pt = pt;
+									best_n = n;
+								}
+							}
+							(best_pt, best_n, best_d)
+						};
+						let snap_limit = (blend * 0.75 + seam_band * 0.25).max(0.01);
+						for vi in 0..n_v {
+							if b_ring[vi] == 0 {
+								let (pt, _, d) = closest_input(sm.positions[vi]);
+								if d <= snap_limit {
+									sm.positions[vi] = pt;
+								}
+							}
+						}
+						let w_pin: Vec<f32> = is_boundary
+							.iter()
+							.map(|&b| if b { 0.0 } else { 1.0 })
+							.collect();
+						sm.material.name = Some(if name.is_empty() {
+							"seam_blend".to_string()
+						} else {
+							name.clone()
+						});
+						// Light interior smoothing to remove dual-contouring faceting
+						for _ in 0..3 {
+							let prev = sm.positions.clone();
+							for vi in 0..n_v {
+								let w = w_pin[vi];
+								if w <= 0.0 || adj[vi].is_empty() {
+									continue;
+								}
+								let mut avg = [0.0f32; 3];
+								for &ni in &adj[vi] {
+									avg[0] += prev[ni][0];
+									avg[1] += prev[ni][1];
+									avg[2] += prev[ni][2];
+								}
+								let inv = 1.0 / adj[vi].len() as f32;
+								let s = 0.35 * w;
+								sm.positions[vi][0] += (avg[0] * inv - prev[vi][0]) * s;
+								sm.positions[vi][1] += (avg[1] * inv - prev[vi][1]) * s;
+								sm.positions[vi][2] += (avg[2] * inv - prev[vi][2]) * s;
+							}
+						}
+						// Recompute smooth normals on the smoothed fillet patch
+						let mut acc = vec![[0.0f32; 3]; n_v];
+						for tri in &sm.indices {
+							let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+							let pa = sm.positions[a];
+							let pb = sm.positions[b];
+							let pc = sm.positions[c];
+							let e1 = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+							let e2 = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+							let fnrm = [
+								e1[1] * e2[2] - e1[2] * e2[1],
+								e1[2] * e2[0] - e1[0] * e2[2],
+								e1[0] * e2[1] - e1[1] * e2[0],
+							];
+							for idx in [a, b, c] {
+								acc[idx][0] += fnrm[0];
+								acc[idx][1] += fnrm[1];
+								acc[idx][2] += fnrm[2];
+							}
+						}
+						for (vi, n) in acc.iter().enumerate() {
+							let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+							let mut final_n = if len > 1e-8 {
+								[n[0] / len, n[1] / len, n[2] / len]
+							} else {
+								sm.normals[vi]
+							};
+							// Blend boundary & near-boundary normals smoothly toward the kept input surface normal.
+							if b_ring[vi] <= 3 {
+								let (_, in_n, d) = closest_input(sm.positions[vi]);
+								if d <= snap_limit {
+									let dot_n = final_n[0] * in_n[0] + final_n[1] * in_n[1] + final_n[2] * in_n[2];
+									let oriented_n = if dot_n < 0.0 {
+										[-in_n[0], -in_n[1], -in_n[2]]
+									} else {
+										in_n
+									};
+									let t_w = match b_ring[vi] {
+										0 => 1.0,
+										1 => 0.65,
+										2 => 0.35,
+										_ => 0.15,
+									};
+									let bx = final_n[0] * (1.0 - t_w) + oriented_n[0] * t_w;
+									let by = final_n[1] * (1.0 - t_w) + oriented_n[1] * t_w;
+									let bz = final_n[2] * (1.0 - t_w) + oriented_n[2] * t_w;
+									let blen = (bx * bx + by * by + bz * bz).sqrt();
+									if blen > 1e-8 {
+										final_n = [bx / blen, by / blen, bz / blen];
+									}
+								}
+							}
+							sm.normals[vi] = final_n;
+						}
+						kept_submeshes.push(sm.clone());
+					}
+				}
+
+				return Ok(Value::Surface(Rc::new(Surface {
+					submeshes: kept_submeshes,
+					joints: Vec::new(),
+					skins: Vec::new(),
+					placements: Vec::new(),
+				})));
+			}
 
 			let mesh = crate::sdf::extract_dual_contouring_refined(
 				bmin,
