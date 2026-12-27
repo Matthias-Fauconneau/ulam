@@ -350,3 +350,34 @@ fn make_loop(start: int, stop: int, closed: bool) -> Loop {
 		};
 		assert_eq!(empty_points.len(), 0);
 	}
+
+	#[test]
+	fn jit_captures_record_with_list_field() {
+		let src = r#"
+			let ring = (points: [(x: 1.0, y: 2.0), (x: 3.0, y: 4.0), (x: 5.0, y: 6.0)], closed: true);
+			fn eval_at(i: int) -> float {
+				pt = ring.points[i];
+				pt.x + pt.y
+			}
+		"#;
+		let (program, errors) = Parser::parse(&crate::parser::parser(), src).into_output_errors();
+		assert!(errors.is_empty(), "parse errors: {errors:?}");
+		let program = program.expect("program");
+		let mut env = Environment::new_root();
+		env.load_program(&program).expect("load");
+		crate::builtins::register_std_builtins(&mut env);
+		let callee = env.get("eval_at").expect("eval_at").inner.clone();
+		let out = try_invoke(
+			&callee,
+			&[EvaluatedArg {
+				name: None,
+				value: Spanned::new(Value::Integer(1), program.span),
+				span: program.span,
+			}],
+		)
+		.unwrap_or_else(|| panic!("JIT bail: {:?}", LAST_BAIL_REASON.with(|c| c.borrow().clone())));
+		match out {
+			Value::Float(v) => assert!((v - 7.0).abs() < 1e-5, "expected 7.0, got {v}"),
+			other => panic!("expected Float, got {other:?}"),
+		}
+	}

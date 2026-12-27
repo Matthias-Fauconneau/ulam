@@ -12,6 +12,9 @@ pub(crate) struct FnInfo<'t> {
 	pub(crate) spline_globals: HashMap<&'t str, Rc<crate::cubic_path::CubicPath>>,
 	/// Read-only list globals stored as `(elem_type, element_count, packed_u64_slots)`.
 	pub(crate) list_globals: HashMap<&'t str, (JType<'t>, usize, Vec<u64>)>,
+	/// Read-only packed list buffers referenced by `JType::List` slots nested inside `globals`.
+	/// Each entry is `(element_count, packed_u64_slots)` indexed by the first `SVal::I` slot.
+	pub(crate) packed_lists: Vec<(usize, Vec<u64>)>,
 	/// Disambiguated `infos` key for each captured record-field callee `(base, field)`.
 	pub(crate) field_callee_keys: HashMap<(&'t str, &'t str), String>,
 }
@@ -274,10 +277,53 @@ fn make_fn_info<'t>(
 			globals: HashMap::new(),
 			spline_globals: HashMap::new(),
 			list_globals: HashMap::new(),
+			packed_lists: Vec::new(),
 			field_callee_keys: HashMap::new(),
 		},
 		walker,
 	))
+}
+
+fn value_to_jtype_with_lists<'t>(
+	value: &Value<'t>,
+	packed_lists: &mut Vec<(usize, Vec<u64>)>,
+) -> Option<(JType<'t>, Vec<SVal>)> {
+	match value {
+		Value::List(items) => {
+			let first = items.first()?;
+			let (elem_ty, first_flat) = JType::from_value(first)?;
+			let mut packed: Vec<u64> = Vec::with_capacity(items.len() * first_flat.len());
+			for sv in first_flat {
+				packed.push(sv.pack());
+			}
+			for item in &items[1..] {
+				let (item_ty, item_flat) = JType::from_value(item)?;
+				if item_ty != elem_ty {
+					return None;
+				}
+				for sv in item_flat {
+					packed.push(sv.pack());
+				}
+			}
+			let list_id = packed_lists.len();
+			packed_lists.push((items.len(), packed));
+			Some((
+				JType::List(Box::new(elem_ty)),
+				vec![SVal::I(list_id as i64), SVal::I(items.len() as i64)],
+			))
+		},
+		Value::Record(fields) => {
+			let mut flat = Vec::new();
+			let mut field_tys = Vec::with_capacity(fields.len());
+			for (name, field_value) in fields.iter() {
+				let (field_ty, mut field_flat) = value_to_jtype_with_lists(field_value, packed_lists)?;
+				field_tys.push((*name, field_ty));
+				flat.append(&mut field_flat);
+			}
+			Some((JType::Record(field_tys), flat))
+		},
+		_ => JType::from_value(value),
+	}
 }
 
 fn resolve_globals<'t>(
@@ -317,7 +363,7 @@ fn resolve_globals<'t>(
 			info.list_globals.insert(free_name, (elem_ty, items.len(), packed));
 			continue;
 		}
-		if let Some((jty, flat)) = JType::from_value(&value.inner) {
+		if let Some((jty, flat)) = value_to_jtype_with_lists(&value.inner, &mut info.packed_lists) {
 			info.globals.insert(free_name, (jty, flat));
 			continue;
 		}
@@ -328,7 +374,7 @@ fn resolve_globals<'t>(
 			let mut flat = Vec::new();
 			let mut field_tys = Vec::with_capacity(fields.len());
 			for (field_name, field_value) in fields.iter() {
-				if let Some((field_ty, mut field_flat)) = JType::from_value(field_value) {
+				if let Some((field_ty, mut field_flat)) = value_to_jtype_with_lists(field_value, &mut info.packed_lists) {
 					field_tys.push((*field_name, field_ty));
 					flat.append(&mut field_flat);
 				} else if !matches!(field_value, Value::Function { .. }) {

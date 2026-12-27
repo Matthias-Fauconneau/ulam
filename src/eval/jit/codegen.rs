@@ -20,6 +20,7 @@ pub(super) struct CodeGen<'f, 'i, 't> {
 	pub(super) spline_buffers: &'i mut Vec<Box<[[f32; 3]]>>,
 	pub(super) list_buffers: &'i mut Vec<Box<[u64]>>,
 	pub(super) list_global_slices: HashMap<&'t str, (i64, i64)>,
+	pub(super) packed_list_slices: HashMap<(usize, usize), (i64, i64)>,
 	pub(super) inline_stack: Vec<String>,
 }
 
@@ -153,15 +154,56 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 		None
 	}
 
-	fn const_values(&mut self, svals: &[SVal]) -> Vec<CVal> {
-		svals
-			.iter()
-			.map(|sval| match sval {
-				SVal::F(v) => self.fb.ins().f32const(*v),
-				SVal::I(v) => self.fb.ins().iconst(ct::I64, *v),
-				SVal::B(v) => self.fb.ins().iconst(ct::I32, *v as i64),
-			})
-			.collect()
+	fn materialize_global(
+		&mut self,
+		ty: &JType<'t>,
+		svals: &[SVal],
+		cursor: &mut usize,
+		info: &FnInfo<'t>,
+	) -> Option<Vec<CVal>> {
+		match ty {
+			JType::List(_) => {
+				let SVal::I(list_id_i64) = *svals.get(*cursor)? else {
+					return None;
+				};
+				*cursor += 2;
+				let list_id = usize::try_from(list_id_i64).ok()?;
+				let cache_key = (info as *const FnInfo<'t> as usize, list_id);
+				let (ptr_bits, len_bits) = if let Some(&cached) = self.packed_list_slices.get(&cache_key) {
+					cached
+				} else {
+					let (count, packed) = info.packed_lists.get(list_id)?;
+					let buf: Box<[u64]> = packed.clone().into_boxed_slice();
+					let pair = (buf.as_ptr() as i64, *count as i64);
+					self.list_buffers.push(buf);
+					self.packed_list_slices.insert(cache_key, pair);
+					pair
+				};
+				let ptr_val = self.fb.ins().iconst(ct::I64, ptr_bits);
+				let len_val = self.fb.ins().iconst(ct::I64, len_bits);
+				Some(vec![ptr_val, len_val])
+			},
+			JType::Record(fields) => {
+				let mut out = Vec::new();
+				for (_, field_ty) in fields {
+					out.append(&mut self.materialize_global(field_ty, svals, cursor, info)?);
+				}
+				Some(out)
+			},
+			_ => {
+				let sv = *svals.get(*cursor)?;
+				*cursor += 1;
+				Some(vec![self.const_sval(sv)])
+			},
+		}
+	}
+
+	fn const_sval(&mut self, sv: SVal) -> CVal {
+		match sv {
+			SVal::F(v) => self.fb.ins().f32const(v),
+			SVal::I(v) => self.fb.ins().iconst(ct::I64, v),
+			SVal::B(b) => self.fb.ins().iconst(ct::I32, if b { 1 } else { 0 }),
+		}
 	}
 
 	fn to_float(&mut self, ty: &JType<'t>, vals: &[CVal]) -> GenResult<CVal> {
@@ -276,7 +318,8 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 						return None;
 					},
 				};
-				let vals = self.const_values(svals);
+				let mut cursor = 0usize;
+				let vals = self.materialize_global(ty, svals, &mut cursor, info)?;
 				Some((ty.clone(), vals))
 			},
 			Expr::Block(block) => self.gen_block(block, frames, info, module),

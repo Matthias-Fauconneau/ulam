@@ -33,6 +33,7 @@ fn is_cacheable_helper<'t>(name: &str, info: &FnInfo<'t>) -> bool {
 	!name.starts_with('#')
 		&& info.spline_globals.is_empty()
 		&& info.list_globals.is_empty()
+		&& info.packed_lists.is_empty()
 		&& info.field_callee_keys.is_empty()
 }
 
@@ -234,6 +235,7 @@ pub(crate) fn compile_multi_module<'t>(
 					spline_buffers: &mut spline_buffers,
 					list_buffers: &mut list_buffers,
 					list_global_slices: HashMap::new(),
+					packed_list_slices: HashMap::new(),
 					inline_stack: Vec::new(),
 				};
 				let r = codegen.gen_function(info, false, &mut module);
@@ -376,6 +378,7 @@ pub(crate) fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key:
 					spline_buffers: &mut spline_buffers,
 					list_buffers: &mut list_buffers,
 					list_global_slices: HashMap::new(),
+					packed_list_slices: HashMap::new(),
 					inline_stack: Vec::new(),
 				};
 				let r = codegen.gen_function(info, is_entry, &mut module);
@@ -547,6 +550,7 @@ pub(super) fn compile_module_batch<'t>(
 					spline_buffers: &mut spline_buffers,
 					list_buffers: &mut list_buffers,
 					list_global_slices: HashMap::new(),
+					packed_list_slices: HashMap::new(),
 					inline_stack: Vec::new(),
 				};
 				let r = codegen.gen_function(info, is_entry, &mut module);
