@@ -1,6 +1,10 @@
 use super::*;
-	use ulam::expand_shebang_dependencies;
-	use std::fs;
+use ulam::{
+	eval::{EvaluatedArg, Value},
+	expand_shebang_dependencies,
+	span::Spanned,
+};
+use std::fs;
 
 	fn to_args(items: &[&str]) -> Vec<String> {
 		items.iter().map(|s| (*s).to_string()).collect()
@@ -205,6 +209,29 @@ use super::*;
 
 		let err = eval_script_with_cli(src, &["ulam", "test.ulam", "--seed"], |_| {}).unwrap_err();
 		assert!(err.contains("requires an integer value"), "got: {}", err);
+	}
+
+	#[test]
+	fn test_main_args_hyphen_to_underscore() {
+		let src = "fn main(include_skin: bool = false, skin_res: int = 32) -> int = if include_skin { skin_res } else { -1 }";
+
+		eval_script_with_cli(
+			src,
+			&["ulam", "test.ulam", "--include-skin=true", "--skin-res", "96"],
+			|val| match val {
+				Value::Integer(96) => {},
+				other => panic!("Expected Integer(96), got {:?}", other),
+			},
+		)
+		.unwrap();
+
+		let err = eval_script_with_cli(
+			src,
+			&["ulam", "test.ulam", "--skin-res", "64", "--skin_res", "96"],
+			|_| {},
+		)
+		.unwrap_err();
+		assert!(err.contains("Duplicate CLI parameter"), "got: {}", err);
 	}
 
 	#[test]

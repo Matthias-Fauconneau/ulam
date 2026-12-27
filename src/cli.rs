@@ -299,16 +299,17 @@ pub(super) fn build_entry_args<'t>(
 		std::collections::HashMap::new();
 
 	for cli_param in cli_params {
-		if !seen.insert(cli_param.name.as_str()) {
+		let normalized_name = cli_param.name.replace('-', "_");
+		if !seen.insert(normalized_name.clone()) {
 			return Err(format!("Error: Duplicate CLI parameter '--{}'.", cli_param.name));
 		}
 
-		let Some(param) = parameters.iter().find(|p| p.name.inner == cli_param.name) else {
+		let Some(param) = parameters.iter().find(|p| p.name.inner == normalized_name) else {
 			let available: Vec<&str> = parameters.iter().map(|p| p.name.inner).collect();
 			let suggestion = available
 				.iter()
 				.filter_map(|&cand| {
-					let dist = strsim::damerau_levenshtein(&cli_param.name, cand);
+					let dist = strsim::damerau_levenshtein(&normalized_name, cand);
 					(dist <= 2).then_some((dist, cand))
 				})
 				.min_by_key(|(dist, _)| *dist)
