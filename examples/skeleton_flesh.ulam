@@ -1,4 +1,4 @@
-#!/usr/bin/env -S ulam common.ulam skull.ulam skeleton.ulam scalis.ulam cage.ulam human.ulam head_cage.ulam skeleton_flesh.ulam
+#!/usr/bin/env -S ulam common.ulam skull.ulam skeleton.ulam scalis.ulam cage.ulam loft.ulam human.ulam head_cage.ulam head.ulam skeleton_flesh.ulam
 // Layered Anatomical Ecorche: Skeleton + Striated Muscle System + Optional Translucent Skin
 // Reuses examples/skull.ulam and examples/skeleton.ulam verbatim.
 // Canonical object-space coordinates (meters): +Y up, +Z forward, +X body-left.
@@ -156,11 +156,24 @@ fn refit_skull_to_head_envelope(surface: Surface) -> Surface {
     )
 }
 
-fn build_eyeballs() -> Surface {
+fn build_eyeballs(
+    head_cage_scale: float = 1.02,
+    head_cage_y_off: float = 0.048,
+    head_cage_z_off: float = 0.022,
+) -> Surface {
+    p = head_cage_proportions();
+    cp = head_cage_params;
+    s = head_cage_scale;
+    eye_y_local = p.y_eye_eff;
+    eye_z_local = p.z_brow - cp.socket_clearance;
     make_eye = fn(sign: float) -> Surface {
-        // Centered inside skull.ulam orbital cavity (+ (0.0, 1.724, 0.008) placement offset)
-        center = v3(sign * 0.032, 1.730, 0.072);
-        radius = 0.0124;
+        // Transformed identically to `build_crisp_head_skin` so eyeballs sit dead-center inside `build_eyelids`.
+        center = v3(
+            sign * cp.eye_x * s,
+            head_envelope_y(eye_y_local, s, head_cage_y_off),
+            head_envelope_z(eye_z_local, s, head_cage_z_off),
+        );
+        radius = cp.eye_sclera_r * s;
         gridmesh(
             fn(u: float, t: float) -> Vertex {
                 theta = u * 2.0 * pi;
@@ -622,6 +635,52 @@ fn soft_transition_weight(
     clamp(free * (base_floor + (1.0 - base_floor) * zone_boost), 0.0, 1.0)
 }
 
+/// Smoothly bridges the lower `morph_wrap` body neck rim to the sculpted `head_upper` neck cylinder,
+/// eliminating the horizontal cut step and hiding underlying `trap_up` muscle insertions.
+fn build_neck_collar_bridge(
+    body_only: Surface,
+    head_upper: Surface,
+    skin_color: Color,
+    y_bot: float = 1.592,
+    y_top: float = 1.634,
+    res_u: int = 64,
+    res_v: int = 10,
+) -> Surface {
+    loop_bot = sample_neck_loop(body_only, y: y_bot, center_z: -0.018, res_u: res_u);
+    loop_top = sample_neck_loop(head_upper, y: y_top, center_z: -0.006, res_u: res_u);
+
+    vertices = range(0, res_v * res_u) |>> fn(vi: int) -> Vec3 {
+        iv = int(floor(vi / res_u));
+        iu = vi - iv * res_u;
+        t = iv / (res_v - 1);
+        p0 = loop_bot.points[iu].position;
+        p1 = loop_top.points[iu].position;
+        n0 = loop_bot.points[iu].normal;
+        n1 = loop_top.points[iu].normal;
+
+        // Smooth S-curve easing along Y with 0.8 mm overlap tucked into both rings
+        st = smoothstep(0.0, 1.0, t);
+        pos_raw = lerp3(p0, p1, st);
+        n_blend = norm3(lerp3(n0, n1, st));
+        end_tuck = (smoothstep(0.14, 0.0, t) + smoothstep(0.86, 1.0, t)) * 0.0008;
+        v3(
+            pos_raw.x - n_blend.x * end_tuck,
+            pos_raw.y,
+            pos_raw.z - n_blend.z * end_tuck,
+        )
+    };
+    quads = range(0, (res_v - 1) * res_u) |>> fn(qi: int) -> Quad {
+        iv = int(floor(qi / res_u));
+        iu = qi - iv * res_u;
+        iu_next = (iu + 1) % res_u;
+        r0 = iv * res_u;
+        r1 = (iv + 1) * res_u;
+        quad(r0 + iu, r0 + iu_next, r1 + iu_next, r1 + iu)
+    };
+    quad_mesh(vertices, quads, loops: [], subdivide: 1, color: skin_color, name: "neck_collar")
+        |> orient_outward()
+}
+
 fn build_translucent_skin(
     ecorche_body: Surface,
     skin_res: int,
@@ -649,9 +708,12 @@ fn build_translucent_skin(
     });
     // Hybrid skin pipeline:
     // - Body + lower neck use watertight morph_wrap_mesh (soft-tissue bridging across torso/limbs).
-    // - Head + face + ears render directly as a crisp subdivided Catmull-Clark quad surface
-    //   (`build_crisp_head_skin`) with zero voxelization or 9 mm remesh blur, preserving 1-3 mm
-    //   eyelid, nostril, lip/stomion, philtrum, and ear cartilage relief.
+    // - Head + face + ears use the true-3D sculpted Catmull-Clark + smooth_union head from `head.ulam`
+    //   (`build_crisp_head_skin`), with real sculpted ears, wrapped eyelids, alar/nostril cavities,
+    //   and conformal Cupid's-bow lips.
+    // - Both halves are sliced cleanly at `neck_cut_y = 1.608` with `cut_by_field` to eliminate
+    //   sawtooth jagged triangle seams.
+    neck_cut_y = 1.608;
     head_core = build_head_envelope(head_cage_scale, head_cage_y_off, head_cage_z_off, t_skin);
     body_mesh = morph_wrap_mesh(
         combine([ecorche_body, head_core]),
@@ -701,8 +763,11 @@ fn build_translucent_skin(
             },
         )
         |> smooth_mesh(iterations: 8, strength: 0.52, weight: soft_weight)
+        |> cut_by_field(field: fn(pos: Vec3) -> float {
+            pos.y - neck_cut_y
+        }, threshold: 0.0)
         |> split_by_region(region: fn(pos: Vec3) -> string {
-            if pos.y > 1.615 && abs(pos.x) < 0.125 {
+            if pos.y > neck_cut_y && abs(pos.x) < 0.125 {
                 "hidden_head"
             } else {
                 "body"
@@ -716,8 +781,18 @@ fn build_translucent_skin(
         head_cage_y_off,
         head_cage_z_off,
         skin_color,
+        neck_cut_y,
     );
-    mesh = combine([body_only, head_skin])
+    neck_collar = build_neck_collar_bridge(
+        body_only,
+        head_skin,
+        skin_color,
+        y_bot: 1.592,
+        y_top: 1.634,
+        res_u: 64,
+        res_v: 10,
+    );
+    mesh = combine([body_only, neck_collar, head_skin])
         |> merge_submeshes(name: "skin");
     if is_opaque {
         mesh |> material(roughness: 0.48, metallic: 0.0, alpha_mode: "OPAQUE", name: "skin")
@@ -849,113 +924,37 @@ fn fascia_fat_field(point: Vec3) -> float {
         + mirror_ing + mirror_iliac + mirror_glute
 }
 
-fn build_head_envelope_ears(ear_color: Color = rgb(0.92, 0.74, 0.64), detail_subdivide: int = 1) -> Surface {
-    ear_ellipsoid = fn(center: Vec3, radii: Vec3) -> Surface {
-        cage_to_surface(
-            make_quad_ellipsoid_cage(center, radii, segments: 12, rings: 8),
-            subdivide: detail_subdivide,
-            color: ear_color,
-            name: "head_envelope",
-        )
-    };
-    make_side = fn(sign: float) -> Surface {
-        // Canonical head_cage coordinates (transformed alongside the cage).
-        // Layered pinna shell + rolled helix rim + antihelix ridge + lobule + tragus nub.
-        pinna = ear_ellipsoid(v3(sign * 0.066, 1.665, -0.023), v3(0.007, 0.025, 0.015));
-        helix_top = ear_ellipsoid(v3(sign * 0.070, 1.682, -0.023), v3(0.006, 0.009, 0.011));
-        helix_back = ear_ellipsoid(v3(sign * 0.072, 1.665, -0.032), v3(0.006, 0.018, 0.007));
-        antihelix = ear_ellipsoid(v3(sign * 0.070, 1.665, -0.025), v3(0.005, 0.014, 0.007));
-        tragus = ear_ellipsoid(v3(sign * 0.069, 1.660, -0.013), v3(0.004, 0.006, 0.005));
-        lobule = ear_ellipsoid(v3(sign * 0.066, 1.644, -0.021), v3(0.007, 0.009, 0.009));
-        combine([pinna, helix_top, helix_back, antihelix, tragus, lobule])
-    };
-    combine([make_side(1.0), make_side(-1.0)])
-}
-
-/// Direct high-resolution Catmull-Clark head skin with explicit 1-3 mm facial anatomy relief
-/// (orbital pockets, eyelid rims, alar wings/nostrils, vermilion border, philtrum, stomion crease,
-/// and rolled ear cartilage). Never passes through morph_wrap_mesh or remesh_isotropic.
+/// True-3D sculpted head skin reusing `head.ulam`'s `smooth_union` facial sub-assemblies:
+/// crease-free cranial/cheek cage, fused dorsal nose wedge + alar wings + mandibular U-bar,
+/// carved orbital sockets, 7-part sculpted ears, conformal all-quad eyelids, Cupid's-bow lips,
+/// and recessed teardrop nostril cavities. Cleanly sliced at `neck_cut_y` with `cut_by_field`.
 fn build_crisp_head_skin(
     head_cage_scale: float,
     head_cage_y_off: float,
     head_cage_z_off: float,
     skin_color: Color,
+    neck_cut_y: float = 1.608,
 ) -> Surface {
     s = head_cage_scale;
-    // Canonical head_cage landmarks mapped directly into world space
-    y_subnasale = head_envelope_y(1.6295, s, head_cage_y_off);
-    z_subnasale = head_envelope_z(0.0984, s, head_cage_z_off);
-    y_tip = head_envelope_y(1.6479, s, head_cage_y_off);
-    z_tip = head_envelope_z(0.1153, s, head_cage_z_off);
-    y_upper_lip = head_envelope_y(1.6235, s, head_cage_y_off);
-    z_upper_lip = head_envelope_z(0.1002, s, head_cage_z_off);
-    y_stomion = head_envelope_y(1.6155, s, head_cage_y_off);
-    y_lower_lip = head_envelope_y(1.6052, s, head_cage_y_off);
-    y_mentolabial = head_envelope_y(1.5930, s, head_cage_y_off);
-    y_glabella = head_envelope_y(1.7026, s, head_cage_y_off);
-    // Refitted eyeball centers (aligns sockets & eyelid rims directly to build_eyeballs())
-    eye_x = 0.032;
-    eye_y = 1.730;
-    eye_z = 0.072;
+    // 1. Seamless, crease-free macro head cage (no face-mask perimeter seam, rounded crown dome)
+    base_head = build_head_cage_surface(
+        subdivide: 2,
+        include_local_loops: false,
+        use_face_mask: false,
+    );
+    // 2. True-3D smooth_union of head + nose wedge/tip/alae + mandibular U-bar + carved sockets/sulcus
+    sculpted = sculpt_head_cage_features(base_head);
 
-    head_mesh = build_head_cage_surface(subdivide: 3, include_local_loops: true)
-        |> map_vertices(
-            recompute_normals: true,
-            field: fn(pos: Vec3, norm: Vec3, _uv: uv, _color: Color) -> (position: Vec3, color: Color) {
-                wx = pos.x * s;
-                wy = head_envelope_y(pos.y, s, head_cage_y_off);
-                wz = head_envelope_z(pos.z, s, head_cage_z_off);
-                ax = abs(wx);
+    // 3. Dedicated anatomical feature sub-assemblies from `head.ulam`
+    ear_l = build_ear(1.0);
+    ear_r = build_ear(-1.0);
+    lids_l = build_eyelids(1.0, sculpted);
+    lids_r = build_eyelids(-1.0, sculpted);
+    mouth = build_mouth(sculpted);
+    nostrils = build_nostrils(sculpted);
 
-                // Smoothly taper neck base slightly inward below mandible so it blends cleanly
-                // with the morph_wrap body/neck collar without a sharp floating skirt.
-                neck_tuck = smoothstep(1.620, 1.595, wy) * 0.0025;
-
-                // 1) Eye socket recesses & crisp upper/lower eyelid rims around refitted eyeballs
-                front_eye = smoothstep(eye_z - 0.025, eye_z + 0.005, wz);
-                socket_d = kernel_ellipse_2d(ax, wy, eye_x, eye_y, 0.020, 0.015);
-                upper_lid = kernel_ellipse_2d(ax, wy, eye_x, eye_y + 0.0068, 0.016, 0.0038) * 0.0026;
-                lower_lid = kernel_ellipse_2d(ax, wy, eye_x, eye_y - 0.0072, 0.015, 0.0034) * 0.0020;
-                palpebral_slit = kernel_ellipse_2d(ax, wy, eye_x, eye_y + 0.0005, 0.0125, 0.0028) * 0.0035;
-                eye_disp = (-socket_d * 0.0032 + upper_lid + lower_lid - palpebral_slit) * front_eye;
-
-                // 2) Superciliary brow ridge highlight
-                brow_disp = kernel_ellipse_2d(ax, wy, 0.028, y_glabella + 0.008, 0.030, 0.0075)
-                    * smoothstep(0.065, 0.090, wz) * 0.0020;
-
-                // 3) Alar wings, alar-facial crease, and carved nostril pockets
-                front_nose = smoothstep(z_subnasale - 0.020, z_subnasale + 0.002, wz);
-                alar_wing = kernel_ellipse_2d(ax, wy, 0.0125, y_subnasale + 0.0045, 0.0065, 0.0058) * 0.0022;
-                alar_crease = kernel_ellipse_2d(ax, wy, 0.0185, y_subnasale + 0.0060, 0.0042, 0.0070) * 0.0018;
-                nostril = kernel_ellipse_2d(ax, wy, 0.0078, y_subnasale + 0.0012, 0.0038, 0.0030) * 0.0036;
-                nose_disp = (alar_wing - alar_crease - nostril) * front_nose;
-
-                // 4) Vermilion border, philtrum columns, tubercles, and sharp stomion crease
-                front_mouth = smoothstep(z_upper_lip - 0.022, z_upper_lip - 0.002, wz);
-                lip_span = smoothstep(0.034, 0.012, ax);
-                upper_vermilion = kernel_ellipse_2d(ax, wy, 0.0, y_upper_lip, 0.026, 0.0048) * 0.0018;
-                lower_vermilion = kernel_ellipse_2d(ax, wy, 0.0, y_lower_lip, 0.024, 0.0054) * 0.0022;
-                stomion_groove = kernel_ellipse_2d(ax, wy, 0.0, y_stomion, 0.027, 0.0024) * 0.0032;
-                philtrum_y = 0.5 * (y_upper_lip + y_subnasale);
-                philtrum_groove = kernel_ellipse_2d(ax, wy, 0.0, philtrum_y, 0.0035, 0.0060) * 0.0014;
-                philtrum_ridge = kernel_ellipse_2d(ax, wy, 0.0048, philtrum_y, 0.0025, 0.0060) * 0.0012;
-                labiomental = kernel_ellipse_2d(ax, wy, 0.0, y_mentolabial, 0.020, 0.0045) * 0.0014;
-                mouth_disp = (upper_vermilion + lower_vermilion - stomion_groove - philtrum_groove + philtrum_ridge - labiomental) * front_mouth * lip_span;
-
-                disp = eye_disp + brow_disp + nose_disp + mouth_disp - neck_tuck;
-                (
-                    position: v3(
-                        wx + norm.x * disp,
-                        wy + norm.y * disp,
-                        wz + norm.z * disp,
-                    ),
-                    color: skin_color,
-                )
-            },
-        );
-
-    ears = build_head_envelope_ears(skin_color, detail_subdivide: 2)
-        |> map_vertices(
+    tint_and_xform = fn(surf: Surface, override_color: bool) -> Surface {
+        surf |> map_vertices(
             recompute_normals: true,
             field: fn(pos: Vec3, _norm: Vec3, _uv: uv, color: Color) -> (position: Vec3, color: Color) {
                 (
@@ -964,12 +963,32 @@ fn build_crisp_head_skin(
                         head_envelope_y(pos.y, s, head_cage_y_off),
                         head_envelope_z(pos.z, s, head_cage_z_off),
                     ),
-                    color: color,
+                    color: if override_color { skin_color } else { color },
                 )
             },
-        );
+        )
+    };
 
-    combine([head_mesh, ears])
+    head_xform = tint_and_xform(sculpted, true)
+        |> cut_by_field(field: fn(pos: Vec3) -> float {
+            pos.y - neck_cut_y
+        }, threshold: 0.0)
+        |> split_by_region(region: fn(pos: Vec3) -> string {
+            if pos.y >= neck_cut_y { "head_upper" } else { "head_skirt" }
+        });
+    head_upper = combine(parts(head_xform) |>> fn(p: Surface) -> Surface {
+        if part_name(p) == "head_upper" { p } else { combine([]) }
+    });
+
+    combine([
+        head_upper,
+        tint_and_xform(ear_l, true),
+        tint_and_xform(ear_r, true),
+        tint_and_xform(lids_l, true),
+        tint_and_xform(lids_r, true),
+        tint_and_xform(mouth, true),
+        tint_and_xform(nostrils, false),
+    ])
 }
 
 fn build_head_envelope(
@@ -978,10 +997,11 @@ fn build_head_envelope(
     head_cage_z_off: float,
     skin_inset: float = 0.0,
 ) -> Surface {
-    combine([
-        build_head_cage_surface(subdivide: 2, include_local_loops: true),
-        build_head_envelope_ears(),
-    ])
+    build_head_cage_surface(
+        subdivide: 2,
+        include_local_loops: false,
+        use_face_mask: false,
+    )
         |> map_vertices(
             recompute_normals: true,
             field: fn(pos: Vec3, norm: Vec3, _uv: uv, color: Color) -> (position: Vec3, color: Color) {
@@ -1207,7 +1227,7 @@ fn main(
     include_skin: bool = true,
     include_rig: bool = true,
     fascia_opacity: float = 0.44,
-    skin_transmission: float = 0.72,
+    skin_transmission: float = 0.0,
     r_bridge_body: float = 0.0190,
     r_bridge_head: float = 0.0075,
     head_cage_scale: float = 1.02,
@@ -1228,10 +1248,10 @@ fn main(
     need_fascia = include_fascia || include_skin;
 
     skull_surface = if need_skel {
-        refit_skull_to_head_envelope(combine([
-            build_placed_skull(cranium_res, mandible_res, ao_steps),
-            build_eyeballs(),
-        ]))
+        combine([
+            refit_skull_to_head_envelope(build_placed_skull(cranium_res, mandible_res, ao_steps)),
+            build_eyeballs(head_cage_scale, head_cage_y_off, head_cage_z_off),
+        ])
     } else {
         combine([])
     };

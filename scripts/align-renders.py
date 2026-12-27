@@ -452,7 +452,7 @@ def parse_args() -> argparse.Namespace:
         "--zones",
         type=str,
         default=None,
-        help="Comma-separated zone names (or 'auto' to read from GLB extras.ulam) to score via viewer --only-part --keep-full-bounds --no-trim.",
+        help="Comma-separated zone names (or 'auto' to read from GLB extras.ulam) to score via viewer --only --keep-full-bounds --no-trim.",
     )
     parser.add_argument(
         "--viewer",
@@ -541,7 +541,7 @@ def score_zones_for_pair(
     tx: int,
     ty: int,
 ) -> None:
-    """Render each zone with viewer --ortho --only-part --keep-full-bounds --no-trim
+    """Render each zone with viewer --ortho --only --keep-full-bounds --no-trim
     and report how much of each zone lies inside vs. overhanging the reference silhouette.
     """
     import subprocess
@@ -593,7 +593,7 @@ def score_zones_for_pair(
                     args.zone_size,
                     "--view",
                     view,
-                    "--only-part",
+                    "--only",
                     zname,
                     "-o",
                     str(zpng),

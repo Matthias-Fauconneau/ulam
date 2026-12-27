@@ -18,9 +18,9 @@ let head_cage_params = (
     head_height_scale: 1.00000,   // scales overall head height around `y_chin`
     cranial_split: 0.44000,       // fraction of head height above the brow line
     temple_width: 0.08041,        // master lateral half-width anchor (meters)
-    crown_width_ratio: 0.90792,   // explicit top-ring half-width / cranium half-width
+    crown_width_ratio: 0.88000,   // explicit top-ring half-width / cranium half-width (natural rounded vault)
     crown_depth_ratio: 0.82000,   // explicit top-ring sagittal depth ratio (smooth egg forehead & occiput)
-    crown_roundness: 0.95411,     // 0 = low broad dome shoulder, 1 = higher tighter dome shoulder
+    crown_roundness: 0.84000,     // 0 = low broad dome shoulder, 1 = higher tighter dome shoulder
     cranium_ratio: 1.06252,       // upper forehead half-width / temple_width
     cheek_ratio: 0.92868,         // zygomatic cheek half-width / temple_width
     jaw_ratio: 0.88357,           // mandible/gonion half-width / cheek_width
@@ -884,70 +884,84 @@ fn replace_face_mask_with_quad_patch(cage: QuadCage) -> QuadCage {
 
 /// Builds the Catmull-Clark subdivided surface from the macro head control cage.
 /// When `include_local_loops` is `false`, returns the pure un-displaced macro limit surface.
+/// When `use_face_mask` is `false`, skips `replace_face_mask_with_quad_patch` for a seamless
+/// crease-free cranial/cheek volume suited for true-3D `smooth_union` facial sculpting.
 fn build_head_cage_surface(
     subdivide: int = 2,
     include_local_loops: bool = false,
+    use_face_mask: bool = true,
 ) -> Surface {
     h = human_landmarks;
     p = head_cage_proportions();
     base_cage = make_anatomical_head_cage();
-    mask_base = len(base_cage.vertices);
-    cage = replace_face_mask_with_quad_patch(base_cage);
-
-    // Subtle organic creases ONLY on the columella apex, dorsal bridge, and closed stomion line
-    // (zero jaw_creases, zero cheek/orbital creases, zero sharp horizontal ridges).
-    g_i31 = mask_base + 23;
-    g_i32 = mask_base + 24;
-    g_i33 = mask_base + 25;
-    g_i42 = mask_base + 27;
-    g_b2  = mask_base + 30;
-    vr_3 = mask_base + 40 + 3;
-    vr_7 = mask_base + 40 + 7;
-    mc_i = mask_base + 48;
-    feature_creases = [
-        (a: g_i42, b: g_i32, sharpness: 0.24),
-        (a: g_i42, b: g_b2,  sharpness: 0.16),
-        (a: g_i32, b: g_i31, sharpness: 0.28),
-        (a: g_i32, b: g_i33, sharpness: 0.28),
-        (a: vr_7,  b: mc_i,  sharpness: 0.22),
-        (a: mc_i,  b: vr_3,  sharpness: 0.22),
-    ];
-
-    if !include_local_loops {
+    if !use_face_mask {
         cage_to_surface(
-            cage: cage,
+            cage: base_cage,
             loops: [],
             subdivide: subdivide,
             color: h.clay_color,
             name: "clay",
-            creases: feature_creases,
+            creases: [],
         )
     } else {
-        cp = head_cage_params;
-        feature_loops = [];
-        // Omit open orbital holes: `head.ulam` fuses the head via `smooth_union`, which expects
-        // a closed watertight manifold (open holes create thin vertical fins next to the outer eyes).
-        orbital_open_loops = [];
-        // Keep ONLY the lower bust pedestal rim crease — NO horizontal jaw_creases cutting into cheeks.
-        ring_len = 16;
-        bust_bot_base = 12 * ring_len + 9 + ring_len;
-        bust_edge = fn(i0: int) -> (a: int, b: int, sharpness: float) {
-            (a: bust_bot_base + (i0 % ring_len), b: bust_bot_base + ((i0 + 1) % ring_len), sharpness: 0.72)
-        };
-        bust_creases = range(0, 16) |>> fn(i: int) -> (a: int, b: int, sharpness: float) { bust_edge(i) };
-        all_creases = range(0, len(bust_creases) + len(feature_creases)) |>> fn(i: int) -> (a: int, b: int, sharpness: float) {
-            if i < len(bust_creases) { bust_creases[i] } else { feature_creases[i - len(bust_creases)] }
-        };
-        cage_to_surface(
-            cage: cage,
-            loops: feature_loops,
-            subdivide: subdivide,
-            color: h.clay_color,
-            name: "clay",
-            creases: all_creases,
-            open_loops: orbital_open_loops,
-            open_loops_subdivide: 2,
-        )
+        mask_base = len(base_cage.vertices);
+        cage = replace_face_mask_with_quad_patch(base_cage);
+
+        // Subtle organic creases ONLY on the columella apex, dorsal bridge, and closed stomion line
+        // (zero jaw_creases, zero cheek/orbital creases, zero sharp horizontal ridges).
+        g_i31 = mask_base + 23;
+        g_i32 = mask_base + 24;
+        g_i33 = mask_base + 25;
+        g_i42 = mask_base + 27;
+        g_b2  = mask_base + 30;
+        vr_3 = mask_base + 40 + 3;
+        vr_7 = mask_base + 40 + 7;
+        mc_i = mask_base + 48;
+        feature_creases = [
+            (a: g_i42, b: g_i32, sharpness: 0.24),
+            (a: g_i42, b: g_b2,  sharpness: 0.16),
+            (a: g_i32, b: g_i31, sharpness: 0.28),
+            (a: g_i32, b: g_i33, sharpness: 0.28),
+            (a: vr_7,  b: mc_i,  sharpness: 0.22),
+            (a: mc_i,  b: vr_3,  sharpness: 0.22),
+        ];
+
+        if !include_local_loops {
+            cage_to_surface(
+                cage: cage,
+                loops: [],
+                subdivide: subdivide,
+                color: h.clay_color,
+                name: "clay",
+                creases: feature_creases,
+            )
+        } else {
+            cp = head_cage_params;
+            feature_loops = [];
+            // Omit open orbital holes: `head.ulam` fuses the head via `smooth_union`, which expects
+            // a closed watertight manifold (open holes create thin vertical fins next to the outer eyes).
+            orbital_open_loops = [];
+            // Keep ONLY the lower bust pedestal rim crease — NO horizontal jaw_creases cutting into cheeks.
+            ring_len = 16;
+            bust_bot_base = 12 * ring_len + 9 + ring_len;
+            bust_edge = fn(i0: int) -> (a: int, b: int, sharpness: float) {
+                (a: bust_bot_base + (i0 % ring_len), b: bust_bot_base + ((i0 + 1) % ring_len), sharpness: 0.72)
+            };
+            bust_creases = range(0, 16) |>> fn(i: int) -> (a: int, b: int, sharpness: float) { bust_edge(i) };
+            all_creases = range(0, len(bust_creases) + len(feature_creases)) |>> fn(i: int) -> (a: int, b: int, sharpness: float) {
+                if i < len(bust_creases) { bust_creases[i] } else { feature_creases[i - len(bust_creases)] }
+            };
+            cage_to_surface(
+                cage: cage,
+                loops: feature_loops,
+                subdivide: subdivide,
+                color: h.clay_color,
+                name: "clay",
+                creases: all_creases,
+                open_loops: orbital_open_loops,
+                open_loops_subdivide: 2,
+            )
+        }
     }
 }
 

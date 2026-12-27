@@ -144,7 +144,7 @@ fn build_ear(side: float) -> Surface {
         res: 72,
         color: c,
         name: "clay",
-    ) |> smooth_mesh(iterations: 2, strength: 0.25);
+    ) |> smooth_mesh(iterations: 6, strength: 0.40);
 
     // Crisp post-union anatomical hollows (concha bowl + canal, scapha valley, gentle triangular fossa)
     carved = displace(ear_local, recompute_normals: true, field: fn(pos: Vec3, _normal: Vec3, _uv: uv) -> Vec3 {
@@ -768,7 +768,7 @@ fn sculpt_head_cage_features(base_surf: Surface) -> Surface {
         res: 128,
         color: human_landmarks.clay_color,
         name: "clay",
-    ) |> smooth_mesh(iterations: 2, strength: 0.25);
+    ) |> smooth_mesh(iterations: 6, strength: 0.40);
 
     // Phase 2: Crisp micro-detailing ONLY (angled teardrop nostrils, alar-facial sulcus,
     // philtrum, stomion shadow, commissures, tubercle, lower-lip lobes) — zero smooth_mesh after.
@@ -780,12 +780,12 @@ fn sculpt_head_cage_features(base_surf: Surface) -> Surface {
 
         // --- Bony orbital socket cavity + supraorbital brow ridge + medial canthus clearance ---
         // Guards midline dorsal bridge (ax < 0.011) so the nose ridge is completely untouched.
-        orbit_guard = smoothstep(0.010, 0.016, ax) * smoothstep(0.048, 0.072, z);
-        orbit_bowl = kernel_ellipsoid_3d(p_sym, v3(cp.eye_x - 0.002, p.y_eye_eff + 0.001, 0.076), v3(0.024, 0.017, 0.028));
-        medial_recess = kernel_ellipsoid_3d(p_sym, v3(0.0225, p.y_eye_eff, 0.081), v3(0.0160, 0.0155, 0.028));
+        orbit_guard = smoothstep(0.010, 0.016, ax) * smoothstep(0.042, 0.066, z);
+        orbit_bowl = kernel_ellipsoid_3d(p_sym, v3(cp.eye_x - 0.002, p.y_eye_eff + 0.001, 0.066), v3(0.025, 0.018, 0.034));
+        medial_recess = kernel_ellipsoid_3d(p_sym, v3(0.0215, p.y_eye_eff, 0.068), v3(0.0175, 0.0160, 0.036));
         brow_ridge = kernel_ellipsoid_3d(p_sym, v3(cp.eye_x - 0.001, p.y_eye_eff + 0.018, 0.082), v3(0.025, 0.0090, 0.018));
         tear_trough = kernel_ellipsoid_3d(p_sym, v3(cp.eye_x - 0.002, p.y_eye_eff - 0.0155, 0.079), v3(0.018, 0.0060, 0.018));
-        orbit_dz = (-0.0092 * orbit_bowl - 0.0042 * medial_recess + 0.0028 * brow_ridge - 0.0012 * tear_trough) * orbit_guard;
+        orbit_dz = (-0.0135 * orbit_bowl - 0.0085 * medial_recess + 0.0028 * brow_ridge - 0.0012 * tear_trough) * orbit_guard;
 
         // --- Gentle nostril hollow sockets + soft alar-facial sulcus ---
         // Fine nostril rim definition and symmetrical recessed cavities live in `build_nostrils`.

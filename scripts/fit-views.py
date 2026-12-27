@@ -25,7 +25,7 @@ Example (CLI params):
 Example (patching an existing .ulam file in-place via temp copies):
   scripts/fit-views.py examples/human.ulam \\
       --view-ref right=examples/head_right_ref.jpeg \\
-      --viewer-args "--ortho --mode clay --only-part head" \\
+      --viewer-args "--ortho --mode clay --only head" \\
       --let-field nose_front=examples/human.ulam:z_nose_front:0.09:0.14 \\
       --let-field chin_front=examples/human.ulam:z_chin_front:0.05:0.11 \\
       --method coord --max-evals 50 --report /tmp/fit_report.json
