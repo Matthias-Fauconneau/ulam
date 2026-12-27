@@ -298,17 +298,17 @@ fn build_torso_muscles() -> Surface {
 fn build_arm_muscles() -> Surface {
     build_side = fn(sign: float) -> Surface {
         // Aligned to examples/human.usdc A-pose: shoulder (±0.203,1.484,-0.022) -> elbow (±0.398,1.269,-0.015) -> wrist (±0.532,1.139,0.176)
-        // Anterior deltoid originates along the lateral third of the clavicle, meeting pec_clav across a shallow deltopectoral groove.
-        delt_ant = make_muscle(v3(sign * 0.138, 1.500, -0.014), v3(sign * 0.278, 1.396, -0.012), 0.0275, 0.0255, 0.016, 0.010, 0.38, 0.014, sign * 0.010, 0.12, 0.20, v3(0.0, 0.0, 1.0), 40);
-        delt_lat = make_muscle(v3(sign * 0.203, 1.526, -0.022), v3(sign * 0.288, 1.392, -0.016), 0.0326, 0.0307, 0.018, 0.011, 0.34, 0.0, sign * 0.022, 0.10, 0.22, v3(0.0, 0.0, 1.0), 41);
-        delt_post = make_muscle(v3(sign * 0.168, 1.506, -0.068), v3(sign * 0.280, 1.396, -0.024), 0.030, 0.028, 0.018, 0.011, 0.38, -0.016, sign * 0.012, 0.12, 0.20, v3(0.0, 0.0, 1.0), 42);
+        // Upper arm bellies centered on humeral axis (shifted slightly posteriorly vs anterior protrusion).
+        delt_ant = make_muscle(v3(sign * 0.138, 1.500, -0.020), v3(sign * 0.276, 1.396, -0.020), 0.0255, 0.0235, 0.015, 0.010, 0.38, 0.004, sign * 0.008, 0.12, 0.20, v3(0.0, 0.0, 1.0), 40);
+        delt_lat = make_muscle(v3(sign * 0.203, 1.524, -0.026), v3(sign * 0.288, 1.392, -0.022), 0.0315, 0.0295, 0.018, 0.011, 0.34, -0.004, sign * 0.020, 0.10, 0.22, v3(0.0, 0.0, 1.0), 41);
+        delt_post = make_muscle(v3(sign * 0.168, 1.506, -0.072), v3(sign * 0.280, 1.396, -0.030), 0.032, 0.030, 0.019, 0.012, 0.38, -0.020, sign * 0.012, 0.12, 0.20, v3(0.0, 0.0, 1.0), 42);
 
         // Biceps brachii (anterior upper arm flexor)
-        bicep = make_muscle(v3(sign * 0.214, 1.456, -0.004), v3(sign * 0.394, 1.274, 0.000), 0.0185, 0.0218, 0.009, 0.007, 0.52, 0.014, 0.0, 0.18, 0.20, v3(0.0, 0.0, 1.0), 43);
+        bicep = make_muscle(v3(sign * 0.214, 1.456, -0.016), v3(sign * 0.394, 1.274, -0.010), 0.0175, 0.0190, 0.009, 0.007, 0.52, 0.006, 0.0, 0.18, 0.20, v3(0.0, 0.0, 1.0), 43);
 
         // Triceps brachii (posterior upper arm extensor)
-        tricep_l = make_muscle(v3(sign * 0.210, 1.460, -0.042), v3(sign * 0.394, 1.272, -0.030), 0.0202, 0.0218, 0.010, 0.009, 0.44, -0.016, -sign * 0.004, 0.16, 0.22, v3(0.0, 0.0, 1.0), 44);
-        tricep_o = make_muscle(v3(sign * 0.222, 1.424, -0.038), v3(sign * 0.400, 1.274, -0.026), 0.0185, 0.0185, 0.009, 0.009, 0.42, -0.014, sign * 0.008, 0.14, 0.24, v3(0.0, 0.0, 1.0), 45);
+        tricep_l = make_muscle(v3(sign * 0.210, 1.460, -0.052), v3(sign * 0.394, 1.272, -0.036), 0.022, 0.023, 0.011, 0.009, 0.44, -0.020, -sign * 0.004, 0.16, 0.22, v3(0.0, 0.0, 1.0), 44);
+        tricep_o = make_muscle(v3(sign * 0.222, 1.424, -0.046), v3(sign * 0.400, 1.274, -0.030), 0.020, 0.020, 0.010, 0.009, 0.42, -0.016, sign * 0.008, 0.14, 0.24, v3(0.0, 0.0, 1.0), 45);
 
         // Forearm bellies tapering crisply into wrist tendons
         brachiorad = make_muscle(v3(sign * 0.390, 1.284, -0.002), v3(sign * 0.536, 1.148, 0.175), 0.0158, 0.0167, 0.008, 0.005, 0.32, 0.008, sign * 0.010, 0.14, 0.30, v3(0.0, 0.0, 1.0), 46);
@@ -343,17 +343,17 @@ fn build_leg_muscles() -> Surface {
         vast_lat = make_muscle(v3(sign * 0.144, 0.952, -0.016), v3(sign * 0.172, 0.578, 0.016), 0.039, 0.042, 0.016, 0.014, 0.48, 0.012, sign * 0.020, 0.12, 0.20, v3(0.0, 0.0, 1.0), 53, 14, 16);
         vast_med = make_muscle(v3(sign * 0.110, 0.910, -0.004), v3(sign * 0.140, 0.570, 0.016), 0.033, 0.035, 0.014, 0.015, 0.68, 0.014, -sign * 0.016, 0.12, 0.14, v3(0.0, 0.0, 1.0), 54, 14, 14);
 
-        // Medial adductors filling inner thigh cleanly
-        adductor = make_muscle(v3(sign * 0.048, 0.938, 0.014), v3(sign * 0.138, 0.620, -0.008), 0.035, 0.038, 0.018, 0.012, 0.40, 0.008, -sign * 0.012, 0.12, 0.22, v3(0.0, 0.0, 1.0), 55, 14, 14);
+        // Medial adductors filling inner thigh cleanly (extended slightly posteriorly toward gracilis line)
+        adductor = make_muscle(v3(sign * 0.044, 0.938, -0.006), v3(sign * 0.122, 0.620, -0.020), 0.036, 0.036, 0.019, 0.013, 0.42, -0.006, -sign * 0.016, 0.12, 0.22, v3(0.0, 0.0, 1.0), 55, 14, 14);
 
-        // Hamstrings (fuller medial belly to match human.usdc posterior thigh)
-        ham_lat = make_muscle(v3(sign * 0.092, 0.930, -0.050), v3(sign * 0.180, 0.496, -0.028), 0.034, 0.036, 0.014, 0.009, 0.46, -0.026, sign * 0.006, 0.14, 0.26, v3(0.0, 0.0, 1.0), 56, 14, 16);
-        ham_med = make_muscle(v3(sign * 0.078, 0.924, -0.054), v3(sign * 0.136, 0.504, -0.030), 0.038, 0.038, 0.016, 0.010, 0.44, -0.032, -sign * 0.008, 0.14, 0.26, v3(0.0, 0.0, 1.0), 57, 14, 16);
+        // Hamstrings (balanced medial-vs-posterior depth matching human.usdc thigh contour)
+        ham_lat = make_muscle(v3(sign * 0.092, 0.930, -0.046), v3(sign * 0.178, 0.496, -0.026), 0.032, 0.030, 0.014, 0.009, 0.46, -0.018, sign * 0.006, 0.14, 0.26, v3(0.0, 0.0, 1.0), 56, 14, 16);
+        ham_med = make_muscle(v3(sign * 0.072, 0.924, -0.048), v3(sign * 0.128, 0.504, -0.026), 0.034, 0.030, 0.015, 0.010, 0.44, -0.018, -sign * 0.012, 0.14, 0.26, v3(0.0, 0.0, 1.0), 57, 14, 16);
 
-        // Gastrocnemius + Soleus (aligned slightly higher/more posterior to human.usdc calf curve)
-        gastroc_l = make_muscle(v3(sign * 0.182, 0.534, -0.024), v3(sign * 0.214, 0.062, -0.062), 0.025, 0.028, 0.012, 0.008, 0.30, -0.044, sign * 0.012, 0.10, 0.38, v3(0.0, 0.0, 1.0), 58, 14, 16);
-        gastroc_m = make_muscle(v3(sign * 0.146, 0.534, -0.024), v3(sign * 0.210, 0.062, -0.062), 0.026, 0.029, 0.012, 0.008, 0.31, -0.046, -sign * 0.010, 0.10, 0.38, v3(0.0, 0.0, 1.0), 59, 14, 16);
-        soleus = make_muscle(v3(sign * 0.170, 0.480, -0.022), v3(sign * 0.212, 0.078, -0.056), 0.032, 0.025, 0.016, 0.009, 0.24, -0.028, 0.0, 0.10, 0.34, v3(0.0, 0.0, 1.0), 61, 14, 14);
+        // Gastrocnemius + Soleus (balanced AP depth matching human.usdc calf curve)
+        gastroc_l = make_muscle(v3(sign * 0.180, 0.534, -0.020), v3(sign * 0.212, 0.062, -0.058), 0.024, 0.025, 0.012, 0.008, 0.30, -0.032, sign * 0.012, 0.10, 0.38, v3(0.0, 0.0, 1.0), 58, 14, 16);
+        gastroc_m = make_muscle(v3(sign * 0.146, 0.534, -0.020), v3(sign * 0.208, 0.062, -0.058), 0.025, 0.026, 0.012, 0.008, 0.31, -0.034, -sign * 0.010, 0.10, 0.38, v3(0.0, 0.0, 1.0), 59, 14, 16);
+        soleus = make_muscle(v3(sign * 0.168, 0.480, -0.018), v3(sign * 0.210, 0.078, -0.052), 0.030, 0.022, 0.015, 0.009, 0.24, -0.020, 0.0, 0.10, 0.34, v3(0.0, 0.0, 1.0), 61, 14, 14);
 
         // Tibialis anterior tucked back along lateral shinbone
         tib_ant = make_muscle(v3(sign * 0.184, 0.488, -0.014), v3(sign * 0.208, 0.082, -0.018), 0.013, 0.013, 0.009, 0.006, 0.34, 0.006, sign * 0.004, 0.10, 0.34, v3(0.0, 0.0, 1.0), 60, 12, 14);
@@ -567,8 +567,10 @@ fn fascia_fat_field(point: Vec3) -> float {
     popliteal_bridge = scalis_segment(p, v3(0.156, 0.562, -0.026), v3(0.160, 0.484, -0.030), 0.030, 0.028);
     elbow_bridge = scalis_segment(p, v3(0.388, 1.286, -0.012), v3(0.418, 1.246, 0.014), 0.024, 0.022);
 
-    // 6. Load-bearing palmar & plantar fat pads aligned to human.usdc hands & feet
+    // 6. Load-bearing palmar, ankle/malleolus & plantar fat pads aligned to human.usdc hands & feet
     palm_pad = scalis_segment(p, v3(0.532, 1.139, 0.176), v3(0.568, 1.092, 0.242), 0.022, 0.020);
+    ankle_bridge = scalis_segment(p, v3(0.212, 0.114, -0.030), v3(0.212, 0.038, -0.018), 0.024, 0.027);
+    instep_pad = scalis_segment(p, v3(0.212, 0.046, -0.010), v3(0.212, 0.026, 0.072), 0.023, 0.019);
     heel_pad = scalis_segment(p, v3(0.205, 0.020, -0.068), v3(0.205, 0.018, -0.032), 0.026, 0.024);
     arch_pad = scalis_segment(p, v3(0.205, 0.018, -0.032), v3(0.206, 0.014, 0.092), 0.022, 0.020);
     ball_pad = scalis_segment(p, v3(0.180, 0.012, 0.100), v3(0.236, 0.010, 0.088), 0.019, 0.016);
@@ -605,7 +607,7 @@ fn fascia_fat_field(point: Vec3) -> float {
         + axilla_bridge + flank_bridge + iliac_hip
         + back_upper + scap_post_bridge + lumbar_sheet + lumbar_lat + glute_bridge + infraglute_ham
         + it_band + popliteal_bridge + elbow_bridge
-        + palm_pad + heel_pad + arch_pad + ball_pad
+        + palm_pad + ankle_bridge + instep_pad + heel_pad + arch_pad + ball_pad
         + mirror_jaw + mirror_ing + mirror_iliac + mirror_glute
 }
 
