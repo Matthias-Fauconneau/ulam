@@ -244,7 +244,68 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 				let mut seam_bmin = [f32::INFINITY; 3];
 				let mut seam_bmax = [f32::NEG_INFINITY; 3];
 				let mut kept_submeshes: Vec<crate::surface::SubMesh> = Vec::new();
+				let mut kept_seam_loops: Vec<(Vec<([f32; 3], [f32; 3])>, bool)> = Vec::new();
 				let mut dropped_any = false;
+
+				// Chain undirected boundary edges into ordered loops (is_closed = true for closed cycles).
+				fn chain_boundary_loops(edges: &[(u32, u32)]) -> Vec<(Vec<u32>, bool)> {
+					let mut adj: std::collections::HashMap<u32, Vec<usize>> =
+						std::collections::HashMap::new();
+					for (ei, &(a, b)) in edges.iter().enumerate() {
+						adj.entry(a).or_default().push(ei);
+						adj.entry(b).or_default().push(ei);
+					}
+					let mut used_e = vec![false; edges.len()];
+					let mut loops = Vec::new();
+					for start_ei in 0..edges.len() {
+						if used_e[start_ei] {
+							continue;
+						}
+						used_e[start_ei] = true;
+						let (s0, s1) = edges[start_ei];
+						let mut chain = vec![s0, s1];
+						// Walk forward from chain.last()
+						loop {
+							let cur = *chain.last().unwrap();
+							let next_ei = adj
+								.get(&cur)
+								.and_then(|list| list.iter().copied().find(|&ei| !used_e[ei]));
+							let Some(ei) = next_ei else { break };
+							used_e[ei] = true;
+							let (a, b) = edges[ei];
+							let nxt = if a == cur { b } else { a };
+							if nxt == chain[0] {
+								loops.push((chain, true));
+								chain = Vec::new();
+								break;
+							}
+							chain.push(nxt);
+						}
+						if !chain.is_empty() {
+							// Walk backward from chain[0]
+							loop {
+								let cur = chain[0];
+								let next_ei = adj
+									.get(&cur)
+									.and_then(|list| list.iter().copied().find(|&ei| !used_e[ei]));
+								let Some(ei) = next_ei else { break };
+								used_e[ei] = true;
+								let (a, b) = edges[ei];
+								let nxt = if a == cur { b } else { a };
+								if nxt == *chain.last().unwrap() {
+									loops.push((chain, true));
+									chain = Vec::new();
+									break;
+								}
+								chain.insert(0, nxt);
+							}
+						}
+						if chain.len() >= 2 {
+							loops.push((chain, false));
+						}
+					}
+					loops
+				}
 
 				for (si, surf) in surfaces.iter().enumerate() {
 					let sdf_idx = si.min(mesh_sdfs.len() - 1);
@@ -260,6 +321,7 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 							}
 						}
 						let mut kept_tris = Vec::with_capacity(sm.indices.len());
+						let mut dropped_tris: Vec<[u32; 3]> = Vec::new();
 						for tri in &sm.indices {
 							let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
 							if i0 >= n_verts || i1 >= n_verts || i2 >= n_verts {
@@ -268,6 +330,7 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 							let in_seam = v_in_seam[i0] || v_in_seam[i1] || v_in_seam[i2];
 							if in_seam {
 								dropped_any = true;
+								dropped_tris.push(*tri);
 								for idx in [i0, i1, i2] {
 									let p = sm.positions[idx];
 									for axis in 0..3 {
@@ -299,7 +362,7 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 						let has_j = sm.joints.len() == n_verts;
 						let has_w = sm.weights.len() == n_verts;
 						let mut indices = Vec::with_capacity(kept_tris.len());
-						for tri in kept_tris {
+						for tri in &kept_tris {
 							let mut out_tri = [0u32; 3];
 							for (k, old_i) in tri.iter().enumerate() {
 								let oi = *old_i as usize;
@@ -318,6 +381,44 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 								out_tri[k] = used[oi];
 							}
 							indices.push(out_tri);
+						}
+						// Extract newly-created seam boundary loops (edges shared by a kept and a dropped tri)
+						// so pre-existing holes (e.g. eye sockets) are never stitched.
+						if !dropped_tris.is_empty() {
+							let mut kept_edge_counts: std::collections::HashMap<(u32, u32), usize> =
+								std::collections::HashMap::new();
+							for tri in &kept_tris {
+								for &(a, b) in &[(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+									let key = if a < b { (a, b) } else { (b, a) };
+									*kept_edge_counts.entry(key).or_insert(0) += 1;
+								}
+							}
+							let mut seam_edge_set: std::collections::HashSet<(u32, u32)> =
+								std::collections::HashSet::new();
+							for tri in &dropped_tris {
+								for &(a, b) in &[(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+									let key = if a < b { (a, b) } else { (b, a) };
+									if kept_edge_counts.get(&key).copied().unwrap_or(0) == 1 {
+										seam_edge_set.insert(key);
+									}
+								}
+							}
+							let seam_edges: Vec<(u32, u32)> = seam_edge_set.into_iter().collect();
+							for (v_loop, is_closed) in chain_boundary_loops(&seam_edges) {
+								let pts: Vec<([f32; 3], [f32; 3])> = v_loop
+									.into_iter()
+									.map(|oi| {
+										let p = sm.positions[oi as usize];
+										let n = if has_n {
+											sm.normals[oi as usize]
+										} else {
+											[0.0, 1.0, 0.0]
+										};
+										(p, n)
+									})
+									.collect();
+								kept_seam_loops.push((pts, is_closed));
+							}
 						}
 						kept_submeshes.push(crate::surface::SubMesh {
 							positions,
@@ -407,7 +508,7 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 					},
 				);
 
-				let keep_radius = seam_band + blend * 0.75;
+				let keep_radius = seam_band + blend * 0.25;
 				let mut dc_keep_v = vec![false; dc_mesh.positions.len()];
 				for (vi, &p) in dc_mesh.positions.iter().enumerate() {
 					let inside_box = !has_region
@@ -647,34 +748,12 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 							sm.normals[vi] = final_n;
 						}
 
-						// Build a zero-flip oriented bridge skirt linking open boundary edges of the
-						// DC fillet patch to nearby open boundary vertices of the trimmed input meshes
-						// so geometric gaps are closed without dragging or inverting existing triangles.
+						// Stitch matched closed seam loops edge-for-edge with a 2-pointer advancing-front
+						// zipper (zero open edges on both loops), falling back to vertex-snap bridging for
+						// any unmatched patch edges (e.g. open region clips).
 						let mut kept_boundary_pts: Vec<([f32; 3], [f32; 3])> = Vec::new();
-						for ksm in &kept_submeshes {
-							let mut k_edges: std::collections::HashMap<(u32, u32), usize> =
-								std::collections::HashMap::new();
-							for tri in &ksm.indices {
-								for &(a, b) in &[(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
-									let key = if a < b { (a, b) } else { (b, a) };
-									*k_edges.entry(key).or_insert(0) += 1;
-								}
-							}
-							let mut k_is_b = vec![false; ksm.positions.len()];
-							for ((a, b), count) in k_edges {
-								if count == 1 {
-									k_is_b[a as usize] = true;
-									k_is_b[b as usize] = true;
-								}
-							}
-							let has_kn = ksm.normals.len() == ksm.positions.len();
-							for (vi, &is_b) in k_is_b.iter().enumerate() {
-								let p = ksm.positions[vi];
-								if is_b && in_region(p) {
-									let n = if has_kn { ksm.normals[vi] } else { [0.0, 1.0, 0.0] };
-									kept_boundary_pts.push((p, n));
-								}
-							}
+						for (k_pts, _) in &kept_seam_loops {
+							kept_boundary_pts.extend_from_slice(k_pts);
 						}
 						if !kept_boundary_pts.is_empty() {
 							let mut patch_edge_counts: std::collections::HashMap<(u32, u32), usize> =
@@ -687,23 +766,6 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 									patch_directed.push((a, b));
 								}
 							}
-							let max_bridge = (blend * 0.6).min(0.005);
-							let max_bridge_sq = max_bridge * max_bridge;
-							let nearest_kb = |p: [f32; 3]| -> Option<([f32; 3], [f32; 3])> {
-								let mut best_d2 = max_bridge_sq;
-								let mut best = None;
-								for &(kp, kn) in &kept_boundary_pts {
-									let dx = p[0] - kp[0];
-									let dy = p[1] - kp[1];
-									let dz = p[2] - kp[2];
-									let d2 = dx * dx + dy * dy + dz * dz;
-									if d2 < best_d2 {
-										best_d2 = d2;
-										best = Some((kp, kn));
-									}
-								}
-								best
-							};
 							let push_oriented_tri = |sm: &mut crate::surface::SubMesh,
 							                         i0: u32,
 							                         i1: u32,
@@ -749,9 +811,179 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 							let mut kb_vert_cache: std::collections::HashMap<[u32; 3], u32> =
 								std::collections::HashMap::new();
 							let base_color = uniform_color.unwrap_or(mesh_sdfs[0].representative_color);
+
+							// Extract ordered open boundary loops of the DC patch.
+							let patch_open_edges: Vec<(u32, u32)> = patch_edge_counts
+								.iter()
+								.filter_map(|(&k, &c)| if c == 1 { Some(k) } else { None })
+								.collect();
+							let patch_loops = chain_boundary_loops(&patch_open_edges);
+							let mut stitched_patch_edges: std::collections::HashSet<(u32, u32)> =
+								std::collections::HashSet::new();
+							let mut used_p_loop = vec![false; patch_loops.len()];
+							let match_limit = (seam_band + blend * 1.5).max(0.015);
+							let dist3 = |a: [f32; 3], b: [f32; 3]| -> f32 {
+								let dx = a[0] - b[0];
+								let dy = a[1] - b[1];
+								let dz = a[2] - b[2];
+								(dx * dx + dy * dy + dz * dz).sqrt()
+							};
+
+							for (k_pts, k_closed) in &kept_seam_loops {
+								if !*k_closed || k_pts.len() < 3 {
+									continue;
+								}
+								let mut k_cent = [0.0f32; 3];
+								for &(p, _) in k_pts {
+									k_cent[0] += p[0];
+									k_cent[1] += p[1];
+									k_cent[2] += p[2];
+								}
+								let inv_k = 1.0 / k_pts.len() as f32;
+								k_cent = [k_cent[0] * inv_k, k_cent[1] * inv_k, k_cent[2] * inv_k];
+
+								let mut best_pi = None;
+								let mut best_score = f32::INFINITY;
+								for (pi, (p_loop, p_closed)) in patch_loops.iter().enumerate() {
+									if used_p_loop[pi] || !*p_closed || p_loop.len() < 3 {
+										continue;
+									}
+									let mut p_cent = [0.0f32; 3];
+									let mut avg_d = 0.0f32;
+									for &vi in p_loop {
+										let pv = sm.positions[vi as usize];
+										p_cent[0] += pv[0];
+										p_cent[1] += pv[1];
+										p_cent[2] += pv[2];
+										let mut min_d = f32::INFINITY;
+										for &(kp, _) in k_pts {
+											min_d = min_d.min(dist3(pv, kp));
+										}
+										avg_d += min_d;
+									}
+									let inv_p = 1.0 / p_loop.len() as f32;
+									p_cent = [p_cent[0] * inv_p, p_cent[1] * inv_p, p_cent[2] * inv_p];
+									avg_d *= inv_p;
+									let cent_d = dist3(k_cent, p_cent);
+									if avg_d <= match_limit && cent_d <= match_limit * 2.0 && avg_d < best_score {
+										best_score = avg_d;
+										best_pi = Some(pi);
+									}
+								}
+								let Some(pi) = best_pi else { continue };
+								used_p_loop[pi] = true;
+								let mut p_loop = patch_loops[pi].0.clone();
+								let n_k = k_pts.len();
+								let n_p = p_loop.len();
+
+								// Align traversal direction of p_loop with k_pts.
+								let mut align_dot = 0.0f32;
+								for j in 0..n_p {
+									let p0 = sm.positions[p_loop[j] as usize];
+									let p1 = sm.positions[p_loop[(j + 1) % n_p] as usize];
+									let pt = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+									let mut best_ki = 0;
+									let mut best_kd = f32::INFINITY;
+									for (ki, &(kp, _)) in k_pts.iter().enumerate() {
+										let d = dist3(p0, kp);
+										if d < best_kd {
+											best_kd = d;
+											best_ki = ki;
+										}
+									}
+									let kp0 = k_pts[best_ki].0;
+									let kp1 = k_pts[(best_ki + 1) % n_k].0;
+									let kt = [kp1[0] - kp0[0], kp1[1] - kp0[1], kp1[2] - kp0[2]];
+									align_dot += pt[0] * kt[0] + pt[1] * kt[1] + pt[2] * kt[2];
+								}
+								if align_dot < 0.0 {
+									p_loop.reverse();
+								}
+								// Rotate p_loop so p_loop[0] is closest to k_pts[0].
+								let mut start_j = 0;
+								let mut best_d = f32::INFINITY;
+								for (j, &vi) in p_loop.iter().enumerate() {
+									let d = dist3(sm.positions[vi as usize], k_pts[0].0);
+									if d < best_d {
+										best_d = d;
+										start_j = j;
+									}
+								}
+								p_loop.rotate_left(start_j);
+
+								// Add/cache exact positions of k_pts so merge_submeshes(..., weld_epsilon) welds them.
+								let k_ids: Vec<u32> = k_pts
+									.iter()
+									.map(|&(kp, kn)| {
+										let key = [kp[0].to_bits(), kp[1].to_bits(), kp[2].to_bits()];
+										*kb_vert_cache
+											.entry(key)
+											.or_insert_with(|| add_bridge_vert(sm, kp, kn, base_color))
+									})
+									.collect();
+
+								// Mark all p_loop edges as stitched by the zipper.
+								for j in 0..n_p {
+									let a = p_loop[j];
+									let b = p_loop[(j + 1) % n_p];
+									let key = if a < b { (a, b) } else { (b, a) };
+									stitched_patch_edges.insert(key);
+								}
+
+								// 2-pointer advancing-front zipper across both closed loops.
+								let mut i = 0usize;
+								let mut j = 0usize;
+								while i < n_k || j < n_p {
+									let ki = k_ids[i % n_k];
+									let kni = k_ids[(i + 1) % n_k];
+									let pj = p_loop[j % n_p];
+									let pnj = p_loop[(j + 1) % n_p];
+									let adv_k = if i == n_k {
+										false
+									} else if j == n_p {
+										true
+									} else {
+										dist3(sm.positions[kni as usize], sm.positions[pj as usize])
+											<= dist3(sm.positions[ki as usize], sm.positions[pnj as usize])
+									};
+									let ref_n = [
+										sm.normals[ki as usize][0] + sm.normals[pj as usize][0],
+										sm.normals[ki as usize][1] + sm.normals[pj as usize][1],
+										sm.normals[ki as usize][2] + sm.normals[pj as usize][2],
+									];
+									if adv_k {
+										push_oriented_tri(sm, ki, kni, pj, ref_n);
+										i += 1;
+									} else {
+										push_oriented_tri(sm, ki, pnj, pj, ref_n);
+										j += 1;
+									}
+								}
+							}
+
+							// Fallback vertex-snap bridge only for unmatched patch boundary edges.
+							let max_bridge = (blend * 0.6).min(0.005);
+							let max_bridge_sq = max_bridge * max_bridge;
+							let nearest_kb = |p: [f32; 3]| -> Option<([f32; 3], [f32; 3])> {
+								let mut best_d2 = max_bridge_sq;
+								let mut best = None;
+								for &(kp, kn) in &kept_boundary_pts {
+									let dx = p[0] - kp[0];
+									let dy = p[1] - kp[1];
+									let dz = p[2] - kp[2];
+									let d2 = dx * dx + dy * dy + dz * dz;
+									if d2 < best_d2 {
+										best_d2 = d2;
+										best = Some((kp, kn));
+									}
+								}
+								best
+							};
 							for (a, b) in patch_directed {
 								let key = if a < b { (a, b) } else { (b, a) };
-								if patch_edge_counts.get(&key).copied().unwrap_or(0) != 1 {
+								if patch_edge_counts.get(&key).copied().unwrap_or(0) != 1
+									|| stitched_patch_edges.contains(&key)
+								{
 									continue;
 								}
 								let pa = sm.positions[a as usize];
