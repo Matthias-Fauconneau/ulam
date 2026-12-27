@@ -421,7 +421,7 @@ fn build_arm_muscles() -> Surface {
         // Upper arm bellies centered on humeral axis (shifted slightly posteriorly vs anterior protrusion).
         delt_ant = make_muscle(v3(sign * 0.138, 1.500, -0.020), v3(sign * 0.276, 1.396, -0.020), 0.0255, 0.0235, 0.015, 0.010, 0.38, 0.004, sign * 0.008, 0.12, 0.20, v3(0.0, 0.0, 1.0), 40);
         delt_lat = make_muscle(v3(sign * 0.203, 1.524, -0.026), v3(sign * 0.288, 1.392, -0.022), 0.0315, 0.0295, 0.018, 0.011, 0.34, -0.004, sign * 0.020, 0.10, 0.22, v3(0.0, 0.0, 1.0), 41);
-        delt_post = make_muscle(v3(sign * 0.168, 1.506, -0.072), v3(sign * 0.280, 1.396, -0.030), 0.032, 0.030, 0.019, 0.012, 0.38, -0.020, sign * 0.012, 0.12, 0.20, v3(0.0, 0.0, 1.0), 42);
+        delt_post = make_muscle(v3(sign * 0.184, 1.508, -0.074), v3(sign * 0.280, 1.396, -0.032), 0.038, 0.036, 0.022, 0.013, 0.38, -0.022, sign * 0.014, 0.12, 0.20, v3(0.0, 0.0, 1.0), 42);
 
         // Biceps brachii (anterior upper arm flexor)
         bicep = make_muscle(v3(sign * 0.214, 1.456, -0.016), v3(sign * 0.394, 1.274, -0.010), 0.0175, 0.0190, 0.009, 0.007, 0.52, 0.006, 0.0, 0.18, 0.20, v3(0.0, 0.0, 1.0), 43);
@@ -839,11 +839,11 @@ fn build_translucent_skin(
     );
     neck_fused = smooth_union(
         [body_closed, head_parts.macro],
-        blend: 0.010,
+        blend: 0.012,
         res: 72,
-        seam_band: 0.012,
-        region_min: v3(-0.095, neck_mid_y - 0.036, -0.105),
-        region_max: v3(0.095, neck_mid_y + 0.022, 0.090),
+        seam_band: 0.014,
+        region_min: v3(-0.088, neck_mid_y - 0.032, -0.105),
+        region_max: v3(0.088, neck_mid_y + 0.026, 0.094),
         color: skin_color,
         name: "neck_weld",
     );
@@ -932,9 +932,9 @@ fn fascia_fat_field(point: Vec3) -> float {
 
     // 4. Posterior trunk bridge
     back_upper = scalis_segment(p, v3(0.060, 1.422, -0.092), v3(0.186, 1.434, -0.060), 0.030, 0.028);
-    scap_post_bridge = scalis_segment(p, v3(0.088, 1.474, -0.092), v3(0.192, 1.462, -0.064), 0.026, 0.026);
+    scap_post_bridge = scalis_segment(p, v3(0.088, 1.474, -0.094), v3(0.210, 1.464, -0.066), 0.030, 0.030);
     lumbar_sheet = scalis_segment(p, v3(0.000, 1.342, -0.075), v3(0.000, 0.950, -0.072), 0.034, 0.030);
-    lumbar_lat = scalis_segment(p, v3(0.058, 1.320, -0.078), v3(0.066, 1.150, -0.072), 0.028, 0.026);
+    lumbar_lat = scalis_segment(p, v3(0.066, 1.324, -0.094), v3(0.074, 1.150, -0.088), 0.032, 0.030);
     glute_bridge = scalis_arc(
         p,
         v3(0.052, 0.996, -0.018),
@@ -1016,18 +1016,21 @@ fn build_crisp_head_parts(
         include_local_loops: false,
         use_face_mask: false,
         eye_open_loops: true,
+        bust_skirt_flare: false,
     );
     // 2. Localized seam_band smooth_union for nose & jaw so O-loop eye sockets & cheeks remain pure quads
     sculpted = sculpt_head_cage_features(base_head, preserve_eye_loops: true);
 
     // 3. Dedicated anatomical feature sub-assemblies from `head.ulam`
     // Eyelids attach directly to the exact `open_loops` socket boundary on `base_head` (zero patch seam).
+    // Nostril cavities are carved directly into `sculpted` (no dark surface plugs).
     ear_l = build_ear(1.0);
     ear_r = build_ear(-1.0);
     lids_l = build_eyelids_from_socket_loop(1.0, base_head);
     lids_r = build_eyelids_from_socket_loop(-1.0, base_head);
+    brows = combine([build_eyebrow(1.0, sculpted), build_eyebrow(-1.0, sculpted)])
+        |> material(roughness: 0.65, metallic: 0.0, name: "eyebrows");
     mouth = build_mouth(sculpted);
-    nostrils = build_nostrils(sculpted);
 
     tint_and_xform = fn(surf: Surface, override_color: bool) -> Surface {
         surf |> map_vertices(
@@ -1052,7 +1055,7 @@ fn build_crisp_head_parts(
         tint_and_xform(lids_l, true),
         tint_and_xform(lids_r, true),
         tint_and_xform(mouth, true),
-        tint_and_xform(nostrils, false),
+        tint_and_xform(brows, false),
     ]);
     (macro: macro, features: features)
 }
@@ -1259,37 +1262,37 @@ fn apply_regional_soft_tissue_fit(surface: Surface) -> Surface {
             nx2 = if w_uarm > 0.0 { lerp(nx1, ua_x + (nx1 - ua_x) * 1.058, w_uarm) } else { nx1 };
             nz2 = if w_uarm > 0.0 { lerp(nz1, ua_z + (nz1 - ua_z) * 1.058, w_uarm) } else { nz1 };
 
-            // Calf: calf_rad_scale = 0.998
+            // Calf: calf_rad_scale = 1.078 (0.998 * 1.080 from fit_anatomy res=88)
             w_calf = smoothstep(0.10, 0.16, py) * smoothstep(0.52, 0.46, py);
             t_calf = clamp((py - 0.538) / (0.078 - 0.538), 0.0, 1.0);
             ca_x = sign * lerp(0.156, 0.210, t_calf);
             ca_z = lerp(-0.006, -0.034, t_calf);
-            nx3 = if w_calf > 0.0 { lerp(nx2, ca_x + (nx2 - ca_x) * 0.998, w_calf) } else { nx2 };
-            nz3 = if w_calf > 0.0 { lerp(nz2, ca_z + (nz2 - ca_z) * 0.998, w_calf) } else { nz2 };
+            nx3 = if w_calf > 0.0 { lerp(nx2, ca_x + (nx2 - ca_x) * 1.078, w_calf) } else { nx2 };
+            nz3 = if w_calf > 0.0 { lerp(nz2, ca_z + (nz2 - ca_z) * 1.078, w_calf) } else { nz2 };
 
-            // Pelvis: pelvis_scale_x = 0.84, front_z = +0.006 (-0.002 + 0.008 from fit_anatomy), back_z = -0.006
+            // Pelvis: pelvis_scale_x = 0.882 (0.84 * 1.050), front_z = +0.010, back_z = -0.014
             w_pelv = smoothstep(0.88, 0.94, py) * smoothstep(1.14, 1.08, py) * smoothstep(0.24, 0.17, ax);
-            nx4 = if w_pelv > 0.0 { nx3 * lerp(1.0, 0.84, w_pelv) } else { nx3 };
+            nx4 = if w_pelv > 0.0 { nx3 * lerp(1.0, 0.882, w_pelv) } else { nx3 };
             nz4 = if w_pelv > 0.0 {
-                nz3 + (0.006 * smoothstep(-0.02, 0.05, nz3) - 0.006 * smoothstep(0.02, -0.05, nz3)) * w_pelv
+                nz3 + (0.010 * smoothstep(-0.02, 0.05, nz3) - 0.014 * smoothstep(0.02, -0.05, nz3)) * w_pelv
             } else {
                 nz3
             };
 
-            // Chest: chest_scale_x = 0.965, front_z = +0.024 (+0.008 + 0.016 from fit_anatomy), back_z = -0.014
+            // Chest: chest_scale_x = 1.013 (0.965 * 1.050), front_z = +0.012, back_z = -0.014
             w_chest = smoothstep(1.28, 1.33, py) * smoothstep(1.52, 1.47, py) * smoothstep(0.22, 0.17, ax);
-            nx5 = if w_chest > 0.0 { nx4 * lerp(1.0, 0.965, w_chest) } else { nx4 };
+            nx5 = if w_chest > 0.0 { nx4 * lerp(1.0, 1.013, w_chest) } else { nx4 };
             nz5 = if w_chest > 0.0 {
-                nz4 + (0.024 * smoothstep(-0.02, 0.05, nz4) - 0.014 * smoothstep(0.02, -0.05, nz4)) * w_chest
+                nz4 + (0.012 * smoothstep(-0.02, 0.05, nz4) - 0.014 * smoothstep(0.02, -0.05, nz4)) * w_chest
             } else {
                 nz4
             };
 
-            // Abdomen: abdomen_scale_x = 0.998, front_z = 0.0, back_z = +0.015 (+0.012 + 0.003 from fit_anatomy)
+            // Abdomen: abdomen_scale_x = 0.998, front_z = +0.006, back_z = +0.015
             w_ab = smoothstep(1.08, 1.13, py) * smoothstep(1.33, 1.28, py) * smoothstep(0.20, 0.15, ax);
             nx6 = if w_ab > 0.0 { nx5 * lerp(1.0, 0.998, w_ab) } else { nx5 };
             nz6 = if w_ab > 0.0 {
-                nz5 + (0.015 * smoothstep(0.02, -0.04, nz5)) * w_ab
+                nz5 + (0.006 * smoothstep(-0.02, 0.05, nz5) + 0.015 * smoothstep(0.02, -0.04, nz5)) * w_ab
             } else {
                 nz5
             };
@@ -1315,12 +1318,12 @@ fn main(
     include_rig: bool = true,
     fascia_opacity: float = 0.44,
     skin_transmission: float = 0.0,
-    r_bridge_body: float = 0.0190,
+    r_bridge_body: float = 0.0220,
     r_bridge_head: float = 0.0075,
     head_cage_scale: float = 1.02,
     head_cage_y_off: float = 0.048,
     head_cage_z_off: float = 0.022,
-    t_skin: float = 0.0060,
+    t_skin: float = 0.0070,
     fat_glute: float = 0.008,
     fat_abdomen: float = 0.002,
     fascia_res: int = 64,

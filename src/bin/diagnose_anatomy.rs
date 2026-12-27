@@ -217,10 +217,26 @@ impl MeshData {
 		(dx * dx + dy * dy + dz * dz).sqrt()
 	}
 
-	/// Exact +X ray-parity inside/outside test (immune to flipped triangle normals).
+	/// 3-ray majority-vote ±X ray-parity inside/outside test (resilient to flipped normals
+	/// and single-ray parity flips near open seams or interior back-walls).
 	fn contains_point(&self, q: [f32; 3]) -> bool {
-		let py = q[1] + 1.37e-6;
-		let pz = q[2] + 2.91e-6;
+		const OFFSETS: [(f32, f32, bool); 3] = [
+			(1.37e-6, 2.91e-6, true),
+			(-3.13e-6, 1.79e-6, false),
+			(2.41e-6, -2.57e-6, true),
+		];
+		let mut inside_votes = 0u32;
+		for &(dy, dz, pos_x) in &OFFSETS {
+			if self.ray_parity_x(q, dy, dz, pos_x) {
+				inside_votes += 1;
+			}
+		}
+		inside_votes >= 2
+	}
+
+	fn ray_parity_x(&self, q: [f32; 3], dy: f32, dz: f32, pos_x: bool) -> bool {
+		let py = q[1] + dy;
+		let pz = q[2] + dz;
 		if py < self.y_min || py > self.y_min + self.y_span {
 			return false;
 		}
@@ -266,7 +282,7 @@ impl MeshData {
 				continue;
 			}
 			let ix = a[0] + u * (b[0] - a[0]) + v * (c[0] - a[0]);
-			if ix > q[0] {
+			if (pos_x && ix > q[0]) || (!pos_x && ix < q[0]) {
 				hits += 1;
 			}
 		}

@@ -646,6 +646,139 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 							}
 							sm.normals[vi] = final_n;
 						}
+
+						// Build a zero-flip oriented bridge skirt linking open boundary edges of the
+						// DC fillet patch to nearby open boundary vertices of the trimmed input meshes
+						// so geometric gaps are closed without dragging or inverting existing triangles.
+						let mut kept_boundary_pts: Vec<([f32; 3], [f32; 3])> = Vec::new();
+						for ksm in &kept_submeshes {
+							let mut k_edges: std::collections::HashMap<(u32, u32), usize> =
+								std::collections::HashMap::new();
+							for tri in &ksm.indices {
+								for &(a, b) in &[(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+									let key = if a < b { (a, b) } else { (b, a) };
+									*k_edges.entry(key).or_insert(0) += 1;
+								}
+							}
+							let mut k_is_b = vec![false; ksm.positions.len()];
+							for ((a, b), count) in k_edges {
+								if count == 1 {
+									k_is_b[a as usize] = true;
+									k_is_b[b as usize] = true;
+								}
+							}
+							let has_kn = ksm.normals.len() == ksm.positions.len();
+							for (vi, &is_b) in k_is_b.iter().enumerate() {
+								let p = ksm.positions[vi];
+								if is_b && in_region(p) {
+									let n = if has_kn { ksm.normals[vi] } else { [0.0, 1.0, 0.0] };
+									kept_boundary_pts.push((p, n));
+								}
+							}
+						}
+						if !kept_boundary_pts.is_empty() {
+							let mut patch_edge_counts: std::collections::HashMap<(u32, u32), usize> =
+								std::collections::HashMap::new();
+							let mut patch_directed: Vec<(u32, u32)> = Vec::new();
+							for tri in &sm.indices {
+								for &(a, b) in &[(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+									let key = if a < b { (a, b) } else { (b, a) };
+									*patch_edge_counts.entry(key).or_insert(0) += 1;
+									patch_directed.push((a, b));
+								}
+							}
+							let max_bridge = (blend * 0.6).min(0.005);
+							let max_bridge_sq = max_bridge * max_bridge;
+							let nearest_kb = |p: [f32; 3]| -> Option<([f32; 3], [f32; 3])> {
+								let mut best_d2 = max_bridge_sq;
+								let mut best = None;
+								for &(kp, kn) in &kept_boundary_pts {
+									let dx = p[0] - kp[0];
+									let dy = p[1] - kp[1];
+									let dz = p[2] - kp[2];
+									let d2 = dx * dx + dy * dy + dz * dz;
+									if d2 < best_d2 {
+										best_d2 = d2;
+										best = Some((kp, kn));
+									}
+								}
+								best
+							};
+							let push_oriented_tri = |sm: &mut crate::surface::SubMesh,
+							                         i0: u32,
+							                         i1: u32,
+							                         i2: u32,
+							                         ref_n: [f32; 3]| {
+								let p0 = sm.positions[i0 as usize];
+								let p1 = sm.positions[i1 as usize];
+								let p2 = sm.positions[i2 as usize];
+								let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+								let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+								let fnrm = [
+									e1[1] * e2[2] - e1[2] * e2[1],
+									e1[2] * e2[0] - e1[0] * e2[2],
+									e1[0] * e2[1] - e1[1] * e2[0],
+								];
+								let area2 = fnrm[0] * fnrm[0] + fnrm[1] * fnrm[1] + fnrm[2] * fnrm[2];
+								if area2 < 1e-16 {
+									return;
+								}
+								let dot = fnrm[0] * ref_n[0] + fnrm[1] * ref_n[1] + fnrm[2] * ref_n[2];
+								if dot >= 0.0 {
+									sm.indices.push([i0, i1, i2]);
+								} else {
+									sm.indices.push([i0, i2, i1]);
+								}
+							};
+							let add_bridge_vert = |sm: &mut crate::surface::SubMesh,
+							                       p: [f32; 3],
+							                       n: [f32; 3],
+							                       c: [f32; 3]|
+							 -> u32 {
+								let idx = sm.positions.len() as u32;
+								sm.positions.push(p);
+								sm.normals.push(n);
+								if sm.colors.len() + 1 == sm.positions.len() {
+									sm.colors.push(c);
+								}
+								if sm.uvs.len() + 1 == sm.positions.len() {
+									sm.uvs.push([0.0, 0.0]);
+								}
+								idx
+							};
+							let mut kb_vert_cache: std::collections::HashMap<[u32; 3], u32> =
+								std::collections::HashMap::new();
+							let base_color = uniform_color.unwrap_or(mesh_sdfs[0].representative_color);
+							for (a, b) in patch_directed {
+								let key = if a < b { (a, b) } else { (b, a) };
+								if patch_edge_counts.get(&key).copied().unwrap_or(0) != 1 {
+									continue;
+								}
+								let pa = sm.positions[a as usize];
+								let pb = sm.positions[b as usize];
+								let (Some((ka_p, ka_n)), Some((kb_p, kb_n))) = (nearest_kb(pa), nearest_kb(pb))
+								else {
+									continue;
+								};
+								let na = sm.normals[a as usize];
+								let nb = sm.normals[b as usize];
+								let ref_n = [na[0] + nb[0], na[1] + nb[1], na[2] + nb[2]];
+								let ka_key = [ka_p[0].to_bits(), ka_p[1].to_bits(), ka_p[2].to_bits()];
+								let kb_key = [kb_p[0].to_bits(), kb_p[1].to_bits(), kb_p[2].to_bits()];
+								let ka_i = *kb_vert_cache
+									.entry(ka_key)
+									.or_insert_with(|| add_bridge_vert(sm, ka_p, ka_n, base_color));
+								let kb_i = *kb_vert_cache
+									.entry(kb_key)
+									.or_insert_with(|| add_bridge_vert(sm, kb_p, kb_n, base_color));
+								if ka_i == kb_i {
+									push_oriented_tri(sm, b, a, ka_i, ref_n);
+								} else {
+									push_oriented_tri(sm, b, a, ka_i, ref_n);
+									push_oriented_tri(sm, b, ka_i, kb_i, ref_n);
+								}
+							}
+						}
 						kept_submeshes.push(sm.clone());
 					}
 				}

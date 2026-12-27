@@ -450,21 +450,23 @@ fn build_eyelids_from_socket_loop(side: float, target: Surface, z_override: floa
 
                 make_sphere_pt = fn(ring_t: float, t_lid: float) -> Vec3 {
                     phi = canthus_y + lerp(phi_open, phi_fold, ring_t);
-                    az = s_lat * half_az * (0.96 + 0.10 * ring_t);
+                    // Widen slightly on medial/lateral outer rings so lids bridge the entire O-loop
+                    // socket cleanly with zero medial canthus gap.
+                    az = s_lat * half_az * (0.98 + 0.14 * ring_t);
                     rad = sclera_r + t_lid;
                     cp_phi = cos(phi);
                     v3(cx + sin(az) * cp_phi * rad, cy + sin(phi) * rad, cz + cos(az) * cp_phi * rad)
                 };
 
-                // Anchor the preseptal ring slightly forward around the globe so lids emerge
-                // cleanly and flush from the smooth O-loop socket wall.
-                fornix_p = make_sphere_pt(1.00, if is_upper { 0.0014 } else { 0.0011 });
+                // Anchor the preseptal ring gently forward around the globe so lids emerge
+                // cleanly and flush from the shallowed O-loop socket wall.
+                fornix_p = make_sphere_pt(1.00, if is_upper { 0.0015 } else { 0.0012 });
                 if ri == 1 {
-                    push_outside_globe(lerp3(rim_p, fornix_p, 0.35), 0.0010)
+                    push_outside_globe(lerp3(rim_p, fornix_p, 0.28), 0.0011)
                 } else if ri == 2 {
-                    push_outside_globe(lerp3(rim_p, fornix_p, 0.72), 0.0012)
+                    push_outside_globe(lerp3(rim_p, fornix_p, 0.60), 0.0012)
                 } else if ri == 3 {
-                    push_outside_globe(fornix_p, 0.0011)
+                    push_outside_globe(fornix_p, 0.0012)
                 } else if ri == 4 {
                     make_sphere_pt(0.62, (if is_upper { 0.00145 } else { 0.00120 }) * (0.42 + 0.58 * pow(arch, 0.35)))
                 } else if ri == 5 {
@@ -506,8 +508,8 @@ fn build_eyelids_from_socket_loop(side: float, target: Surface, z_override: floa
             field: fn(u: float, t: float) -> Vertex {
                 s_x = u * 2.0 - 1.0;
                 s_y = t * 2.0 - 1.0;
-                px = cx + s_x * 0.014;
-                py = cy + s_y * 0.011;
+                px = cx + s_x * 0.022;
+                py = cy + s_y * 0.016;
                 pz = cz - 0.0085 - 0.0065 * (s_x * s_x + s_y * s_y);
                 (position: v3(px, py, pz), color: h.clay_color)
             },
@@ -654,9 +656,9 @@ fn build_eyebrow(side: float, target: Surface) -> Surface {
         x_base = side * (0.0155 + 0.0410 * u);
         arch = 0.0046 * sin(u * pi * 0.88) + 0.0012 * u - 0.0046 * u * u;
         y_center = p.y_brow_eff - 0.0032 + arch;
-        head_taper = smoothstep(0.0, 0.16, u);
-        tail_taper = 1.0 - smoothstep(0.52, 1.0, u) * 0.72;
-        half_h = (0.0040 * (0.65 + 0.35 * head_taper) * tail_taper) * (1.0 - 0.15 * u);
+        head_taper = smoothstep(0.0, 0.24, u);
+        tail_taper = 1.0 - smoothstep(0.50, 1.0, u) * 0.76;
+        half_h = (0.0033 * (0.42 + 0.58 * head_taper) * tail_taper) * (1.0 - 0.14 * u);
         y_pos = y_center + v_rel * half_h;
 
         hit = raycast(target, v3(x_base, y_pos, p.z_brow + 0.05), v3(0.0, 0.0, -1.0), max_dist: 0.12);
@@ -826,11 +828,11 @@ fn build_mouth(target: Surface) -> Surface {
         n_hit = if hit.hit { hit.normal } else { v3(0.0, 0.0, 1.0) };
 
         // Smooth border feather so perimeter sits 100% flush onto `target`
-        edge_w = smoothstep(0.0, 0.18, u) * smoothstep(1.0, 0.82, u)
-               * smoothstep(0.0, 0.18, v) * smoothstep(1.0, 0.82, v);
+        edge_w = smoothstep(0.0, 0.28, u) * smoothstep(1.0, 0.72, u)
+               * smoothstep(0.0, 0.28, v) * smoothstep(1.0, 0.72, v);
 
-        // Graceful M-shaped Cupid's bow arc + subtle downward corner curve
-        y_stom_arc = y_stom_c - 0.0005 * (1.0 - smoothstep(0.0, 0.22, u_m)) - 0.0008 * (u_m * u_m);
+        // Soft organic M-shaped Cupid's bow arc + subtle lifted corners
+        y_stom_arc = y_stom_c - 0.0007 * (1.0 - smoothstep(0.0, 0.24, u_m)) + 0.0009 * (u_m * u_m);
         y_up_peak = (y_stom_c + 0.0046) + 0.0010 * sin(clamp(ax / max_f(0.004, lw * 0.28), 0.0, 1.0) * 1.5708) * (1.0 - smoothstep(lw * 0.26, lw * 0.90, ax)) - 0.0032 * (u_m * u_m);
         y_low_peak = (y_stom_c - 0.0056) + 0.0028 * (u_m * u_m);
 
@@ -839,17 +841,17 @@ fn build_mouth(target: Surface) -> Surface {
 
         // Full upper lip cushion + central tubercle (strictly positive cushions above `pos_hit` so the
         // underlying `sculpted` head mesh can NEVER poke through the stomion parting line!)
-        upper_body = 0.0034 * wendland_c2(abs(y - y_up_peak) / 0.0054) * lat_lip_w;
-        upper_tubercle = 0.0014 * kernel_ellipse_2d(ax, y, 0.0, y_stom_c + 0.0036, 0.0064, 0.0038);
+        upper_body = 0.0032 * wendland_c2(abs(y - y_up_peak) / 0.0054) * lat_lip_w;
+        upper_tubercle = 0.0013 * kernel_ellipse_2d(ax, y, 0.0, y_stom_c + 0.0036, 0.0064, 0.0038);
         // Full twin-lobed lower lip pillow
-        lower_body = 0.0040 * wendland_c2(abs(y - y_low_peak) / 0.0064) * lat_low_w;
-        lower_lobes = 0.0012 * kernel_ellipse_2d(ax, y, 0.0074, y_stom_c - 0.0052, 0.0098, 0.0048);
+        lower_body = 0.0038 * wendland_c2(abs(y - y_low_peak) / 0.0064) * lat_low_w;
+        lower_lobes = 0.0011 * kernel_ellipse_2d(ax, y, 0.0074, y_stom_c - 0.0052, 0.0098, 0.0048);
         lower_cleft = -0.00018 * kernel_ellipse_2d(ax, y, 0.0, y_stom_c - 0.0048, 0.0034, 0.0038);
         // Soft labiomental sulcus separating lower lip cleanly from chin
         sulcus_tuck = 0.0006 * wendland_c2(abs(y - (y_stom_c - 0.0155)) / 0.0072) * (1.0 - smoothstep(lw * 0.48, lw * 0.94, ax));
-        // Natural parting groove formed cleanly BETWEEN upper and lower lip cushions (stays >= 0.0!)
-        stom_fade = 1.0 - smoothstep(lw * 0.70, lw * 0.98, ax);
-        stom_valley = 1.0 - 0.86 * wendland_c2(abs(y - y_stom_arc) / 0.0024) * stom_fade;
+        // Natural gentle parting groove formed cleanly BETWEEN upper and lower lip cushions (stays >= 0.0!)
+        stom_fade = 1.0 - smoothstep(lw * 0.64, lw * 0.94, ax);
+        stom_valley = 1.0 - 0.44 * wendland_c2(abs(y - y_stom_arc) / 0.0019) * stom_fade;
         commissure_taper = 1.0 - 0.35 * kernel_ellipse_2d(ax, y, lw * 0.92, y_stom_c - 0.0006, 0.0068, 0.0052);
         // Subtle philtrum dimple & columns fading smoothly into nose base
         philtrum_w = smoothstep(y_stom_c + 0.005, y_stom_c + 0.009, y) * (1.0 - smoothstep(y_stom_c + 0.014, y_stom_c + 0.019, y));
@@ -858,8 +860,8 @@ fn build_mouth(target: Surface) -> Surface {
 
         lip_cushions = (upper_body + upper_tubercle + lower_body + lower_lobes + lower_cleft) * stom_valley * commissure_taper;
         relief = (lip_cushions - sulcus_tuck + philtral_dimple + philtral_cols) * edge_w;
-        // Always stay cleanly proud of the smooth head surface on the interior (zero poke-through!)
-        offset = max_f(0.0, relief) + 0.00042 * edge_w - 0.00010 * (1.0 - edge_w);
+        // Flush feather at the outer boundary (zero rectangular step edge)
+        offset = max_f(0.0, relief);
         add3(pos_hit, scale3(n_hit, offset))
     };
     quads = range(0, (nu - 1) * (nv - 1)) |>> fn(qi: int) -> Quad {
@@ -876,8 +878,8 @@ fn build_mouth(target: Surface) -> Surface {
     map_vertices(mouth_mesh, recompute_normals: false, field: fn(pos: Vec3, norm: Vec3, uv: uv, color: Color) -> Vertex {
         u = clamp((pos.x / max_f(0.001, hw_patch)) * 0.5 + 0.5, 0.0, 1.0);
         v = clamp((pos.y - y_min) / max_f(0.001, y_max - y_min), 0.0, 1.0);
-        interior_w = smoothstep(0.0, 0.22, u) * smoothstep(1.0, 0.78, u)
-                   * smoothstep(0.0, 0.22, v) * smoothstep(1.0, 0.78, v);
+        interior_w = smoothstep(0.0, 0.32, u) * smoothstep(1.0, 0.68, u)
+                   * smoothstep(0.0, 0.32, v) * smoothstep(1.0, 0.68, v);
         out_n = if interior_w < 0.99 {
             hit = raycast(target, v3(pos.x, pos.y, pos.z + 0.04), v3(0.0, 0.0, -1.0), max_dist: 0.08);
             if hit.hit { norm3(lerp3(hit.normal, norm, interior_w)) } else { norm }
@@ -888,31 +890,11 @@ fn build_mouth(target: Surface) -> Surface {
     })
 }
 
-/// Smooth symmetrical recessed nostril cavities tucked cleanly under the alar rims
-/// (eliminates sub-voxel aliasing bumps from carving tiny holes on the res:128 head mesh).
+/// Nostril cavities are carved as real recessed geometry in `sculpt_head_cage_features`
+/// (never faked as dark surface plugs). Kept as a no-op helper for module compatibility.
 fn build_nostrils(target: Surface) -> Surface {
-    c = rgb(0.11, 0.095, 0.088);
-    build_one = fn(side: float) -> Surface {
-        ellipsoid_solid(
-            v3(side * 0.0086, 1.6366, 0.0978),
-            v3(0.0052, 0.0034, 0.0072),
-            c,
-            subdivide: 2,
-        ) |> map_vertices(recompute_normals: true, field: fn(pos: Vec3, _n: Vec3, uv: uv, color: Color) -> Vertex {
-            // Rotate ~26 deg into natural angled teardrop nostril orientation
-            dx = pos.x - side * 0.0086;
-            dy = pos.y - 1.6366;
-            cos_a = 0.899;
-            sin_a = 0.438 * side;
-            rx = dx * cos_a - dy * sin_a;
-            ry = dx * sin_a + dy * cos_a;
-            (position: v3(side * 0.0086 + rx, 1.6366 + ry, pos.z), normal: v3(0.0, -1.0, 0.0), uv: uv, color: color)
-        })
-    };
-    // Tiny subtle dark plugs seated cleanly inside the smoothed nostril hollows
     _t = target;
-    combine([build_one(1.0), build_one(-1.0)])
-        |> material(name: "nostril_cavity", roughness: 0.92, metallic: 0.0)
+    combine([])
 }
 
 fn sculpt_head_cage_features(base_surf: Surface, preserve_eye_loops: bool = false) -> Surface {
@@ -936,8 +918,8 @@ fn sculpt_head_cage_features(base_surf: Surface, preserve_eye_loops: bool = fals
             blend: 0.0075,
             res: 96,
             seam_band: 0.011,
-            region_min: v3(-0.024, 1.622, 0.068),
-            region_max: v3(0.024, 1.698, 0.130),
+            region_min: v3(-0.028, 1.620, 0.064),
+            region_max: v3(0.028, 1.702, 0.132),
             color: human_landmarks.clay_color,
             name: "clay",
         );
@@ -987,15 +969,14 @@ fn sculpt_head_cage_features(base_surf: Surface, preserve_eye_loops: bool = fals
             (-0.0110 * orbit_bowl - 0.0095 * medial_recess + 0.0028 * brow_ridge - 0.0012 * tear_trough) * orbit_guard
         };
 
-        // --- Gentle nostril hollow sockets + soft alar-facial sulcus ---
-        // Fine nostril rim definition and symmetrical recessed cavities live in `build_nostrils`.
+        // --- Real carved nostril hollow cavities + soft alar-facial sulcus ---
         nose_mask = smoothstep(0.026, 0.015, ax) * smoothstep(1.629, 1.633, y) * (1.0 - smoothstep(1.662, 1.672, y)) * smoothstep(0.080, 0.095, z);
         columella_guard = smoothstep(0.0038, 0.0060, ax);
         t_rot_x = (ax - 0.0086) * 0.866 + (y - 1.6378) * 0.500;
         t_rot_y = -(ax - 0.0086) * 0.500 + (y - 1.6378) * 0.866;
-        t_z = (z - 0.0990) / 0.0130;
-        nostril_r = sqrt(pow(t_rot_x / 0.0056, 2.0) + pow(t_rot_y / 0.0042, 2.0) + t_z * t_z);
-        nostril_carve = (cp.nose_nostril_depth * 0.42) * columella_guard * wendland_c2(nostril_r) * nose_mask;
+        t_z = (z - 0.0985) / 0.0145;
+        nostril_r = sqrt(pow(t_rot_x / 0.0070, 2.0) + pow(t_rot_y / 0.0052, 2.0) + t_z * t_z);
+        nostril_carve = (cp.nose_nostril_depth * 0.48) * columella_guard * wendland_c2(nostril_r) * nose_mask;
         sulcus_carve = (cp.nose_sulcus_depth * 0.60) * kernel_capsule_2d(ax, y, 0.0168, 1.6468, 0.0202, 1.6372, 0.0050) * nose_mask * smoothstep(-0.15, 0.45, normal.z);
 
         // High-frequency philtrum, lip borders, stomion, and sulcus are sculpted cleanly in `build_mouth(target)`

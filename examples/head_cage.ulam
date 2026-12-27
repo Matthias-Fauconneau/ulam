@@ -301,7 +301,7 @@ fn head_cage_base_loop(res_u: int = 72) -> Loop {
 /// Builds an all-quad anatomical control cage around `human_landmarks` using smooth Catmull-Rom
 /// curves for height, half-width, and sagittal depth, one unified angular front/back blend, and
 /// a clean 4x4 spherified quad crown cap (zero fan pole, zero per-row if/else tables).
-fn make_anatomical_head_cage() -> QuadCage {
+fn make_anatomical_head_cage(bust_skirt_flare: bool = true) -> QuadCage {
     p = head_cage_proportions();
     cp = head_cage_params;
 
@@ -450,9 +450,9 @@ fn make_anatomical_head_cage() -> QuadCage {
     // Bust bottom ring dimensions (bi == 1) for matching interior 4x4 cap mapping
     h_bust = human_landmarks;
     y_bust_bot = h_bust.y_neck_base - 0.017;
-    hw_bust_bot = p.hw_neck * 1.66;
-    zf_bust_bot = p.z_throat + 0.008;
-    zb_bust_bot = p.z_nape - 0.012;
+    hw_bust_bot = if bust_skirt_flare { p.hw_neck * 1.66 } else { p.hw_neck * 0.88 };
+    zf_bust_bot = if bust_skirt_flare { p.z_throat + 0.008 } else { p.z_throat - 0.005 };
+    zb_bust_bot = if bust_skirt_flare { p.z_nape - 0.012 } else { p.z_nape + 0.005 };
     z_mid_bust_bot = 0.5 * (zb_bust_bot + zf_bust_bot);
     z_rad_bust_bot = 0.5 * (zf_bust_bot - zb_bust_bot);
 
@@ -470,12 +470,30 @@ fn make_anatomical_head_cage() -> QuadCage {
         } else {
             h_ref.y_neck_base - 0.017
         };
-        hw_b = if bi == 0 { p.hw_neck * 0.98 } else { p.hw_neck * 1.66 };
-        zf_b = if bi == 0 { p.z_throat + 0.002 } else { p.z_throat + 0.008 };
-        zb_b = if bi == 0 { p.z_nape - 0.004 } else { p.z_nape - 0.012 };
+        hw_b = if !bust_skirt_flare {
+            if bi == 0 { p.hw_neck * 0.92 } else { p.hw_neck * 0.88 }
+        } else if bi == 0 {
+            p.hw_neck * 0.98
+        } else {
+            p.hw_neck * 1.66
+        };
+        zf_b = if !bust_skirt_flare {
+            if bi == 0 { p.z_throat - 0.002 } else { p.z_throat - 0.005 }
+        } else if bi == 0 {
+            p.z_throat + 0.002
+        } else {
+            p.z_throat + 0.008
+        };
+        zb_b = if !bust_skirt_flare {
+            if bi == 0 { p.z_nape + 0.002 } else { p.z_nape + 0.005 }
+        } else if bi == 0 {
+            p.z_nape - 0.004
+        } else {
+            p.z_nape - 0.012
+        };
         z_mid_b = 0.5 * (zb_b + zf_b);
         z_rad_b = 0.5 * (zf_b - zb_b);
-        sternum_dip = if bi == 0 { -0.002 * max_f(0.0, cos_t) } else { -0.010 * max_f(0.0, cos_t) };
+        sternum_dip = if !bust_skirt_flare { 0.0 } else if bi == 0 { -0.002 * max_f(0.0, cos_t) } else { -0.010 * max_f(0.0, cos_t) };
         x_abs = if c == 0 || c == cols - 1 { 0.0 } else { sin_t * hw_b };
         x_val = if is_right { x_abs } else { -x_abs };
         v3(x_val, y_b + sternum_dip, z_mid_b + cos_t * z_rad_b)
@@ -891,11 +909,12 @@ fn build_head_cage_surface(
     include_local_loops: bool = false,
     use_face_mask: bool = true,
     eye_open_loops: bool = false,
+    bust_skirt_flare: bool = true,
 ) -> Surface {
     h = human_landmarks;
     p = head_cage_proportions();
     cp = head_cage_params;
-    base_cage = make_anatomical_head_cage();
+    base_cage = make_anatomical_head_cage(bust_skirt_flare: bust_skirt_flare);
     if !use_face_mask {
         orbital_open_loops = if eye_open_loops {
             orbit_z = p.z_brow - cp.socket_clearance + 0.018;
@@ -905,7 +924,7 @@ fn build_head_cage_surface(
                     radii: v3(0.0185, 0.0135, 0.045),
                     rings: 2,
                     scale: 0.92,
-                    depth: 0.006,
+                    depth: 0.0015,
                     crease: 0.0,
                 ),
                 (
@@ -913,7 +932,7 @@ fn build_head_cage_surface(
                     radii: v3(0.0185, 0.0135, 0.045),
                     rings: 2,
                     scale: 0.92,
-                    depth: 0.006,
+                    depth: 0.0015,
                     crease: 0.0,
                 ),
             ]
