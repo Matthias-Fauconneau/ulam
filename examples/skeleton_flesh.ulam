@@ -390,19 +390,19 @@ fn build_translucent_skin(
         color: rgb(0.92, 0.74, 0.64),
         refine: [
             // Hands (fingers)
-            (min: v3(0.490, 0.990, 0.180), max: v3(0.635, 1.180, 0.365), scale: 3),
-            (min: v3(-0.635, 0.990, 0.180), max: v3(-0.490, 1.180, 0.365), scale: 3),
+            (min: v3(0.490, 0.990, 0.180), max: v3(0.635, 1.180, 0.365), scale: 4),
+            (min: v3(-0.635, 0.990, 0.180), max: v3(-0.490, 1.180, 0.365), scale: 4),
             // Feet (toes)
-            (min: v3(0.150, -0.010, 0.085), max: v3(0.270, 0.065, 0.180), scale: 3),
-            (min: v3(-0.270, -0.010, 0.085), max: v3(-0.150, 0.065, 0.180), scale: 3),
+            (min: v3(0.150, -0.010, 0.080), max: v3(0.270, 0.065, 0.180), scale: 4),
+            (min: v3(-0.270, -0.010, 0.080), max: v3(-0.150, 0.065, 0.180), scale: 4),
         ],
         r_bridge_zones: [
             // Fingers distal to knuckles
-            (min: v3(0.485, 0.990, 0.215), max: v3(0.635, 1.160, 0.365), r_bridge: 0.004),
-            (min: v3(-0.635, 0.990, 0.215), max: v3(-0.485, 1.160, 0.365), r_bridge: 0.004),
-            // Toes distal to metatarsal heads
-            (min: v3(0.150, -0.010, 0.100), max: v3(0.270, 0.060, 0.180), r_bridge: 0.004),
-            (min: v3(-0.270, -0.010, 0.100), max: v3(-0.150, 0.060, 0.180), r_bridge: 0.004),
+            (min: v3(0.485, 0.990, 0.215), max: v3(0.635, 1.160, 0.365), r_bridge: 0.0045),
+            (min: v3(-0.635, 0.990, 0.215), max: v3(-0.485, 1.160, 0.365), r_bridge: 0.0045),
+            // Toes distal to metatarsal heads (pulled back to z=0.088 to separate pinky toe base)
+            (min: v3(0.150, -0.010, 0.088), max: v3(0.270, 0.060, 0.180), r_bridge: 0.0045),
+            (min: v3(-0.270, -0.010, 0.088), max: v3(-0.150, 0.060, 0.180), r_bridge: 0.0045),
         ],
     )
         // Smooth away fine muscle-fiber flutes & voxel stair-stepping while preserving silhouette
