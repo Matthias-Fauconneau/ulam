@@ -99,21 +99,21 @@ fn build_head_neck_muscles() -> Surface {
         // Aligned to refitted skull inside head_envelope (torso centered on Z = 0)
         scm_stern = make_muscle(
             v3(sign * 0.048, 1.690, -0.002),
-            v3(sign * 0.018, 1.508, 0.038),
-            0.0110, 0.0094, 0.009, 0.009, 0.45, 0.006, sign * 0.005, 0.16, 0.22,
+            v3(sign * 0.018, 1.508, 0.022),
+            0.0105, 0.0085, 0.0085, 0.008, 0.45, 0.000, sign * 0.003, 0.16, 0.22,
             v3(0.0, 0.0, 1.0), 10,
         );
         scm_clav = make_muscle(
             v3(sign * 0.048, 1.690, -0.002),
-            v3(sign * 0.060, 1.504, 0.034),
-            0.0095, 0.0078, 0.0085, 0.010, 0.46, 0.005, sign * 0.005, 0.16, 0.20,
+            v3(sign * 0.048, 1.504, 0.018),
+            0.0090, 0.0072, 0.008, 0.0085, 0.46, 0.000, sign * 0.003, 0.16, 0.20,
             v3(0.0, 0.0, 1.0), 11,
         );
         // Upper trapezius anchored into lower occipital / upper cervical spine down to acromion
         trap_up = make_muscle(
             v3(sign * 0.014, 1.640, -0.044),
             v3(sign * 0.184, 1.502, -0.036),
-            0.0140, 0.0100, 0.011, 0.013, 0.56, -0.006, -sign * 0.008, 0.14, 0.14,
+            0.0125, 0.0090, 0.010, 0.012, 0.58, -0.006, -sign * 0.012, 0.14, 0.14,
             v3(0.0, 0.0, -1.0), 12,
         );
         // Subtle masseter (jaw muscle pad, seated on refitted mandibular ramus)
@@ -306,30 +306,30 @@ fn build_torso_muscles() -> Surface {
             v3(0.0, 0.0, 1.0), 73, 10, 10,
         );
 
-        // Rectus abdominis (tucked inward to match human.usdc tapered chest-to-waist profile)
-        ab1 = make_muscle(v3(sign * 0.025, 1.348, 0.044), v3(sign * 0.025, 1.258, 0.042), 0.028, 0.010, 0.020, 0.020, 0.50, 0.003, 0.0, 0.10, 0.10, v3(0.0, 0.0, 1.0), 23, 12, 10);
-        ab2 = make_muscle(v3(sign * 0.025, 1.270, 0.042), v3(sign * 0.024, 1.180, 0.038), 0.028, 0.010, 0.020, 0.020, 0.50, 0.003, 0.0, 0.10, 0.10, v3(0.0, 0.0, 1.0), 24, 12, 10);
-        ab3 = make_muscle(v3(sign * 0.024, 1.192, 0.038), v3(sign * 0.022, 1.098, 0.032), 0.027, 0.010, 0.020, 0.018, 0.50, 0.003, 0.0, 0.10, 0.10, v3(0.0, 0.0, 1.0), 25, 12, 10);
-        ab4 = make_muscle(v3(sign * 0.022, 1.112, 0.032), v3(sign * 0.016, 0.960, 0.018), 0.024, 0.010, 0.018, 0.012, 0.36, 0.003, 0.0, 0.10, 0.18, v3(0.0, 0.0, 1.0), 26, 12, 12);
+        // Rectus abdominis (gently seated forward; fascia ab_upper/ab_lower kept slim to avoid midline bulge)
+        ab1 = make_muscle(v3(sign * 0.025, 1.348, 0.048), v3(sign * 0.025, 1.258, 0.046), 0.028, 0.011, 0.020, 0.020, 0.50, 0.003, 0.0, 0.10, 0.10, v3(0.0, 0.0, 1.0), 23, 12, 10);
+        ab2 = make_muscle(v3(sign * 0.025, 1.270, 0.046), v3(sign * 0.024, 1.180, 0.042), 0.028, 0.011, 0.020, 0.020, 0.50, 0.003, 0.0, 0.10, 0.10, v3(0.0, 0.0, 1.0), 24, 12, 10);
+        ab3 = make_muscle(v3(sign * 0.024, 1.192, 0.042), v3(sign * 0.022, 1.098, 0.036), 0.027, 0.011, 0.020, 0.018, 0.50, 0.003, 0.0, 0.10, 0.10, v3(0.0, 0.0, 1.0), 25, 12, 10);
+        ab4 = make_muscle(v3(sign * 0.022, 1.112, 0.036), v3(sign * 0.016, 0.960, 0.018), 0.024, 0.010, 0.018, 0.012, 0.36, 0.003, 0.0, 0.10, 0.18, v3(0.0, 0.0, 1.0), 26, 12, 12);
 
         // External obliques: broad 3-band diagonal fan closing the trough next to rectus abdominis
-        // Sweeps inward-and-downward from lower ribs/serratus interdigitation to linea semilunaris / iliac crest.
+        // Shifted forward anteriorly & tucked laterally posteriorly to match human.usdc torso cross-section.
         oblique_ant = make_muscle(
-            v3(sign * 0.102, 1.326, 0.024),
-            v3(sign * 0.064, 1.124, 0.034),
-            0.032, 0.018, 0.019, 0.018, 0.46, 0.008, sign * 0.006, 0.10, 0.18,
+            v3(sign * 0.100, 1.326, 0.046),
+            v3(sign * 0.064, 1.124, 0.046),
+            0.032, 0.018, 0.019, 0.018, 0.46, 0.008, sign * 0.004, 0.10, 0.18,
             v3(0.0, 0.0, 1.0), 27, 14, 12, 0.14,
         );
         oblique_mid = make_muscle(
-            v3(sign * 0.114, 1.300, -0.002),
-            v3(sign * 0.088, 1.096, 0.018),
-            0.032, 0.024, 0.020, 0.020, 0.48, 0.008, sign * 0.008, 0.12, 0.16,
+            v3(sign * 0.110, 1.300, 0.014),
+            v3(sign * 0.084, 1.096, 0.026),
+            0.030, 0.022, 0.019, 0.019, 0.48, 0.008, sign * 0.004, 0.12, 0.16,
             v3(0.0, 0.0, 1.0), 28, 14, 12, 0.14,
         );
         oblique_post = make_muscle(
-            v3(sign * 0.120, 1.272, -0.038),
-            v3(sign * 0.106, 1.088, -0.012),
-            0.026, 0.032, 0.018, 0.018, 0.50, 0.006, sign * 0.006, 0.14, 0.16,
+            v3(sign * 0.106, 1.272, -0.038),
+            v3(sign * 0.094, 1.088, -0.014),
+            0.024, 0.022, 0.017, 0.017, 0.50, 0.004, sign * 0.002, 0.14, 0.16,
             v3(0.0, 0.0, 1.0), 74, 12, 12, 0.12,
         );
 
@@ -414,8 +414,8 @@ fn build_arm_muscles() -> Surface {
         bicep = make_muscle(v3(sign * 0.214, 1.456, -0.016), v3(sign * 0.394, 1.274, -0.010), 0.0175, 0.0190, 0.009, 0.007, 0.52, 0.006, 0.0, 0.18, 0.20, v3(0.0, 0.0, 1.0), 43);
 
         // Triceps brachii (posterior upper arm extensor)
-        tricep_l = make_muscle(v3(sign * 0.210, 1.460, -0.052), v3(sign * 0.394, 1.272, -0.036), 0.022, 0.023, 0.011, 0.009, 0.44, -0.020, -sign * 0.004, 0.16, 0.22, v3(0.0, 0.0, 1.0), 44);
-        tricep_o = make_muscle(v3(sign * 0.222, 1.424, -0.046), v3(sign * 0.400, 1.274, -0.030), 0.020, 0.020, 0.010, 0.009, 0.42, -0.016, sign * 0.008, 0.14, 0.24, v3(0.0, 0.0, 1.0), 45);
+        tricep_l = make_muscle(v3(sign * 0.210, 1.460, -0.052), v3(sign * 0.394, 1.272, -0.036), 0.023, 0.024, 0.012, 0.009, 0.44, -0.012, -sign * 0.004, 0.16, 0.22, v3(0.0, 0.0, 1.0), 44);
+        tricep_o = make_muscle(v3(sign * 0.222, 1.424, -0.046), v3(sign * 0.400, 1.274, -0.030), 0.021, 0.021, 0.011, 0.009, 0.42, -0.010, sign * 0.008, 0.14, 0.24, v3(0.0, 0.0, 1.0), 45);
 
         // Forearm bellies tapering crisply into wrist tendons
         brachiorad = make_muscle(v3(sign * 0.390, 1.284, -0.002), v3(sign * 0.536, 1.148, 0.175), 0.0158, 0.0167, 0.008, 0.005, 0.32, 0.008, sign * 0.010, 0.14, 0.30, v3(0.0, 0.0, 1.0), 46);
@@ -433,7 +433,7 @@ fn build_leg_muscles() -> Surface {
     build_side = fn(sign: float) -> Surface {
         // Aligned to examples/human.usdc A-pose: hip (±0.110,1.005,-0.036) -> knee (±0.156,0.538,-0.006) -> ankle (±0.210,0.078,-0.034)
         glute_max = make_muscle(
-            v3(sign * 0.044, 1.090, -0.100),
+            v3(sign * 0.032, 1.090, -0.100),
             v3(sign * 0.148, 0.848, -0.038),
             0.068, 0.052, 0.034, 0.018, 0.44, -0.034, sign * 0.014, 0.12, 0.22,
             v3(0.0, 0.0, -1.0), 50, 16, 14,
@@ -450,8 +450,8 @@ fn build_leg_muscles() -> Surface {
         vast_lat = make_muscle(v3(sign * 0.144, 0.952, -0.016), v3(sign * 0.172, 0.578, 0.016), 0.039, 0.042, 0.016, 0.014, 0.48, 0.012, sign * 0.020, 0.12, 0.20, v3(0.0, 0.0, 1.0), 53, 14, 16);
         vast_med = make_muscle(v3(sign * 0.110, 0.910, -0.004), v3(sign * 0.140, 0.570, 0.016), 0.033, 0.035, 0.014, 0.015, 0.68, 0.014, -sign * 0.016, 0.12, 0.14, v3(0.0, 0.0, 1.0), 54, 14, 14);
 
-        // Medial adductors filling inner thigh cleanly (extended slightly posteriorly toward gracilis line)
-        adductor = make_muscle(v3(sign * 0.044, 0.938, -0.006), v3(sign * 0.122, 0.620, -0.020), 0.036, 0.036, 0.019, 0.013, 0.42, -0.006, -sign * 0.016, 0.12, 0.22, v3(0.0, 0.0, 1.0), 55, 14, 14);
+        // Medial adductors filling inner thigh cleanly (extended medially & anteriorly to close lower inner-thigh gap)
+        adductor = make_muscle(v3(sign * 0.044, 0.938, -0.006), v3(sign * 0.104, 0.610, 0.002), 0.038, 0.038, 0.019, 0.014, 0.44, 0.000, -sign * 0.014, 0.12, 0.22, v3(0.0, 0.0, 1.0), 55, 14, 14);
 
         // Hamstrings (balanced medial-vs-posterior depth matching human.usdc thigh contour)
         ham_lat = make_muscle(v3(sign * 0.092, 0.930, -0.046), v3(sign * 0.178, 0.496, -0.026), 0.032, 0.030, 0.014, 0.009, 0.46, -0.018, sign * 0.006, 0.14, 0.26, v3(0.0, 0.0, 1.0), 56, 14, 16);
@@ -647,12 +647,16 @@ fn build_translucent_skin(
     skin_tex = texture(width: 16, height: 16, eval: fn(u: float, v: float) -> (color: Color, alpha: float) {
         (color: skin_color, alpha: alpha_val)
     });
-    // Single watertight morph_wrap over body + inset head_envelope (no neck seam).
+    // Hybrid skin pipeline:
+    // - Body + lower neck use watertight morph_wrap_mesh (soft-tissue bridging across torso/limbs).
+    // - Head + face + ears render directly as a crisp subdivided Catmull-Clark quad surface
+    //   (`build_crisp_head_skin`) with zero voxelization or 9 mm remesh blur, preserving 1-3 mm
+    //   eyelid, nostril, lip/stomion, philtrum, and ear cartilage relief.
     head_core = build_head_envelope(head_cage_scale, head_cage_y_off, head_cage_z_off, t_skin);
-    mesh = morph_wrap_mesh(
+    body_mesh = morph_wrap_mesh(
         combine([ecorche_body, head_core]),
         min: v3(-0.640, -0.016, -0.180),
-        max: v3(0.640, 1.880, 0.370),
+        max: v3(0.640, 1.900, 0.370),
         res_x: int(skin_res * 1.15),
         res_y: int(skin_res * 1.80),
         res_z: int(skin_res * 0.52),
@@ -661,14 +665,14 @@ fn build_translucent_skin(
         floor_y: 0.0,
         color: skin_color,
         refine: [
-            (min: v3(-0.105, 1.595, -0.125), max: v3(0.105, 1.860, 0.130), scale: 3),
+            (min: v3(-0.105, 1.595, -0.125), max: v3(0.105, 1.885, 0.130), scale: 2),
             (min: v3(0.490, 0.990, 0.180), max: v3(0.635, 1.180, 0.365), scale: 4),
             (min: v3(-0.635, 0.990, 0.180), max: v3(-0.490, 1.180, 0.365), scale: 4),
             (min: v3(0.150, -0.010, 0.080), max: v3(0.270, 0.065, 0.180), scale: 4),
             (min: v3(-0.270, -0.010, 0.080), max: v3(-0.150, 0.065, 0.180), scale: 4),
         ],
         r_bridge_zones: [
-            (min: v3(-0.105, 1.595, -0.125), max: v3(0.105, 1.860, 0.130), r_bridge: r_bridge_head),
+            (min: v3(-0.105, 1.595, -0.125), max: v3(0.105, 1.885, 0.130), r_bridge: r_bridge_head),
             (min: v3(0.485, 0.990, 0.215), max: v3(0.635, 1.160, 0.365), r_bridge: 0.0045),
             (min: v3(-0.635, 0.990, 0.215), max: v3(-0.485, 1.160, 0.365), r_bridge: 0.0045),
             (min: v3(0.150, -0.010, 0.088), max: v3(0.270, 0.060, 0.180), r_bridge: 0.0045),
@@ -697,6 +701,23 @@ fn build_translucent_skin(
             },
         )
         |> smooth_mesh(iterations: 8, strength: 0.52, weight: soft_weight)
+        |> split_by_region(region: fn(pos: Vec3) -> string {
+            if pos.y > 1.615 && abs(pos.x) < 0.125 {
+                "hidden_head"
+            } else {
+                "body"
+            }
+        });
+    body_only = combine(parts(body_mesh) |>> fn(p: Surface) -> Surface {
+        if part_name(p) == "body" { p } else { combine([]) }
+    });
+    head_skin = build_crisp_head_skin(
+        head_cage_scale,
+        head_cage_y_off,
+        head_cage_z_off,
+        skin_color,
+    );
+    mesh = combine([body_only, head_skin])
         |> merge_submeshes(name: "skin");
     if is_opaque {
         mesh |> material(roughness: 0.48, metallic: 0.0, alpha_mode: "OPAQUE", name: "skin")
@@ -719,7 +740,7 @@ fn fascia_fat_field(point: Vec3) -> float {
     p = v3(ax, point.y, point.z);
 
     // 1. Neck fascia (facial envelope now provided by smooth Catmull-Clark `build_head_envelope`)
-    neck_platysma = scalis_segment(p, v3(0.000, 1.630, 0.040), v3(0.000, 1.512, 0.020), 0.0182, 0.0228);
+    neck_platysma = scalis_segment(p, v3(0.000, 1.630, 0.034), v3(0.000, 1.512, 0.016), 0.0165, 0.0205);
     neck_trap_fill = scalis_segment(p, v3(0.000, 1.514, -0.040), v3(0.000, 1.658, -0.022), 0.0385, 0.0320)
         + scalis_segment(p, v3(0.028, 1.564, -0.036), v3(0.132, 1.512, -0.028), 0.0289, 0.0243);
 
@@ -728,9 +749,9 @@ fn fascia_fat_field(point: Vec3) -> float {
     deltopec_bridge = scalis_segment(p, v3(0.118, 1.484, 0.002), v3(0.174, 1.436, -0.004), 0.0220, 0.0215);
     pec_bridge = scalis_segment(p, v3(0.024, 1.442, 0.038), v3(0.168, 1.430, 0.004), 0.0288, 0.0250);
     subpec_bridge = scalis_segment(p, v3(0.034, 1.372, 0.034), v3(0.120, 1.344, 0.008), 0.0240, 0.0220);
-    ab_upper = scalis_segment(p, v3(0.000, 1.376, 0.030), v3(0.000, 1.202, 0.026), 0.0595, 0.0546);
-    ab_lower = scalis_segment(p, v3(0.000, 1.202, 0.026), v3(0.000, 0.990, 0.016), 0.0546, 0.0521);
-    ab_oblique_fill = scalis_segment(p, v3(0.066, 1.334, 0.014), v3(0.074, 1.065, 0.012), 0.0286, 0.0319);
+    ab_upper = scalis_segment(p, v3(0.000, 1.376, 0.032), v3(0.000, 1.202, 0.028), 0.0550, 0.0500);
+    ab_lower = scalis_segment(p, v3(0.000, 1.202, 0.028), v3(0.000, 0.990, 0.016), 0.0500, 0.0490);
+    ab_oblique_fill = scalis_segment(p, v3(0.082, 1.334, 0.032), v3(0.076, 1.065, 0.018), 0.0286, 0.0300);
     inguinal_bridge = scalis_segment(p, v3(0.000, 0.990, 0.016), v3(0.091, 1.032, 0.004), 0.0304, 0.0258);
 
     // 3. Lateral flank & axilla bridges (tucked posteriorly to avoid anterior shoulder/chest overhang)
@@ -761,7 +782,7 @@ fn fascia_fat_field(point: Vec3) -> float {
     // 4. Posterior trunk bridge
     back_upper = scalis_segment(p, v3(0.060, 1.422, -0.092), v3(0.186, 1.434, -0.060), 0.030, 0.028);
     scap_post_bridge = scalis_segment(p, v3(0.088, 1.474, -0.092), v3(0.192, 1.462, -0.064), 0.026, 0.026);
-    lumbar_sheet = scalis_segment(p, v3(0.000, 1.342, -0.075), v3(0.000, 1.044, -0.070), 0.034, 0.036);
+    lumbar_sheet = scalis_segment(p, v3(0.000, 1.342, -0.075), v3(0.000, 0.950, -0.072), 0.034, 0.030);
     lumbar_lat = scalis_segment(p, v3(0.058, 1.320, -0.078), v3(0.066, 1.150, -0.072), 0.028, 0.026);
     glute_bridge = scalis_arc(
         p,
@@ -779,7 +800,9 @@ fn fascia_fat_field(point: Vec3) -> float {
     // 5. Continuous lateral limb fascia aligned to human.usdc A-pose
     it_band = scalis_segment(p, v3(0.107, 1.084, -0.010), v3(0.164, 0.538, -0.006), 0.0454, 0.0302);
     ant_thigh_bridge = scalis_segment(p, v3(0.066, 0.960, 0.022), v3(0.114, 0.720, 0.014), 0.028, 0.024);
+    medial_thigh_bridge = scalis_segment(p, v3(0.076, 0.920, 0.002), v3(0.120, 0.580, 0.004), 0.024, 0.020);
     popliteal_bridge = scalis_segment(p, v3(0.156, 0.562, -0.034), v3(0.162, 0.440, -0.046), 0.034, 0.032);
+    upper_arm_bridge = scalis_segment(p, v3(0.206, 1.466, -0.032), v3(0.394, 1.270, -0.024), 0.032, 0.024);
     elbow_bridge = scalis_segment(p, v3(0.388, 1.286, -0.012), v3(0.418, 1.246, 0.014), 0.024, 0.022);
 
     // 6. Load-bearing palmar, ankle/malleolus/Achilles & plantar fat pads aligned to human.usdc hands & feet
@@ -821,9 +844,132 @@ fn fascia_fat_field(point: Vec3) -> float {
         + infraclav_bridge + deltopec_bridge + pec_bridge + subpec_bridge + ab_upper + ab_lower + ab_oblique_fill + inguinal_bridge
         + axilla_bridge + flank_bridge + iliac_hip
         + back_upper + scap_post_bridge + lumbar_sheet + lumbar_lat + glute_bridge + infraglute_ham
-        + it_band + ant_thigh_bridge + popliteal_bridge + elbow_bridge
+        + it_band + ant_thigh_bridge + medial_thigh_bridge + popliteal_bridge + upper_arm_bridge + elbow_bridge
         + palm_pad + ankle_bridge + achilles_bridge + instep_pad + heel_pad + arch_pad + ball_pad
         + mirror_ing + mirror_iliac + mirror_glute
+}
+
+fn build_head_envelope_ears(ear_color: Color = rgb(0.92, 0.74, 0.64), detail_subdivide: int = 1) -> Surface {
+    ear_ellipsoid = fn(center: Vec3, radii: Vec3) -> Surface {
+        cage_to_surface(
+            make_quad_ellipsoid_cage(center, radii, segments: 12, rings: 8),
+            subdivide: detail_subdivide,
+            color: ear_color,
+            name: "head_envelope",
+        )
+    };
+    make_side = fn(sign: float) -> Surface {
+        // Canonical head_cage coordinates (transformed alongside the cage).
+        // Layered pinna shell + rolled helix rim + antihelix ridge + lobule + tragus nub.
+        pinna = ear_ellipsoid(v3(sign * 0.066, 1.665, -0.023), v3(0.007, 0.025, 0.015));
+        helix_top = ear_ellipsoid(v3(sign * 0.070, 1.682, -0.023), v3(0.006, 0.009, 0.011));
+        helix_back = ear_ellipsoid(v3(sign * 0.072, 1.665, -0.032), v3(0.006, 0.018, 0.007));
+        antihelix = ear_ellipsoid(v3(sign * 0.070, 1.665, -0.025), v3(0.005, 0.014, 0.007));
+        tragus = ear_ellipsoid(v3(sign * 0.069, 1.660, -0.013), v3(0.004, 0.006, 0.005));
+        lobule = ear_ellipsoid(v3(sign * 0.066, 1.644, -0.021), v3(0.007, 0.009, 0.009));
+        combine([pinna, helix_top, helix_back, antihelix, tragus, lobule])
+    };
+    combine([make_side(1.0), make_side(-1.0)])
+}
+
+/// Direct high-resolution Catmull-Clark head skin with explicit 1-3 mm facial anatomy relief
+/// (orbital pockets, eyelid rims, alar wings/nostrils, vermilion border, philtrum, stomion crease,
+/// and rolled ear cartilage). Never passes through morph_wrap_mesh or remesh_isotropic.
+fn build_crisp_head_skin(
+    head_cage_scale: float,
+    head_cage_y_off: float,
+    head_cage_z_off: float,
+    skin_color: Color,
+) -> Surface {
+    s = head_cage_scale;
+    // Canonical head_cage landmarks mapped directly into world space
+    y_subnasale = head_envelope_y(1.6295, s, head_cage_y_off);
+    z_subnasale = head_envelope_z(0.0984, s, head_cage_z_off);
+    y_tip = head_envelope_y(1.6479, s, head_cage_y_off);
+    z_tip = head_envelope_z(0.1153, s, head_cage_z_off);
+    y_upper_lip = head_envelope_y(1.6235, s, head_cage_y_off);
+    z_upper_lip = head_envelope_z(0.1002, s, head_cage_z_off);
+    y_stomion = head_envelope_y(1.6155, s, head_cage_y_off);
+    y_lower_lip = head_envelope_y(1.6052, s, head_cage_y_off);
+    y_mentolabial = head_envelope_y(1.5930, s, head_cage_y_off);
+    y_glabella = head_envelope_y(1.7026, s, head_cage_y_off);
+    // Refitted eyeball centers (aligns sockets & eyelid rims directly to build_eyeballs())
+    eye_x = 0.032;
+    eye_y = 1.730;
+    eye_z = 0.072;
+
+    head_mesh = build_head_cage_surface(subdivide: 3, include_local_loops: true)
+        |> map_vertices(
+            recompute_normals: true,
+            field: fn(pos: Vec3, norm: Vec3, _uv: uv, _color: Color) -> (position: Vec3, color: Color) {
+                wx = pos.x * s;
+                wy = head_envelope_y(pos.y, s, head_cage_y_off);
+                wz = head_envelope_z(pos.z, s, head_cage_z_off);
+                ax = abs(wx);
+
+                // Smoothly taper neck base slightly inward below mandible so it blends cleanly
+                // with the morph_wrap body/neck collar without a sharp floating skirt.
+                neck_tuck = smoothstep(1.620, 1.595, wy) * 0.0025;
+
+                // 1) Eye socket recesses & crisp upper/lower eyelid rims around refitted eyeballs
+                front_eye = smoothstep(eye_z - 0.025, eye_z + 0.005, wz);
+                socket_d = kernel_ellipse_2d(ax, wy, eye_x, eye_y, 0.020, 0.015);
+                upper_lid = kernel_ellipse_2d(ax, wy, eye_x, eye_y + 0.0068, 0.016, 0.0038) * 0.0026;
+                lower_lid = kernel_ellipse_2d(ax, wy, eye_x, eye_y - 0.0072, 0.015, 0.0034) * 0.0020;
+                palpebral_slit = kernel_ellipse_2d(ax, wy, eye_x, eye_y + 0.0005, 0.0125, 0.0028) * 0.0035;
+                eye_disp = (-socket_d * 0.0032 + upper_lid + lower_lid - palpebral_slit) * front_eye;
+
+                // 2) Superciliary brow ridge highlight
+                brow_disp = kernel_ellipse_2d(ax, wy, 0.028, y_glabella + 0.008, 0.030, 0.0075)
+                    * smoothstep(0.065, 0.090, wz) * 0.0020;
+
+                // 3) Alar wings, alar-facial crease, and carved nostril pockets
+                front_nose = smoothstep(z_subnasale - 0.020, z_subnasale + 0.002, wz);
+                alar_wing = kernel_ellipse_2d(ax, wy, 0.0125, y_subnasale + 0.0045, 0.0065, 0.0058) * 0.0022;
+                alar_crease = kernel_ellipse_2d(ax, wy, 0.0185, y_subnasale + 0.0060, 0.0042, 0.0070) * 0.0018;
+                nostril = kernel_ellipse_2d(ax, wy, 0.0078, y_subnasale + 0.0012, 0.0038, 0.0030) * 0.0036;
+                nose_disp = (alar_wing - alar_crease - nostril) * front_nose;
+
+                // 4) Vermilion border, philtrum columns, tubercles, and sharp stomion crease
+                front_mouth = smoothstep(z_upper_lip - 0.022, z_upper_lip - 0.002, wz);
+                lip_span = smoothstep(0.034, 0.012, ax);
+                upper_vermilion = kernel_ellipse_2d(ax, wy, 0.0, y_upper_lip, 0.026, 0.0048) * 0.0018;
+                lower_vermilion = kernel_ellipse_2d(ax, wy, 0.0, y_lower_lip, 0.024, 0.0054) * 0.0022;
+                stomion_groove = kernel_ellipse_2d(ax, wy, 0.0, y_stomion, 0.027, 0.0024) * 0.0032;
+                philtrum_y = 0.5 * (y_upper_lip + y_subnasale);
+                philtrum_groove = kernel_ellipse_2d(ax, wy, 0.0, philtrum_y, 0.0035, 0.0060) * 0.0014;
+                philtrum_ridge = kernel_ellipse_2d(ax, wy, 0.0048, philtrum_y, 0.0025, 0.0060) * 0.0012;
+                labiomental = kernel_ellipse_2d(ax, wy, 0.0, y_mentolabial, 0.020, 0.0045) * 0.0014;
+                mouth_disp = (upper_vermilion + lower_vermilion - stomion_groove - philtrum_groove + philtrum_ridge - labiomental) * front_mouth * lip_span;
+
+                disp = eye_disp + brow_disp + nose_disp + mouth_disp - neck_tuck;
+                (
+                    position: v3(
+                        wx + norm.x * disp,
+                        wy + norm.y * disp,
+                        wz + norm.z * disp,
+                    ),
+                    color: skin_color,
+                )
+            },
+        );
+
+    ears = build_head_envelope_ears(skin_color, detail_subdivide: 2)
+        |> map_vertices(
+            recompute_normals: true,
+            field: fn(pos: Vec3, _norm: Vec3, _uv: uv, color: Color) -> (position: Vec3, color: Color) {
+                (
+                    position: v3(
+                        pos.x * s,
+                        head_envelope_y(pos.y, s, head_cage_y_off),
+                        head_envelope_z(pos.z, s, head_cage_z_off),
+                    ),
+                    color: color,
+                )
+            },
+        );
+
+    combine([head_mesh, ears])
 }
 
 fn build_head_envelope(
@@ -832,7 +978,10 @@ fn build_head_envelope(
     head_cage_z_off: float,
     skin_inset: float = 0.0,
 ) -> Surface {
-    build_head_cage_surface(subdivide: 2, include_local_loops: true)
+    combine([
+        build_head_cage_surface(subdivide: 2, include_local_loops: true),
+        build_head_envelope_ears(),
+    ])
         |> map_vertices(
             recompute_normals: true,
             field: fn(pos: Vec3, norm: Vec3, _uv: uv, color: Color) -> (position: Vec3, color: Color) {
@@ -1011,29 +1160,29 @@ fn apply_regional_soft_tissue_fit(surface: Surface) -> Surface {
             nx3 = if w_calf > 0.0 { lerp(nx2, ca_x + (nx2 - ca_x) * 0.998, w_calf) } else { nx2 };
             nz3 = if w_calf > 0.0 { lerp(nz2, ca_z + (nz2 - ca_z) * 0.998, w_calf) } else { nz2 };
 
-            // Pelvis: pelvis_scale_x = 0.84, front_z = -0.002, back_z = -0.006
+            // Pelvis: pelvis_scale_x = 0.84, front_z = +0.006 (-0.002 + 0.008 from fit_anatomy), back_z = -0.006
             w_pelv = smoothstep(0.88, 0.94, py) * smoothstep(1.14, 1.08, py) * smoothstep(0.24, 0.17, ax);
             nx4 = if w_pelv > 0.0 { nx3 * lerp(1.0, 0.84, w_pelv) } else { nx3 };
             nz4 = if w_pelv > 0.0 {
-                nz3 + (-0.002 * smoothstep(-0.02, 0.05, nz3) - 0.006 * smoothstep(0.02, -0.05, nz3)) * w_pelv
+                nz3 + (0.006 * smoothstep(-0.02, 0.05, nz3) - 0.006 * smoothstep(0.02, -0.05, nz3)) * w_pelv
             } else {
                 nz3
             };
 
-            // Chest: chest_scale_x = 0.965, front_z = +0.008, back_z = -0.014
+            // Chest: chest_scale_x = 0.965, front_z = +0.024 (+0.008 + 0.016 from fit_anatomy), back_z = -0.014
             w_chest = smoothstep(1.28, 1.33, py) * smoothstep(1.52, 1.47, py) * smoothstep(0.22, 0.17, ax);
             nx5 = if w_chest > 0.0 { nx4 * lerp(1.0, 0.965, w_chest) } else { nx4 };
             nz5 = if w_chest > 0.0 {
-                nz4 + (0.008 * smoothstep(-0.02, 0.05, nz4) - 0.014 * smoothstep(0.02, -0.05, nz4)) * w_chest
+                nz4 + (0.024 * smoothstep(-0.02, 0.05, nz4) - 0.014 * smoothstep(0.02, -0.05, nz4)) * w_chest
             } else {
                 nz4
             };
 
-            // Abdomen: abdomen_scale_x = 0.998, front_z = 0.0, back_z = +0.012
+            // Abdomen: abdomen_scale_x = 0.998, front_z = 0.0, back_z = +0.015 (+0.012 + 0.003 from fit_anatomy)
             w_ab = smoothstep(1.08, 1.13, py) * smoothstep(1.33, 1.28, py) * smoothstep(0.20, 0.15, ax);
             nx6 = if w_ab > 0.0 { nx5 * lerp(1.0, 0.998, w_ab) } else { nx5 };
             nz6 = if w_ab > 0.0 {
-                nz5 + (0.012 * smoothstep(0.02, -0.04, nz5)) * w_ab
+                nz5 + (0.015 * smoothstep(0.02, -0.04, nz5)) * w_ab
             } else {
                 nz5
             };
@@ -1061,9 +1210,9 @@ fn main(
     skin_transmission: float = 0.72,
     r_bridge_body: float = 0.0190,
     r_bridge_head: float = 0.0075,
-    head_cage_scale: float = 1.00,
-    head_cage_y_off: float = 0.042,
-    head_cage_z_off: float = 0.018,
+    head_cage_scale: float = 1.02,
+    head_cage_y_off: float = 0.048,
+    head_cage_z_off: float = 0.022,
     t_skin: float = 0.0060,
     fat_glute: float = 0.008,
     fat_abdomen: float = 0.002,

@@ -40,6 +40,11 @@ name = "diagnose_anatomy"
 path = "src/bin/diagnose_anatomy.rs"
 required-features = ["fit"]
 
+[[bin]]
+name = "fit_head"
+path = "src/bin/fit_head.rs"
+required-features = ["fit"]
+
 [dependencies]
 chumsky = '*'
 ariadne = '*'
