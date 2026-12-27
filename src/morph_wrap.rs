@@ -439,18 +439,99 @@ pub fn morph_wrap_surface_adaptive(
 		}
 	}
 
-	// Exterior EDT (distance from each solid voxel to nearest true exterior voxel)
-	let mut d_out_sq: Vec<f32> = dilated.iter().map(|&in_d| if in_d { INF } else { 0.0 }).collect();
+	// Sub-voxel boundary distance seeding eliminates binary-mask voxel stair-stepping
+	// and outward rounding puffing on shallow-curved domes (e.g., lateral temples/cranium).
+	// On each side of a sign change in `d_mesh - r_b`, estimate the exact perpendicular
+	// distance to the continuous zero-isosurface from the minimum edge-interpolated crossing
+	// along the 6 cardinal neighbors.
+	let r_at = |idx: usize| -> f32 {
+		r_local.as_ref().map(|rl| rl[idx]).unwrap_or(r_bridge_default)
+	};
+	let mut d_out_sq = vec![INF; total];
+	let mut d_in_sq = vec![INF; total];
+	let mut seed_boundary = |ix: usize, iy: usize, iz: usize| {
+		let idx = ix * stride_x + iy * stride_y + iz;
+		let is_solid = dilated[idx];
+		let s_self = min_d2[idx].sqrt() - r_at(idx);
+		let mut min_dist = INF;
+		let mut found_cross = false;
+
+		let mut check_neighbor = |nix: usize, niy: usize, niz: usize, step: f32| {
+			let nidx = nix * stride_x + niy * stride_y + niz;
+			if dilated[nidx] == is_solid {
+				return;
+			}
+			found_cross = true;
+			let s_nbr = min_d2[nidx].sqrt() - r_at(nidx);
+			let denom = (s_nbr - s_self).abs();
+			let frac = if denom > 1e-6 && s_self.is_finite() && s_nbr.is_finite() {
+				(s_self.abs() / denom).clamp(0.0, 1.0)
+			} else {
+				0.5
+			};
+			let dist = frac * step;
+			if dist < min_dist {
+				min_dist = dist;
+			}
+		};
+
+		if ix > 0 {
+			check_neighbor(ix - 1, iy, iz, xs[ix] - xs[ix - 1]);
+		}
+		if ix + 1 < nx {
+			check_neighbor(ix + 1, iy, iz, xs[ix + 1] - xs[ix]);
+		}
+		if iy > 0 {
+			check_neighbor(ix, iy - 1, iz, ys[iy] - ys[iy - 1]);
+		}
+		if iy + 1 < ny {
+			check_neighbor(ix, iy + 1, iz, ys[iy + 1] - ys[iy]);
+		}
+		if iz > 0 {
+			check_neighbor(ix, iy, iz - 1, zs[iz] - zs[iz - 1]);
+		}
+		if iz + 1 < nz {
+			check_neighbor(ix, iy, iz + 1, zs[iz + 1] - zs[iz]);
+		}
+
+		if found_cross {
+			// For a true distance field (||∇d_mesh|| = 1), `|s_self|` equals the exact
+			// perpendicular distance to the dilated boundary; clamping against `min_dist`
+			// avoids overestimating diagonal crossings while staying safe across varying `r_b`.
+			let d_perp = if s_self.is_finite() { s_self.abs() } else { min_dist };
+			let d = min_dist.min(d_perp).min(0.5 * (max_dx + max_dy + max_dz)).max(0.0);
+			let d2 = d * d;
+			if is_solid {
+				d_out_sq[idx] = d2;
+				d_in_sq[idx] = 0.0;
+			} else {
+				d_in_sq[idx] = d2;
+				d_out_sq[idx] = 0.0;
+			}
+		} else if is_solid {
+			d_in_sq[idx] = 0.0;
+		} else {
+			d_out_sq[idx] = 0.0;
+		}
+	};
+	for ix in 0..nx {
+		for iy in 0..ny {
+			for iz in 0..nz {
+				seed_boundary(ix, iy, iz);
+			}
+		}
+	}
+
+	// Exterior EDT (distance from each solid voxel to continuous dilated boundary)
 	edt_3d(&mut d_out_sq, &xs, &ys, &zs);
 
-	// Interior EDT (distance from each exterior voxel to nearest solid voxel)
-	let mut d_in_sq: Vec<f32> = dilated.iter().map(|&in_d| if in_d { 0.0 } else { INF }).collect();
+	// Interior EDT (distance from each exterior voxel to continuous dilated boundary)
 	edt_3d(&mut d_in_sq, &xs, &ys, &zs);
 
 	// Combine into exact closed signed distance with guaranteed clearance `sd <= d_mesh - thickness_local`
 	let mut sd_grid = vec![0.0f32; total];
 	for i in 0..total {
-		let r_b = r_local.as_ref().map(|rl| rl[i]).unwrap_or(r_bridge_default);
+		let r_b = r_at(i);
 		let thick = thickness_default.min(r_b * 0.9);
 		let r_erode = r_b - thick;
 		let d_to_outside = d_out_sq[i].sqrt();
@@ -530,5 +611,124 @@ pub fn morph_wrap_surface_adaptive(
 		placements: Vec::new(),
 		joints: Vec::new(),
 		skins: Vec::new(),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn make_uv_sphere(radius: f32, nu: usize, nv: usize) -> Surface {
+		let mut positions = Vec::new();
+		let mut indices = Vec::new();
+		for j in 0..=nv {
+			let v = j as f32 / nv as f32;
+			let phi = v * std::f32::consts::PI;
+			let sp = phi.sin();
+			let cp = phi.cos();
+			for i in 0..=nu {
+				let u = i as f32 / nu as f32;
+				let theta = u * 2.0 * std::f32::consts::PI;
+				positions.push([radius * sp * theta.cos(), radius * cp, radius * sp * theta.sin()]);
+			}
+		}
+		let row = nu + 1;
+		for j in 0..nv {
+			for i in 0..nu {
+				let a = (j * row + i) as u32;
+				let b = a + 1;
+				let c = a + row as u32;
+				let d = c + 1;
+				if j > 0 {
+					indices.push([a, c, b]);
+				}
+				if j + 1 < nv {
+					indices.push([b, c, d]);
+				}
+			}
+		}
+		let normals = Surface::compute_smooth_normals(&positions, &indices);
+		let colors = vec![[1.0; 3]; positions.len()];
+		Surface {
+			submeshes: vec![SubMesh {
+				positions,
+				normals,
+				tangents: Vec::new(),
+				colors,
+				uvs: Vec::new(),
+				biome_weights: Vec::new(),
+				joints: Vec::new(),
+				weights: Vec::new(),
+				skin_index: None,
+				indices,
+				material: PbrMaterial::default(),
+				texture: None,
+				sdf_info: None,
+				instance_transforms: Vec::new(),
+				instance_colors: Vec::new(),
+				instance_normals: Vec::new(),
+				instance_joints: Vec::new(),
+				instance_weights: Vec::new(),
+				zones: Vec::new(),
+			}],
+			placements: Vec::new(),
+			joints: Vec::new(),
+			skins: Vec::new(),
+		}
+	}
+
+	#[test]
+	fn test_morph_wrap_sphere_radius_and_smoothness() {
+		let r = 0.080f32;
+		let r_bridge = 0.012f32;
+		let thickness = 0.006f32;
+		let expected = r + thickness;
+		let sphere = make_uv_sphere(r, 40, 24);
+		let wrapped = morph_wrap_surface(
+			&sphere,
+			[-0.12, -0.12, -0.12],
+			[0.12, 0.12, 0.12],
+			[40, 40, 40],
+			r_bridge,
+			thickness,
+			None,
+			[1.0; 3],
+		);
+		let sm = &wrapped.submeshes[0];
+		assert!(!sm.positions.is_empty());
+		let mut sum = 0.0f64;
+		let mut max_err = 0.0f32;
+		let mut radii = Vec::with_capacity(sm.positions.len());
+		for p in &sm.positions {
+			let rad = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+			radii.push(rad);
+			sum += rad as f64;
+			let err = (rad - expected).abs();
+			if err > max_err {
+				max_err = err;
+			}
+		}
+		let mean = (sum / radii.len() as f64) as f32;
+		let var: f32 = radii.iter().map(|&rad| (rad - mean) * (rad - mean)).sum::<f32>() / radii.len() as f32;
+		let std_dev = var.sqrt();
+		eprintln!(
+			"sphere wrap: expected={:.5} mean={:.5} (bias={:+.2} mm) std={:.2} mm max_err={:.2} mm",
+			expected,
+			mean,
+			(mean - expected) * 1000.0,
+			std_dev * 1000.0,
+			max_err * 1000.0
+		);
+		assert!(
+			(mean - expected).abs() < 0.0012,
+			"mean radius {:.5} drifted too far from expected {:.5}",
+			mean,
+			expected
+		);
+		assert!(
+			std_dev < 0.0012,
+			"radial std dev {:.4} too high (binary-mask stepping)",
+			std_dev
+		);
 	}
 }

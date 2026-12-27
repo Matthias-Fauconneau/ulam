@@ -24,7 +24,7 @@ let head_cage_params = (
     cranium_ratio: 1.06252,       // upper forehead half-width / temple_width
     cheek_ratio: 0.92868,         // zygomatic cheek half-width / temple_width
     jaw_ratio: 0.88357,           // mandible/gonion half-width / cheek_width
-    neck_width_ratio: 0.92315,    // neck half-width / temple_width (decoupled from jaw_ratio)
+    neck_width_ratio: 0.68000,    // neck half-width / temple_width (decoupled from jaw_ratio)
 
     // Continuous sagittal envelope controls (anchored directly to `head_sagittal_landmarks`)
     chin_fwd: 0.00000,            // anterior chin (pogonion) offset relative to landmark
