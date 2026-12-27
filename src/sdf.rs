@@ -82,6 +82,100 @@ const CUBE_EDGES: [[usize; 2]; 12] = [
 	[0, 4], [1, 5], [2, 6], [3, 7], // Z edges
 ];
 
+/// 6 cube faces in cyclic corner order `(a, b, c, d)` paired with their
+/// corresponding edge indices `(ab, bc, cd, da)` in `CUBE_EDGES`.
+const CUBE_FACES: [([usize; 4], [usize; 4]); 6] = [
+	([0, 1, 3, 2], [0, 5, 1, 4]),   // -Z
+	([4, 5, 7, 6], [2, 7, 3, 6]),   // +Z
+	([0, 1, 5, 4], [0, 9, 2, 8]),   // -Y
+	([2, 3, 7, 6], [1, 11, 3, 10]), // +Y
+	([0, 2, 6, 4], [4, 10, 6, 8]),  // -X
+	([1, 3, 7, 5], [5, 11, 7, 9]),  // +X
+];
+
+/// Decomposes a cell's sign-changing edges into connected manifold surface sheets
+/// using the exact bilinear face asymptotic decider so adjacent cells sharing a
+/// saddle face always agree on connectivity.
+/// Returns a component ID (`0..num_components`) for each sign-changing edge (`u8::MAX` if inactive).
+fn decompose_cell_edge_components(corner_vals: &[f32; 8]) -> ([u8; 12], usize) {
+	let mut active = [false; 12];
+	let mut parent = [0u8; 12];
+	for i in 0..12 {
+		parent[i] = i as u8;
+		let [e0, e1] = CUBE_EDGES[i];
+		active[i] = (corner_vals[e0] < 0.0) != (corner_vals[e1] < 0.0);
+	}
+
+	let find = |p: &mut [u8; 12], mut x: usize| -> usize {
+		while p[x] as usize != x {
+			let px = p[x] as usize;
+			p[x] = p[px];
+			x = px;
+		}
+		x
+	};
+	let union = |p: &mut [u8; 12], a: usize, b: usize| {
+		let ra = find(p, a);
+		let rb = find(p, b);
+		if ra != rb {
+			p[rb] = ra as u8;
+		}
+	};
+
+	for &(corners, edges) in &CUBE_FACES {
+		let mut act = [0usize; 4];
+		let mut n_act = 0usize;
+		for &e in &edges {
+			if active[e] {
+				act[n_act] = e;
+				n_act += 1;
+			}
+		}
+		if n_act == 2 {
+			union(&mut parent, act[0], act[1]);
+		} else if n_act == 4 {
+			// Ambiguous saddle face: exact bilinear asymptotic decider (Nielson & Hamann 1991).
+			// Uses the saddle value of the bilinear interpolant so both adjacent cells always agree.
+			let va = corner_vals[corners[0]];
+			let vb = corner_vals[corners[1]];
+			let vc = corner_vals[corners[2]];
+			let vd = corner_vals[corners[3]];
+			let sa = va < 0.0;
+			let denom = va + vc - vb - vd;
+			let center_val = if denom.abs() > 1e-12 {
+				(va * vc - vb * vd) / denom
+			} else {
+				0.25 * (va + vb + vc + vd)
+			};
+			let center_neg = center_val < 0.0;
+			if center_neg == sa {
+				// Diagonal corners (a, c) share the center sign; isolate b and d.
+				union(&mut parent, edges[0], edges[1]);
+				union(&mut parent, edges[2], edges[3]);
+			} else {
+				// Diagonal corners (b, d) share the center sign; isolate a and c.
+				union(&mut parent, edges[3], edges[0]);
+				union(&mut parent, edges[1], edges[2]);
+			}
+		}
+	}
+
+	let mut comp = [u8::MAX; 12];
+	let mut root_to_comp = [u8::MAX; 12];
+	let mut num_comp = 0usize;
+	for i in 0..12 {
+		if active[i] {
+			let r = find(&mut parent, i);
+			if root_to_comp[r] == u8::MAX {
+				root_to_comp[r] = num_comp as u8;
+				num_comp += 1;
+			}
+			comp[i] = root_to_comp[r];
+		}
+	}
+	(comp, num_comp)
+}
+
 #[inline]
 fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 	(vector::vec3::from(a) - vector::vec3::from(b)).into()
@@ -588,39 +682,75 @@ where
 			.collect()
 	};
 
-	let cell_vertices_raw: Vec<([f32; 3], [f32; 3])> = surface_cells
+	// Manifold cell decomposition: split ambiguous saddle cells into one vertex per
+	// connected sign-change component so opposing surface sheets never pinch together.
+	let cell_components: Vec<([u8; 12], Vec<([f32; 3], [f32; 3])>)> = surface_cells
 		.par_iter()
 		.zip(cell_edge_indices.par_iter())
 		.map(|(&(ix, iy, iz), edge_ids)| {
-			let mut crossings = Vec::with_capacity(6);
-			for &eid in edge_ids {
-				if eid != u32::MAX {
-					crossings.push(edge_crossings[eid as usize]);
-				}
+			let mut corner_vals = [0.0f32; 8];
+			for (ci, &[cx, cy, cz]) in CUBE_CORNERS.iter().enumerate() {
+				corner_vals[ci] = values[node_idx(ix + cx, iy + cy, iz + cz)];
 			}
+			let (comp_map, num_comp) = decompose_cell_edge_components(&corner_vals);
 			let cmin = [xs[ix], ys[iy], zs[iz]];
 			let cmax = [xs[ix + 1], ys[iy + 1], zs[iz + 1]];
-			match mode {
-				SdfExtractMode::DualContouring => {
-					solve_cell_qef_from_crossings(cmin, cmax, &crossings)
+			let mut verts = Vec::with_capacity(num_comp);
+			let mut crossings = Vec::with_capacity(6);
+			for c in 0..num_comp {
+				crossings.clear();
+				for e_idx in 0..12 {
+					if comp_map[e_idx] as usize == c {
+						let eid = edge_ids[e_idx];
+						if eid != u32::MAX {
+							crossings.push(edge_crossings[eid as usize]);
+						}
+					}
 				}
-				SdfExtractMode::SurfaceNets => solve_cell_surface_nets(&crossings),
+				let v = match mode {
+					SdfExtractMode::DualContouring => {
+						solve_cell_qef_from_crossings(cmin, cmax, &crossings)
+					}
+					SdfExtractMode::SurfaceNets => solve_cell_surface_nets(&crossings),
+				};
+				verts.push(v);
 			}
+			(comp_map, verts)
 		})
 		.collect();
 
-	let mut cell_vtx = vec![u32::MAX; nx * ny * nz];
 	let cell_idx = |ix: usize, iy: usize, iz: usize| -> usize {
 		(ix * ny + iy) * nz + iz
 	};
+	let mut cell_to_active = vec![u32::MAX; nx * ny * nz];
+	let mut cell_edge_vtx: Vec<[u32; 12]> = Vec::with_capacity(surface_cells.len());
 	let mut positions = Vec::with_capacity(surface_cells.len());
 	let mut normals = Vec::with_capacity(surface_cells.len());
-	for (&(ix, iy, iz), &(pos, norm)) in surface_cells.iter().zip(&cell_vertices_raw) {
-		let v_idx = positions.len() as u32;
-		positions.push(pos);
-		normals.push(norm);
-		cell_vtx[cell_idx(ix, iy, iz)] = v_idx;
+	for (&(ix, iy, iz), (comp_map, verts)) in surface_cells.iter().zip(&cell_components) {
+		let base_v = positions.len() as u32;
+		for &(pos, norm) in verts {
+			positions.push(pos);
+			normals.push(norm);
+		}
+		let mut ev = [u32::MAX; 12];
+		for e_idx in 0..12 {
+			let c = comp_map[e_idx];
+			if c != u8::MAX {
+				ev[e_idx] = base_v + c as u32;
+			}
+		}
+		let active_id = cell_edge_vtx.len() as u32;
+		cell_edge_vtx.push(ev);
+		cell_to_active[cell_idx(ix, iy, iz)] = active_id;
 	}
+	let get_edge_vtx = |ix: usize, iy: usize, iz: usize, local_edge: usize| -> u32 {
+		let aid = cell_to_active[cell_idx(ix, iy, iz)];
+		if aid == u32::MAX {
+			u32::MAX
+		} else {
+			cell_edge_vtx[aid as usize][local_edge]
+		}
+	};
 
 	let mut indices = Vec::with_capacity(surface_cells.len() * 2);
 	let mut emit_quad = |q: [u32; 4], flip: bool| {
@@ -647,10 +777,10 @@ where
 				let d1 = values[node_idx(ix + 1, iy, iz)];
 				if d0.is_finite() && d1.is_finite() && (d0 < 0.0) != (d1 < 0.0) {
 					let q = [
-						cell_vtx[cell_idx(ix, iy - 1, iz - 1)],
-						cell_vtx[cell_idx(ix, iy, iz - 1)],
-						cell_vtx[cell_idx(ix, iy, iz)],
-						cell_vtx[cell_idx(ix, iy - 1, iz)],
+						get_edge_vtx(ix, iy - 1, iz - 1, 3),
+						get_edge_vtx(ix, iy, iz - 1, 2),
+						get_edge_vtx(ix, iy, iz, 0),
+						get_edge_vtx(ix, iy - 1, iz, 1),
 					];
 					emit_quad(q, d0 >= 0.0);
 				}
@@ -666,10 +796,10 @@ where
 				let d1 = values[node_idx(ix, iy + 1, iz)];
 				if d0.is_finite() && d1.is_finite() && (d0 < 0.0) != (d1 < 0.0) {
 					let q = [
-						cell_vtx[cell_idx(ix - 1, iy, iz - 1)],
-						cell_vtx[cell_idx(ix - 1, iy, iz)],
-						cell_vtx[cell_idx(ix, iy, iz)],
-						cell_vtx[cell_idx(ix, iy, iz - 1)],
+						get_edge_vtx(ix - 1, iy, iz - 1, 7),
+						get_edge_vtx(ix - 1, iy, iz, 5),
+						get_edge_vtx(ix, iy, iz, 4),
+						get_edge_vtx(ix, iy, iz - 1, 6),
 					];
 					emit_quad(q, d0 >= 0.0);
 				}
@@ -685,10 +815,10 @@ where
 				let d1 = values[node_idx(ix, iy, iz + 1)];
 				if d0.is_finite() && d1.is_finite() && (d0 < 0.0) != (d1 < 0.0) {
 					let q = [
-						cell_vtx[cell_idx(ix - 1, iy - 1, iz)],
-						cell_vtx[cell_idx(ix, iy - 1, iz)],
-						cell_vtx[cell_idx(ix, iy, iz)],
-						cell_vtx[cell_idx(ix - 1, iy, iz)],
+						get_edge_vtx(ix - 1, iy - 1, iz, 11),
+						get_edge_vtx(ix, iy - 1, iz, 10),
+						get_edge_vtx(ix, iy, iz, 8),
+						get_edge_vtx(ix - 1, iy, iz, 9),
 					];
 					emit_quad(q, d0 >= 0.0);
 				}
@@ -768,5 +898,39 @@ mod tests {
 		for tri in &fine.indices {
 			assert!(tri[0] < vcount && tri[1] < vcount && tri[2] < vcount);
 		}
+	}
+
+	#[test]
+	fn test_manifold_surface_nets_diagonal_saddle_is_watertight() {
+		// Two diagonally touching spheres force ambiguous saddle cells where standard
+		// single-vertex-per-cell Surface Nets emits pinched non-manifold edges.
+		let min = [-1.0, -1.0, -1.0];
+		let max = [1.0, 1.0, 1.0];
+		let two_spheres = |p: [f32; 3]| {
+			let d1 = ((p[0] - 0.30).powi(2) + (p[1] - 0.30).powi(2) + (p[2] - 0.30).powi(2)).sqrt() - 0.515;
+			let d2 = ((p[0] + 0.30).powi(2) + (p[1] + 0.30).powi(2) + (p[2] + 0.30).powi(2)).sqrt() - 0.515;
+			d1.min(d2)
+		};
+		let mesh = extract_sdf_mesh_refined(
+			min,
+			max,
+			[12, 12, 12],
+			&[],
+			SdfExtractMode::SurfaceNets,
+			None,
+			two_spheres,
+		);
+		let mut edge_counts: std::collections::HashMap<(u32, u32), usize> =
+			std::collections::HashMap::new();
+		for tri in &mesh.indices {
+			for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+				let key = (a.min(b), a.max(b));
+				*edge_counts.entry(key).or_insert(0) += 1;
+			}
+		}
+		let boundary = edge_counts.values().filter(|&&c| c == 1).count();
+		let non_manifold = edge_counts.values().filter(|&&c| c > 2).count();
+		assert_eq!(boundary, 0, "expected 0 boundary edges, got {boundary}");
+		assert_eq!(non_manifold, 0, "expected 0 non-manifold edges, got {non_manifold}");
 	}
 }
