@@ -617,6 +617,55 @@ pub(super) fn register_quad_mesh<'t>(env: &mut Environment<'t>) {
 						boundary_verts.insert(u);
 						boundary_verts.insert(v);
 					}
+					// Relax the outer staircase ring tangentially into a smooth oval contour
+					// so all inset rings and subsequent Catmull-Clark levels stay crease-free.
+					if ring_idx == 0 {
+						let mut ring_adj: std::collections::HashMap<usize, Vec<usize>> =
+							std::collections::HashMap::with_capacity(boundary_verts.len());
+						for &(u, v) in &boundary_edges {
+							ring_adj.entry(u).or_default().push(v);
+							ring_adj.entry(v).or_default().push(u);
+						}
+						let mut loop_ids: Vec<usize> = boundary_verts.iter().copied().collect();
+						loop_ids.sort_unstable();
+						for _ in 0..4 {
+							let mut updates: Vec<(usize, [f32; 3])> =
+								Vec::with_capacity(loop_ids.len());
+							for &vi in &loop_ids {
+								if let Some(nbs) = ring_adj.get(&vi) {
+									if nbs.len() == 2 {
+										let p = positions[vi];
+										let pa = positions[nbs[0]];
+										let pb = positions[nbs[1]];
+										let mid = [
+											0.5 * (pa[0] + pb[0]),
+											0.5 * (pa[1] + pb[1]),
+											0.5 * (pa[2] + pb[2]),
+										];
+										let d = [mid[0] - p[0], mid[1] - p[1], mid[2] - p[2]];
+										// Project displacement onto the patch tangent plane to preserve curvature.
+										let dn = d[0] * normal[0] + d[1] * normal[1] + d[2] * normal[2];
+										let t = [
+											d[0] - dn * normal[0],
+											d[1] - dn * normal[1],
+											d[2] - dn * normal[2],
+										];
+										updates.push((
+											vi,
+											[
+												p[0] + 0.55 * t[0],
+												p[1] + 0.55 * t[1],
+												p[2] + 0.55 * t[2],
+											],
+										));
+									}
+								}
+							}
+							for (vi, np) in updates {
+								positions[vi] = np;
+							}
+						}
+					}
 					let mut b_center = [0.0f32; 3];
 					for &vi in &boundary_verts {
 						b_center[0] += positions[vi][0];

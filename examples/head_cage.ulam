@@ -890,18 +890,45 @@ fn build_head_cage_surface(
     subdivide: int = 2,
     include_local_loops: bool = false,
     use_face_mask: bool = true,
+    eye_open_loops: bool = false,
 ) -> Surface {
     h = human_landmarks;
     p = head_cage_proportions();
+    cp = head_cage_params;
     base_cage = make_anatomical_head_cage();
     if !use_face_mask {
+        orbital_open_loops = if eye_open_loops {
+            orbit_z = p.z_brow - cp.socket_clearance + 0.018;
+            [
+                (
+                    center: v3(cp.eye_x, p.y_eye_eff, orbit_z),
+                    radii: v3(0.0185, 0.0135, 0.045),
+                    rings: 2,
+                    scale: 0.92,
+                    depth: 0.006,
+                    crease: 0.0,
+                ),
+                (
+                    center: v3(-cp.eye_x, p.y_eye_eff, orbit_z),
+                    radii: v3(0.0185, 0.0135, 0.045),
+                    rings: 2,
+                    scale: 0.92,
+                    depth: 0.006,
+                    crease: 0.0,
+                ),
+            ]
+        } else {
+            []
+        };
         cage_to_surface(
             cage: base_cage,
             loops: [],
-            subdivide: subdivide,
+            subdivide: if eye_open_loops { if subdivide < 3 { 3 } else { subdivide } } else { subdivide },
             color: h.clay_color,
             name: "clay",
             creases: [],
+            open_loops: orbital_open_loops,
+            open_loops_subdivide: if eye_open_loops { 2 } else { 0 },
         )
     } else {
         mask_base = len(base_cage.vertices);

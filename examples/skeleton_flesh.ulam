@@ -1010,20 +1010,22 @@ fn build_crisp_head_parts(
     skin_color: Color,
 ) -> (macro: Surface, features: Surface) {
     s = head_cage_scale;
-    // 1. Seamless, crease-free macro head cage (no face-mask perimeter seam, rounded crown dome)
+    // 1. Seamless, crease-free macro head cage with topology-first Catmull-Clark O-loop eye sockets
     base_head = build_head_cage_surface(
-        subdivide: 2,
+        subdivide: 3,
         include_local_loops: false,
         use_face_mask: false,
+        eye_open_loops: true,
     );
-    // 2. True-3D smooth_union of head + nose wedge/tip/alae + mandibular U-bar + carved sockets/sulcus
-    sculpted = sculpt_head_cage_features(base_head);
+    // 2. Localized seam_band smooth_union for nose & jaw so O-loop eye sockets & cheeks remain pure quads
+    sculpted = sculpt_head_cage_features(base_head, preserve_eye_loops: true);
 
     // 3. Dedicated anatomical feature sub-assemblies from `head.ulam`
+    // Eyelids attach directly to the exact `open_loops` socket boundary on `base_head` (zero patch seam).
     ear_l = build_ear(1.0);
     ear_r = build_ear(-1.0);
-    lids_l = build_eyelids(1.0, sculpted);
-    lids_r = build_eyelids(-1.0, sculpted);
+    lids_l = build_eyelids_from_socket_loop(1.0, base_head);
+    lids_r = build_eyelids_from_socket_loop(-1.0, base_head);
     mouth = build_mouth(sculpted);
     nostrils = build_nostrils(sculpted);
 

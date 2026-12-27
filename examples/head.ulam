@@ -211,14 +211,14 @@ fn build_eyelids(side: float, target: Surface, z_override: float = -1000.0) -> S
     n_rings = 7;
     half_az = clamp(asin(clamp(ep.lid_half_width / max_f(0.005, sclera_r), 0.35, 0.96)), 0.45, 1.32);
 
-    // Precompute exact raycast positions & surface normals on the carved orbital socket rim.
-    // Slightly wider on the lateral/inferior sides so the feathered skirt lands on smooth, convex cheek/brow skin.
+    // Precompute exact raycast positions & surface normals on the smooth Catmull-Clark orbital rim.
+    // Wide enough on every side so all 32 rim rays land cleanly outside the recessed O-loop wall.
     rim_hits = range(0, n_ang) |>> fn(ai: int) -> (pos: Vec3, norm: Vec3) {
         u = (ai / n_ang) * 2.0 * pi;
         cu = cos(u);
         su = sin(u);
-        rx = if cu >= 0.0 { 0.0225 } else { 0.0175 };
-        ry = if su >= 0.0 { 0.0150 } else { 0.0135 };
+        rx = if cu >= 0.0 { 0.0255 } else { 0.0205 };
+        ry = if su >= 0.0 { 0.0185 } else { 0.0165 };
         px = cx + side * cu * rx;
         py = cy + su * ry + 0.0008 * side * cu;
         hit = raycast(target, v3(px, py, cz + 0.08), v3(0.0, 0.0, -1.0), max_dist: 0.14);
@@ -270,23 +270,21 @@ fn build_eyelids(side: float, target: Surface, z_override: float = -1000.0) -> S
             sin_phi = sin(phi);
             v3(cx + sin(az) * cos_phi * rad, cy + sin_phi * rad, cz + cos(az) * cos_phi * rad)
         } else if ri == 4 {
-            // Smooth preseptal orbital fold bridging cleanly to the carved orbital rim
+            // Smooth preseptal orbital fold bridging cleanly from the tarsal plate to the outer Catmull-Clark rim
+            // (no discontinuous raycast onto the recessed socket wall)
             phi = canthus_y + phi_fold;
             az = s_lat * half_az * 1.06;
             rad = sclera_r + (if is_upper { 0.00185 } else { 0.00150 });
             cos_phi = cos(phi);
             sin_phi = sin(phi);
             crease_p = v3(cx + sin(az) * cos_phi * rad, cy + sin_phi * rad, cz + cos(az) * cos_phi * rad);
-            mid_xy = lerp3(crease_p, rp, 0.55);
-            hit_m = raycast(target, v3(mid_xy.x, mid_xy.y, cz + 0.08), v3(0.0, 0.0, -1.0), max_dist: 0.14);
-            z_base = if hit_m.hit { hit_m.position.z } else { mid_xy.z };
-            v3(mid_xy.x, mid_xy.y, max_f(mid_xy.z, z_base + 0.00025))
+            lerp3(crease_p, rp, 0.55)
         } else if ri == 5 {
-            // Flush feathered skirt right on the carved orbital skin (slightly sunk -0.0002 so edges never cast a step shadow)
-            v3(rp.x, rp.y, rp.z - 0.0002)
+            // Flush feathered skirt right on the smooth Catmull-Clark orbital skin
+            v3(rp.x, rp.y, rp.z + 0.0001)
         } else {
-            // Tucked smoothly behind the carved orbital wall so zero gap leaks from any angle
-            v3(rp.x + side * cu * 0.0012, rp.y + su * 0.0010, rp.z - 0.0028)
+            // Gently tucked behind the smooth orbital wall so edges feather cleanly without a step shadow
+            v3(rp.x + side * cu * 0.0014, rp.y + su * 0.0012, rp.z - 0.0009)
         }
     };
 
@@ -328,10 +326,10 @@ fn build_eyelids(side: float, target: Surface, z_override: float = -1000.0) -> S
     // Seamlessly blend vertex normals near the outer orbital rim toward the carved `target` head normal
     // so there is zero hard shading boundary on cheek, temple, brow, or nasal bridge.
     lids_blended = map_vertices(lids_mesh, recompute_normals: false, field: fn(pos: Vec3, norm: Vec3, uv: uv, color: Color) -> Vertex {
-        dx = (pos.x - cx) / 0.0210;
-        dy = (pos.y - cy) / 0.0145;
+        dx = (pos.x - cx) / 0.0235;
+        dy = (pos.y - cy) / 0.0175;
         r_norm = sqrt(dx * dx + dy * dy);
-        blend_w = smoothstep(0.62, 0.94, r_norm);
+        blend_w = smoothstep(0.48, 0.92, r_norm);
         out_n = if blend_w > 0.01 {
             hit = raycast(target, v3(pos.x, pos.y, pos.z + 0.05), v3(0.0, 0.0, -1.0), max_dist: 0.10);
             if hit.hit { norm3(lerp3(norm, hit.normal, blend_w)) } else { norm }
@@ -361,6 +359,169 @@ fn build_eyelids(side: float, target: Surface, z_override: float = -1000.0) -> S
     socket_liner = ([liner_band] |> bandmesh(res_u: 6)).surface |> orient_outward();
 
     combine([lids_blended, socket_liner])
+}
+
+/// Builds seamless eyelids directly from the Catmull-Clark `open_loops` socket boundary loop
+/// extracted via `boundary_loops(target)`. Ring 0 shares the exact world coordinates and normals
+/// of the socket opening so there is zero floating oval patch and zero brow/nasal intersection seam.
+fn build_eyelids_from_socket_loop(side: float, target: Surface, z_override: float = -1000.0) -> Surface {
+    h = human_landmarks;
+    center = eye_socket_center(side, target, z_override: z_override);
+    cx = center.x;
+    cy = center.y;
+    cp = head_cage_params;
+    ep = head_eyelid_params;
+    cz = center.z + ep.lid_depth_offset;
+    sclera_r = cp.eye_sclera_r;
+    half_az = clamp(asin(clamp(ep.lid_half_width / max_f(0.005, sclera_r), 0.35, 0.96)), 0.45, 1.32);
+
+    // Find the closed open-boundary loop belonging to this eye socket (y > 1.66, matching X side).
+    all_loops = boundary_loops(target);
+    best_loop_idx = fold(range(0, len(all_loops)), -1, fn(acc: int, li: int) -> int {
+        lp = all_loops[li];
+        n_lp = len(lp.points);
+        if acc >= 0 || !lp.closed || n_lp < 8 {
+            acc
+        } else {
+            sum_p = fold(lp.points, v3(0.0, 0.0, 0.0), fn(sacc: Vec3, pt: (position: Vec3, normal: Vec3, uv: uv)) -> Vec3 {
+                add3(sacc, pt.position)
+            });
+            avg_x = sum_p.x / n_lp;
+            avg_y = sum_p.y / n_lp;
+            if avg_y > 1.66 && abs(avg_x - cx) < 0.025 && (avg_x * side) > 0.0 {
+                li
+            } else {
+                acc
+            }
+        }
+    });
+
+    if best_loop_idx < 0 {
+        build_eyelids(side, target, z_override: z_override)
+    } else {
+        raw_pts = all_loops[best_loop_idx].points;
+        n_ang = len(raw_pts);
+        // Ensure consistent CCW ordering around +Z when viewed from the front.
+        signed_area = fold(range(0, n_ang), 0.0, fn(acc: float, i: int) -> float {
+            p0 = raw_pts[i].position;
+            p1 = raw_pts[(i + 1) % n_ang].position;
+            acc + (p0.x - cx) * (p1.y - cy) - (p1.x - cx) * (p0.y - cy)
+        });
+        ordered_pts = if signed_area < 0.0 {
+            range(0, n_ang) |>> fn(i: int) -> (position: Vec3, normal: Vec3, uv: uv) {
+                raw_pts[n_ang - 1 - i]
+            }
+        } else {
+            raw_pts
+        };
+
+        // 7 concentric rings from exact socket boundary (ri=0) over the eyeball equator
+        // to the inner wet waterline (ri=6), radially cleared outside the eyeball sphere so
+        // the eyelid wraps smoothly around the globe instead of cutting behind/inside it.
+        n_rings = 7;
+        push_outside_globe = fn(p: Vec3, min_clear: float) -> Vec3 {
+            d = sub3(p, v3(cx, cy, cz));
+            dist = len3(d);
+            min_r = sclera_r + min_clear;
+            if dist < min_r && dist > 0.0001 {
+                add3(v3(cx, cy, cz), scale3(d, min_r / dist))
+            } else {
+                p
+            }
+        };
+        eval_ring_pt = fn(ri: int, ai: int) -> Vec3 {
+            rim_p = ordered_pts[ai].position;
+            if ri == 0 {
+                rim_p
+            } else {
+                dx = rim_p.x - cx;
+                dy = rim_p.y - cy;
+                theta = atan2(dy, side * dx);
+                cu = cos(theta); // +1 lateral canthus, -1 medial canthus
+                su = sin(theta); // +1 upper lid center, -1 lower lid center
+                is_upper = su >= 0.0;
+                arch = max_f(0.0, 1.0 - cu * cu);
+                s_lat = side * cu;
+                skew = if is_upper { 1.0 + 0.14 * (-s_lat) } else { 1.0 + 0.14 * s_lat };
+                sign_y = if is_upper { 1.0 } else { -1.0 };
+                phi_open = sign_y * (if is_upper { ep.lid_upper_open } else { ep.lid_lower_open }) * pow(arch, 0.70) * skew;
+                phi_fold = sign_y * (if is_upper { 0.68 } else { 0.48 }) * pow(arch, 0.50) + sign_y * 0.08;
+                canthus_y = ep.lid_canthus_tilt * s_lat;
+
+                make_sphere_pt = fn(ring_t: float, t_lid: float) -> Vec3 {
+                    phi = canthus_y + lerp(phi_open, phi_fold, ring_t);
+                    az = s_lat * half_az * (0.96 + 0.10 * ring_t);
+                    rad = sclera_r + t_lid;
+                    cp_phi = cos(phi);
+                    v3(cx + sin(az) * cp_phi * rad, cy + sin(phi) * rad, cz + cos(az) * cp_phi * rad)
+                };
+
+                // Anchor the preseptal ring slightly forward around the globe so lids emerge
+                // cleanly and flush from the smooth O-loop socket wall.
+                fornix_p = make_sphere_pt(1.00, if is_upper { 0.0014 } else { 0.0011 });
+                if ri == 1 {
+                    push_outside_globe(lerp3(rim_p, fornix_p, 0.35), 0.0010)
+                } else if ri == 2 {
+                    push_outside_globe(lerp3(rim_p, fornix_p, 0.72), 0.0012)
+                } else if ri == 3 {
+                    push_outside_globe(fornix_p, 0.0011)
+                } else if ri == 4 {
+                    make_sphere_pt(0.62, (if is_upper { 0.00145 } else { 0.00120 }) * (0.42 + 0.58 * pow(arch, 0.35)))
+                } else if ri == 5 {
+                    make_sphere_pt(0.18, (if is_upper { 0.00118 } else { 0.00105 }) * (0.45 + 0.55 * pow(arch, 0.38)))
+                } else {
+                    make_sphere_pt(0.00, 0.00018)
+                }
+            }
+        };
+
+        vertices = range(0, n_rings * n_ang) |>> fn(vi: int) -> Vec3 {
+            ri = int(floor(vi / n_ang));
+            ai = vi - ri * n_ang;
+            eval_ring_pt(ri, ai)
+        };
+        quads = range(0, (n_rings - 1) * n_ang) |>> fn(qi: int) -> Quad {
+            ri = int(floor(qi / n_ang));
+            ai = qi - ri * n_ang;
+            ai_next = (ai + 1) % n_ang;
+            r0 = ri * n_ang;
+            r1 = (ri + 1) * n_ang;
+            quad(r0 + ai, r0 + ai_next, r1 + ai_next, r1 + ai)
+        };
+        lids_mesh = quad_mesh(vertices, quads, loops: [], subdivide: 1, color: h.clay_color, name: "clay");
+
+        // Seamlessly match exact socket-rim normals at ri=0 so the head-to-eyelid transition is invisible.
+        lids_blended = map_vertices(lids_mesh, recompute_normals: false, field: fn(pos: Vec3, norm: Vec3, uv: uv, color: Color) -> Vertex {
+            best = fold(ordered_pts, (d2: 1000000.0, n: norm), fn(acc: (d2: float, n: Vec3), pt: (position: Vec3, normal: Vec3, uv: uv)) -> (d2: float, n: Vec3) {
+                d = sub3(pos, pt.position);
+                d2 = d.x * d.x + d.y * d.y + d.z * d.z;
+                if d2 < acc.d2 { (d2: d2, n: pt.normal) } else { acc }
+            });
+            blend_w = 1.0 - smoothstep(0.0005, 0.0045, sqrt(best.d2));
+            out_n = if blend_w > 0.01 { norm3(lerp3(norm, best.n, blend_w)) } else { norm };
+            (position: pos, normal: out_n, uv: uv, color: color)
+        });
+
+        liner_band = (
+            field: fn(u: float, t: float) -> Vertex {
+                s_x = u * 2.0 - 1.0;
+                s_y = t * 2.0 - 1.0;
+                px = cx + s_x * 0.014;
+                py = cy + s_y * 0.011;
+                pz = cz - 0.0085 - 0.0065 * (s_x * s_x + s_y * s_y);
+                (position: v3(px, py, pz), color: h.clay_color)
+            },
+            res_v: 6,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            zone: "",
+        );
+        socket_liner = ([liner_band] |> bandmesh(res_u: 6)).surface |> orient_outward();
+
+        combine([lids_blended, socket_liner])
+    }
 }
 
 fn build_eye(side: float, target: Surface, z_override: float = -1000.0) -> Surface {
@@ -754,41 +915,77 @@ fn build_nostrils(target: Surface) -> Surface {
         |> material(name: "nostril_cavity", roughness: 0.92, metallic: 0.0)
 }
 
-fn sculpt_head_cage_features(base_surf: Surface) -> Surface {
+fn sculpt_head_cage_features(base_surf: Surface, preserve_eye_loops: bool = false) -> Surface {
     p = head_cage_proportions();
     cp = head_cage_params;
 
-    // Phase 1: Uniform high-res `smooth_union` (`res: 128`, NO `refine` boxes) on closed watertight
-    // inputs, then light Taubin polish (`smooth_mesh(2, 0.25)`) to erase dual-contouring facets.
     nose_parts = build_nose_solids();
     jaw_bar = build_chin_jaw_solid();
-    fused = smooth_union(
-        [base_surf, nose_parts[0], nose_parts[1], nose_parts[2], nose_parts[3], jaw_bar],
-        blend: 0.0125,
-        res: 128,
-        color: human_landmarks.clay_color,
-        name: "clay",
-    ) |> smooth_mesh(iterations: 6, strength: 0.40);
+    fused = if preserve_eye_loops {
+        // Keep the Catmull-Clark head cage & O-loop eye sockets untouched:
+        // fuse the nose solids together first, then weld nose and jaw locally via `seam_band`.
+        nose_solid = smooth_union(
+            nose_parts,
+            blend: 0.0045,
+            res: 72,
+            color: human_landmarks.clay_color,
+            name: "clay",
+        );
+        with_nose = smooth_union(
+            [base_surf, nose_solid],
+            blend: 0.0075,
+            res: 96,
+            seam_band: 0.011,
+            region_min: v3(-0.024, 1.622, 0.068),
+            region_max: v3(0.024, 1.698, 0.130),
+            color: human_landmarks.clay_color,
+            name: "clay",
+        );
+        smooth_union(
+            [with_nose, jaw_bar],
+            blend: 0.0085,
+            res: 96,
+            seam_band: 0.012,
+            region_min: v3(-0.075, 1.560, -0.030),
+            region_max: v3(0.075, 1.635, 0.115),
+            color: human_landmarks.clay_color,
+            name: "clay",
+        )
+    } else {
+        // Legacy uniform high-res `smooth_union` path
+        smooth_union(
+            [base_surf, nose_parts[0], nose_parts[1], nose_parts[2], nose_parts[3], jaw_bar],
+            blend: 0.0125,
+            res: 128,
+            color: human_landmarks.clay_color,
+            name: "clay",
+        ) |> smooth_mesh(iterations: 6, strength: 0.40)
+    };
 
-    // Phase 2: Crisp micro-detailing ONLY (angled teardrop nostrils, alar-facial sulcus,
-    // philtrum, stomion shadow, commissures, tubercle, lower-lip lobes) — zero smooth_mesh after.
+    // Phase 2: Crisp micro-detailing ONLY (angled teardrop nostrils, alar-facial sulcus).
+    // When `preserve_eye_loops` is true, primary orbital cavities come from Catmull-Clark O-loops
+    // rather than `wendland_c2` displacement.
     displace(fused, recompute_normals: true, field: fn(pos: Vec3, normal: Vec3, _uv: uv) -> Vec3 {
         ax = abs(pos.x);
         y = pos.y;
         z = pos.z;
         p_sym = v3(ax, y, z);
 
-        // --- Bony orbital socket cavity + supraorbital brow ridge + medial canthus clearance ---
-        // Guards midline dorsal bridge (ax < 0.007) so the nose ridge is completely untouched.
-        // Anchored to `p.z_brow - cp.socket_clearance` so `wendland_c2` peaks on the actual orbital surface,
-        // and displaced along the full 3D `normal` so the medial nasal wall carves away from the canthus.
-        orbit_z = p.z_brow - cp.socket_clearance + 0.008;
-        orbit_guard = smoothstep(0.007, 0.013, ax) * smoothstep(orbit_z - 0.036, orbit_z - 0.010, z);
-        orbit_bowl = kernel_ellipsoid_3d(p_sym, v3(cp.eye_x - 0.002, p.y_eye_eff + 0.001, orbit_z), v3(0.024, 0.017, 0.028));
-        medial_recess = kernel_ellipsoid_3d(p_sym, v3(0.0195, p.y_eye_eff, orbit_z), v3(0.0175, 0.0155, 0.028));
-        brow_ridge = kernel_ellipsoid_3d(p_sym, v3(cp.eye_x - 0.001, p.y_eye_eff + 0.018, orbit_z + 0.006), v3(0.025, 0.0090, 0.018));
-        tear_trough = kernel_ellipsoid_3d(p_sym, v3(cp.eye_x - 0.002, p.y_eye_eff - 0.0155, orbit_z + 0.003), v3(0.018, 0.0060, 0.018));
-        orbit_disp = (-0.0110 * orbit_bowl - 0.0095 * medial_recess + 0.0028 * brow_ridge - 0.0012 * tear_trough) * orbit_guard;
+        orbit_disp = if preserve_eye_loops {
+            0.0
+        } else {
+            // --- Bony orbital socket cavity + supraorbital brow ridge + medial canthus clearance ---
+            // Guards midline dorsal bridge (ax < 0.007) so the nose ridge is completely untouched.
+            // Anchored to `p.z_brow - cp.socket_clearance` so `wendland_c2` peaks on the actual orbital surface,
+            // and displaced along the full 3D `normal` so the medial nasal wall carves away from the canthus.
+            orbit_z = p.z_brow - cp.socket_clearance + 0.008;
+            orbit_guard = smoothstep(0.007, 0.013, ax) * smoothstep(orbit_z - 0.036, orbit_z - 0.010, z);
+            orbit_bowl = kernel_ellipsoid_3d(p_sym, v3(cp.eye_x - 0.002, p.y_eye_eff + 0.001, orbit_z), v3(0.024, 0.017, 0.028));
+            medial_recess = kernel_ellipsoid_3d(p_sym, v3(0.0195, p.y_eye_eff, orbit_z), v3(0.0175, 0.0155, 0.028));
+            brow_ridge = kernel_ellipsoid_3d(p_sym, v3(cp.eye_x - 0.001, p.y_eye_eff + 0.018, orbit_z + 0.006), v3(0.025, 0.0090, 0.018));
+            tear_trough = kernel_ellipsoid_3d(p_sym, v3(cp.eye_x - 0.002, p.y_eye_eff - 0.0155, orbit_z + 0.003), v3(0.018, 0.0060, 0.018));
+            (-0.0110 * orbit_bowl - 0.0095 * medial_recess + 0.0028 * brow_ridge - 0.0012 * tear_trough) * orbit_guard
+        };
 
         // --- Gentle nostril hollow sockets + soft alar-facial sulcus ---
         // Fine nostril rim definition and symmetrical recessed cavities live in `build_nostrils`.
