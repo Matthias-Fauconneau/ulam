@@ -21,7 +21,41 @@ pub struct GlbMetadata {
     pub name: Option<String>,
     pub inputs: Vec<String>,
     pub entry: String,
+    pub command_line: Option<String>,
+    pub args: Vec<String>,
     pub parameters: Vec<GlbParamMetadata>,
+}
+
+/// Quotes a single argument for POSIX shells when it contains whitespace or metacharacters.
+pub fn quote_shell_arg(arg: &str) -> String {
+    if !arg.is_empty()
+        && arg.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'-' | b'_' | b'.' | b'/' | b':' | b'=' | b'+' | b',' | b'@')
+        })
+    {
+        arg.to_string()
+    } else {
+        let mut quoted = String::with_capacity(arg.len() + 2);
+        quoted.push('\'');
+        for ch in arg.chars() {
+            if ch == '\'' {
+                quoted.push_str("'\\''");
+            } else {
+                quoted.push(ch);
+            }
+        }
+        quoted.push('\'');
+        quoted
+    }
+}
+
+/// Joins command-line arguments into a shell-quoted command string for easy regeneration.
+pub fn format_command_line(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| quote_shell_arg(arg))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub(super) fn escape_json_str(s: &str) -> String {
@@ -100,10 +134,26 @@ pub(super) fn root_extras_json(
         .collect();
     let total_verts: usize = submeshes.iter().map(|sm| sm.positions.len()).sum();
     let total_tris: usize = submeshes.iter().map(|sm| sm.indices.len()).sum();
+    let mut cmd_fields = String::new();
+    if let Some(ref command_line) = meta.command_line {
+        cmd_fields.push_str(&format!(
+            r#","command_line":"{}""#,
+            escape_json_str(command_line)
+        ));
+    }
+    if !meta.args.is_empty() {
+        let args_json: Vec<String> = meta
+            .args
+            .iter()
+            .map(|a| format!(r#""{}""#, escape_json_str(a)))
+            .collect();
+        cmd_fields.push_str(&format!(r#","args":[{}]"#, args_json.join(",")));
+    }
     format!(
-        r#"{{"ulam":{{"version":1,"inputs":[{}],"entry":"{}","coordinate_system":{{"up":[0,1,0],"forward":[0,0,1],"handedness":"right"}},"bounds":{},"stats":{{"submeshes":{},"vertices":{},"triangles":{}}},"parameters":[{}],"submeshes":[{}]}}}}"#,
+        r#"{{"ulam":{{"version":1,"inputs":[{}],"entry":"{}"{},"coordinate_system":{{"up":[0,1,0],"forward":[0,0,1],"handedness":"right"}},"bounds":{},"stats":{{"submeshes":{},"vertices":{},"triangles":{}}},"parameters":[{}],"submeshes":[{}]}}}}"#,
         inputs_json.join(","),
         escape_json_str(&meta.entry),
+        cmd_fields,
         bounds_json(overall_min, overall_max),
         submeshes.len(),
         total_verts,

@@ -282,6 +282,8 @@ fn main() -> ExitCode {
 				name: output_path.file_stem().map(|n| n.to_string_lossy().into_owned()),
 				inputs: module_paths.iter().map(|p| p.display().to_string()).collect(),
 				entry: entry_name.to_string(),
+				command_line: Some(glb::format_command_line(&args)),
+				args: args.clone(),
 				parameters: param_metadata,
 			});
 			let export_start = std::time::Instant::now();

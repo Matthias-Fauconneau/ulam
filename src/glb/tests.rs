@@ -198,6 +198,15 @@ use super::*;
             name: Some("lion".into()),
             inputs: vec!["examples/lion.ulam".into()],
             entry: "main".into(),
+            command_line: Some("ulam examples/lion.ulam -o 'out file.glb' --seed 47".into()),
+            args: vec![
+                "ulam".into(),
+                "examples/lion.ulam".into(),
+                "-o".into(),
+                "out file.glb".into(),
+                "--seed".into(),
+                "47".into(),
+            ],
             parameters: vec![GlbParamMetadata {
                 name: "seed".into(),
                 ty: "int".into(),
@@ -228,6 +237,8 @@ use super::*;
         assert!(json_str.contains(r#""extras":{"ulam":{"#));
         assert!(json_str.contains(r#""inputs":["examples/lion.ulam"]"#));
         assert!(json_str.contains(r#""entry":"main""#));
+        assert!(json_str.contains(r#""command_line":"ulam examples/lion.ulam -o 'out file.glb' --seed 47""#));
+        assert!(json_str.contains(r#""args":["ulam","examples/lion.ulam","-o","out file.glb","--seed","47"]"#));
         assert!(json_str.contains(r#""parameters":[{"name":"seed","type":"int","value":47,"source":"auto"}]"#));
         assert!(json_str.contains(r#""submeshes":[{"index":0,"name":"body","vertices":3,"triangles":1"#));
 
