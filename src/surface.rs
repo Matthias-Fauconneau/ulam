@@ -137,7 +137,7 @@ pub struct JointDef {
 #[derive(Debug, Clone, PartialEq)]
 pub struct JointPoseOverride {
 	pub joint: String,
-	/// Yaw (Y), pitch (X), roll (Z) in degrees, matching `glbviewer --pose`.
+	/// Yaw (Y), pitch (X), roll (Z) in degrees, matching `viewer --pose`.
 	pub yaw_deg: f32,
 	pub pitch_deg: f32,
 	pub roll_deg: f32,
@@ -170,7 +170,7 @@ pub struct SkinDef {
 }
 
 /// Lightweight placement reference emitted when evaluating an `@asset` function
-/// in scene-resolver mode (consumed by `glbviewer` without running geometry generation).
+/// in scene-resolver mode (consumed by `viewer` without running geometry generation).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AssetPlacement {
 	pub key: String,

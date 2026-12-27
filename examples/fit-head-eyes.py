@@ -105,7 +105,7 @@ def evaluate(
         for mode, out_png in (("view-normals", png_norm), ("lit", png_lit)):
             render_res = subprocess.run(
                 [
-                    "glbviewer", str(glb),
+                    "viewer", str(glb),
                     "--ortho", "--mode", mode,
                     "--target", "0.032,1.688,0.068",
                     "--zoom", "4.2",
@@ -117,7 +117,7 @@ def evaluate(
                 text=True,
             )
             if render_res.returncode != 0:
-                raise RuntimeError(f"glbviewer failed ({mode}):\n{render_res.stderr}")
+                raise RuntimeError(f"viewer failed ({mode}):\n{render_res.stderr}")
 
         rendered = np.array(Image.open(png_norm).convert("RGBA"))
         roi_alpha = rendered[56:200, 48:208, 3]

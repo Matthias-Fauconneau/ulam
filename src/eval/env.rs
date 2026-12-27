@@ -147,7 +147,7 @@ pub enum AssetMode {
 		written: usize,
 		skipped: usize,
 	},
-	/// Scene-only resolver (used by `glbviewer`): skip `@asset` bodies and return placement handles.
+	/// Scene-only resolver (used by `viewer`): skip `@asset` bodies and return placement handles.
 	Resolve {
 		output_dir: std::path::PathBuf,
 	},

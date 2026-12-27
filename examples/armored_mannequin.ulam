@@ -2,7 +2,7 @@
 // Rigged Mannequin Wearing the Ice-Crystal Torso Armor
 // Composes examples/mannequin.ulam and examples/armor.ulam, lifts the armor onto the
 // mannequin's torso (MANNEQUIN_TORSO_BASE_Y = 1.02), and skins both meshes to the shared
-// MANNEQUIN_JOINTS skeleton so `pose(...)`, `ik(...)`, and `glbviewer --pose` move them together.
+// MANNEQUIN_JOINTS skeleton so `pose(...)`, `ik(...)`, and `viewer --pose` move them together.
 
 /// Builds the mannequin dressed in the ice-crystal armor, both rigged to MANNEQUIN_JOINTS.
 fn build_armored_mannequin() -> Surface {

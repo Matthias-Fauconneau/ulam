@@ -452,19 +452,19 @@ def parse_args() -> argparse.Namespace:
         "--zones",
         type=str,
         default=None,
-        help="Comma-separated zone names (or 'auto' to read from GLB extras.ulam) to score via glbviewer --only-part --keep-full-bounds --no-trim.",
+        help="Comma-separated zone names (or 'auto' to read from GLB extras.ulam) to score via viewer --only-part --keep-full-bounds --no-trim.",
     )
     parser.add_argument(
-        "--glbviewer",
+        "--viewer",
         type=str,
-        default="glbviewer",
-        help="Path or name of the glbviewer executable (default: glbviewer).",
+        default="viewer",
+        help="Path or name of the viewer executable (default: viewer).",
     )
     parser.add_argument(
         "--zone-size",
         type=str,
         default="1200x1200",
-        help="Render size used by glbviewer for --zones (default: 1200x1200).",
+        help="Render size used by viewer for --zones (default: 1200x1200).",
     )
     parser.add_argument(
         "--ignore-mask",
@@ -541,7 +541,7 @@ def score_zones_for_pair(
     tx: int,
     ty: int,
 ) -> None:
-    """Render each zone with glbviewer --ortho --only-part --keep-full-bounds --no-trim
+    """Render each zone with viewer --ortho --only-part --keep-full-bounds --no-trim
     and report how much of each zone lies inside vs. overhanging the reference silhouette.
     """
     import subprocess
@@ -553,7 +553,7 @@ def score_zones_for_pair(
         full_png = tmp / "full.png"
         subprocess.run(
             [
-                args.glbviewer,
+                args.viewer,
                 str(args.model),
                 "--ortho",
                 "--no-trim",
@@ -584,7 +584,7 @@ def score_zones_for_pair(
             zpng = tmp / f"{zname}.png"
             subprocess.run(
                 [
-                    args.glbviewer,
+                    args.viewer,
                     str(args.model),
                     "--ortho",
                     "--keep-full-bounds",

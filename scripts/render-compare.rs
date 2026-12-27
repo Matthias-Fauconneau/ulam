@@ -49,28 +49,28 @@ struct Cli {
     /// Semicolon-separated views for contact sheet
     #[arg(long, default_value = "front;25,10;right")]
     views: String,
-    /// Comma-separated glbviewer modes for contact sheet
+    /// Comma-separated viewer modes for contact sheet
     #[arg(long, default_value = "lit,normals,clay")]
     modes: String,
-    /// Per-tile size passed to glbviewer
+    /// Per-tile size passed to viewer
     #[arg(long, default_value = "512x384")]
     size: String,
-    /// Optional vertical FOV in degrees passed to glbviewer
+    /// Optional vertical FOV in degrees passed to viewer
     #[arg(long)]
     fov: Option<String>,
-    /// Optional zoom factor passed to glbviewer
+    /// Optional zoom factor passed to viewer
     #[arg(long)]
     zoom: Option<String>,
-    /// Optional X,Y,Z focus point passed to glbviewer
+    /// Optional X,Y,Z focus point passed to viewer
     #[arg(long)]
     target: Option<String>,
-    /// Optional part name(s) passed to glbviewer --part
+    /// Optional part name(s) passed to viewer --part
     #[arg(long)]
     part: Option<String>,
     /// Optional part name(s) to frame without highlighting via --frame-part
     #[arg(long)]
     frame_part: Option<String>,
-    /// Optional part name(s) to hide via glbviewer --hide-part
+    /// Optional part name(s) to hide via viewer --hide-part
     #[arg(long)]
     hide_part: Option<String>,
     /// Rigging pose JOINT=YAW,PITCH[,ROLL] (repeatable)
@@ -82,16 +82,16 @@ struct Cli {
     /// Use orthographic projection
     #[arg(long)]
     ortho: bool,
-    /// Optional lighting preset forwarded to glbviewer (studio, outdoor, neutral)
+    /// Optional lighting preset forwarded to viewer (studio, outdoor, neutral)
     #[arg(long)]
     light_preset: Option<String>,
-    /// Optional directional key-light intensity forwarded to glbviewer
+    /// Optional directional key-light intensity forwarded to viewer
     #[arg(long)]
     key_intensity: Option<String>,
-    /// Optional constant ambient fill intensity forwarded to glbviewer
+    /// Optional constant ambient fill intensity forwarded to viewer
     #[arg(long)]
     ambient_intensity: Option<String>,
-    /// Optional pre-tonemap exposure multiplier forwarded to glbviewer
+    /// Optional pre-tonemap exposure multiplier forwarded to viewer
     #[arg(long)]
     exposure: Option<String>,
     /// Enable wireframe overlay
@@ -202,19 +202,19 @@ fn repo_root() -> PathBuf {
         .unwrap_or_else(|| manifest_dir.to_path_buf())
 }
 
-fn find_glbviewer() -> String {
+fn find_viewer() -> String {
     let local_bin = repo_root()
-        .join("glbviewer")
+        .join("viewer")
         .join("target")
         .join("release")
-        .join("glbviewer");
+        .join("viewer");
     if let Ok(meta) = fs::metadata(&local_bin)
         && meta.is_file()
         && (meta.permissions().mode() & 0o111) != 0
     {
         return local_bin.to_string_lossy().into_owned();
     }
-    "glbviewer".to_string()
+    "viewer".to_string()
 }
 
 fn load_system_font() -> Result<FontArc, String> {
@@ -1083,11 +1083,11 @@ fn run_crop_rs(
     (union_box, detections)
 }
 
-fn run_glbviewer_batches(batches: &[Vec<String>]) -> Result<(), String> {
+fn run_viewer_batches(batches: &[Vec<String>]) -> Result<(), String> {
     if batches.is_empty() {
         return Ok(());
     }
-    let bin = find_glbviewer();
+    let bin = find_viewer();
     let worker_ok = (|| -> Result<bool, String> {
         use std::io::{BufRead, Write};
         use std::process::Stdio;
@@ -1122,20 +1122,20 @@ fn run_glbviewer_batches(batches: &[Vec<String>]) -> Result<(), String> {
         return Ok(());
     }
     for batch in batches {
-        run_glbviewer(batch)?;
+        run_viewer(batch)?;
     }
     Ok(())
 }
 
-fn run_glbviewer(args: &[String]) -> Result<(), String> {
-    let bin = find_glbviewer();
+fn run_viewer(args: &[String]) -> Result<(), String> {
+    let bin = find_viewer();
     let output = Command::new(&bin)
         .args(args)
         .output()
         .map_err(|error| format!("Failed to launch {bin}: {error}"))?;
     if !output.status.success() {
         return Err(format!(
-            "glbviewer failed ({}): {bin} {}\n{}",
+            "viewer failed ({}): {bin} {}\n{}",
             output.status,
             args.join(" "),
             String::from_utf8_lossy(&output.stderr)
@@ -1308,7 +1308,7 @@ fn build_reference_comparison(
         lit_path.to_string_lossy().into_owned(),
         cli.model.to_string_lossy().into_owned(),
     ]);
-    run_glbviewer(&lit_args)?;
+    run_viewer(&lit_args)?;
 
     if !cli.ref_lit_only {
         for (mode, path) in [
@@ -1324,7 +1324,7 @@ fn build_reference_comparison(
                 path.to_string_lossy().into_owned(),
                 cli.model.to_string_lossy().into_owned(),
             ]);
-            run_glbviewer(&mode_args)?;
+            run_viewer(&mode_args)?;
         }
     }
 
@@ -1863,7 +1863,7 @@ fn build_contact_sheet_with_refs(
         common.push("--wireframe".to_string());
     }
 
-    // Collect unique glbviewer render modes requested in columns (preserving order).
+    // Collect unique viewer render modes requested in columns (preserving order).
     let mut render_modes: Vec<&str> = Vec::new();
     for column in columns {
         if column != "ref"
@@ -1875,7 +1875,7 @@ fn build_contact_sheet_with_refs(
         }
     }
 
-    // Render all views for all modes in a single persistent glbviewer --worker session.
+    // Render all views for all modes in a single persistent viewer --worker session.
     let mut rendered_paths: Vec<Vec<PathBuf>> =
         vec![Vec::with_capacity(render_modes.len()); views.len()];
     let mut batches: Vec<Vec<String>> = Vec::with_capacity(render_modes.len());
@@ -1895,7 +1895,7 @@ fn build_contact_sheet_with_refs(
         args.push(cli.model.to_string_lossy().into_owned());
         batches.push(args);
     }
-    run_glbviewer_batches(&batches)?;
+    run_viewer_batches(&batches)?;
 
     // Load tiles and compute consistent target row height and per-column widths.
     let mut rows: Vec<Vec<(String, Option<RgbImage>)>> = Vec::with_capacity(views.len());
@@ -2209,7 +2209,7 @@ fn run() -> Result<i32, String> {
             }
             args.push(cli.model.to_string_lossy().into_owned());
 
-            run_glbviewer(&args)?;
+            run_viewer(&args)?;
             println!("Wrote sheet: {}", cli.output.display());
         }
     }

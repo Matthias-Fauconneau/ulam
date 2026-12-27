@@ -164,7 +164,7 @@ fn parts(surface: Surface) -> [Surface]
 /// Places `model` using `on` frame axes: `right` -> `+X`, `up` -> `+Y`, `forward` -> `+Z`.
 fn place(model: Surface, on: frame) -> Surface
 /// Applies joint pose overrides (intrinsic YXZ yaw/pitch/roll in degrees, matching
-/// `glbviewer --pose`) to every skin and scene-placement handle attached to `surface`.
+/// `viewer --pose`) to every skin and scene-placement handle attached to `surface`.
 fn pose(surface: Surface, poses: [(joint: string, yaw: float, pitch: float)]) -> Surface
 /// Projects vertices of `surface` within `max_dist` onto `target` along
 /// `target`'s outward normal by `offset`, using `parry3d` BVH closest-point queries.

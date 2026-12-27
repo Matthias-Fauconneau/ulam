@@ -210,7 +210,7 @@ pub(super) fn register_skinning<'t>(env: &mut Environment<'t>) {
 	);
 
 	/// Applies joint pose overrides (intrinsic YXZ yaw/pitch/roll in degrees, matching
-	/// `glbviewer --pose`) to every skin and scene-placement handle attached to `surface`.
+	/// `viewer --pose`) to every skin and scene-placement handle attached to `surface`.
 	register(
 		env,
 		"pose",

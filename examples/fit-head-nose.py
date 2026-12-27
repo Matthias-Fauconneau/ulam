@@ -157,7 +157,7 @@ def evaluate(
                 png.unlink()
             render_res = subprocess.run(
                 [
-                    "glbviewer", str(glb),
+                    "viewer", str(glb),
                     "--ortho", "--mode", "view-normals",
                     "--target", target_xyz,
                     "--zoom", zoom,
@@ -169,7 +169,7 @@ def evaluate(
                 text=True,
             )
             if render_res.returncode != 0:
-                raise RuntimeError(f"glbviewer failed ({view_arg}):\n{render_res.stderr}")
+                raise RuntimeError(f"viewer failed ({view_arg}):\n{render_res.stderr}")
             rendered = np.array(Image.open(png).convert("RGBA"))
             ren_roi = rendered[24:232, 24:232, :3].astype(np.float32) / 255.0
             ren_alpha = rendered[24:232, 24:232, 3] > 128

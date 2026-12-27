@@ -3,7 +3,7 @@
 `scripts/fit-views.py` automates numeric parameter tuning for `.ulam` models against one or more orthographic reference silhouettes. For each candidate parameter vector it:
 
 1. Compiles the `.ulam` model once via `ulam` (patching temporary copies for `--let-field` / `--patch` parameters, or passing `--NAME <val>` for `--param`).
-2. Renders **all** requested views in a single batched `glbviewer` call (repeatable `--view` / `--output`).
+2. Renders **all** requested views in a single batched `viewer` call (repeatable `--view` / `--output`).
 3. Extracts and hole-fills the reference masks (optionally stripping thin construction lines first with `--clean-ref`).
 4. Aligns renders to references via `scripts/align-renders.py` (FFT cross-correlation translation + shared or per-view scale).
 5. Minimizes a composite silhouette loss combining IoU error, bounding-box-normalized mean and p95 Chamfer distance, 2D contour normal alignment error, optional worst-view (minimax) blending, and optional parameter regularization/smoothness.
@@ -13,7 +13,7 @@ Original `.ulam` files are never modified unless you pass `--apply`.
 ## Requirements & Reference Preparation
 
 - `ulam` binary (auto-detected at `target/release/ulam` or on `PATH`; override with `--ulam`).
-- `glbviewer` binary on `PATH` (override with `--glbviewer`).
+- `viewer` binary on `PATH` (override with `--viewer`).
 - **Cut single-view reference images**: each `--view-ref VIEW=PATH` must contain a single view matching that camera orientation (not a full multi-angle turnaround sheet).
 - Use `--clean-ref` whenever a reference image contains thin horizontal/vertical construction or grid lines (like `examples/head_front_ref.jpeg` and `examples/head_right_ref.jpeg`). It strips thin lines via `scripts/extract-profile.py` **before** filling interior mask holes, preventing enclosed white background rectangles from turning into solid foreground.
 
@@ -30,7 +30,7 @@ scripts/fit-views.py examples/head.ulam \
   --view-ref front=examples/head_front_ref.jpeg \
   --view-ref right=examples/head_right_ref.jpeg \
   --let-field scale_width=examples/head.ulam:scale_width:0.95:1.05 \
-  --glbviewer-args "--ortho --mode clay" \
+  --viewer-args "--ortho --mode clay" \
   --scale-mode per-view \
   --clean-ref \
   --save-diffs /tmp/head_baseline_diffs \
@@ -71,7 +71,7 @@ scripts/fit-views.py examples/head.ulam \
   --let-field crown_lift=examples/head.ulam:crown_lift:-0.005:0.015 \
   --ignore-box "front=0,0.82,1,1" \
   --ignore-box "right=0,0.82,1,1" \
-  --glbviewer-args "--ortho --mode clay" \
+  --viewer-args "--ortho --mode clay" \
   --clean-ref \
   --scale-mode shared \
   --lock-scale \
@@ -100,7 +100,7 @@ scripts/fit-views.py examples/head.ulam \
   --let-field lip_lower_projection=examples/head.ulam:lip_lower_projection:-0.010:0.015 \
   --let-field chin_projection=examples/head.ulam:chin_projection:-0.015:0.015 \
   --let-field brow_projection=examples/head.ulam:brow_projection:-0.015:0.015 \
-  --glbviewer-args "--ortho --mode clay" \
+  --viewer-args "--ortho --mode clay" \
   --clean-ref \
   --scale-mode per-view \
   --lock-scale \

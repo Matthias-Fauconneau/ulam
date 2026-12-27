@@ -216,9 +216,9 @@ For authoring conventions, language gotchas, and shared helpers, see:
 
 * [`iso-hex-renderer`](https://github.com/Matthias-Fauconneau/iso-hex-renderer) — Real-time 2.5D isometric hex world in Rust/Vulkano using `ulam` to synthesize modular mangrove and river topology tiles into `.glb` assets.
 
-## Using
+## Using (and optionally used by)
 
-* [`glbviewer (fork)`](https://github.com/Matthias-Fauconneau/glbviewer) — headless viewer for VLM visual inspection.
+* [`viewer`](https://github.com/Matthias-Fauconneau/viewer) — headless viewer for VLM visual inspection.
 
 ---
 

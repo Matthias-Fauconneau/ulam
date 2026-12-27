@@ -5,7 +5,7 @@ mod main_tests;
 use cli::{CliArgs, build_entry_args, parse_args, print_usage};
 #[cfg(test)]
 use cli::CliParam;
-use ulam::{analysis, ast, builtins, eval, glb, highlight, parser};
+use ulam::{analysis, builtins, eval, glb, highlight, parser};
 use ulam::{load_modules, resolve_input_paths};
 
 use std::{
@@ -15,8 +15,7 @@ use std::{
 	process::ExitCode,
 };
 use parser::{Parser, EmitParseError};
-use ast::span::Spanned;
-use eval::{Value, Environment, EvaluatedArg};
+use eval::Environment;
 use builtins::register_std_builtins;
 
 

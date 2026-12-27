@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reusable --ignore-box-aware per-region angular normal-error scorecard for head models.
 
-Uses persistent `glbviewer --worker` for ~30ms warm renders, aligns each view using the
+Uses persistent `viewer --worker` for ~30ms warm renders, aligns each view using the
 upper head mask (ignoring the lower bust skirt to prevent scale skew), computes per-region
 mean/p90 angular normal error (degrees) against precomputed Marigold normal maps, and writes
 both a JSON scorecard and an aligned side-by-side heatmap PNG.
@@ -86,9 +86,9 @@ VIEW_REGIONS: dict[str, dict[str, tuple[float, float, float, float]]] = {
 }
 
 
-def _find_glbviewer() -> str:
-    local = Path(__file__).resolve().parent.parent / "glbviewer" / "target" / "release" / "glbviewer"
-    return str(local) if local.is_file() else "glbviewer"
+def _find_viewer() -> str:
+    local = Path(__file__).resolve().parent.parent / "viewer" / "target" / "release" / "viewer"
+    return str(local) if local.is_file() else "viewer"
 
 
 # Reference proportion baselines measured directly from /tmp/ref_eye_ruler.png & bust_front_ref_cut.png
@@ -114,7 +114,7 @@ def _render_modes(model: Path, views: list[str], out_dir: Path, size: int = 512)
     alb_paths["front"] = ap
     alb_batch.extend(["--view", "front", "--output", str(ap), str(model)])
 
-    bin_path = _find_glbviewer()
+    bin_path = _find_viewer()
     proc = subprocess.Popen(
         [bin_path, "--worker"],
         stdin=subprocess.PIPE,
@@ -131,7 +131,7 @@ def _render_modes(model: Path, views: list[str], out_dir: Path, size: int = 512)
     proc.wait()
     resp = json.loads(line) if line else {"ok": False}
     if not resp.get("ok"):
-        raise RuntimeError(f"glbviewer --worker failed: {resp}")
+        raise RuntimeError(f"viewer --worker failed: {resp}")
     return vn_paths, alb_paths
 
 

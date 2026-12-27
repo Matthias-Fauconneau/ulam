@@ -2,7 +2,7 @@
 """Automated silhouette-fitting parameter optimizer for `.ulam` models.
 
 Eliminates manual parameter-tweaking loops by compiling a `.ulam` model with
-candidate numeric parameters, rendering one or more views via `glbviewer`,
+candidate numeric parameters, rendering one or more views via `viewer`,
 aligning them against reference images (reusing `scripts/align-renders.py`
 FFT cross-correlation + shared uniform scale), and optimizing a smooth
 composite silhouette loss (IoU error + symmetric Chamfer distance + optional
@@ -25,7 +25,7 @@ Example (CLI params):
 Example (patching an existing .ulam file in-place via temp copies):
   scripts/fit-views.py examples/human.ulam \\
       --view-ref right=examples/head_right_ref.jpeg \\
-      --glbviewer-args "--ortho --mode clay --only-part head" \\
+      --viewer-args "--ortho --mode clay --only-part head" \\
       --let-field nose_front=examples/human.ulam:z_nose_front:0.09:0.14 \\
       --let-field chin_front=examples/human.ulam:z_chin_front:0.05:0.11 \\
       --method coord --max-evals 50 --report /tmp/fit_report.json
@@ -662,11 +662,11 @@ def parse_view_paths(raw_specs: list[str], flag_name: str) -> dict[str, Path]:
     return paths
 
 
-def replace_glbviewer_mode(glbviewer_args: list[str], mode: str) -> list[str]:
+def replace_viewer_mode(viewer_args: list[str], mode: str) -> list[str]:
     out: list[str] = []
     skip_next = False
     replaced = False
-    for token in glbviewer_args:
+    for token in viewer_args:
         if skip_next:
             skip_next = False
             continue
@@ -906,14 +906,14 @@ def resolve_ulam_binary(explicit: str | None) -> str:
     raise FileNotFoundError("Could not locate `ulam` binary (pass --ulam /path/to/ulam)")
 
 
-def resolve_glbviewer_binary(explicit: str | None) -> str:
+def resolve_viewer_binary(explicit: str | None) -> str:
     if explicit:
         return explicit
-    found = shutil.which("glbviewer")
+    found = shutil.which("viewer")
     if found:
         return found
     raise FileNotFoundError(
-        "Could not locate `glbviewer` binary (pass --glbviewer /path/to/glbviewer)"
+        "Could not locate `viewer` binary (pass --viewer /path/to/viewer)"
     )
 
 
@@ -925,8 +925,8 @@ class SilhouetteFitter:
         parameters: list[ParameterSpec],
         view_references: list[ViewReference],
         ulam_binary: str,
-        glbviewer_binary: str,
-        glbviewer_args: list[str],
+        viewer_binary: str,
+        viewer_args: list[str],
         render_size: str,
         alpha_threshold: int,
         work_size: int,
@@ -956,8 +956,8 @@ class SilhouetteFitter:
         self.parameters = parameters
         self.view_references = view_references
         self.ulam_binary = ulam_binary
-        self.glbviewer_binary = glbviewer_binary
-        self.glbviewer_args = glbviewer_args
+        self.viewer_binary = viewer_binary
+        self.viewer_args = viewer_args
         self.render_size = render_size
         self.alpha_threshold = alpha_threshold
         self.work_size = work_size
@@ -1076,7 +1076,7 @@ class SilhouetteFitter:
             return proc
         try:
             proc = subprocess.Popen(
-                [self.glbviewer_binary, "--worker"],
+                [self.viewer_binary, "--worker"],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -1128,12 +1128,12 @@ class SilhouetteFitter:
         target_views: list[ViewReference] | None = None,
     ) -> None:
         args = (
-            replace_glbviewer_mode(self.glbviewer_args, mode_override)
+            replace_viewer_mode(self.viewer_args, mode_override)
             if mode_override is not None
-            else self.glbviewer_args
+            else self.viewer_args
         )
         command = [
-            self.glbviewer_binary,
+            self.viewer_binary,
             str(glb_path),
             "--size",
             self.render_size,
@@ -1153,7 +1153,7 @@ class SilhouetteFitter:
         if completed.returncode != 0 or missing:
             views = ", ".join(view_ref.view for view_ref in views_to_render)
             raise RuntimeError(
-                f"`glbviewer` failed for views [{views}] (exit {completed.returncode}):\n"
+                f"`viewer` failed for views [{views}] (exit {completed.returncode}):\n"
                 f"command: {' '.join(command)}\n"
                 f"missing: {missing}\n"
                 f"stderr: {completed.stderr[-1200:]}"
@@ -1444,9 +1444,9 @@ class SilhouetteFitter:
                 mode_override: str | None = None,
             ) -> list[str]:
                 b_args = (
-                    replace_glbviewer_mode(self.glbviewer_args, mode_override)
+                    replace_viewer_mode(self.viewer_args, mode_override)
                     if mode_override is not None
-                    else self.glbviewer_args
+                    else self.viewer_args
                 )
                 batch = [str(glb_path), "--size", self.render_size, "-f", *b_args]
                 for vr, p in zip(views, paths):
@@ -1871,7 +1871,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Automatically optimize numeric `.ulam` parameters to fit one or more "
-            "reference silhouettes using `ulam`, `glbviewer`, and `align-renders.py`."
+            "reference silhouettes using `ulam`, `viewer`, and `align-renders.py`."
         )
     )
     parser.add_argument("model", type=Path, help="Entry `.ulam` script path.")
@@ -2004,7 +2004,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--flip-ref-normal-y",
         action="store_true",
-        help="Flip reference normal green (Y) channel (only needed for legacy -Y-down normal maps; both Marigold and glbviewer use +Y-up).",
+        help="Flip reference normal green (Y) channel (only needed for legacy -Y-down normal maps; both Marigold and viewer use +Y-up).",
     )
     parser.add_argument(
         "--roi-box",
@@ -2092,9 +2092,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Normalized [0..1] box to ignore in VIEW (or '*') during scoring (repeatable).",
     )
     parser.add_argument(
-        "--glbviewer-args",
+        "--viewer-args",
         default="--ortho --mode clay",
-        help="Extra flags forwarded to `glbviewer` (default: '--ortho --mode clay').",
+        help="Extra flags forwarded to `viewer` (default: '--ortho --mode clay').",
     )
     parser.add_argument(
         "--render-size",
@@ -2120,7 +2120,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Max image dimension during shared-scale refinement (default: 512).",
     )
     parser.add_argument("--ulam", default=None, help="Path to `ulam` binary.")
-    parser.add_argument("--glbviewer", default=None, help="Path to `glbviewer` binary.")
+    parser.add_argument("--viewer", default=None, help="Path to `viewer` binary.")
     parser.add_argument(
         "--timeout",
         type=int,
@@ -2271,8 +2271,8 @@ def main() -> int:
         )
     modules = read_shebang_modules(entry_file)
     ulam_binary = resolve_ulam_binary(args.ulam)
-    glbviewer_binary = resolve_glbviewer_binary(args.glbviewer)
-    glbviewer_args = shlex.split(args.glbviewer_args)
+    viewer_binary = resolve_viewer_binary(args.viewer)
+    viewer_args = shlex.split(args.viewer_args)
 
     with tempfile.TemporaryDirectory(prefix="ulam-fit-") as temp_dir:
         fitter = SilhouetteFitter(
@@ -2281,8 +2281,8 @@ def main() -> int:
             parameters=parameters,
             view_references=view_references,
             ulam_binary=ulam_binary,
-            glbviewer_binary=glbviewer_binary,
-            glbviewer_args=glbviewer_args,
+            viewer_binary=viewer_binary,
+            viewer_args=viewer_args,
             render_size=args.render_size,
             alpha_threshold=args.alpha_threshold,
             work_size=args.work_size,

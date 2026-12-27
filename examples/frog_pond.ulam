@@ -4,7 +4,7 @@
 // Works identically in three modes:
 //   1. Merged multi-skin GLB:   ./frog_pond.ulam
 //   2. Split unposed assets:    ulam --export-assets frog_pond.ulam
-//   3. Direct scene viewer:     glbviewer frog_pond.ulam
+//   3. Direct scene viewer:     viewer frog_pond.ulam
 
 @asset
 fn frog_asset(species: string, scale: float = 1.0) -> Surface =

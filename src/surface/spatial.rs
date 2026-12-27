@@ -1608,7 +1608,7 @@ impl Surface {
 }
 
 /// Minimal zero-dependency GLB triangle loader used by `Surface::snap_to` when a surface
-/// is an `@asset` placement handle (empty `submeshes` in `glbviewer` scene mode).
+/// is an `@asset` placement handle (empty `submeshes` in `viewer` scene mode).
 pub(super) fn load_placement_glb_triangles(path: &std::path::Path, transform: &Mat4) -> Vec<[[f32; 3]; 3]> {
 	let Ok(data) = std::fs::read(path) else {
 		return Vec::new();
