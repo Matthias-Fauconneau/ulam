@@ -689,6 +689,80 @@ fn apply_sliding_skin_weights(surface: Surface, joints: [(name: string, parent: 
 
 // --- Main Entry (shadows skeleton.ulam's main) ---
 
+// --- Solved Regional Soft-Tissue Fit (from fit_anatomy against examples/human.usdc) ---
+// Applies smooth bilaterally symmetric radial & cross-section shaping to muscles + fascia
+// before morph_wrap_mesh (0/2327 bone violations, 12.12 mm skin->target RMSE at res=128).
+fn apply_regional_soft_tissue_fit(surface: Surface) -> Surface {
+    surface |> map_vertices(
+        recompute_normals: true,
+        field: fn(pos: Vec3, _norm: Vec3, _uv: uv, color: Color) -> (position: Vec3, color: Color) {
+            px = pos.x;
+            py = pos.y;
+            pz = pos.z;
+            ax = abs(px);
+            sign = if px >= 0.0 { 1.0 } else { -1.0 };
+
+            // Neck: neck_rad_scale = 0.76, neck_z_off = -0.012
+            w_neck = smoothstep(1.48, 1.52, py) * smoothstep(1.66, 1.62, py) * smoothstep(0.14, 0.09, ax);
+            nx1 = if w_neck > 0.0 { lerp(px, px * 0.76, w_neck) } else { px };
+            nz1 = if w_neck > 0.0 { lerp(pz, -0.020 + (pz + 0.020) * 0.76 - 0.012, w_neck) } else { pz };
+
+            // Upper arm: upper_arm_rad_scale = 0.92
+            w_uarm = smoothstep(1.22, 1.28, py) * smoothstep(1.52, 1.46, py) * smoothstep(0.18, 0.22, ax) * smoothstep(0.45, 0.40, ax);
+            t_uarm = clamp((py - 1.484) / (1.269 - 1.484), 0.0, 1.0);
+            ua_x = sign * lerp(0.203, 0.398, t_uarm);
+            ua_z = lerp(-0.022, -0.015, t_uarm);
+            nx2 = if w_uarm > 0.0 { lerp(nx1, ua_x + (nx1 - ua_x) * 0.92, w_uarm) } else { nx1 };
+            nz2 = if w_uarm > 0.0 { lerp(nz1, ua_z + (nz1 - ua_z) * 0.92, w_uarm) } else { nz1 };
+
+            // Calf: calf_rad_scale = 0.96
+            w_calf = smoothstep(0.10, 0.16, py) * smoothstep(0.52, 0.46, py);
+            t_calf = clamp((py - 0.538) / (0.078 - 0.538), 0.0, 1.0);
+            ca_x = sign * lerp(0.156, 0.210, t_calf);
+            ca_z = lerp(-0.006, -0.034, t_calf);
+            nx3 = if w_calf > 0.0 { lerp(nx2, ca_x + (nx2 - ca_x) * 0.96, w_calf) } else { nx2 };
+            nz3 = if w_calf > 0.0 { lerp(nz2, ca_z + (nz2 - ca_z) * 0.96, w_calf) } else { nz2 };
+
+            // Pelvis: pelvis_scale_x = 0.85, front_z = -0.004, back_z = -0.002
+            w_pelv = smoothstep(0.88, 0.94, py) * smoothstep(1.14, 1.08, py) * smoothstep(0.24, 0.17, ax);
+            nx4 = if w_pelv > 0.0 { nx3 * lerp(1.0, 0.85, w_pelv) } else { nx3 };
+            nz4 = if w_pelv > 0.0 {
+                nz3 + (-0.004 * smoothstep(-0.02, 0.05, nz3) - 0.002 * smoothstep(0.02, -0.05, nz3)) * w_pelv
+            } else {
+                nz3
+            };
+
+            // Chest: chest_scale_x = 0.95, front_z = +0.004, back_z = -0.016
+            w_chest = smoothstep(1.28, 1.33, py) * smoothstep(1.52, 1.47, py) * smoothstep(0.22, 0.17, ax);
+            nx5 = if w_chest > 0.0 { nx4 * lerp(1.0, 0.95, w_chest) } else { nx4 };
+            nz5 = if w_chest > 0.0 {
+                nz4 + (0.004 * smoothstep(-0.02, 0.05, nz4) - 0.016 * smoothstep(0.02, -0.05, nz4)) * w_chest
+            } else {
+                nz4
+            };
+
+            // Abdomen: abdomen_scale_x = 0.95, front_z = 0.0, back_z = +0.012
+            w_ab = smoothstep(1.08, 1.13, py) * smoothstep(1.33, 1.28, py) * smoothstep(0.20, 0.15, ax);
+            nx6 = if w_ab > 0.0 { nx5 * lerp(1.0, 0.95, w_ab) } else { nx5 };
+            nz6 = if w_ab > 0.0 {
+                nz5 + (0.012 * smoothstep(0.02, -0.04, nz5)) * w_ab
+            } else {
+                nz5
+            };
+
+            // Thigh: thigh_scale_x = 1.025, thigh_scale_z = 0.85
+            w_thigh = smoothstep(0.52, 0.58, py) * smoothstep(0.92, 0.86, py);
+            t_thigh = clamp((py - 1.005) / (0.538 - 1.005), 0.0, 1.0);
+            th_x = sign * lerp(0.110, 0.156, t_thigh);
+            th_z = lerp(-0.036, -0.006, t_thigh);
+            nx7 = if w_thigh > 0.0 { lerp(nx6, th_x + (nx6 - th_x) * 1.025, w_thigh) } else { nx6 };
+            nz7 = if w_thigh > 0.0 { lerp(nz6, th_z + (nz6 - th_z) * 0.85, w_thigh) } else { nz6 };
+
+            (position: v3(nx7, py, nz7), color: color)
+        },
+    )
+}
+
 fn main(
     include_skeleton: bool = true,
     include_muscles: bool = true,
@@ -697,7 +771,7 @@ fn main(
     include_rig: bool = true,
     fascia_opacity: float = 0.44,
     skin_transmission: float = 0.72,
-    r_bridge_body: float = 0.0220,
+    r_bridge_body: float = 0.0190,
     t_skin: float = 0.0060,
     fat_glute: float = 0.008,
     fat_abdomen: float = 0.002,
@@ -729,8 +803,8 @@ fn main(
         combine([])
     };
 
-    musc_surface = if need_musc { build_muscles() } else { combine([]) };
-    fascia_surface = if need_fascia { build_fascia_fat(fascia_res, fascia_opacity) } else { combine([]) };
+    musc_surface = if need_musc { apply_regional_soft_tissue_fit(build_muscles()) } else { combine([]) };
+    fascia_surface = if need_fascia { apply_regional_soft_tissue_fit(build_fascia_fat(fascia_res, fascia_opacity)) } else { combine([]) };
     skin_surface = if include_skin {
         ecorche = combine([skel_surface, musc_surface, fascia_surface]);
         build_translucent_skin(

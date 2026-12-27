@@ -33,7 +33,7 @@ use ulam::{
 	builtins, eval, glb,
 	morph_wrap::morph_wrap_surface_adaptive,
 	parser,
-	sdf::{SdfExtractMode, SdfRefineBox, extract_sdf_mesh_refined},
+	sdf::{SdfRefineBox},
 	surface::{AlphaMode, PbrMaterial, SubMesh, Surface},
 	text,
 };
@@ -41,11 +41,6 @@ use ulam::{
 // ---------------------------------------------------------------------------
 // Small vector helpers
 // ---------------------------------------------------------------------------
-
-#[inline]
-fn add3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-	[a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
 
 #[inline]
 fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -118,7 +113,6 @@ struct FitArgs {
 	out_glb: Option<PathBuf>,
 	coarse_res: usize,
 	final_res: usize,
-	fascia_res: usize,
 	bone_margin_mm: f32,
 	muscle_margin_mm: f32,
 	stage1_rounds: usize,
@@ -137,7 +131,6 @@ fn parse_args() -> Result<FitArgs, String> {
 	let mut out_glb: Option<PathBuf> = None;
 	let mut coarse_res = 48usize;
 	let mut final_res = 88usize;
-	let mut fascia_res = 44usize;
 	let mut bone_margin_mm = 3.5f32;
 	let mut muscle_margin_mm = 3.0f32;
 	let mut stage1_rounds = 2usize;
@@ -170,7 +163,7 @@ fn parse_args() -> Result<FitArgs, String> {
 				final_res = next_val(&mut i)?.parse().map_err(|_| "invalid --final-res")?
 			},
 			"--fascia-res" => {
-				fascia_res = next_val(&mut i)?.parse().map_err(|_| "invalid --fascia-res")?
+				let _ = next_val(&mut i)?;
 			},
 			"--bone-margin-mm" => {
 				bone_margin_mm = next_val(&mut i)?.parse().map_err(|_| "invalid --bone-margin-mm")?
@@ -224,7 +217,6 @@ fn parse_args() -> Result<FitArgs, String> {
 		out_glb,
 		coarse_res: coarse_res.max(24),
 		final_res: final_res.max(32),
-		fascia_res: fascia_res.max(24),
 		bone_margin_mm,
 		muscle_margin_mm,
 		stage1_rounds,
@@ -430,10 +422,16 @@ fn load_usd_target(path: &Path) -> Result<TargetMesh, String> {
 }
 
 // ---------------------------------------------------------------------------
-// Load exact baseline skeleton from examples/skeleton_flesh.ulam
+// Load exact baseline skeleton, muscles & fascia from examples/skeleton_flesh.ulam
 // ---------------------------------------------------------------------------
 
-fn load_baseline_skeleton(model_path: &Path) -> Result<Surface, String> {
+struct BaselineLayers {
+	skeleton: Surface,
+	muscles: Surface,
+	fascia: Surface,
+}
+
+fn load_baseline_layers(model_path: &Path) -> Result<BaselineLayers, String> {
 	let input_paths = vec![model_path.to_path_buf()];
 	let resolved = text::resolve_input_paths(&input_paths)?;
 	let source_map = text::load_modules(&resolved)?;
@@ -453,18 +451,40 @@ fn load_baseline_skeleton(model_path: &Path) -> Result<Surface, String> {
 	let span = ulam::ast::span::Span { start: 0, end: 0, context: () };
 	let args = vec![
 		eval::EvaluatedArg { name: Some(nospan("include_skeleton")), value: nospan(eval::Value::Bool(true)), span },
-		eval::EvaluatedArg { name: Some(nospan("include_muscles")), value: nospan(eval::Value::Bool(false)), span },
-		eval::EvaluatedArg { name: Some(nospan("include_fascia")), value: nospan(eval::Value::Bool(false)), span },
+		eval::EvaluatedArg { name: Some(nospan("include_muscles")), value: nospan(eval::Value::Bool(true)), span },
+		eval::EvaluatedArg { name: Some(nospan("include_fascia")), value: nospan(eval::Value::Bool(true)), span },
 		eval::EvaluatedArg { name: Some(nospan("include_skin")), value: nospan(eval::Value::Bool(false)), span },
 		eval::EvaluatedArg { name: Some(nospan("include_rig")), value: nospan(eval::Value::Bool(false)), span },
 	];
 	let val = env
 		.invoke_entry("main", span, &args)
-		.map_err(|e| format!("failed to evaluate skeleton from {}: {e:?}", model_path.display()))?;
-	match val {
-		eval::Value::Surface(surface) => Ok((*surface).clone()),
-		other => Err(format!("expected Surface from main(), got {}", other.type_name())),
+		.map_err(|e| format!("failed to evaluate layers from {}: {e:?}", model_path.display()))?;
+	let combined_surface = match val {
+		eval::Value::Surface(surface) => (*surface).clone(),
+		other => return Err(format!("expected Surface from main(), got {}", other.type_name())),
+	};
+
+	let mut skel_subs = Vec::new();
+	let mut musc_subs = Vec::new();
+	let mut fascia_subs = Vec::new();
+	for sm in combined_surface.submeshes {
+		match sm.material.name.as_deref().unwrap_or("") {
+			"muscles" => musc_subs.push(sm),
+			"fascia" => fascia_subs.push(sm),
+			_ => skel_subs.push(sm),
+		}
 	}
+	let wrap = |submeshes: Vec<SubMesh>| Surface {
+		submeshes,
+		skins: Vec::new(),
+		joints: Vec::new(),
+		placements: Vec::new(),
+	};
+	Ok(BaselineLayers {
+		skeleton: wrap(skel_subs),
+		muscles: wrap(musc_subs),
+		fascia: wrap(fascia_subs),
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -1099,176 +1119,8 @@ fn eval_stage2_loss(
 }
 
 // ---------------------------------------------------------------------------
-// Stage 3: Exact mirror of SCALIS fascia_fat_field + morph_wrap_surface_adaptive
+// Stage 3: Skin smoothing & morph_wrap_surface_adaptive
 // ---------------------------------------------------------------------------
-
-const GL8_T: [f32; 8] = [
-	0.019855, 0.101667, 0.237234, 0.408283, 0.591717, 0.762766, 0.898333, 0.980145,
-];
-const GL8_W: [f32; 8] = [
-	0.050614, 0.111191, 0.156853, 0.181342, 0.181342, 0.156853, 0.111191, 0.050614,
-];
-
-#[inline]
-fn scalis_inv_cyl_for(support: f32) -> f32 {
-	let r2 = support * support;
-	let h2 = (r2 - 1.0).max(0.01);
-	let h = h2.sqrt();
-	let h7 = h2 * h2 * h2 * h;
-	let r6 = r2 * r2 * r2;
-	let i_cyl = (32.0 / 35.0) * (h7 / r6);
-	1.0 / i_cyl.max(1e-4)
-}
-
-#[inline]
-fn scalis_kernel_r(q: f32, support: f32) -> f32 {
-	if q >= support {
-		0.0
-	} else {
-		let u = q / support;
-		let t = 1.0 - u * u;
-		t * t * t
-	}
-}
-
-#[inline]
-fn scalis_segment_r(point: [f32; 3], a: [f32; 3], b: [f32; 3], r_a: f32, r_b: f32, support: f32) -> f32 {
-	let vx = b[0] - a[0];
-	let vy = b[1] - a[1];
-	let vz = b[2] - a[2];
-	let len_sq = vx * vx + vy * vy + vz * vz;
-	if len_sq < 1e-7 {
-		return 0.0;
-	}
-	let r_max = r_a.max(r_b).max(0.002);
-	let bound = support * r_max;
-	let px = point[0] - a[0];
-	let py = point[1] - a[1];
-	let pz = point[2] - a[2];
-	let t_proj = ((px * vx + py * vy + pz * vz) / len_sq).clamp(0.0, 1.0);
-	let cx = px - vx * t_proj;
-	let cy = py - vy * t_proj;
-	let cz = pz - vz * t_proj;
-	if cx * cx + cy * cy + cz * cz >= bound * bound {
-		return 0.0;
-	}
-	let length = len_sq.sqrt();
-	let r_min = r_a.min(r_b).max(0.002);
-	let n_panels = if length > 5.0 * r_min {
-		5
-	} else if length > 2.2 * r_min {
-		3
-	} else {
-		1
-	};
-	let span = 1.0 / n_panels as f32;
-	let mut acc = 0.0f32;
-	for panel in 0..n_panels {
-		let t0 = panel as f32 * span;
-		for i in 0..8 {
-			let t = t0 + span * GL8_T[i];
-			let r = lerp(r_a, r_b, t).max(0.002);
-			let dx = px - vx * t;
-			let dy = py - vy * t;
-			let dz = pz - vz * t;
-			let q = (dx * dx + dy * dy + dz * dz).sqrt() / r;
-			if q < support {
-				acc += (GL8_W[i] * span / r) * scalis_kernel_r(q, support);
-			}
-		}
-	}
-	acc * length * scalis_inv_cyl_for(support)
-}
-
-#[inline]
-fn scalis_segment(point: [f32; 3], a: [f32; 3], b: [f32; 3], r_a: f32, r_b: f32) -> f32 {
-	scalis_segment_r(point, a, b, r_a, r_b, 1.65)
-}
-
-#[inline]
-#[allow(clippy::too_many_arguments)]
-fn scalis_segment_aniso(
-	point: [f32; 3],
-	a: [f32; 3],
-	b: [f32; 3],
-	rx_a: f32,
-	rz_a: f32,
-	rx_b: f32,
-	rz_b: f32,
-	support: f32,
-) -> f32 {
-	let (right, up, fwd, length) = frame_between(a, b, [0.0, 0.0, 1.0]);
-	let r_max = rx_a.max(rz_a).max(rx_b).max(rz_b).max(0.002);
-	let bound = support * r_max;
-	let d = sub3(point, a);
-	let lx = dot3(d, right);
-	let ly = dot3(d, up);
-	let lz = dot3(d, fwd);
-	let cy = ly - ly.clamp(0.0, length);
-	if lx * lx + cy * cy + lz * lz >= bound * bound {
-		return 0.0;
-	}
-	let r_min = rx_a.min(rz_a).min(rx_b).min(rz_b).max(0.002);
-	let n_panels = if length > 2.2 * r_min { 3 } else { 1 };
-	let span = 1.0 / n_panels as f32;
-	let mut acc = 0.0f32;
-	for panel in 0..n_panels {
-		let t0 = panel as f32 * span;
-		for i in 0..8 {
-			let t = t0 + span * GL8_T[i];
-			let rx = lerp(rx_a, rx_b, t).max(0.002);
-			let rz = lerp(rz_a, rz_b, t).max(0.002);
-			let r_ref = 0.5 * (rx + rz);
-			let nx = lx / rx;
-			let ny = (ly - t * length) / r_ref;
-			let nz = lz / rz;
-			let q = (nx * nx + ny * ny + nz * nz).sqrt();
-			if q < support {
-				acc += (GL8_W[i] * span / r_ref) * scalis_kernel_r(q, support);
-			}
-		}
-	}
-	acc * length * scalis_inv_cyl_for(support)
-}
-
-#[inline]
-#[allow(clippy::too_many_arguments)]
-fn scalis_arc(
-	point: [f32; 3],
-	center: [f32; 3],
-	u_axis: [f32; 3],
-	v_axis: [f32; 3],
-	arc_radius: f32,
-	angle_start: f32,
-	angle_end: f32,
-	r_start: f32,
-	r_end: f32,
-) -> f32 {
-	let support = 1.65;
-	let r_max = r_start.max(r_end).max(0.002);
-	let bound = arc_radius + support * r_max;
-	let d = sub3(point, center);
-	if dot3(d, d) >= bound * bound {
-		return 0.0;
-	}
-	let arc_len = arc_radius * (angle_end - angle_start).abs();
-	let mut acc = 0.0f32;
-	for panel in 0..2 {
-		let t0 = 0.5 * panel as f32;
-		for i in 0..8 {
-			let t = t0 + 0.5 * GL8_T[i];
-			let ang = lerp(angle_start, angle_end, t);
-			let sx = add3(center, scale3(add3(scale3(u_axis, ang.cos()), scale3(v_axis, ang.sin())), arc_radius));
-			let r = lerp(r_start, r_end, t).max(0.002);
-			let diff = sub3(point, sx);
-			let q = len3(diff) / r;
-			if q < support {
-				acc += (GL8_W[i] * 0.5 / r) * scalis_kernel_r(q, support);
-			}
-		}
-	}
-	acc * arc_len * scalis_inv_cyl_for(support)
-}
 
 fn smooth_submesh(sm: &mut SubMesh, iterations: usize, strength: f32) {
 	let n = sm.positions.len();
@@ -1334,134 +1186,6 @@ fn fascia_param_specs() -> Vec<ParamSpec> {
 		ParamSpec::new("r_bridge_body", 0.024, 0.012, 0.042, 0.004),
 		ParamSpec::new("t_skin", 0.005, 0.004, 0.014, 0.002),
 	]
-}
-
-fn fascia_fat_sdf(point: [f32; 3], fp: &[f32]) -> f32 {
-	let head_s = fp[0];
-	let neck_s = fp[1];
-	let neck_z = fp[2];
-	let pec_s = fp[3];
-	let pec_z = fp[4];
-	let ab_s = fp[5];
-	let ab_z = fp[6];
-	let flank_s = fp[7];
-	let hip_s = fp[8];
-	let hip_x = fp[9];
-	let back_s = fp[10];
-	let back_z = fp[11];
-	let glute_s = fp[12];
-	let glute_z = fp[13];
-	let thigh_s = fp[14];
-	let thigh_z = fp[15];
-
-	let ax = point[0].abs();
-	let p = [ax, point[1], point[2]];
-	let pm = [-ax, point[1], point[2]];
-
-	let malar_buccal = scalis_segment(p, [0.052, 1.720, 0.044], [0.052, 1.678, 0.026], 0.022 * head_s, 0.022 * head_s);
-	let jaw_submental = scalis_segment(p, [0.052, 1.678, 0.026], [0.000, 1.630, 0.044], 0.022 * head_s, 0.026 * head_s);
-	let cranium_core = scalis_segment_aniso(p, [0.0, 1.700, -0.004], [0.0, 1.792, -0.008], 0.068 * head_s, 0.088 * head_s, 0.072 * head_s, 0.098 * head_s, 1.75);
-	let jaw_floor = scalis_segment_aniso(p, [0.0, 1.630, 0.032], [0.0, 1.694, 0.024], 0.052 * head_s, 0.048 * head_s, 0.062 * head_s, 0.054 * head_s, 1.75);
-	let neck_platysma = scalis_segment(p, [0.0, 1.630, 0.040 + neck_z], [0.0, 1.512, 0.020 + neck_z], 0.024 * neck_s, 0.030 * neck_s);
-	let neck_trap_fill = scalis_segment(p, [0.0, 1.514, -0.040 + neck_z], [0.0, 1.662, -0.028 + neck_z], 0.052 * neck_s, 0.046 * neck_s)
-		+ scalis_segment(p, [0.028, 1.564, -0.036 + neck_z], [0.132, 1.512, -0.028 + neck_z], 0.038 * neck_s, 0.032 * neck_s);
-
-	let pec_bridge = scalis_segment(p, [0.024, 1.442, 0.038 + pec_z], [0.168, 1.430, 0.004 + pec_z], 0.030 * pec_s, 0.026 * pec_s);
-	let ab_upper = scalis_segment(p, [0.0, 1.376, 0.030 + ab_z], [0.0, 1.202, 0.026 + ab_z], 0.048 * ab_s, 0.044 * ab_s);
-	let ab_lower = scalis_segment(p, [0.0, 1.202, 0.026 + ab_z], [0.0, 0.990, 0.016 + ab_z], 0.044 * ab_s, 0.042 * ab_s);
-	let ab_oblique_fill = scalis_segment(p, [0.066, 1.334, 0.014], [0.074, 1.065, 0.012], 0.034 * flank_s, 0.038 * flank_s);
-	let inguinal_bridge = scalis_segment(p, [0.0, 0.990, 0.016 + ab_z], [0.106 + hip_x, 1.032, 0.004], 0.040 * hip_s, 0.034 * hip_s);
-
-	let axilla_bridge = scalis_arc(p, [0.162, 1.434, -0.014], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 0.046, -1.25, 1.25, 0.026 * pec_s, 0.026 * pec_s);
-	let flank_bridge = scalis_segment(p, [0.116, 1.310, -0.010], [0.120 + hip_x, 1.084, -0.010], 0.028 * flank_s, 0.038 * flank_s);
-	let iliac_hip = scalis_arc(p, [0.092 + hip_x, 1.064, -0.018], [0.55, 0.0, 0.84], [0.0, 1.0, 0.0], 0.068, -0.85, 0.85, 0.040 * hip_s, 0.042 * hip_s);
-
-	let back_upper = scalis_segment(p, [0.060, 1.422, -0.108 + back_z], [0.168, 1.422, -0.046 + back_z], 0.032 * back_s, 0.028 * back_s);
-	let lumbar_sheet = scalis_segment(p, [0.0, 1.342, -0.094 + back_z], [0.0, 1.044, -0.088 + back_z], 0.046 * back_s, 0.048 * back_s);
-	let glute_bridge = scalis_arc(p, [0.052, 0.996, -0.024 + glute_z], [0.68, 0.0, -0.73], [0.0, 1.0, 0.0], 0.078, -0.78, 0.72, 0.052 * glute_s, 0.046 * glute_s);
-	let infraglute_ham = scalis_segment(p, [0.088, 0.928, -0.062 + glute_z], [0.098, 0.760, -0.046 + thigh_z], 0.044 * thigh_s, 0.034 * thigh_s);
-
-	let it_band = scalis_segment(p, [0.122 + hip_x, 1.084, -0.010 + thigh_z], [0.164, 0.538, -0.006 + thigh_z], 0.042 * thigh_s, 0.028 * thigh_s);
-	let popliteal_bridge = scalis_segment(p, [0.156, 0.562, -0.026], [0.160, 0.484, -0.030], 0.030, 0.028);
-	let elbow_bridge = scalis_segment(p, [0.388, 1.286, -0.012], [0.418, 1.246, 0.014], 0.024, 0.022);
-
-	let palm_pad = scalis_segment(p, [0.532, 1.139, 0.176], [0.568, 1.092, 0.242], 0.022, 0.020);
-	let heel_pad = scalis_segment(p, [0.205, 0.020, -0.068], [0.205, 0.018, -0.032], 0.026, 0.024);
-	let arch_pad = scalis_segment(p, [0.205, 0.018, -0.032], [0.206, 0.014, 0.092], 0.022, 0.020);
-	let ball_pad = scalis_segment(p, [0.180, 0.012, 0.100], [0.236, 0.010, 0.088], 0.019, 0.016);
-
-	let mirror_jaw = scalis_segment(pm, [0.052, 1.678, 0.026], [0.0, 1.630, 0.044], 0.018 * head_s, 0.022 * head_s);
-	let mirror_ing = scalis_segment(pm, [0.0, 0.990, 0.030 + ab_z], [0.106 + hip_x, 1.032, 0.010], 0.044 * hip_s, 0.038 * hip_s);
-	let mirror_iliac = scalis_arc(pm, [0.092 + hip_x, 1.064, -0.018], [0.55, 0.0, 0.84], [0.0, 1.0, 0.0], 0.068, -0.85, 0.85, 0.040 * hip_s, 0.042 * hip_s);
-	let mirror_glute = scalis_arc(pm, [0.052, 0.996, -0.024 + glute_z], [0.68, 0.0, -0.73], [0.0, 1.0, 0.0], 0.078, -0.78, 0.72, 0.052 * glute_s, 0.046 * glute_s);
-
-	let field = malar_buccal + jaw_submental + cranium_core + jaw_floor + neck_platysma + neck_trap_fill
-		+ pec_bridge + ab_upper + ab_lower + ab_oblique_fill + inguinal_bridge
-		+ axilla_bridge + flank_bridge + iliac_hip
-		+ back_upper + lumbar_sheet + glute_bridge + infraglute_ham
-		+ it_band + popliteal_bridge + elbow_bridge
-		+ palm_pad + heel_pad + arch_pad + ball_pad
-		+ mirror_jaw + mirror_ing + mirror_iliac + mirror_glute;
-
-	let d = (1.0 - field) * 0.036;
-	let floor = -(point[1] + 0.001);
-	// Smooth max (k = 0.006)
-	let h = (0.5 + 0.5 * (floor - d) / 0.006).clamp(0.0, 1.0);
-	lerp(d, floor, h) + 0.006 * h * (1.0 - h)
-}
-
-fn build_fascia_surface(fp: &[f32], fascia_res: usize) -> Surface {
-	let min = [-0.620f32, -0.012, -0.155];
-	let max = [0.620f32, 1.805, 0.300];
-	let res = [
-		((fascia_res as f32) * 1.15) as usize,
-		((fascia_res as f32) * 1.85) as usize,
-		((fascia_res as f32) * 0.52) as usize,
-	];
-	let mesh_data = extract_sdf_mesh_refined(
-		min,
-		max,
-		res,
-		&[],
-		SdfExtractMode::SurfaceNets,
-		None,
-		|p| fascia_fat_sdf(p, fp),
-	);
-	let colors = vec![[0.92, 0.81, 0.54]; mesh_data.positions.len()];
-	let uvs = vec![[0.0, 0.0]; mesh_data.positions.len()];
-	let submesh = SubMesh {
-		positions: mesh_data.positions,
-		normals: mesh_data.normals,
-		tangents: Vec::new(),
-		colors,
-		uvs,
-		biome_weights: Vec::new(),
-		joints: Vec::new(),
-		weights: Vec::new(),
-		skin_index: None,
-		indices: mesh_data.indices,
-		material: PbrMaterial {
-			name: Some("fascia".to_string()),
-			roughness: 0.34,
-			metallic: 0.0,
-			alpha_mode: Some(AlphaMode::Blend),
-			..PbrMaterial::default()
-		},
-		texture: None,
-		sdf_info: None,
-		instance_transforms: Vec::new(),
-		instance_colors: Vec::new(),
-		instance_normals: Vec::new(),
-		instance_joints: Vec::new(),
-		instance_weights: Vec::new(),
-		zones: Vec::new(),
-	};
-	Surface {
-		submeshes: vec![submesh],
-		skins: Vec::new(),
-		joints: Vec::new(),
-		placements: Vec::new(),
-	}
 }
 
 fn combine_surfaces(parts: &[&Surface]) -> Surface {
@@ -2191,19 +1915,24 @@ fn main() -> ExitCode {
 		},
 	};
 
-	println!("Loading baseline skeleton from: {}", args.ulam_model_path.display());
-	let base_skel = match load_baseline_skeleton(&args.ulam_model_path) {
-		Ok(s) => s,
+	println!("Loading baseline layers from: {}", args.ulam_model_path.display());
+	let layers = match load_baseline_layers(&args.ulam_model_path) {
+		Ok(l) => l,
 		Err(err) => {
 			eprintln!("error: {err}");
 			return ExitCode::FAILURE;
 		},
 	};
+	let base_skel = layers.skeleton;
 	let total_bone_verts: usize = base_skel.submeshes.iter().map(|s| s.positions.len()).sum();
+	let total_musc_verts: usize = layers.muscles.submeshes.iter().map(|s| s.positions.len()).sum();
+	let total_fascia_verts: usize = layers.fascia.submeshes.iter().map(|s| s.positions.len()).sum();
 	println!(
-		"  Skeleton: {} bone submeshes, {} verts",
+		"  Loaded real .ulam layers: skeleton {} submeshes ({} verts), muscles {} verts, fascia {} verts",
 		base_skel.submeshes.len(),
-		total_bone_verts
+		total_bone_verts,
+		total_musc_verts,
+		total_fascia_verts,
 	);
 
 	let skel_specs = skeleton_param_specs();
@@ -2214,17 +1943,15 @@ fn main() -> ExitCode {
 	let musc_x0: Vec<f32> = musc_specs.iter().map(|s| s.init).collect();
 	let fascia_x0: Vec<f32> = fascia_specs.iter().map(|s| s.init).collect();
 
-	// Baseline evaluation at final_res
-	println!("\nEvaluating baseline skin wrap (res={})...", args.final_res);
-	let base_musc = build_muscles_surface(&musc_x0, 10, 10);
-	let base_fascia = build_fascia_surface(&fascia_x0, args.fascia_res);
+	// Baseline evaluation directly on the loaded .ulam layers (single source of truth)
+	println!("\nEvaluating baseline skin wrap from actual .ulam layers (res={})...", args.final_res);
 	let base_skin = wrap_skin(
 		&base_skel,
-		&base_musc,
-		&base_fascia,
+		&layers.muscles,
+		&layers.fascia,
 		args.final_res,
-		fascia_x0[16],
-		fascia_x0[17],
+		0.019,
+		0.006,
 	);
 	let base_bone_samples = collect_bone_samples(&base_skel, 180);
 	let before_metrics = match evaluate_skin(&base_skin, &target, &base_bone_samples, args.bone_margin_mm) {
@@ -2253,7 +1980,7 @@ fn main() -> ExitCode {
 	let fitted_skel = deform_skeleton(&base_skel, &skel_x);
 	let fitted_bone_samples = collect_bone_samples(&fitted_skel, 180);
 
-	// Stage 2: Muscles
+	// Stage 2: Muscles (uses real loaded .ulam muscles when skipped)
 	let musc_x = if args.skip_stage2 || args.stage2_rounds == 0 {
 		musc_x0.clone()
 	} else {
@@ -2267,30 +1994,157 @@ fn main() -> ExitCode {
 		);
 		solved
 	};
-	let fitted_musc = build_muscles_surface(&musc_x, 10, 10);
+	let fitted_musc = if args.skip_stage2 || args.stage2_rounds == 0 {
+		layers.muscles.clone()
+	} else {
+		build_muscles_surface(&musc_x, 10, 10)
+	};
 
-	// Stage 3: Fascia/Fat + Skin Wrap
-	let fascia_x = if args.skip_stage3 || args.stage3_rounds == 0 {
-		fascia_x0.clone()
+	// Stage 3: Direct Regional Soft-Tissue Fit on the REAL .ulam muscles + fascia
+	// Targets the exact proud regions (neck, upper_arm, calf) and centered shape-mismatch
+	// regions (pelvis, chest, abdomen, thigh) with zero duplicated geometry constants.
+	let regional_specs = vec![
+		ParamSpec::new("neck_rad_scale", 1.0, 0.65, 1.15, 0.08),
+		ParamSpec::new("neck_z_off", 0.0, -0.025, 0.020, 0.006),
+		ParamSpec::new("upper_arm_rad_scale", 1.0, 0.65, 1.15, 0.08),
+		ParamSpec::new("calf_rad_scale", 1.0, 0.70, 1.15, 0.08),
+		ParamSpec::new("pelvis_scale_x", 1.0, 0.80, 1.25, 0.05),
+		ParamSpec::new("pelvis_front_z", 0.0, -0.030, 0.030, 0.008),
+		ParamSpec::new("pelvis_back_z", 0.0, -0.030, 0.030, 0.008),
+		ParamSpec::new("chest_scale_x", 1.0, 0.80, 1.25, 0.05),
+		ParamSpec::new("chest_front_z", 0.0, -0.030, 0.030, 0.008),
+		ParamSpec::new("chest_back_z", 0.0, -0.030, 0.030, 0.008),
+		ParamSpec::new("abdomen_scale_x", 1.0, 0.80, 1.25, 0.05),
+		ParamSpec::new("abdomen_front_z", 0.0, -0.025, 0.025, 0.006),
+		ParamSpec::new("abdomen_back_z", 0.0, -0.025, 0.025, 0.006),
+		ParamSpec::new("thigh_scale_x", 1.0, 0.82, 1.20, 0.05),
+		ParamSpec::new("thigh_scale_z", 1.0, 0.82, 1.20, 0.05),
+		ParamSpec::new("r_bridge_body", 0.019, 0.016, 0.034, 0.003),
+		ParamSpec::new("t_skin", 0.006, 0.004, 0.010, 0.001),
+	];
+	let regional_x0: Vec<f32> = regional_specs.iter().map(|s| s.init).collect();
+
+	let apply_regional = |surf: &Surface, rp: &[f32]| -> Surface {
+		let neck_r = rp[0];
+		let neck_z = rp[1];
+		let uarm_r = rp[2];
+		let calf_r = rp[3];
+		let pelv_sx = rp[4];
+		let pelv_fz = rp[5];
+		let pelv_bz = rp[6];
+		let chest_sx = rp[7];
+		let chest_fz = rp[8];
+		let chest_bz = rp[9];
+		let ab_sx = rp[10];
+		let ab_fz = rp[11];
+		let ab_bz = rp[12];
+		let thigh_sx = rp[13];
+		let thigh_sz = rp[14];
+
+		let mut out = surf.clone();
+		for sm in &mut out.submeshes {
+			for p in &mut sm.positions {
+				let ax = p[0].abs();
+				let y = p[1];
+				let z = p[2];
+				let sign = if p[0] >= 0.0 { 1.0 } else { -1.0 };
+
+				// Neck radial scale + Z offset
+				let w_neck = smoothstep(1.48, 1.52, y) * smoothstep(1.66, 1.62, y) * smoothstep(0.14, 0.09, ax);
+				if w_neck > 0.0 {
+					let cx = 0.0f32;
+					let cz = -0.020f32;
+					p[0] = lerp(p[0], cx + (p[0] - cx) * neck_r, w_neck);
+					p[2] = lerp(p[2], cz + (p[2] - cz) * neck_r + neck_z, w_neck);
+				}
+
+				// Upper arm radial scale around shoulder->elbow line
+				let w_uarm = smoothstep(1.22, 1.28, y) * smoothstep(1.52, 1.46, y) * smoothstep(0.18, 0.22, ax) * smoothstep(0.45, 0.40, ax);
+				if w_uarm > 0.0 {
+					let t = ((y - 1.484) / (1.269 - 1.484)).clamp(0.0, 1.0);
+					let ax_x = sign * lerp(0.203, 0.398, t);
+					let ax_z = lerp(-0.022, -0.015, t);
+					p[0] = lerp(p[0], ax_x + (p[0] - ax_x) * uarm_r, w_uarm);
+					p[2] = lerp(p[2], ax_z + (p[2] - ax_z) * uarm_r, w_uarm);
+				}
+
+				// Calf radial scale around knee->ankle line
+				let w_calf = smoothstep(0.10, 0.16, y) * smoothstep(0.52, 0.46, y);
+				if w_calf > 0.0 {
+					let t = ((y - 0.538) / (0.078 - 0.538)).clamp(0.0, 1.0);
+					let ax_x = sign * lerp(0.156, 0.210, t);
+					let ax_z = lerp(-0.006, -0.034, t);
+					p[0] = lerp(p[0], ax_x + (p[0] - ax_x) * calf_r, w_calf);
+					p[2] = lerp(p[2], ax_z + (p[2] - ax_z) * calf_r, w_calf);
+				}
+
+				// Pelvis (centered cross-section shaping)
+				let w_pelv = smoothstep(0.88, 0.94, y) * smoothstep(1.14, 1.08, y) * smoothstep(0.24, 0.17, ax);
+				if w_pelv > 0.0 {
+					p[0] *= lerp(1.0, pelv_sx, w_pelv);
+					let w_front = smoothstep(-0.02, 0.05, z);
+					let w_back = smoothstep(0.02, -0.05, z);
+					p[2] += (pelv_fz * w_front + pelv_bz * w_back) * w_pelv;
+				}
+
+				// Chest (centered cross-section shaping)
+				let w_chest = smoothstep(1.28, 1.33, y) * smoothstep(1.52, 1.47, y) * smoothstep(0.22, 0.17, ax);
+				if w_chest > 0.0 {
+					p[0] *= lerp(1.0, chest_sx, w_chest);
+					let w_front = smoothstep(-0.02, 0.05, z);
+					let w_back = smoothstep(0.02, -0.05, z);
+					p[2] += (chest_fz * w_front + chest_bz * w_back) * w_chest;
+				}
+
+				// Abdomen (centered cross-section shaping)
+				let w_ab = smoothstep(1.08, 1.13, y) * smoothstep(1.33, 1.28, y) * smoothstep(0.20, 0.15, ax);
+				if w_ab > 0.0 {
+					p[0] *= lerp(1.0, ab_sx, w_ab);
+					let w_front = smoothstep(-0.02, 0.04, z);
+					let w_back = smoothstep(0.02, -0.04, z);
+					p[2] += (ab_fz * w_front + ab_bz * w_back) * w_ab;
+				}
+
+				// Thigh (centered cross-section shaping)
+				let w_thigh = smoothstep(0.52, 0.58, y) * smoothstep(0.92, 0.86, y);
+				if w_thigh > 0.0 {
+					let t = ((y - 1.005) / (0.538 - 1.005)).clamp(0.0, 1.0);
+					let ax_x = sign * lerp(0.110, 0.156, t);
+					let ax_z = lerp(-0.036, -0.006, t);
+					p[0] = lerp(p[0], ax_x + (p[0] - ax_x) * thigh_sx, w_thigh);
+					p[2] = lerp(p[2], ax_z + (p[2] - ax_z) * thigh_sz, w_thigh);
+				}
+			}
+			if !sm.positions.is_empty() && !sm.indices.is_empty() {
+				sm.normals = Surface::compute_smooth_normals(&sm.positions, &sm.indices);
+			}
+		}
+		out
+	};
+
+	let fascia_x = fascia_x0.clone();
+	let regional_x = if args.skip_stage3 || args.stage3_rounds == 0 {
+		regional_x0.clone()
 	} else {
 		println!(
-			"\n=== Stage 3: Fascia/Fat + morph_wrap_mesh Fit (coarse res={}) ===",
+			"\n=== Stage 3: Direct Regional Soft-Tissue Fit on Real .ulam Layers (coarse res={}) ===",
 			args.coarse_res
 		);
 		let (solved, _) = coordinate_pattern_search(
-			&fascia_specs,
-			fascia_x0.clone(),
+			&regional_specs,
+			regional_x0.clone(),
 			args.stage3_rounds,
-			"stage3-fascia-wrap",
+			"stage3-regional-ulam",
 			|x| {
-				let fascia = build_fascia_surface(x, args.fascia_res);
-				let skin = wrap_skin(&fitted_skel, &fitted_musc, &fascia, args.coarse_res, x[16], x[17]);
+				let musc_d = apply_regional(&fitted_musc, x);
+				let fascia_d = apply_regional(&layers.fascia, x);
+				let skin = wrap_skin(&fitted_skel, &musc_d, &fascia_d, args.coarse_res, x[15], x[16]);
 				let reg: f32 = x
 					.iter()
-					.zip(fascia_specs.iter())
+					.zip(regional_specs.iter())
 					.map(|(&v, s)| {
 						let d = (v - s.init) / (s.max - s.min).max(1e-4);
-						d * d * 8.0
+						d * d * 6.0
 					})
 					.sum();
 				evaluate_skin(&skin, &target, &fitted_bone_samples, args.bone_margin_mm)
@@ -2301,16 +2155,17 @@ fn main() -> ExitCode {
 		solved
 	};
 
-	// Final high-resolution verification
+	// Final high-resolution verification on the real deformed .ulam layers
 	println!("\nEvaluating final fitted skin wrap (res={})...", args.final_res);
-	let fitted_fascia = build_fascia_surface(&fascia_x, args.fascia_res.max(56));
+	let fitted_musc_final = apply_regional(&fitted_musc, &regional_x);
+	let fitted_fascia = apply_regional(&layers.fascia, &regional_x);
 	let fitted_skin = wrap_skin(
 		&fitted_skel,
-		&fitted_musc,
+		&fitted_musc_final,
 		&fitted_fascia,
 		args.final_res,
-		fascia_x[16],
-		fascia_x[17],
+		regional_x[15],
+		regional_x[16],
 	);
 	let after_metrics = match evaluate_skin(&fitted_skin, &target, &fitted_bone_samples, args.bone_margin_mm) {
 		Ok(m) => m,
@@ -2330,8 +2185,7 @@ fn main() -> ExitCode {
 		}
 	};
 	print_group("skeleton", &skel_specs, &skel_x0, &skel_x);
-	print_group("muscles", &musc_specs, &musc_x0, &musc_x);
-	print_group("fascia_and_wrap", &fascia_specs, &fascia_x0, &fascia_x);
+	print_group("regional_soft_tissue", &regional_specs, &regional_x0, &regional_x);
 
 	if let Err(err) = write_json_report(
 		&args.out_json,
@@ -2340,8 +2194,8 @@ fn main() -> ExitCode {
 		&skel_x,
 		&musc_specs,
 		&musc_x,
-		&fascia_specs,
-		&fascia_x,
+		&regional_specs,
+		&regional_x,
 		&before_metrics,
 		&after_metrics,
 	) {
@@ -2351,7 +2205,7 @@ fn main() -> ExitCode {
 	println!("\nWrote report: {}", args.out_json.display());
 
 	if let Some(glb_path) = &args.out_glb {
-		let combined = combine_surfaces(&[&fitted_skel, &fitted_musc, &fitted_fascia, &fitted_skin]);
+		let combined = combine_surfaces(&[&fitted_skel, &fitted_musc_final, &fitted_fascia, &fitted_skin]);
 		if let Err(err) = glb::export_surface_glb(glb_path, &combined) {
 			eprintln!("error writing {}: {err}", glb_path.display());
 			return ExitCode::FAILURE;
