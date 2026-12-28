@@ -1,5 +1,5 @@
 {
-  "name": ""Rust + OpenCode + NetBird",
+  "name": "Rust + OpenCode + NetBird",
   "image": "mcr.microsoft.com/devcontainers/rust:latest",
   "runArgs": [
     "--cap-add=NET_ADMIN",
