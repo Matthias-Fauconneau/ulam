@@ -190,6 +190,7 @@ pub fn compile_sdf_regions<'t>(
 						format!("{entry_key}_r{id}"),
 						FnInfo {
 							params: entry_info.params.clone(),
+							defaults: entry_info.defaults.clone(),
 							ret: entry_info.ret.clone(),
 							body: Rc::new(pruned_body),
 							globals: entry_info.globals.clone(),
@@ -197,6 +198,7 @@ pub fn compile_sdf_regions<'t>(
 							list_globals: entry_info.list_globals.clone(),
 							packed_lists: entry_info.packed_lists.clone(),
 							field_callee_keys: entry_info.field_callee_keys.clone(),
+							fn_globals: entry_info.fn_globals.clone(),
 						},
 					));
 					id

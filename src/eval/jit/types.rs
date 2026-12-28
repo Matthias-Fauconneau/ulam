@@ -59,6 +59,11 @@ pub(crate) enum JType<'t> {
 	CubicPath,
 	Record(Vec<(&'t str, JType<'t>)>),
 	List(Box<JType<'t>>),
+	/// First-class function value stored as a raw code pointer.
+	Function {
+		params: Vec<JType<'t>>,
+		ret: Box<JType<'t>>,
+	},
 }
 
 impl<'t> JType<'t> {
@@ -74,7 +79,7 @@ impl<'t> JType<'t> {
 	pub(super) fn flat_kinds(&self, out: &mut Vec<JKind>) {
 		match self {
 			JType::Float => out.push(JKind::Float),
-			JType::Int | JType::String | JType::CubicPath => out.push(JKind::Int),
+			JType::Int | JType::String | JType::CubicPath | JType::Function { .. } => out.push(JKind::Int),
 			JType::Bool => out.push(JKind::Bool),
 			JType::Record(fields) => {
 				for (_, field_ty) in fields {
@@ -123,13 +128,14 @@ pub(super) enum OwnedJType {
 	CubicPath,
 	Record(Vec<(&'static str, OwnedJType)>),
 	List(Box<OwnedJType>),
+	Function,
 }
 
 impl OwnedJType {
 	fn flat_kinds(&self, out: &mut Vec<JKind>) {
 		match self {
 			OwnedJType::Float => out.push(JKind::Float),
-			OwnedJType::Int | OwnedJType::String | OwnedJType::CubicPath => out.push(JKind::Int),
+			OwnedJType::Int | OwnedJType::String | OwnedJType::CubicPath | OwnedJType::Function => out.push(JKind::Int),
 			OwnedJType::Bool => out.push(JKind::Bool),
 			OwnedJType::Record(fields) => {
 				for (_, field_ty) in fields {
@@ -163,6 +169,7 @@ impl OwnedJType {
 					.collect(),
 			),
 			JType::List(elem) => OwnedJType::List(Box::new(OwnedJType::from_borrowed(elem))),
+			JType::Function { .. } => OwnedJType::Function,
 		}
 	}
 	pub(super) fn extract(
@@ -264,7 +271,7 @@ impl OwnedJType {
 				},
 				_ => None,
 			},
-			OwnedJType::CubicPath => None,
+			OwnedJType::CubicPath | OwnedJType::Function => None,
 			OwnedJType::Record(field_tys) => {
 				let mut fields = Vec::with_capacity(field_tys.len());
 				for (name, field_ty) in field_tys {
@@ -408,6 +415,14 @@ pub(super) fn jtype_of_type<'t>(
 				Some(JType::Record(out))
 			},
 			TypeKind::List(elem) => Some(JType::List(Box::new(sort_jtype_records(&convert(&elem.inner)?)))),
+			TypeKind::Function { parameter_types, return_type } => {
+				let mut params = Vec::with_capacity(parameter_types.len());
+				for param in parameter_types {
+					params.push(convert(&param.inner)?);
+				}
+				let ret = convert(&return_type.inner)?;
+				Some(JType::Function { params, ret: Box::new(ret) })
+			},
 			_ => None,
 		}
 	}

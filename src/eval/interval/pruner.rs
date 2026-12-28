@@ -52,7 +52,7 @@ fn sval_to_expr<'t>(ty: &JType<'t>, flat: &[SVal], offset: &mut usize) -> Option
 			*offset += 1;
 			Some((AVal::Bool(!*v, *v), Expr::Bool(*v)))
 		},
-		JType::String | JType::CubicPath => None,
+		JType::String | JType::CubicPath | JType::Function { .. } => None,
 		JType::Record(fields) => {
 			let mut afields = Vec::with_capacity(fields.len());
 			let mut efields = Vec::with_capacity(fields.len());

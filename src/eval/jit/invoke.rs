@@ -355,7 +355,7 @@ impl CompiledClosure {
 impl OwnedJType {
 	pub(super) fn flat_arity(&self) -> usize {
 		match self {
-			OwnedJType::Float | OwnedJType::Int | OwnedJType::Bool | OwnedJType::String | OwnedJType::CubicPath => 1,
+			OwnedJType::Float | OwnedJType::Int | OwnedJType::Bool | OwnedJType::String | OwnedJType::CubicPath | OwnedJType::Function => 1,
 			OwnedJType::Record(fields) => fields.iter().map(|(_, t)| t.flat_arity()).sum(),
 			OwnedJType::List(_) => 2,
 		}

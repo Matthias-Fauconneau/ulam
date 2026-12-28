@@ -296,6 +296,16 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 				if self.leak_bail.contains(name) {
 					return None;
 				}
+				if let Some(key) = info.fn_globals.get(name) {
+					let dep = self.infos.get(key)?;
+					let fn_ty = JType::Function {
+						params: dep.params.iter().map(|(_, ty)| ty.clone()).collect(),
+						ret: Box::new(dep.ret.clone()),
+					};
+					let func_ref = module.declare_func_in_func(self.func_ids[key], &mut self.fb.func);
+					let addr = self.fb.ins().func_addr(self.module_ptr_ty, func_ref);
+					return Some((fn_ty, vec![addr]));
+				}
 				if let Some(spline) = info.spline_globals.get(name) {
 					let ptr_bits = Rc::as_ptr(spline) as i64;
 					self.cubic_paths.push(Rc::clone(spline));
@@ -823,6 +833,19 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 		let Expr::Ident(callee_name) = &callee.inner else {
 			return None;
 		};
+		if let Some((ty, vals)) = self.lookup_local(frames, callee_name) {
+			let JType::Function { params, ret } = ty else {
+				return None;
+			};
+			return self.gen_call_indirect(vals[0], &params, &ret, args, frames, info, module);
+		}
+		if let Some(key) = info.fn_globals.get(*callee_name) {
+			let dep_name = key.clone();
+			let dep = self.infos.get(&dep_name)?;
+			let dep_params: Vec<(&'t str, JType<'t>)> = dep.params.clone();
+			let dep_ret = dep.ret.clone();
+			return self.gen_call_user(&dep_name, &dep_params, &dep_ret, args, frames, info, module);
+		}
 		if self.infos.contains_key(*callee_name) {
 			let dep_name = (*callee_name).to_string();
 			let dep = &self.infos[&dep_name];
@@ -1498,6 +1521,76 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 		))
 	}
 
+	fn gen_call_indirect(
+		&mut self,
+		func_ptr: CVal,
+		dep_params: &[JType<'t>],
+		dep_ret: &JType<'t>,
+		args: &[CallArg<'t>],
+		frames: &mut Locals<'t>,
+		info: &FnInfo<'t>,
+		module: &mut JITModule,
+	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		if args.len() != dep_params.len() || args.iter().any(|arg| arg.name.is_some()) {
+			return None;
+		}
+		let param_exprs: Vec<&Spanned<Expr<'t>>> = args.iter().map(|arg| &arg.expr).collect();
+
+		let needed_words = dep_params
+			.iter()
+			.map(JType::flat_arity)
+			.sum::<usize>()
+			.max(dep_ret.flat_arity())
+			.max(4);
+		let slot_bytes = self.slot_bytes.max((needed_words * 8) as u32);
+		let args_slot = self.fb.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, slot_bytes, 3));
+		let rets_slot = self.fb.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, slot_bytes, 3));
+		let args_addr = self.fb.ins().stack_addr(self.module_ptr_ty, args_slot, 0);
+		let rets_addr = self.fb.ins().stack_addr(self.module_ptr_ty, rets_slot, 0);
+
+		let mut flat_idx = 0usize;
+		for (param_idx, param_ty) in dep_params.iter().enumerate() {
+			let expr = param_exprs[param_idx];
+			let (arg_ty, arg_vals) = self.gen_expr(expr, frames, info, module)?;
+			let arg_vals = if arg_ty != *param_ty {
+				match permute_to_match(&arg_ty, arg_vals, param_ty) {
+					Some(permuted) => permuted,
+					None => {
+						if trace_jit_enabled() {
+							eprintln!("[jit-bail] indirect call arg type mismatch");
+						}
+						return None;
+					},
+				}
+			} else {
+				arg_vals
+			};
+			let mut param_kinds = Vec::new();
+			param_ty.flat_kinds(&mut param_kinds);
+			for (val, _kind) in arg_vals.iter().zip(param_kinds.iter()) {
+				let addr = self.fb.ins().iadd_imm_s(args_addr, (flat_idx * 8) as i64);
+				self.fb.ins().store(MemFlagsData::new(), *val, addr, 0);
+				flat_idx += 1;
+			}
+		}
+
+		let mut abi_sig = Signature::new(module.target_config().default_call_conv);
+		abi_sig.params.push(AbiParam::new(self.module_ptr_ty));
+		abi_sig.params.push(AbiParam::new(self.module_ptr_ty));
+		abi_sig.returns.push(AbiParam::new(ct::I64));
+		let sig_ref = self.fb.func.import_signature(abi_sig);
+		self.fb.ins().call_indirect(sig_ref, func_ptr, &[args_addr, rets_addr]);
+
+		let mut ret_kinds = Vec::new();
+		dep_ret.flat_kinds(&mut ret_kinds);
+		let mut ret_vals = Vec::with_capacity(ret_kinds.len());
+		for (idx, kind) in ret_kinds.iter().enumerate() {
+			let addr = self.fb.ins().iadd_imm_s(rets_addr, (idx * 8) as i64);
+			ret_vals.push(self.fb.ins().load(kind.ctype(), MemFlagsData::new(), addr, 0));
+		}
+		Some((dep_ret.clone(), ret_vals))
+	}
+
 	fn gen_call_user(
 		&mut self,
 		dep_name: &str,
@@ -1508,9 +1601,14 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 		info: &FnInfo<'t>,
 		module: &mut JITModule,
 	) -> GenResult<(JType<'t>, Vec<CVal>)> {
-		if args.len() != dep_params.len() {
+		if args.len() > dep_params.len() {
 			return None;
 		}
+		let dep_defaults: Vec<Option<Spanned<Expr<'t>>>> = self
+			.infos
+			.get(dep_name)
+			.map(|d| d.defaults.clone())
+			.unwrap_or_default();
 		let mut param_exprs: Vec<Option<&Spanned<Expr<'t>>>> = vec![None; dep_params.len()];
 		let mut positional_idx = 0usize;
 		let mut named_seen = false;
@@ -1534,9 +1632,16 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 			}
 			param_exprs[param_idx] = Some(&arg.expr);
 		}
-		if param_exprs.iter().any(|expr| expr.is_none()) {
-			return None;
+		for param_idx in 0..dep_params.len() {
+			if param_exprs[param_idx].is_none()
+				&& dep_defaults.get(param_idx).and_then(|d| d.as_ref()).is_none()
+			{
+				return None;
+			}
 		}
+		let param_expr = |idx: usize| -> Option<&Spanned<Expr<'t>>> {
+			param_exprs[idx].or_else(|| dep_defaults.get(idx).and_then(|d| d.as_ref()))
+		};
 
 		// General SSA-level inlining for small pure functions: eliminates call
 		// marshaling overhead and lets Cranelift fold constants and dead fields
@@ -1550,7 +1655,7 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 			{
 				let mut callee_frames: Locals<'t> = vec![HashMap::new()];
 				for (param_idx, (param_name, param_ty)) in dep_params.iter().enumerate() {
-					let expr = param_exprs[param_idx].unwrap();
+					let expr = param_expr(param_idx)?;
 					let (arg_ty, arg_vals) = self.gen_expr(expr, frames, info, module)?;
 					let arg_vals = if arg_ty != *param_ty {
 						match permute_to_match(&arg_ty, arg_vals, param_ty) {
@@ -1593,7 +1698,7 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 
 		let mut flat_idx = 0usize;
 		for (param_idx, (_, param_ty)) in dep_params.iter().enumerate() {
-			let expr = param_exprs[param_idx].unwrap();
+			let expr = param_expr(param_idx)?;
 			let (arg_ty, arg_vals) = self.gen_expr(expr, frames, info, module)?;
 			let arg_vals = if arg_ty != *param_ty {
 				match permute_to_match(&arg_ty, arg_vals, param_ty) {

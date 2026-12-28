@@ -453,3 +453,35 @@ fn make_loop(start: int, stop: int, closed: bool) -> Loop {
 			other => panic!("expected Float, got {other:?}"),
 		}
 	}
+
+	#[test]
+	fn test_jit_higher_order_callback_defaults_and_recursion() {
+		let src = r#"
+			type P = (x: float, y: float, z: float);
+			fn march(eval_sdf: fn(P) -> float, p: P, steps: int = 5) -> float {
+				d = eval_sdf(p);
+				if steps <= 0 {
+					d
+				} else {
+					march(eval_sdf, (x: p.x + d * 0.1, y: p.y, z: p.z), steps - 1)
+				}
+			}
+			fn make_fn() -> fn(P) -> float {
+				scale = 0.5;
+				local = fn(q: P) -> float { q.x * scale + q.y * 0.25 - q.z };
+				fn(p: P) -> float {
+					march(local, p)
+				}
+			}
+		"#;
+		let p = Value::Record(Rc::new(vec![
+			("x", Value::Float(0.75)),
+			("y", Value::Float(0.25)),
+			("z", Value::Float(0.1)),
+		]));
+		let (program, errors) = parser().parse(src).into_output_errors();
+		assert!(errors.is_empty(), "parse errors: {:?}", errors);
+		let program = program.expect("program");
+		let (jit, interp) = eval_closure_pair(&program, "make_fn", p);
+		assert!((jit - interp).abs() < 1e-5, "jit={jit} interp={interp}");
+	}

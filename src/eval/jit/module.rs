@@ -37,6 +37,7 @@ fn is_cacheable_helper<'t>(name: &str, info: &FnInfo<'t>) -> bool {
 		&& info.list_globals.is_empty()
 		&& info.packed_lists.is_empty()
 		&& info.field_callee_keys.is_empty()
+		&& info.fn_globals.is_empty()
 }
 
 fn globals_signature<'t>(info: &FnInfo<'t>) -> Vec<(String, Vec<u64>)> {

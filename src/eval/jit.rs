@@ -4,9 +4,11 @@
 //! dominated by a small set of pure helper functions (`river_pair_hit`,
 //! `dual_land_lock`, `smoothstep`, `has_bit`, ...) invoked millions of times
 //! through the tree-walking interpreter. Those functions compile cleanly to
-//! native code: scalar/record types only, calls only to other eligible
-//! functions or whitelisted scalar builtins (`sin`, `worley`, ...), and
-//! scalar globals baked in as constants at compile time.
+//! native code: scalar/record/list/CubicPath/function types, direct and
+//! recursive user calls (including omitted default arguments), indirect calls
+//! through function-valued parameters or captured functions, whitelisted
+//! scalar builtins (`sin`, `worley`, ...), and scalar globals baked in as
+//! constants at compile time.
 //!
 //! Anything outside the eligible subset falls back to the interpreter
 //! unchanged, so JIT bugs cannot affect correctness of unsupported code —
