@@ -296,3 +296,48 @@ impl CubicPath {
 		self.sample_rmf_at_targets(&targets, initial_normal)
 	}
 }
+
+/// Writes `frame` into `out` as 15 consecutive `f32`s in `(position, right, up,
+/// forward, scale)` order, each axis as `(x, y, z)`.
+fn write_frame_to_jit_buf(frame: &Frame, out: *mut f32) {
+	let values = [
+		frame.position[0],
+		frame.position[1],
+		frame.position[2],
+		frame.right[0],
+		frame.right[1],
+		frame.right[2],
+		frame.up[0],
+		frame.up[1],
+		frame.up[2],
+		frame.forward[0],
+		frame.forward[1],
+		frame.forward[2],
+		frame.scale[0],
+		frame.scale[1],
+		frame.scale[2],
+	];
+	unsafe {
+		std::ptr::copy_nonoverlapping(values.as_ptr(), out, values.len());
+	}
+}
+
+/// C ABI entry for JIT-compiled `eval_frame`.
+#[unsafe(no_mangle)]
+pub extern "C" fn ulam_eval_frame(path: *const CubicPath, t: f32, out: *mut f32) {
+	if path.is_null() || out.is_null() {
+		return;
+	}
+	let path = unsafe { &*path };
+	write_frame_to_jit_buf(&path.eval_frame(t), out);
+}
+
+/// C ABI entry for JIT-compiled `eval_tangent_frame`.
+#[unsafe(no_mangle)]
+pub extern "C" fn ulam_eval_tangent_frame(path: *const CubicPath, t: f32, out: *mut f32) {
+	if path.is_null() || out.is_null() {
+		return;
+	}
+	let path = unsafe { &*path };
+	write_frame_to_jit_buf(&path.eval_tangent_frame(t), out);
+}

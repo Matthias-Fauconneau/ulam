@@ -437,7 +437,17 @@ pub(crate) fn collect_fn_inner<'t>(
 	let callees: Vec<&'t str> = walker.callees.iter().copied().collect();
 	for callee_name in callees {
 		if SCALAR_BUILTINS.contains(&callee_name)
-			|| matches!(callee_name, "worley" | "noise" | "sdf_tube" | "sdf_bounded" | "sdf_bounded_box" | "len")
+			|| matches!(
+				callee_name,
+				"worley"
+					| "noise"
+					| "sdf_tube"
+					| "sdf_bounded"
+					| "sdf_bounded_box"
+					| "len"
+					| "eval_frame"
+					| "eval_tangent_frame"
+			)
 		{
 			continue;
 		}

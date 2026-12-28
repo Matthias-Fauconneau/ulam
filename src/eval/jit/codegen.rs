@@ -18,6 +18,7 @@ pub(super) struct CodeGen<'f, 'i, 't> {
 	pub(super) leak_bail: HashSet<&'t str>,
 	pub(super) sealed_blocks: HashSet<CBlock>,
 	pub(super) spline_buffers: &'i mut Vec<Box<[[f32; 3]]>>,
+	pub(super) cubic_paths: &'i mut Vec<Rc<crate::cubic_path::CubicPath>>,
 	pub(super) list_buffers: &'i mut Vec<Box<[u64]>>,
 	pub(super) list_global_slices: HashMap<&'t str, (i64, i64)>,
 	pub(super) packed_list_slices: HashMap<(usize, usize), (i64, i64)>,
@@ -868,6 +869,8 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 			"sdf_tube" => self.gen_sdf_spline(args, frames, info, module),
 			"sdf_bounded" => self.gen_sdf_bounded(args, frames, info, module),
 			"sdf_bounded_box" => self.gen_sdf_bounded_box(args, frames, info, module),
+			"eval_frame" => self.gen_eval_frame(args, frames, info, module, false),
+			"eval_tangent_frame" => self.gen_eval_frame(args, frames, info, module, true),
 			_ => {
 				if trace_jit_enabled() {
 					eprintln!("[jit-bail] unknown callee {callee_name}");
@@ -1123,6 +1126,82 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 		let func_ref = self.import("ulam_sdf_capsule_chain", &sig, module)?;
 		let call_inst = self.fb.ins().call(func_ref, &[px, py, pz, ptr_val, radii_ptr, len_val]);
 		Some((JType::Float, vec![self.fb.inst_results(call_inst)[0]]))
+	}
+
+	fn gen_eval_frame(
+		&mut self,
+		args: &[CallArg<'t>],
+		frames: &mut Locals<'t>,
+		info: &FnInfo<'t>,
+		module: &mut JITModule,
+		tangent_only: bool,
+	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		let mut by_name: HashMap<&'t str, &CallArg<'t>> = HashMap::new();
+		let mut positional: Vec<&CallArg<'t>> = Vec::new();
+		for arg in args {
+			match &arg.name {
+				Some(name) => {
+					by_name.insert(name.inner, arg);
+				},
+				None => positional.push(arg),
+			}
+		}
+		let pick = |idx: usize, param_name: &'t str| by_name.get(param_name).copied().or_else(|| positional.get(idx).copied());
+		let curve_arg = pick(0, "curve")?;
+		let t_arg = pick(1, "t")?;
+		let Expr::Ident(curve_name) = &curve_arg.expr.inner else {
+			return None;
+		};
+		let spline = info.spline_globals.get(*curve_name)?;
+		let (t_ty, t_vals) = self.gen_expr(&t_arg.expr, frames, info, module)?;
+		let t_val = self.to_float(&t_ty, &t_vals)?;
+
+		let path_ptr = Rc::as_ptr(spline) as i64;
+		self.cubic_paths.push(Rc::clone(spline));
+		let path_val = self.fb.ins().iconst(self.module_ptr_ty, path_ptr);
+		let out_slot = self.fb.create_sized_stack_slot(StackSlotData::new(
+			StackSlotKind::ExplicitSlot,
+			(15 * std::mem::size_of::<f32>()) as u32,
+			2,
+		));
+		let out_ptr = self.fb.ins().stack_addr(self.module_ptr_ty, out_slot, 0);
+
+		let helper_name = if tangent_only {
+			"ulam_eval_tangent_frame"
+		} else {
+			"ulam_eval_frame"
+		};
+		let mut sig = Signature::new(module.target_config().default_call_conv);
+		sig.params.push(AbiParam::new(self.module_ptr_ty));
+		sig.params.push(AbiParam::new(ct::F32));
+		sig.params.push(AbiParam::new(self.module_ptr_ty));
+		let func_ref = self.import(helper_name, &sig, module)?;
+		self.fb.ins().call(func_ref, &[path_val, t_val, out_ptr]);
+
+		let mut flat = Vec::with_capacity(15);
+		for idx in 0..15i32 {
+			flat.push(self.fb.ins().load(
+				ct::F32,
+				MemFlagsData::new(),
+				out_ptr,
+				idx * std::mem::size_of::<f32>() as i32,
+			));
+		}
+		let vec3_ty = || {
+			JType::Record(vec![
+				("x", JType::Float),
+				("y", JType::Float),
+				("z", JType::Float),
+			])
+		};
+		let frame_ty = JType::Record(vec![
+			("position", vec3_ty()),
+			("right", vec3_ty()),
+			("up", vec3_ty()),
+			("forward", vec3_ty()),
+			("scale", vec3_ty()),
+		]);
+		Some((frame_ty, flat))
 	}
 
 	fn extract_vec3_vals(&self, ty: &JType<'t>, vals: &[CVal]) -> Option<[CVal; 3]> {

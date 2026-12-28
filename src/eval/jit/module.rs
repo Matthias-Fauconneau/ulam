@@ -10,6 +10,8 @@ pub(crate) struct ModuleMemory {
 	#[allow(dead_code)]
 	spline_buffers: Vec<Box<[[f32; 3]]>>,
 	#[allow(dead_code)]
+	cubic_paths: Vec<Rc<crate::cubic_path::CubicPath>>,
+	#[allow(dead_code)]
 	list_buffers: Vec<Box<[u64]>>,
 	#[allow(dead_code)]
 	imported_memories: Vec<Rc<ModuleMemory>>,
@@ -159,6 +161,7 @@ pub(crate) struct MultiCompiledFn {
 	_module: JITModule,
 	pub(crate) addrs: Vec<usize>,
 	_spline_buffers: Vec<Box<[[f32; 3]]>>,
+	_cubic_paths: Vec<Rc<crate::cubic_path::CubicPath>>,
 	_list_buffers: Vec<Box<[u64]>>,
 }
 
@@ -194,6 +197,8 @@ pub(crate) fn compile_multi_module<'t>(
 	builder.symbol("ulam_worley", crate::builtins::ulam_worley as *const u8);
 	builder.symbol("ulam_noise", crate::builtins::ulam_noise as *const u8);
 	builder.symbol("ulam_sdf_capsule_chain", crate::builtins::ulam_sdf_capsule_chain as *const u8);
+	builder.symbol("ulam_eval_frame", crate::cubic_path::ulam_eval_frame as *const u8);
+	builder.symbol("ulam_eval_tangent_frame", crate::cubic_path::ulam_eval_tangent_frame as *const u8);
 	builder.symbol("ulam_float_to_int", crate::builtins::ulam_float_to_int as *const u8);
 	builder.symbol("ulam_jit_alloc_list", ulam_jit_alloc_list as *const u8);
 	let mut module = JITModule::new(builder);
@@ -211,6 +216,7 @@ pub(crate) fn compile_multi_module<'t>(
 
 	let ptr_ty = module.target_config().pointer_type();
 	let mut spline_buffers: Vec<Box<[[f32; 3]]>> = Vec::new();
+	let mut cubic_paths: Vec<Rc<crate::cubic_path::CubicPath>> = Vec::new();
 	let mut list_buffers: Vec<Box<[u64]>> = Vec::new();
 	for name in order.iter() {
 		let info = &infos[name];
@@ -233,6 +239,7 @@ pub(crate) fn compile_multi_module<'t>(
 					leak_bail: HashSet::new(),
 					sealed_blocks: HashSet::new(),
 					spline_buffers: &mut spline_buffers,
+					cubic_paths: &mut cubic_paths,
 					list_buffers: &mut list_buffers,
 					list_global_slices: HashMap::new(),
 					packed_list_slices: HashMap::new(),
@@ -256,6 +263,7 @@ pub(crate) fn compile_multi_module<'t>(
 		_module: module,
 		addrs,
 		_spline_buffers: spline_buffers,
+		_cubic_paths: cubic_paths,
 		_list_buffers: list_buffers,
 	}))
 }
@@ -291,6 +299,8 @@ pub(crate) fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key:
 	builder.symbol("ulam_worley", crate::builtins::ulam_worley as *const u8);
 	builder.symbol("ulam_noise", crate::builtins::ulam_noise as *const u8);
 	builder.symbol("ulam_sdf_capsule_chain", crate::builtins::ulam_sdf_capsule_chain as *const u8);
+	builder.symbol("ulam_eval_frame", crate::cubic_path::ulam_eval_frame as *const u8);
+	builder.symbol("ulam_eval_tangent_frame", crate::cubic_path::ulam_eval_tangent_frame as *const u8);
 	builder.symbol("ulam_float_to_int", crate::builtins::ulam_float_to_int as *const u8);
 	builder.symbol("ulam_jit_alloc_list", ulam_jit_alloc_list as *const u8);
 	let mut order: Vec<String> = infos.keys().cloned().collect();
@@ -349,6 +359,7 @@ pub(crate) fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key:
 
 	let ptr_ty = module.target_config().pointer_type();
 	let mut spline_buffers: Vec<Box<[[f32; 3]]>> = Vec::new();
+	let mut cubic_paths: Vec<Rc<crate::cubic_path::CubicPath>> = Vec::new();
 	let mut list_buffers: Vec<Box<[u64]>> = Vec::new();
 	let mut entry_actual_ret: Option<JType<'t>> = None;
 	for name in order.iter() {
@@ -376,6 +387,7 @@ pub(crate) fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key:
 					leak_bail: HashSet::new(),
 					sealed_blocks: HashSet::new(),
 					spline_buffers: &mut spline_buffers,
+					cubic_paths: &mut cubic_paths,
 					list_buffers: &mut list_buffers,
 					list_global_slices: HashMap::new(),
 					packed_list_slices: HashMap::new(),
@@ -424,6 +436,7 @@ pub(crate) fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key:
 	let memory = Rc::new(ModuleMemory {
 		module,
 		spline_buffers,
+		cubic_paths,
 		list_buffers,
 		imported_memories,
 	});
@@ -478,6 +491,8 @@ pub(super) fn compile_module_batch<'t>(
 	builder.symbol("ulam_worley", crate::builtins::ulam_worley as *const u8);
 	builder.symbol("ulam_noise", crate::builtins::ulam_noise as *const u8);
 	builder.symbol("ulam_sdf_capsule_chain", crate::builtins::ulam_sdf_capsule_chain as *const u8);
+	builder.symbol("ulam_eval_frame", crate::cubic_path::ulam_eval_frame as *const u8);
+	builder.symbol("ulam_eval_tangent_frame", crate::cubic_path::ulam_eval_tangent_frame as *const u8);
 	builder.symbol("ulam_float_to_int", crate::builtins::ulam_float_to_int as *const u8);
 	builder.symbol("ulam_jit_alloc_list", ulam_jit_alloc_list as *const u8);
 	let entry_set: HashSet<&str> = entry_keys.iter().map(|s| s.as_str()).collect();
@@ -521,6 +536,7 @@ pub(super) fn compile_module_batch<'t>(
 
 	let ptr_ty = module.target_config().pointer_type();
 	let mut spline_buffers: Vec<Box<[[f32; 3]]>> = Vec::new();
+	let mut cubic_paths: Vec<Rc<crate::cubic_path::CubicPath>> = Vec::new();
 	let mut list_buffers: Vec<Box<[u64]>> = Vec::new();
 	let mut entry_actual_rets: HashMap<String, JType<'t>> = HashMap::new();
 	for name in order.iter() {
@@ -548,6 +564,7 @@ pub(super) fn compile_module_batch<'t>(
 					leak_bail: HashSet::new(),
 					sealed_blocks: HashSet::new(),
 					spline_buffers: &mut spline_buffers,
+					cubic_paths: &mut cubic_paths,
 					list_buffers: &mut list_buffers,
 					list_global_slices: HashMap::new(),
 					packed_list_slices: HashMap::new(),
@@ -580,6 +597,7 @@ pub(super) fn compile_module_batch<'t>(
 	let memory = Rc::new(ModuleMemory {
 		module,
 		spline_buffers,
+		cubic_paths,
 		list_buffers,
 		imported_memories,
 	});

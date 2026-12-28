@@ -94,6 +94,41 @@ use super::*;
 	}
 
 	#[test]
+	fn test_jit_eval_frame() {
+		let src = r#"
+			fn make_fn() -> fn((x: float, y: float, z: float)) -> float {
+				c = catmull_rom([
+					(x: 0.0, y: 0.0, z: 0.0),
+					(x: 0.2, y: 0.5, z: -0.3),
+					(x: 0.0, y: 1.0, z: -0.6),
+				]);
+				fn(p: (x: float, y: float, z: float)) -> float {
+					f = eval_frame(curve: c, t: p.x);
+					g = eval_tangent_frame(c, p.y);
+					f.position.y
+						+ f.right.x
+						+ f.up.z
+						+ f.forward.x
+						+ f.scale.x
+						+ g.position.z
+						+ g.right.y
+						+ g.forward.z
+				}
+			}
+		"#;
+		let p = Value::Record(Rc::new(vec![
+			("x", Value::Float(0.35)),
+			("y", Value::Float(0.62)),
+			("z", Value::Float(0.1)),
+		]));
+		let (program, errors) = parser().parse(src).into_output_errors();
+		assert!(errors.is_empty(), "parse errors: {:?}", errors);
+		let program = program.expect("program");
+		let (jit, interp) = eval_closure_pair(&program, "make_fn", p);
+		assert!((jit - interp).abs() < 1e-5, "jit={jit} interp={interp}");
+	}
+
+	#[test]
 	fn test_jit_sdf_bounded() {
 		let src = r#"
 			fn make_fn() -> fn((x: float, y: float, z: float)) -> float {
