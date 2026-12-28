@@ -1,0 +1,431 @@
+#!/usr/bin/env -S ulam common.ulam megalodon.ulam
+// Procedural Megalodon (Otodus megalodon)
+// Canonical space (+Z forward, +Y up, +X right), body length ~11.6 units.
+// Open jaws with rows of oversized serrated triangular teeth (hand-sized,
+// stylized to read clearly on the full-body sculpture), countershaded slate
+// and ivory hide, carved gill slits, eye sockets, and a fleshy buccal cavity.
+
+// --- SDF: Fusiform Body ---
+
+fn body_sdf(p: Vec3) -> float {
+    tail = sdf_ellipsoid(p, v3(0.0, 0.0, -3.85), v3(0.24, 0.30, 0.95));
+    rear = sdf_ellipsoid(p, v3(0.0, 0.0, -2.25), v3(0.66, 0.78, 1.55));
+    mid = sdf_ellipsoid(p, v3(0.0, 0.02, -0.25), v3(0.94, 1.08, 1.95));
+    front = sdf_ellipsoid(p, v3(0.0, 0.06, 1.70), v3(0.88, 0.96, 1.55));
+    head = sdf_ellipsoid(p, v3(0.0, 0.08, 3.30), v3(0.68, 0.72, 1.28));
+    snout = sdf_ellipsoid(p, v3(0.0, 0.08, 4.44), v3(0.43, 0.35, 0.68));
+    b = smin(tail, rear, 0.35);
+    b = smin(b, mid, 0.45);
+    b = smin(b, front, 0.45);
+    b = smin(b, head, 0.38);
+    smin(b, snout, 0.30)
+}
+
+// --- SDF: Fins (flattened tapered capsules) ---
+
+fn dorsal_fin_sdf(p: Vec3) -> float {
+    q = v3(p.x * 6.0, p.y, p.z);
+    main = sdf_tapered_capsule(q, v3(0.0, 0.62, 0.98), v3(0.0, 2.55, -1.02), 0.86, 0.04);
+    base = sdf_tapered_capsule(q, v3(0.0, 0.72, 0.58), v3(0.0, 1.04, -0.52), 0.62, 0.22);
+    smin(main, base, 0.28) / 6.0
+}
+
+fn second_dorsal_sdf(p: Vec3) -> float {
+    q = v3(p.x * 6.0, p.y, p.z);
+    sdf_tapered_capsule(q, v3(0.0, 0.32, -2.88), v3(0.0, 0.86, -3.60), 0.26, 0.03) / 6.0
+}
+
+fn caudal_fin_sdf(p: Vec3) -> float {
+    q = v3(p.x * 6.0, p.y, p.z);
+    upper = sdf_tapered_capsule(q, v3(0.0, 0.10, -4.35), v3(0.0, 2.82, -6.25), 0.50, 0.045);
+    lower = sdf_tapered_capsule(q, v3(0.0, -0.08, -4.35), v3(0.0, -2.18, -5.98), 0.42, 0.045);
+    web = sdf_tapered_capsule(q, v3(0.0, 0.05, -4.55), v3(0.0, 0.42, -5.35), 0.44, 0.12);
+    smin(smin(upper, lower, 0.20), web, 0.22) / 6.0
+}
+
+fn pectoral_fin_sdf(p: Vec3) -> float {
+    q = v3(abs(p.x), p.y * 4.0, p.z);
+    sdf_tapered_capsule(q, v3(0.68, -0.50 * 4.0, 1.78), v3(3.05, -1.06 * 4.0, 0.12), 0.80, 0.045) / 4.0
+}
+
+fn pelvic_fin_sdf(p: Vec3) -> float {
+    q = v3(abs(p.x), p.y * 4.0, p.z);
+    sdf_tapered_capsule(q, v3(0.40, -0.82 * 4.0, -1.78), v3(1.22, -1.28 * 4.0, -2.78), 0.34, 0.04) / 4.0
+}
+
+fn anal_fin_sdf(p: Vec3) -> float {
+    q = v3(p.x * 6.0, p.y, p.z);
+    sdf_tapered_capsule(q, v3(0.0, -0.45, -2.78), v3(0.0, -1.12, -3.55), 0.34, 0.035) / 6.0
+}
+
+// --- SDF: Open Mouth, Eye Sockets, Gill Slits ---
+
+fn mouth_cavity_sdf(p: Vec3) -> float =
+    sdf_ellipsoid_rot(p, v3(0.0, -0.76, 4.02), v3(0.60, 0.68, 1.48), v3(0.24, 0.0, 0.0));
+
+// Approximate lateral half-width of the sculpted body at height y and station z.
+fn body_half_x(y: float, z: float) -> float {
+    t1 = (y - 0.06) / 0.96;
+    z1 = (z - 1.70) / 1.55;
+    front = 0.88 * sqrt(max_f(0.0, 1.0 - t1 * t1 - z1 * z1));
+    t2 = (y - 0.02) / 1.08;
+    z2 = (z + 0.25) / 1.95;
+    mid = 0.94 * sqrt(max_f(0.0, 1.0 - t2 * t2 - z2 * z2));
+    t3 = (y - 0.08) / 0.72;
+    z3 = (z - 3.30) / 1.28;
+    head = 0.68 * sqrt(max_f(0.0, 1.0 - t3 * t3 - z3 * z3));
+    max_f(max_f(front, mid), head)
+}
+
+fn gill_groove(q: Vec3, z0: float) -> float {
+    // Follow the curved head flank from behind the eye down toward the throat
+    yt = 0.20;
+    ym = -0.03;
+    yb = -0.27;
+    top = v3(body_half_x(yt, z0) + 0.040, yt, z0 + 0.010);
+    middle = v3(body_half_x(ym, z0 + 0.032) + 0.040, ym, z0 + 0.032);
+    bottom = v3(body_half_x(yb, z0 + 0.058) + 0.040, yb, z0 + 0.058);
+    min_f(sdf_capsule(q, top, middle, 0.058), sdf_capsule(q, middle, bottom, 0.058))
+}
+
+fn gill_slits_sdf(p: Vec3) -> float {
+    // Mirror to +X flank; five slanted vertical grooves behind the eye
+    q = sdf_mirror_x(p, 0.04);
+    g0 = gill_groove(q, 2.24);
+    g1 = gill_groove(q, 2.40);
+    g2 = gill_groove(q, 2.56);
+    g3 = gill_groove(q, 2.72);
+    g4 = gill_groove(q, 2.88);
+    min_f(min_f(g0, g1), min_f(g2, min_f(g3, g4)))
+}
+
+fn socket_sdf(p: Vec3) -> float {
+    q = v3(abs(p.x), p.y, p.z);
+    sdf_sphere(q, v3(0.615, 0.245, 3.74), 0.126)
+}
+
+fn lower_jaw_sdf(p: Vec3) -> float {
+    q = v3(abs(p.x), p.y, p.z);
+    ramus = sdf_tapered_capsule(q, v3(0.50, -0.40, 2.55), v3(0.44, -1.40, 4.52), 0.26, 0.17);
+    crossbar = sdf_tapered_capsule(q, v3(0.0, -1.40, 4.52), v3(0.44, -1.40, 4.52), 0.20, 0.17);
+    chin = sdf_ellipsoid_rot(q, v3(0.0, -1.46, 4.20), v3(0.48, 0.22, 0.54), v3(0.16, 0.0, 0.0));
+    smin(smin(ramus, crossbar, 0.10), chin, 0.12)
+}
+
+fn tongue_sdf(p: Vec3) -> float =
+    sdf_ellipsoid_rot(p, v3(0.0, -1.06, 3.55), v3(0.32, 0.16, 0.95), v3(0.34, 0.0, 0.0));
+
+// --- SDF: Upper Head Assembly (body + fins - cavities) ---
+
+fn upper_head_sdf(p: Vec3) -> float {
+    body = body_sdf(p);
+    fins = min_f(
+        min_f(dorsal_fin_sdf(p), second_dorsal_sdf(p)),
+        min_f(caudal_fin_sdf(p), min_f(pectoral_fin_sdf(p), min_f(pelvic_fin_sdf(p), anal_fin_sdf(p)))),
+    );
+    f = smin(body, fins, 0.22);
+    // Smooth taper blend at fin roots: smaller k where fins meet body
+    f = sdf_smooth_subtract(f, mouth_cavity_sdf(p), 0.16);
+    f = sdf_smooth_subtract(f, socket_sdf(p), 0.05);
+    f = sdf_smooth_subtract(f, gill_slits_sdf(p), 0.025);
+    f
+}
+
+fn megalodon_sdf(p: Vec3) -> float {
+    head = upper_head_sdf(p);
+    jaw = min_f(lower_jaw_sdf(p), tongue_sdf(p));
+    smin(head, jaw, 0.10)
+}
+
+// --- Shading ---
+
+fn meg_mottle(p: Vec3) -> float {
+    n1 = noise(7, p.x * 2.4, p.y * 2.4, p.z * 1.3) - 0.5;
+    n2 = noise(23, p.x * 7.0, p.y * 7.0, p.z * 5.0) - 0.5;
+    0.6 * n1 + 0.4 * n2
+}
+
+fn mouth_wall_mask(p: Vec3, n: Vec3, gape: float) -> float {
+    center = v3(0.0, -0.76, 4.02);
+    toward = norm3(sub3(center, p));
+    facing = smoothstep(0.05, 0.50, dot3(n, toward));
+    near = smoothstep(0.22, 0.04, abs(gape));
+    zone = smoothstep(2.72, 3.05, p.z);
+    facing * near * zone
+}
+
+fn jaw_top_mask(p: Vec3) -> float {
+    // Lower jaw arch top + tongue inside the mouth
+    t = clamp((p.z - 2.55) / 1.97, 0.0, 1.0);
+    yj = -0.42 - 0.98 * t;
+    zone_z = smoothstep(2.72, 3.00, p.z) * smoothstep(4.95, 4.70, p.z);
+    zone_x = smoothstep(0.80, 0.55, abs(p.x));
+    top = smoothstep(yj - 0.05, yj + 0.08, p.y);
+    upper = smoothstep(-0.35, -0.60, p.y);
+    top * upper * zone_z * zone_x
+}
+
+fn shade_megalodon(p: Vec3, n: Vec3) -> Color {
+    // Countershading: slate dorsal, pale ivory ventral
+    belly = smoothstep(-0.20, -0.66, p.y);
+    under_fin = smoothstep(0.10, 0.70, -n.y) * smoothstep(-0.15, -0.55, p.y);
+    belly = clamp(max_f(belly, under_fin * 0.9), 0.0, 1.0);
+
+    m = meg_mottle(p);
+    dorsal = rgb(0.070 + 0.030 * m, 0.092 + 0.036 * m, 0.124 + 0.042 * m);
+    // Fins slightly darker with a cooler edge
+    fin_zone = smoothstep(1.10, 1.55, abs(p.y)) * smoothstep(2.2, 0.5, p.z) + smoothstep(-2.2, -3.4, p.z);
+    dorsal = lerp_color(dorsal, rgb(0.045, 0.060, 0.085), clamp(fin_zone, 0.0, 1.0) * 0.55);
+    ventral = rgb(0.80, 0.80, 0.76);
+    c = lerp_color(dorsal, ventral, belly);
+
+    // Gill slits darken inside their carved grooves without smearing onto the throat
+    gills = gill_slits_sdf(p);
+    gill_mask = smoothstep(0.045, 0.0, abs(gills)) * smoothstep(0.32, 0.12, abs(p.y));
+    c = lerp_color(c, rgb(0.018, 0.024, 0.036), gill_mask * 0.80);
+
+    // Mouth interior: deep maroon buccal wall, rose gums, dusty tongue
+    gape = mouth_cavity_sdf(p);
+    wall = mouth_wall_mask(p, n, gape);
+    c = lerp_color(c, rgb(0.14, 0.028, 0.034), wall * 0.96);
+
+    tongue_d = tongue_sdf(p);
+    tongue_mask = smoothstep(0.06, 0.0, tongue_d) * smoothstep(-0.66, -0.92, p.y);
+    c = lerp_color(c, rgb(0.24, 0.065, 0.075), tongue_mask * 0.95);
+
+    // Rose gum band where the upper teeth emerge from the palate rim
+    upper_gum = smoothstep(0.14, 0.0, abs(gape))
+        * smoothstep(0.05, 0.35, -n.y)
+        * smoothstep(3.10, 3.45, p.z)
+        * smoothstep(-0.60, -0.34, p.y);
+    c = lerp_color(c, rgb(0.28, 0.085, 0.09), upper_gum * 0.85);
+
+    jt = jaw_top_mask(p);
+    c = lerp_color(c, rgb(0.26, 0.075, 0.085), jt * 0.90);
+
+    c
+}
+
+// --- Serrated Megalodon Tooth Mesh ---
+
+fn tooth_half_width(t: float) -> float {
+    // Root neck -> broad triangular crown -> straight cutting edges to tip
+    crown_t = clamp((t - 0.16) / 0.84, 0.0, 1.0);
+    crown = pow(max_f(0.0001, 1.0 - crown_t), 0.84);
+    neck = 0.82 + 0.18 * smoothstep(0.0, 0.16, t);
+    if t < 0.16 { 0.48 * neck } else { 0.48 * crown }
+}
+
+fn build_tooth() -> Surface {
+    root_col = rgb(0.40, 0.30, 0.17);
+    crown_col = rgb(0.95, 0.91, 0.79);
+    tip_col = rgb(1.0, 0.98, 0.90);
+
+    bands = [
+        (
+            field: fn(u: float, t: float) -> Vertex {
+                ang = u * 2.0 * pi;
+                ca = cos(ang);
+                sa = sin(ang);
+                // t in [0, 1]: buried root (-0.30) -> gumline (0.0) -> tip (1.0)
+                tt = lerp(-0.30, 1.0, t);
+                y = tt;
+                crown_t = clamp((tt - 0.08) / 0.92, 0.0, 1.0);
+                root_mul = if tt < 0.08 { 0.92 + 0.08 * smoothstep(-0.30, 0.08, tt) } else { 1.0 };
+                half_w = tooth_half_width(crown_t) * root_mul;
+                // Stylized serrated cutting edges that read in close-up
+                saw = 1.0 + 0.045 * sin(crown_t * 2.0 * pi * 9.0)
+                    * smoothstep(0.08, 0.22, crown_t) * (0.20 + 0.80 * abs(ca));
+                x = ca * half_w * saw;
+                // Sharp blade cross-section with a slight lingual hook at the tip
+                half_t = 0.115 * pow(max_f(0.0001, 1.0 - crown_t), 0.62) + 0.006;
+                sz = if sa >= 0.0 { pow(abs(sa), 0.72) } else { -pow(abs(sa), 0.72) };
+                z = sz * half_t + 0.085 * crown_t * crown_t * 0.5;
+                enamel = smoothstep(0.02, 0.24, tt);
+                tip = smoothstep(0.62, 0.98, tt);
+                col = lerp_color(root_col, crown_col, enamel);
+                col = lerp_color(col, tip_col, tip * 0.45);
+                (
+                    position: v3(x, y, z),
+                    color: col,
+                )
+            },
+            res_v: 36,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: true,
+            zone: "tooth",
+        ),
+    ];
+    bandmesh(bands, res_u: 20).surface |> orient_outward()
+}
+
+fn tooth_frame(pos: Vec3, tip_dir: Vec3, forward_hint: Vec3, width: float, height: float) -> Frame {
+    up = norm3(tip_dir);
+    fwd = norm3(sub3(forward_hint, scale3(up, dot3(forward_hint, up))));
+    right = norm3(cross3(up, fwd));
+    (
+        position: pos,
+        up: up,
+        right: right,
+        forward: fwd,
+        scale: v3(width, height, width),
+    )
+}
+
+// Walk down from the head interior to locate the upper jaw margin at (x, z).
+fn upper_gum_y(x: float, z: float) -> float {
+    fold(range(0, 72), 0.0, fn(y: float, _k: int) -> float {
+        ny = y - 0.012;
+        if upper_head_sdf(v3(x, ny, z)) < 0.0 { ny } else { y }
+    })
+}
+
+// Walk down from the open mouth to locate the top of the lower jaw at (x, z).
+fn lower_gum_y(x: float, z: float) -> float {
+    fold(range(0, 130), 0.0, fn(y: float, _k: int) -> float {
+        ny = y - 0.012;
+        if lower_jaw_sdf(v3(x, ny, z)) < -0.025 { y } else { ny }
+    })
+}
+
+fn upper_tooth_frame(frac: float, is_inner: bool) -> Frame {
+    phi = lerp(-1.45, 1.45, frac);
+    c = cos(phi);
+    sn = sin(phi);
+    radial_in = if is_inner { 0.13 } else { 0.0 };
+    x = (0.62 - radial_in) * sn;
+    z = 4.88 - 1.70 * (1.0 - c) - radial_in * c;
+    y = upper_gum_y(x, z) + 0.02 - if is_inner { 0.03 } else { 0.0 };
+    out_dir = norm3(v3(sn, 0.0, c));
+    tip_dir = norm3(v3(out_dir.x * 0.24, -1.0, out_dir.z * 0.24 - 0.14));
+    size_env = pow(max_f(0.0, 1.0 - 0.55 * (1.0 - c)), 0.72);
+    h = lerp(0.28, 0.46, size_env);
+    scale_mul = if is_inner { 0.64 } else { 1.0 };
+    tooth_frame(
+        v3(x, y, z),
+        tip_dir,
+        scale3(out_dir, -1.0),
+        h * 0.52 * scale_mul,
+        h * scale_mul,
+    )
+}
+
+fn upper_teeth_frames() -> [Frame] {
+    n_outer = 9;
+    n_inner = 8;
+    range(0, n_outer + n_inner) |>> fn(i: int) -> Frame {
+        if i < n_outer {
+            upper_tooth_frame(i / (n_outer - 1.0), false)
+        } else {
+            upper_tooth_frame((i - n_outer + 0.5) / n_inner, true)
+        }
+    }
+}
+
+fn lower_tooth_frame(frac: float, is_inner: bool) -> Frame {
+    phi = lerp(-1.18, 1.18, frac);
+    c = cos(phi);
+    sn = sin(phi);
+    radial_in = if is_inner { 0.10 } else { 0.0 };
+    x = (0.55 - radial_in) * sn;
+    z = 4.56 - 1.55 * (1.0 - c) - radial_in * c;
+    y = lower_gum_y(x, z) - 0.02 - if is_inner { 0.03 } else { 0.0 };
+    out_dir = norm3(v3(sn, 0.0, c));
+    tip_dir = norm3(v3(out_dir.x * 0.14, 1.0, out_dir.z * 0.14 + 0.06));
+    size_env = pow(max_f(0.0, 1.0 - 0.55 * (1.0 - c)), 0.72);
+    h = lerp(0.28, 0.44, size_env);
+    scale_mul = if is_inner { 0.64 } else { 1.0 };
+    tooth_frame(
+        v3(x, y, z),
+        tip_dir,
+        scale3(out_dir, -1.0),
+        h * 0.52 * scale_mul,
+        h * scale_mul,
+    )
+}
+
+fn lower_teeth_frames() -> [Frame] {
+    n_outer = 7;
+    n_inner = 6;
+    range(0, n_outer + n_inner) |>> fn(i: int) -> Frame {
+        if i < n_outer {
+            lower_tooth_frame(i / (n_outer - 1.0), false)
+        } else {
+            lower_tooth_frame((i - n_outer + 0.5) / n_inner, true)
+        }
+    }
+}
+
+fn build_teeth() -> Surface {
+    proto = build_tooth();
+    upper = instance(surface: proto, transforms: upper_teeth_frames())
+        |> material(roughness: 0.20, metallic: 0.0, clearcoat: 0.45, clearcoat_roughness: 0.18, name: "upper_teeth");
+    lower = instance(surface: proto, transforms: lower_teeth_frames())
+        |> material(roughness: 0.20, metallic: 0.0, clearcoat: 0.45, clearcoat_roughness: 0.18, name: "lower_teeth");
+    combine([upper, lower])
+}
+
+// --- Glossy Black Eye ---
+
+fn build_eyes() -> Surface {
+    radius = 0.100;
+    proto = gridmesh(res_u: 18, res_v: 12, field: fn(u: float, v: float) -> Vertex {
+        theta = u * 2.0 * pi;
+        phi = v * pi;
+        sp = sin(phi);
+        (
+            position: v3(radius * sp * cos(theta), radius * cos(phi), radius * sp * sin(theta)),
+            color: rgb(0.008, 0.010, 0.014),
+        )
+    })
+        |> material(roughness: 0.03, metallic: 0.0, clearcoat: 1.0, clearcoat_roughness: 0.02, name: "eyes");
+    left = place(proto, on: (
+        position: v3(-0.558, 0.245, 3.74),
+        up: v3(0.0, 1.0, 0.0),
+        right: v3(1.0, 0.0, 0.0),
+        forward: v3(0.0, 0.0, 1.0),
+        scale: v3(1.0, 1.0, 1.0),
+    ));
+    right = place(proto, on: (
+        position: v3(0.558, 0.245, 3.74),
+        up: v3(0.0, 1.0, 0.0),
+        right: v3(1.0, 0.0, 0.0),
+        forward: v3(0.0, 0.0, 1.0),
+        scale: v3(1.0, 1.0, 1.0),
+    ));
+    combine([left, right])
+}
+
+// --- Assembly ---
+
+fn main(
+    res_x: int = 120,
+    res_y: int = 100,
+    res_z: int = 216,
+    ao_steps: int = 16,
+) -> Surface {
+    body = sdf_mesh(
+        min: v3(-3.25, -2.55, -6.55),
+        max: v3(3.25, 3.05, 5.20),
+        res_x: res_x,
+        res_y: res_y,
+        res_z: res_z,
+        eval_sdf: megalodon_sdf,
+        shade: shade_megalodon,
+        ao_steps: ao_steps,
+        ao_radius: 0.18,
+        ao_strength: 0.85,
+    )
+        |> material(roughness: 0.44, metallic: 0.0, clearcoat: 0.22, clearcoat_roughness: 0.38, name: "megalodon_body")
+        |> allow_contact("upper_teeth", max_depth: -1.0, reason: "upper tooth roots seated in jaw gum")
+        |> allow_contact("lower_teeth", max_depth: -1.0, reason: "lower tooth roots seated in jaw gum")
+        |> allow_contact("eyes", max_depth: -1.0, reason: "eyeballs seated in orbital sockets");
+
+    teeth = build_teeth()
+        |> allow_contact("megalodon_body", max_depth: -1.0, reason: "tooth roots seated in jaw gum");
+    eyes = build_eyes() |> allow_contact("megalodon_body", max_depth: -1.0, reason: "eyeballs seated in orbital sockets");
+
+    combine([body, teeth, eyes])
+}

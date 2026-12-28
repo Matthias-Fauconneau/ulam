@@ -132,6 +132,8 @@ fn jit_builder_baseline() -> Option<JITBuilder> {
 			let triple_name = match (std::env::consts::ARCH, std::env::consts::OS) {
 				("x86_64", "linux") => "x86_64-unknown-linux-gnu",
 				("aarch64", "linux") => "aarch64-unknown-linux-gnu",
+				("aarch64", "android") => "aarch64-linux-android",
+				("x86_64", "android") => "x86_64-linux-android",
 				("x86_64", "macos") => "x86_64-apple-darwin",
 				("aarch64", "macos") => "aarch64-apple-darwin",
 				("x86_64", "windows") => "x86_64-pc-windows-msvc",
