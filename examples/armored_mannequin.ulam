@@ -1,49 +1,62 @@
-#!/usr/bin/env -S ulam common.ulam loft.ulam armor.ulam mannequin.ulam armored_mannequin.ulam
-// Rigged Mannequin Wearing the Ice-Crystal Torso Armor
-// Composes examples/mannequin.ulam and examples/armor.ulam, lifts the armor onto the
-// mannequin's torso (MANNEQUIN_TORSO_BASE_Y = 1.02), and skins both meshes to the shared
-// MANNEQUIN_JOINTS skeleton so `pose(...)`, `ik(...)`, and `viewer --pose` move them together.
+#!/usr/bin/env -S ulam common.ulam loft.ulam armor.ulam skeleton.ulam skull.ulam scalis.ulam cage.ulam human.ulam head_cage.ulam head.ulam skeleton_flesh.ulam armored_mannequin.ulam
+// Rigged Anatomical Ecorche Wearing the Ice-Crystal Torso Armor
+// Composes examples/skeleton_flesh.ulam and examples/armor.ulam, and skins both meshes
+// to the shared skeleton joints so `pose(...)`, `ik(...)`, and `viewer --pose` move them together.
 
-/// Builds the mannequin dressed in the ice-crystal armor, both rigged to MANNEQUIN_JOINTS.
+/// Builds the skeleton_flesh model dressed in the ice-crystal armor, both rigged to skeleton_joints().
 fn build_armored_mannequin() -> Surface {
-    mannequin = build_mannequin(false);
+    skull_surface = refit_skull_to_head_envelope(build_placed_skull(48, 36, 0));
+    body_skel_surface = combine([
+        build_spine(),
+        build_sternum(),
+        build_ribcage(),
+        build_clavicles(),
+        build_scapulae(),
+        build_pelvis(),
+        build_arms(),
+        build_legs(),
+    ]);
+    skel_surface = combine([skull_surface, body_skel_surface]);
+    musc_surface = apply_regional_soft_tissue_fit(build_muscles());
+    body = combine([skel_surface, musc_surface]) |> apply_sliding_skin_weights(skeleton_joints()) |> skin(skeleton_joints(), sharpness: 3.2);
+
     armor_placed = translate_surface(
         build_armor_loft(),
-        v3(0.0, MANNEQUIN_TORSO_BASE_Y, 0.0),
+        v3(0.0, 1.02, 0.0),
     );
 
     // Rigid skin binding for armor plates:
-    // - Pauldrons (and their lip trims) rotate rigidly 100% with `l_shoulder` / `r_shoulder`
+    // - Pauldrons (and their lip trims) rotate rigidly 100% with `shoulder_l` / `shoulder_r`
     //   so they lift cleanly with the upper arm without shearing or crushing into the chest.
     // - Upper chest, collar, breastplates, scapula, ShoulderTrim, and sternum glow stay
     //   rigidly anchored to `chest` so shoulder rotations never drag or stretch the torso armor.
     // - Lower torso plates (chevrons, tassets, straps, buckles, flank lames) blend only across
-    //   `chest` / `waist` / `pelvis` (zero shoulder pull).
+    //   `chest` / `spine` / `pelvis` (zero shoulder pull).
     // - `ShoulderGarment` returns `[]` so the quilted sleeve flexes smoothly with the armhole.
     torso_blend = fn(y: float) -> [(joint: string, weight: float)] {
         if y >= 1.56 {
             [(joint: "chest", weight: 1.0)]
         } else if y >= 1.38 {
             t = (y - 1.38) / (1.56 - 1.38);
-            [(joint: "chest", weight: t), (joint: "waist", weight: 1.0 - t)]
+            [(joint: "chest", weight: t), (joint: "spine", weight: 1.0 - t)]
         } else if y >= 1.18 {
             t = (y - 1.18) / (1.38 - 1.18);
-            [(joint: "waist", weight: t), (joint: "pelvis", weight: 1.0 - t)]
+            [(joint: "spine", weight: t), (joint: "pelvis", weight: 1.0 - t)]
         } else {
             [(joint: "pelvis", weight: 1.0)]
         }
     };
     armor_weighted = skin_weights(
         armor_placed,
-        MANNEQUIN_JOINTS,
+        skeleton_joints(),
         fn(pos: Vec3, part: string, zone: string) -> [(joint: string, weight: float)] {
             if part == "ShoulderGarment" {
                 []
             } else if zone == "pauldron" || zone == "pauldron_trim" {
                 if pos.x >= 0.0 {
-                    [(joint: "l_shoulder", weight: 1.0)]
+                    [(joint: "shoulder_l", weight: 1.0)]
                 } else {
-                    [(joint: "r_shoulder", weight: 1.0)]
+                    [(joint: "shoulder_r", weight: 1.0)]
                 }
             } else if part == "ShoulderTrim"
                 || part == "ArmholeTrim"
@@ -63,9 +76,8 @@ fn build_armored_mannequin() -> Surface {
         sharpness: 4.5,
     );
 
-    // Combine with the unskinned mannequin so `skin(...)` auto-skins the body while
-    // preserving all explicit rigid weights on the armor submeshes.
-    skin(combine([mannequin, armor_weighted]), MANNEQUIN_JOINTS, sharpness: 4.5)
+    // Combine with skeleton_flesh (which is already rigged to skeleton_joints)
+    combine([body, armor_weighted])
 }
 
 fn main() -> Surface = build_armored_mannequin();
