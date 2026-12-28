@@ -1,0 +1,8 @@
+{
+  "name": "Rust + OpenCode Mobile",
+  "image": "https://mcr.microsoft.com/devcontainers/rust:latest",
+  "postCreateCommand": "curl -fsSL https://opencode.ai/v2/install | bash",
+  "remoteEnv": {
+    "PATH": "${containerEnv:PATH}:/home/vscode/.opencode/bin"
+  }
+}
