@@ -196,6 +196,7 @@ pub(crate) fn compile_multi_module<'t>(
 	let mut builder = jit_builder_baseline()?;
 	builder.symbol("ulam_worley", crate::builtins::ulam_worley as *const u8);
 	builder.symbol("ulam_noise", crate::builtins::ulam_noise as *const u8);
+	builder.symbol("ulam_rand", crate::builtins::ulam_rand as *const u8);
 	builder.symbol("ulam_sdf_capsule_chain", crate::builtins::ulam_sdf_capsule_chain as *const u8);
 	builder.symbol("ulam_eval_frame", crate::cubic_path::ulam_eval_frame as *const u8);
 	builder.symbol("ulam_eval_tangent_frame", crate::cubic_path::ulam_eval_tangent_frame as *const u8);
@@ -298,6 +299,7 @@ pub(crate) fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key:
 	};
 	builder.symbol("ulam_worley", crate::builtins::ulam_worley as *const u8);
 	builder.symbol("ulam_noise", crate::builtins::ulam_noise as *const u8);
+	builder.symbol("ulam_rand", crate::builtins::ulam_rand as *const u8);
 	builder.symbol("ulam_sdf_capsule_chain", crate::builtins::ulam_sdf_capsule_chain as *const u8);
 	builder.symbol("ulam_eval_frame", crate::cubic_path::ulam_eval_frame as *const u8);
 	builder.symbol("ulam_eval_tangent_frame", crate::cubic_path::ulam_eval_tangent_frame as *const u8);
@@ -490,6 +492,7 @@ pub(super) fn compile_module_batch<'t>(
 	let mut builder = jit_builder_baseline()?;
 	builder.symbol("ulam_worley", crate::builtins::ulam_worley as *const u8);
 	builder.symbol("ulam_noise", crate::builtins::ulam_noise as *const u8);
+	builder.symbol("ulam_rand", crate::builtins::ulam_rand as *const u8);
 	builder.symbol("ulam_sdf_capsule_chain", crate::builtins::ulam_sdf_capsule_chain as *const u8);
 	builder.symbol("ulam_eval_frame", crate::cubic_path::ulam_eval_frame as *const u8);
 	builder.symbol("ulam_eval_tangent_frame", crate::cubic_path::ulam_eval_tangent_frame as *const u8);

@@ -109,7 +109,7 @@ mod sweep_rail;
 mod tests;
 
 pub use docs::format_builtins_markdown;
-pub use noise::{ulam_float_to_int, ulam_noise, ulam_worley, worley_core};
+pub use noise::{ulam_float_to_int, ulam_noise, ulam_rand, ulam_worley, worley_core};
 #[cfg(feature = "full")]
 pub use sdf::ulam_sdf_capsule_chain;
 

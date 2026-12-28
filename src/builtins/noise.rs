@@ -30,7 +30,7 @@ fn hash_u64(seed: u64, x: i64, y: i64, z: i64) -> u64 {
 	}
 
 	#[inline]
-	fn hash_coords(seed: u64, x: i64, y: i64, z: i64) -> f64 {
+	pub(crate) fn hash_coords(seed: u64, x: i64, y: i64, z: i64) -> f64 {
 		(hash_u64(seed, x, y, z) >> 11) as f64 / ((1u64 << 53) as f64) // [0.0, 1.0)
 	}
 
@@ -97,6 +97,12 @@ pub fn worley_core(seed: u64, px: f32, py: f32, pz_opt: Option<f32>) -> (f32, f3
 	let cell_id = (best_hash & 0x7fff_ffff_ffff_ffff) as i64;
 	let cell_hash = ((best_hash >> 11) as f64 / ((1u64 << 53) as f64)) as f32;
 	(d1, d2, edge, cell_hash, cell_id, best_dx, best_dy, best_dz)
+}
+
+/// C ABI entry for JIT-compiled code: `ulam_rand(seed, x, y, z)`.
+#[unsafe(no_mangle)]
+pub extern "C" fn ulam_rand(seed: u64, x: i64, y: i64, z: i64) -> f32 {
+	hash_coords(seed, x, y, z) as f32
 }
 
 /// C ABI entry for JIT-compiled code: `ulam_worley(seed, x, y, z, has_z, out)`

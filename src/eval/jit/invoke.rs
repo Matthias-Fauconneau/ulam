@@ -178,12 +178,14 @@ pub fn try_invoke<'t>(callee: &Value<'t>, args: &[EvaluatedArg<'t>]) -> Option<V
 	let mapping = &mapping_buf[..compiled.param_names.len()];
 	let mut flat: Vec<SVal> = Vec::new();
 	let mut call_list_buffers: Vec<Box<[u64]>> = Vec::new();
+	let mut call_path_keepalive: Vec<Rc<crate::cubic_path::CubicPath>> = Vec::new();
 	for (param_idx, &arg_idx) in mapping.iter().enumerate() {
 		if OwnedJType::extract(
 			&args[arg_idx].value.inner,
 			&compiled.param_tys[param_idx],
 			&mut flat,
 			&mut call_list_buffers,
+			&mut call_path_keepalive,
 		)
 		.is_none()
 		{
@@ -353,7 +355,7 @@ impl CompiledClosure {
 impl OwnedJType {
 	pub(super) fn flat_arity(&self) -> usize {
 		match self {
-			OwnedJType::Float | OwnedJType::Int | OwnedJType::Bool | OwnedJType::String => 1,
+			OwnedJType::Float | OwnedJType::Int | OwnedJType::Bool | OwnedJType::String | OwnedJType::CubicPath => 1,
 			OwnedJType::Record(fields) => fields.iter().map(|(_, t)| t.flat_arity()).sum(),
 			OwnedJType::List(_) => 2,
 		}

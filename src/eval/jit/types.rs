@@ -55,15 +55,26 @@ pub(crate) enum JType<'t> {
 	Int,
 	Bool,
 	String,
+	/// Pointer to a captured compile-time `CubicPath` kept alive by the module.
+	CubicPath,
 	Record(Vec<(&'t str, JType<'t>)>),
 	List(Box<JType<'t>>),
 }
 
 impl<'t> JType<'t> {
+	pub(super) fn contains_cubic_path(&self) -> bool {
+		match self {
+			JType::CubicPath => true,
+			JType::Record(fields) => fields.iter().any(|(_, ty)| ty.contains_cubic_path()),
+			JType::List(elem) => elem.contains_cubic_path(),
+			_ => false,
+		}
+	}
+
 	pub(super) fn flat_kinds(&self, out: &mut Vec<JKind>) {
 		match self {
 			JType::Float => out.push(JKind::Float),
-			JType::Int | JType::String => out.push(JKind::Int),
+			JType::Int | JType::String | JType::CubicPath => out.push(JKind::Int),
 			JType::Bool => out.push(JKind::Bool),
 			JType::Record(fields) => {
 				for (_, field_ty) in fields {
@@ -109,6 +120,7 @@ pub(super) enum OwnedJType {
 	Int,
 	Bool,
 	String,
+	CubicPath,
 	Record(Vec<(&'static str, OwnedJType)>),
 	List(Box<OwnedJType>),
 }
@@ -117,7 +129,7 @@ impl OwnedJType {
 	fn flat_kinds(&self, out: &mut Vec<JKind>) {
 		match self {
 			OwnedJType::Float => out.push(JKind::Float),
-			OwnedJType::Int | OwnedJType::String => out.push(JKind::Int),
+			OwnedJType::Int | OwnedJType::String | OwnedJType::CubicPath => out.push(JKind::Int),
 			OwnedJType::Bool => out.push(JKind::Bool),
 			OwnedJType::Record(fields) => {
 				for (_, field_ty) in fields {
@@ -137,6 +149,7 @@ impl OwnedJType {
 			JType::Int => OwnedJType::Int,
 			JType::Bool => OwnedJType::Bool,
 			JType::String => OwnedJType::String,
+			JType::CubicPath => OwnedJType::CubicPath,
 			JType::Record(fields) => OwnedJType::Record(
 				fields
 					.iter()
@@ -152,7 +165,13 @@ impl OwnedJType {
 			JType::List(elem) => OwnedJType::List(Box::new(OwnedJType::from_borrowed(elem))),
 		}
 	}
-	pub(super) fn extract(value: &Value, ty: &OwnedJType, out: &mut Vec<SVal>, list_buffers: &mut Vec<Box<[u64]>>) -> Option<()> {
+	pub(super) fn extract(
+		value: &Value,
+		ty: &OwnedJType,
+		out: &mut Vec<SVal>,
+		list_buffers: &mut Vec<Box<[u64]>>,
+		path_keepalive: &mut Vec<Rc<crate::cubic_path::CubicPath>>,
+	) -> Option<()> {
 		match (ty, value) {
 			(OwnedJType::Float, Value::Float(v)) => {
 				out.push(SVal::F(*v));
@@ -170,13 +189,19 @@ impl OwnedJType {
 				out.push(SVal::I(intern_string(s)));
 				Some(())
 			},
+			(OwnedJType::CubicPath, Value::CubicPath(path)) => {
+				let ptr = Rc::as_ptr(path) as i64;
+				path_keepalive.push(Rc::clone(path));
+				out.push(SVal::I(ptr));
+				Some(())
+			},
 			(OwnedJType::Record(field_tys), Value::Record(fields)) => {
 				if field_tys.len() != fields.len() {
 					return None;
 				}
 				for (field_name, field_ty) in field_tys.iter() {
 					let field_value = fields.iter().find(|(runtime_name, _)| runtime_name == field_name).map(|(_, v)| v)?;
-					Self::extract(field_value, field_ty, out, list_buffers)?;
+					Self::extract(field_value, field_ty, out, list_buffers, path_keepalive)?;
 				}
 				Some(())
 			},
@@ -190,7 +215,7 @@ impl OwnedJType {
 				let mut packed = Vec::with_capacity(items.len() * elem_arity);
 				for item in items.iter() {
 					elem_svals.clear();
-					Self::extract(item, elem_ty, &mut elem_svals, list_buffers)?;
+					Self::extract(item, elem_ty, &mut elem_svals, list_buffers, path_keepalive)?;
 					if elem_svals.len() != elem_arity {
 						return None;
 					}
@@ -239,6 +264,7 @@ impl OwnedJType {
 				},
 				_ => None,
 			},
+			OwnedJType::CubicPath => None,
 			OwnedJType::Record(field_tys) => {
 				let mut fields = Vec::with_capacity(field_tys.len());
 				for (name, field_ty) in field_tys {
@@ -373,6 +399,7 @@ pub(super) fn jtype_of_type<'t>(
 			TypeKind::Integer => Some(JType::Int),
 			TypeKind::Bool => Some(JType::Bool),
 			TypeKind::String => Some(JType::String),
+			TypeKind::CubicPath => Some(JType::CubicPath),
 			TypeKind::Record(fields) => {
 				let mut out = Vec::with_capacity(fields.len());
 				for (name, field_ty) in fields {

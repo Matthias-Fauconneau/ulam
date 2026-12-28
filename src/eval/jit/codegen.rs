@@ -296,6 +296,12 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 				if self.leak_bail.contains(name) {
 					return None;
 				}
+				if let Some(spline) = info.spline_globals.get(name) {
+					let ptr_bits = Rc::as_ptr(spline) as i64;
+					self.cubic_paths.push(Rc::clone(spline));
+					let ptr_val = self.fb.ins().iconst(self.module_ptr_ty, ptr_bits);
+					return Some((JType::CubicPath, vec![ptr_val]));
+				}
 				if let Some((elem_ty, count, packed)) = info.list_globals.get(name) {
 					let (ptr_bits, len_bits) = if let Some(&cached) = self.list_global_slices.get(name) {
 						cached
@@ -866,6 +872,7 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 			},
 			"worley" => self.gen_worley(args, frames, info, module),
 			"noise" => self.gen_noise(args, frames, info, module),
+			"rand" => self.gen_rand(args, frames, info, module),
 			"sdf_tube" => self.gen_sdf_spline(args, frames, info, module),
 			"sdf_bounded" => self.gen_sdf_bounded(args, frames, info, module),
 			"sdf_bounded_box" => self.gen_sdf_bounded_box(args, frames, info, module),
@@ -1019,6 +1026,53 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 		Some((JType::Float, vec![self.fb.inst_results(call_inst)[0]]))
 	}
 
+	fn gen_rand(
+		&mut self,
+		args: &[CallArg<'t>],
+		frames: &mut Locals<'t>,
+		info: &FnInfo<'t>,
+		module: &mut JITModule,
+	) -> GenResult<(JType<'t>, Vec<CVal>)> {
+		let mut by_name: HashMap<&'t str, &CallArg<'t>> = HashMap::new();
+		let mut positional: Vec<&CallArg<'t>> = Vec::new();
+		for arg in args {
+			match &arg.name {
+				Some(name) => {
+					by_name.insert(name.inner, arg);
+				},
+				None => positional.push(arg),
+			}
+		}
+		let pick = |idx: usize, param_name: &'t str| by_name.get(param_name).copied().or_else(|| positional.get(idx).copied());
+		let names = ["seed", "x", "y", "z"];
+		let mut vals = Vec::with_capacity(4);
+		for (idx, name) in names.iter().enumerate() {
+			let arg = pick(idx, name)?;
+			let (ty, arg_vals) = self.gen_expr(&arg.expr, frames, info, module)?;
+			let v = match ty {
+				JType::Int => arg_vals[0],
+				JType::Float => {
+					let mut sig = Signature::new(module.target_config().default_call_conv);
+					sig.params.push(AbiParam::new(ct::F32));
+					sig.returns.push(AbiParam::new(ct::I64));
+					let func_ref = self.import("ulam_float_to_int", &sig, module)?;
+					let inst = self.fb.ins().call(func_ref, &[arg_vals[0]]);
+					self.fb.inst_results(inst)[0]
+				},
+				_ => return None,
+			};
+			vals.push(v);
+		}
+		let mut sig = Signature::new(module.target_config().default_call_conv);
+		for _ in 0..4 {
+			sig.params.push(AbiParam::new(ct::I64));
+		}
+		sig.returns.push(AbiParam::new(ct::F32));
+		let func_ref = self.import("ulam_rand", &sig, module)?;
+		let call_inst = self.fb.ins().call(func_ref, &vals);
+		Some((JType::Float, vec![self.fb.inst_results(call_inst)[0]]))
+	}
+
 	fn gen_sdf_spline(
 		&mut self,
 		args: &[CallArg<'t>],
@@ -1149,16 +1203,14 @@ impl<'f, 'i, 't> CodeGen<'f, 'i, 't> {
 		let pick = |idx: usize, param_name: &'t str| by_name.get(param_name).copied().or_else(|| positional.get(idx).copied());
 		let curve_arg = pick(0, "curve")?;
 		let t_arg = pick(1, "t")?;
-		let Expr::Ident(curve_name) = &curve_arg.expr.inner else {
+		let (curve_ty, curve_vals) = self.gen_expr(&curve_arg.expr, frames, info, module)?;
+		if curve_ty != JType::CubicPath {
 			return None;
-		};
-		let spline = info.spline_globals.get(*curve_name)?;
+		}
+		let path_val = curve_vals[0];
 		let (t_ty, t_vals) = self.gen_expr(&t_arg.expr, frames, info, module)?;
 		let t_val = self.to_float(&t_ty, &t_vals)?;
 
-		let path_ptr = Rc::as_ptr(spline) as i64;
-		self.cubic_paths.push(Rc::clone(spline));
-		let path_val = self.fb.ins().iconst(self.module_ptr_ty, path_ptr);
 		let out_slot = self.fb.create_sized_stack_slot(StackSlotData::new(
 			StackSlotKind::ExplicitSlot,
 			(15 * std::mem::size_of::<f32>()) as u32,

@@ -245,8 +245,8 @@ fn make_fn_info<'t>(
 		}
 	}
 	let ret = match jtype_of_type(&registry, return_type) {
-		Some(jty) => jty,
-		None => {
+		Some(jty) if !jty.contains_cubic_path() => jty,
+		_ => {
 			record_expected_skip(format!(
 				"return type `{}` in `{name}` is unsupported by JIT",
 				return_type.inner,
@@ -441,6 +441,7 @@ pub(crate) fn collect_fn_inner<'t>(
 				callee_name,
 				"worley"
 					| "noise"
+					| "rand"
 					| "sdf_tube"
 					| "sdf_bounded"
 					| "sdf_bounded_box"
