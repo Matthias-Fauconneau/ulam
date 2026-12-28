@@ -1,8 +1,13 @@
 {
-  "name": "Rust + OpenCode Mobile",
-  "image": "https://mcr.microsoft.com/devcontainers/rust:latest",
-  "postCreateCommand": "curl -fsSL https://opencode.ai/v2/install | bash",
+  "name": ""Rust + OpenCode + NetBird",
+  "image": "mcr.microsoft.com/devcontainers/rust:latest",
+  "runArgs": [
+    "--cap-add=NET_ADMIN",
+    "--device=/dev/net/tun:/dev/net/tun"
+  ],
+  "postCreateCommand": "curl -fsSL https://pkgs.netbird.io/install.sh | sh; curl -fsSL https://opencode.ai/v2/install | bash",
   "remoteEnv": {
     "PATH": "${containerEnv:PATH}:/home/vscode/.opencode/bin"
-  }
+  },
+  "postStartCommand": "sudo netbird up --setup-key $NB_SETUP_KEY"
 }
