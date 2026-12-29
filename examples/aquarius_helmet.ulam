@@ -1,0 +1,499 @@
+#!/usr/bin/env -S ulam common.ulam loft.ulam armor.ulam aquarius_helmet.ulam
+// Aquarius (Camus) Saint Seiya Crown / Helmet — Ice-Crystal Armor Edition
+// Matching examples/armor.ulam and examples/leg_armor.ulam:
+//   - Open-face gothic diadem & brow band with sharp downward V-point (zone: "helmet_brow")
+//   - Central glowing cyan diamond gem in a dark-steel bezel (HelmetGlow / HelmetDarkSteel)
+//   - Iconic high flared twin-wing Aquarius crown horns + secondary layered wing blades (zone: "helmet_crest")
+//   - Sculpted central forehead spire finial (zone: "helmet_crest")
+//   - Swept-back temple fins & contoured cheekbone guards framing the open face (zone: "helmet_cheek")
+//   - Faceted cranial dome & flaring rear nape crest (zone: "helmet_dome")
+//   - Dark slate-steel trims & rivets (HelmetDarkSteel / HelmetRivets)
+//
+// Canonical object-space coordinates (meters): +Y up, +Z forward, +X head-left.
+// Sized directly against the head of examples/armored_figure.glb (crown top ~1.851 m).
+
+// Shared head ellipsoid frame matching examples/armored_figure.glb measurements.
+fn head_surface_point(angle: float, y: float, offset: float = 0.0) -> (position: Vec3, normal: Vec3) {
+    // Head center sits around (0.0, 1.735, 0.012); crown top ~1.851.
+    yc = 1.735;
+    zc = 0.012;
+    ry_top = 0.116;
+    dy = (y - yc) / ry_top;
+    // Slight taper above brow and below temples
+    crown_taper = sqrt(max_f(0.08, 1.0 - max_f(0.0, dy) * max_f(0.0, dy) * 0.72));
+    base_rx = lerp(0.088, 0.092, smoothstep(1.68, 1.76, y)) * crown_taper;
+    base_rz = lerp(0.106, 0.112, smoothstep(1.68, 1.76, y)) * crown_taper;
+    rx = base_rx + offset;
+    rz = base_rz + offset;
+    sa = sin(angle);
+    ca = cos(angle);
+    px = sa * rx;
+    pz = zc + ca * rz;
+    nx = sa / max_f(rx, 0.01);
+    nz = ca / max_f(rz, 0.01);
+    (position: v3(px, y, pz), normal: norm3(v3(nx, max_f(0.0, dy * 0.35), nz)))
+}
+
+// Structured gem-cut crystal facets for all Aquarius helmet zones, reusing armor.ulam helpers.
+fn eval_helmet_crystal_facet(zone: string, p: Vec3) -> (id: int, edge_dist: float, shade: float) {
+    ax = abs(p.x);
+    if zone == "helmet_crest" {
+        swept_chevron_facet(ax, p.y * 0.85 + p.z * 0.35, 2100, 0.58, 0.048)
+    } else if zone == "helmet_brow" {
+        swept_chevron_facet(ax, p.y, 2200, 0.72, 0.042)
+    } else if zone == "helmet_cheek" {
+        band_plane_facet(p.z, p.y - 1.72, 2300, 0.042, 0.32)
+    } else if zone == "helmet_dome" {
+        apex_plane_facet(p.x, p.z - 0.005, 2400, 6, 0.25, sub_ring_radius: 0.068)
+    } else {
+        swept_chevron_facet(ax, p.y, 2500, 0.55, 0.044)
+    }
+}
+
+// --- 1. Open-Face Diadem & Brow Band with Gothic V-Point ---
+
+fn build_helmet_brow(plate_color: Color, trim_color: Color, rivet_color: Color) -> (plate: Surface, trim: Surface, rivets: Surface) {
+    brow_y_bot = fn(ang: float) -> float {
+        aa = abs(ang);
+        // Sharp center-front V-point dipping down right over the glabella/nose bridge
+        front_v = pow(max_f(0.0, 1.0 - aa / 0.58), 1.65) * 0.036;
+        // Slight sweeping upward arch over the eyebrows
+        brow_arch = bump(aa, 0.68, 0.32) * 0.008;
+        // Dip down smoothly behind the ears to join the nape guard
+        rear_dip = smoothstep(1.35, pi, aa) * 0.048;
+        1.776 - front_v + brow_arch - rear_dip
+    };
+
+    brow_y_top = fn(ang: float) -> float {
+        aa = abs(ang);
+        // Front crown rise anchoring the central bezel & crest wings
+        front_peak = pow(max_f(0.0, 1.0 - aa / 0.72), 1.45) * 0.026;
+        side_curve = bump(aa, 1.25, 0.55) * 0.012;
+        rear_lift = smoothstep(1.80, pi, aa) * 0.006;
+        1.808 + front_peak + side_curve + rear_lift
+    };
+
+    brow_plate = [
+        (
+            field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                ang = (u - 0.5) * 2.0 * pi;
+                yb = brow_y_bot(ang);
+                yt = brow_y_top(ang);
+                y = lerp(yb, yt, t);
+                // Crisp outward bevel crest along the front brow centerline
+                aa = abs(ang);
+                front_keel = pow(max_f(0.0, 1.0 - aa / 0.75), 1.6) * 0.012;
+                flare = (1.0 - t) * 0.005 * smoothstep(1.2, 0.0, aa);
+                pt = head_surface_point(ang, y, offset: 0.010 + front_keel + flare);
+                (position: pt.position, color: plate_color)
+            },
+            res_v: 8,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: true,
+            zone: "helmet_brow",
+        ),
+    ] |> bandmesh(res_u: 56)
+      |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+      |> solidify(thickness: 0.006, center: 0.0, bevel: 0.0016);
+
+    // Dark-steel lower brow trim rim hugging the exact beveled brow edge flush
+    rim_loop_pts = range(0, 56) |>> fn(i: int) -> (position: Vec3, normal: Vec3, uv: uv) {
+        ang = (i / 56.0 - 0.5) * 2.0 * pi;
+        aa = abs(ang);
+        y = brow_y_bot(ang);
+        front_keel = pow(max_f(0.0, 1.0 - aa / 0.75), 1.6) * 0.012;
+        flare = 0.005 * smoothstep(1.2, 0.0, aa);
+        pt = head_surface_point(ang, y, offset: 0.010 + front_keel + flare);
+        (position: pt.position, normal: pt.normal, uv: (u: i / 56.0, v: 0.5))
+    };
+    brow_trim = sweep_rail(
+        (points: rim_loop_pts, closed: true),
+        rolled_rim(0.0022, 0.0032),
+        res_v: 56,
+        offset: 0.0,
+        solid: true,
+        color: trim_color,
+    );
+
+    // Temple hinge rivets symmetrically positioned above each side guard
+    riv_angs = [-1.42, -1.05, 1.05, 1.42];
+    rivets = riv_angs |>> fn(ang: float) -> Surface {
+        y = lerp(brow_y_bot(ang), brow_y_top(ang), 0.5);
+        pt = head_surface_point(ang, y, offset: 0.0175);
+        build_rivet_dome(pt.position, pt.normal, 0.0034, 0.0022, rivet_color)
+    };
+
+    (plate: brow_plate, trim: brow_trim, rivets: combine(rivets))
+}
+
+// --- 2. Central Glowing Diamond Gem & Dark-Steel Bezel ---
+
+fn build_center_gem(trim_color: Color) -> (bezel: Surface, gem: Surface) {
+    // Anchor clearly proud of the forehead brow peak keel
+    cx = 0.0;
+    cy = 1.792;
+    cz = 0.141;
+
+    // Beveled diamond frame bezel
+    bezel_pts = [
+        (position: v3(cx, cy + 0.025, cz - 0.004), normal: v3(0.0, 0.25, 0.97), uv: (u: 0.5, v: 1.0)),
+        (position: v3(cx + 0.015, cy, cz - 0.005), normal: v3(0.30, 0.0, 0.95), uv: (u: 1.0, v: 0.5)),
+        (position: v3(cx, cy - 0.025, cz - 0.003), normal: v3(0.0, -0.25, 0.97), uv: (u: 0.5, v: 0.0)),
+        (position: v3(cx - 0.015, cy, cz - 0.005), normal: v3(-0.30, 0.0, 0.95), uv: (u: 0.0, v: 0.5)),
+    ];
+    bezel = sweep_rail(
+        (points: bezel_pts, closed: true),
+        chamfered_bar(0.0032, 0.0048, bevel: 0.0014),
+        res_v: 16,
+        offset: 0.0,
+        solid: true,
+        color: trim_color,
+    );
+
+    // Faceted glowing ice-cyan diamond jewel proud of the bezel
+    gem = [
+        (
+            field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                ang = u * 2.0 * pi;
+                r = sin(t * pi);
+                px = cx + cos(ang) * 0.0115 * r;
+                py = cy + sin(ang) * 0.0205 * r;
+                pz = cz + (1.0 - abs(t - 0.5) * 2.0) * 0.0110 - 0.002;
+                (position: v3(px, py, pz), color: rgb(0.55, 0.92, 1.00))
+            },
+            res_v: 6,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: true,
+            zone: "helmet_glow",
+        ),
+    ] |> bandmesh(res_u: 6)
+      |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface };
+
+    (bezel: bezel, gem: gem)
+}
+
+// --- 3. Iconic High Flaring Aquarius Twin-Wing Crown Horns & Central Spire ---
+
+fn build_aquarius_crest(plate_color: Color) -> Surface {
+    // Primary sweeping crown wing-horns (tall dramatic S-curve rising from forehead bezel)
+    build_wing_horn = fn(sign: float, tier: int) -> Surface {
+        is_main = tier == 0;
+        height = if is_main { 0.215 } else { 0.145 };
+        out_reach = if is_main { 0.128 } else { 0.142 };
+        back_sweep = if is_main { 0.105 } else { 0.155 };
+        base_half_w = if is_main { 0.024 } else { 0.020 };
+        x_start = if is_main { 0.016 } else { 0.044 };
+        y_start = if is_main { 1.800 } else { 1.792 };
+        z_start = if is_main { 0.118 } else { 0.088 };
+        thick = if is_main { 0.0065 } else { 0.0052 };
+
+        [
+            (
+                field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                    // t runs from base root (0) to sharp needle tip (1)
+                    // s runs across the blade width (-1 = inner edge, 0 = raised spine ridge, +1 = outer edge)
+                    s = (u - 0.5) * 2.0;
+                    // Graceful outward & upward flared Aquarius S-curve
+                    curve_x = x_start + pow(t, 1.15) * out_reach + sin(t * pi) * 0.018;
+                    curve_y = y_start + pow(t, 0.88) * height;
+                    curve_z = z_start - pow(t, 1.25) * back_sweep;
+
+                    // Blade widens slightly at mid-span then tapers crisply to a razor point
+                    width_env = base_half_w * (0.95 + sin(t * pi) * 0.55) * (1.0 - pow(t, 1.35) * 0.94);
+                    // Twist the blade gently outward so it catches dramatic studio rim light
+                    twist = lerp(0.18, 0.72, t);
+                    edge_dx = cos(twist) * s * width_env;
+                    edge_dz = -sin(twist) * s * width_env * 0.85;
+                    edge_dy = s * width_env * 0.25;
+
+                    // Sharp central longitudinal crystal ridge on front face of blade
+                    ridge_z = (1.0 - abs(s)) * 0.009 * (1.0 - t * 0.65);
+                    px = sign * (curve_x + edge_dx);
+                    py = curve_y + edge_dy;
+                    pz = curve_z + edge_dz + ridge_z;
+                    (position: v3(px, py, pz), color: plate_color)
+                },
+                res_v: 18,
+                v0: 0.0,
+                v1: 1.0,
+                crease: false,
+                u_closed: false,
+                zone: "helmet_crest",
+            ),
+        ] |> bandmesh(res_u: 10)
+          |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+          |> solidify(thickness: thick, center: 0.5, bevel: 0.0014)
+    };
+
+    // Central crown spire finial rising sharply above the glowing diamond gem
+    center_spire = [
+        (
+            field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                s = (u - 0.5) * 2.0;
+                hw = 0.018 * (1.0 - pow(t, 1.15) * 0.96);
+                py = lerp(1.812, 1.918, t);
+                pz = lerp(0.120, 0.072, pow(t, 1.15)) + (1.0 - abs(s)) * 0.008 * (1.0 - t * 0.65);
+                px = s * hw;
+                (position: v3(px, py, pz), color: plate_color)
+            },
+            res_v: 12,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            zone: "helmet_crest",
+        ),
+    ] |> bandmesh(res_u: 8)
+      |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+      |> solidify(thickness: 0.0055, center: 0.5, bevel: 0.0012);
+
+    combine([
+        build_wing_horn(1.0, 0),
+        build_wing_horn(-1.0, 0),
+        build_wing_horn(1.0, 1),
+        build_wing_horn(-1.0, 1),
+        center_spire,
+    ])
+}
+
+// --- 4. Contoured Cheek-Guards & Swept-Back Temple Fins ---
+
+fn build_cheek_and_temple_guards(plate_color: Color) -> Surface {
+    build_side = fn(sign: float) -> Surface {
+        // Sculpted open-face cheek guard tapering into a sleek forward-sweeping gothic jaw spike
+        cheek = [
+            (
+                field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                    // t runs from jaw spike tip (0) up to temple brow hinge (1)
+                    y = lerp(1.666, 1.786, t);
+                    // Forward edge sweeps cleanly forward along cheekbone; rear edge tapers tightly to a point
+                    ang_front = lerp(0.92, 1.18, pow(t, 0.85));
+                    ang_back = lerp(1.12, 1.98, pow(t, 0.65));
+                    ang = lerp(ang_front, ang_back, u);
+                    // Crisp lateral bevel crest along outer cheek
+                    crest = bump(u, 0.35, 0.35) * 0.008 * smoothstep(0.0, 0.35, t);
+                    flare = (1.0 - t) * 0.006;
+                    pt = head_surface_point(sign * ang, y, offset: 0.011 + crest + flare);
+                    (position: pt.position, color: plate_color)
+                },
+                res_v: 12,
+                v0: 0.0,
+                v1: 1.0,
+                crease: false,
+                u_closed: false,
+                zone: "helmet_cheek",
+            ),
+        ] |> bandmesh(res_u: 10)
+          |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+          |> solidify(thickness: 0.0055, center: 0.0, bevel: 0.0014);
+
+        // Swept-back sharp lateral temple fin blade echoing the Aquarius wing motif
+        temple_fin = [
+            (
+                field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                    s = (u - 0.5) * 2.0;
+                    hw = 0.022 * (1.0 - pow(t, 1.25) * 0.92);
+                    px = sign * lerp(0.098, 0.148, pow(t, 1.05));
+                    py = lerp(1.758, 1.792, t) + s * hw;
+                    pz = lerp(0.042, -0.118, t) + (1.0 - abs(s)) * sign * 0.006;
+                    (position: v3(px, py, pz), color: plate_color)
+                },
+                res_v: 12,
+                v0: 0.0,
+                v1: 1.0,
+                crease: false,
+                u_closed: false,
+                zone: "helmet_cheek",
+            ),
+        ] |> bandmesh(res_u: 8)
+          |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+          |> solidify(thickness: 0.005, center: 0.5, bevel: 0.0012);
+
+        combine([cheek, temple_fin])
+    };
+
+    combine([build_side(1.0), build_side(-1.0)])
+}
+
+// --- 5. Faceted Cranial Dome & Flaring Rear Nape Guard ---
+
+fn build_cranial_dome(plate_color: Color) -> Surface {
+    // Upper cranial dome cap hugging the top & rear of the skull cleanly
+    dome = [
+        (
+            field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                ang = (u - 0.5) * 2.0 * pi;
+                aa = abs(ang);
+                // Rim sits high above brow in front and drops lower behind the occiput
+                y_rim = 1.798 - smoothstep(0.75, pi, aa) * 0.052;
+                y = lerp(y_rim, 1.862, sin(t * pi * 0.5));
+                // Pull radius smoothly inward toward crown pole (t = 1)
+                cap_r = cos(t * pi * 0.5);
+                base_pt = head_surface_point(ang, y, offset: 0.011);
+                // Slight crisp longitudinal sagittal crest along the center top of the helmet
+                sagittal = pow(max_f(0.0, 1.0 - min_f(aa, pi - aa) / 0.35), 2.0) * 0.007;
+                px = base_pt.position.x * cap_r;
+                pz = lerp(0.012, base_pt.position.z, cap_r);
+                py = base_pt.position.y + sagittal * smoothstep(0.15, 0.85, t);
+                (position: v3(px, py, pz), color: plate_color)
+            },
+            res_v: 14,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: true,
+            zone: "helmet_dome",
+        ),
+    ] |> bandmesh(res_u: 44)
+      |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+      |> solidify(thickness: 0.006, center: 0.0, bevel: 0.0014);
+
+    // Flaring rear nape guard extending down behind the occiput above the standing armor collar
+    nape = [
+        (
+            field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                s = (u - 0.5) * 2.0; // [-1, 1]
+                ang = pi + s * 1.15;
+                tip_drop = (1.0 - abs(s)) * 0.032;
+                y_bot = 1.702 - tip_drop;
+                y_top = 1.768;
+                y = lerp(y_bot, y_top, t);
+                flare = (1.0 - t) * 0.024 + (1.0 - abs(s)) * 0.008;
+                pt = head_surface_point(ang, y, offset: 0.012 + flare);
+                (position: pt.position, color: plate_color)
+            },
+            res_v: 8,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            zone: "helmet_dome",
+        ),
+    ] |> bandmesh(res_u: 18)
+      |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+      |> solidify(thickness: 0.0055, center: 0.0, bevel: 0.0014);
+
+    combine([dome, nape])
+}
+
+// --- Full Aquarius Helmet Assembly ---
+
+fn build_aquarius_helmet() -> Surface {
+    // Identical linear-RGB PBR albedo palette as examples/armor.ulam and examples/leg_armor.ulam.
+    plate_color = rgb(0.06, 0.22, 0.46);
+    trim_color = rgb(0.08, 0.11, 0.16);
+    rivet_color = rgb(0.36, 0.44, 0.54);
+
+    dark_steel_tex = make_brushed_steel_texture(323, true);
+    bright_steel_tex = make_brushed_steel_texture(424, false);
+
+    brow_parts = build_helmet_brow(plate_color, trim_color, rivet_color);
+    gem_parts = build_center_gem(trim_color);
+    crest = build_aquarius_crest(plate_color);
+    cheeks = build_cheek_and_temple_guards(plate_color);
+    dome = build_cranial_dome(plate_color);
+
+    // Same ice-crystal facet shader pipeline as armor.ulam / leg_armor.ulam.
+    helmet_crystal_shade_fn = fn(p: Vec3, n: Vec3, _uv: uv, vc: Color, zone: string, border_dist: float, texel_world_size: float) -> (color: Color, normal: Vec3, roughness: float, metallic: float, emissive: Color) {
+        facet = eval_helmet_crystal_facet(zone, p);
+        bright = if zone == "helmet_crest" {
+            1.22
+        } else if zone == "helmet_brow" {
+            1.14
+        } else if zone == "helmet_cheek" {
+            1.04
+        } else {
+            0.96
+        };
+        grain = noise(19, p.x * 22.0, p.y * 22.0, p.z * 22.0);
+        frost_n = noise(47, p.x * 34.0, p.y * 34.0, p.z * 34.0);
+        micro_crack_raw = worley(73, p.x * 26.0, p.y * 22.0, p.z * 26.0);
+        hair_crack_raw = worley(113, p.x * 48.0, p.y * 42.0, p.z * 48.0);
+        px_w = max_f(0.0008, texel_world_size * 1.05);
+
+        edge_break = smoothstep(0.28, 0.80, frost_n);
+        ridge_line = (1.0 - smoothstep(0.0, px_w * 1.15, facet.edge_dist)) * (0.35 + 0.65 * edge_break);
+        ridge_bevel = (1.0 - smoothstep(0.0, max_f(0.0020, px_w * 1.8), facet.edge_dist)) * 0.24;
+
+        lip_orientation = smoothstep(0.08, -0.38, n.y);
+        rim_band = (1.0 - smoothstep(0.0, max_f(0.0032, px_w * 3.0), border_dist)) * lip_orientation;
+        rim_line = (1.0 - smoothstep(0.0, max_f(0.0016, px_w * 1.8), border_dist)) * lip_orientation;
+
+        edge_bias = 0.25 + 0.75 * (1.0 - smoothstep(0.0, 0.032, facet.edge_dist));
+        micro_crack = (1.0 - smoothstep(0.0, max_f(0.0028, px_w * 6.0), micro_crack_raw.edge)) * 0.16 * edge_bias;
+        hair_crack = (1.0 - smoothstep(0.0, max_f(0.0022, px_w * 8.0), hair_crack_raw.edge)) * 0.09 * edge_bias;
+        vein = clamp(ridge_line * 0.55 + micro_crack + hair_crack, 0.0, 1.0);
+
+        facet_t = clamp(facet.shade * 0.68 + grain * 0.08 - 0.02, 0.0, 1.0);
+        deep_navy = rgb(0.001, 0.010, 0.045);
+        cerulean = rgb(0.006 * bright, 0.115 * bright, 0.340 * bright);
+        ice_cyan = rgb(0.065 * bright, 0.480 * bright, 0.880 * bright);
+        bright_lip_cyan = rgb(0.45, 0.90, 1.00);
+        frost = rgb(0.84, 0.97, 1.00);
+        base_c = if facet_t < 0.50 {
+            lerp_color(deep_navy, cerulean, facet_t / 0.50)
+        } else {
+            lerp_color(cerulean, ice_cyan, (facet_t - 0.50) / 0.50)
+        };
+        cavity = clamp(0.52 + 0.48 * (vc.b / 0.46), 0.48, 1.20);
+        lit = lerp_color(base_c, ice_cyan, ridge_bevel * 0.30 + grain * 0.05);
+        lip_lit = lerp_color(lit, bright_lip_cyan, clamp(rim_band * 0.36 + rim_line * 0.62, 0.0, 0.85));
+        raw_c = lerp_color(lip_lit, frost, vein * 0.55);
+        final_c = rgb(raw_c.r * cavity, raw_c.g * cavity, raw_c.b * cavity);
+
+        tilt_x = (facet_hash(facet.id + 3) - 0.5) * 0.24;
+        tilt_y = (facet_hash(facet.id + 17) - 0.5) * 0.24;
+        tilt_z = (facet_hash(facet.id + 29) - 0.5) * 0.24;
+        perturbed_n = norm3(v3(
+            n.x + tilt_x + (grain - 0.5) * 0.02,
+            n.y + tilt_y + (grain - 0.5) * 0.02,
+            n.z + tilt_z
+        ));
+        rough = lerp(0.04 + 0.08 * (1.0 - facet_t), 0.18, vein);
+        em_s = clamp(ridge_line * 0.24 + micro_crack * 0.12 + hair_crack * 0.08 + rim_line * 0.32, 0.0, 1.0) * cavity;
+        em_c = lerp_color(rgb(0.0, 0.0, 0.0), rgb(0.32, 0.80, 1.00), em_s);
+        (color: final_c, normal: perturbed_n, roughness: rough, metallic: 0.36, emissive: em_c)
+    };
+
+    crystal_plates = merge_submeshes(
+        combine([brow_parts.plate, crest, cheeks, dome]),
+        name: "HelmetCrystalPlates",
+    )
+        |> allow_contact("HelmetCrystalPlates", max_depth: 0.030, reason: "overlapping helmet crest, brow, and cheek plates")
+        |> allow_contact("HelmetDarkSteel", max_depth: 0.020, reason: "brow trim and bezel frame anchor to helmet plates")
+        |> allow_contact("HelmetRivets", max_depth: 0.014, reason: "temple rivets seated on brow band")
+        |> allow_contact("HelmetGlow", max_depth: 0.018, reason: "central diamond gem nests on brow peak")
+        |> bake(rays: 0, curvature: 0.50)
+        |> unwrap(mode: "uvunwrap", packing: "fast")
+        |> bake(rays: 0, target: "texture", resolution: 1024, samples: 4, shade: helmet_crystal_shade_fn)
+        |> material(roughness: 0.14, metallic: 0.28, clearcoat: 0.65, clearcoat_roughness: 0.06, normal_scale: 1.35, transmission: 0.16, ior: 1.34, thickness: 0.06, attenuation_color: rgb(0.03, 0.20, 0.72), attenuation_distance: 0.12, iridescence: 0.28, iridescence_ior: 1.38, name: "HelmetCrystalPlates");
+
+    dark_steel = merge_submeshes(
+        combine([brow_parts.trim, gem_parts.bezel]),
+        name: "HelmetDarkSteel",
+    )
+        |> allow_contact("HelmetCrystalPlates", max_depth: 0.020, reason: "trim and bezel wrap brow edges")
+        |> allow_contact("HelmetGlow", max_depth: 0.016, reason: "bezel holds central diamond gem")
+        |> material(roughness: 0.26, metallic: 0.88, name: "HelmetDarkSteel")
+        |> with_texture(dark_steel_tex, mode: "merge");
+
+    rivets = merge_submeshes(brow_parts.rivets, name: "HelmetRivets")
+        |> allow_contact("HelmetCrystalPlates", max_depth: 0.014, reason: "rivets seated into brow band")
+        |> material(roughness: 0.24, metallic: 0.92, name: "HelmetRivets")
+        |> with_texture(bright_steel_tex, mode: "merge");
+
+    glow = merge_submeshes(gem_parts.gem, name: "HelmetGlow")
+        |> allow_contact("HelmetDarkSteel", max_depth: 0.016, reason: "gem seated in bezel")
+        |> allow_contact("HelmetCrystalPlates", max_depth: 0.018, reason: "gem backed by brow peak")
+        |> material(roughness: 0.08, metallic: 0.05, emissive_strength: 3.6, iridescence: 0.80, iridescence_ior: 1.48, name: "HelmetGlow");
+
+    combine([crystal_plates, dark_steel, rivets, glow])
+}
+
+fn main() -> Surface {
+    build_aquarius_helmet()
+}

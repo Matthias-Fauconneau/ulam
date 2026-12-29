@@ -1,0 +1,945 @@
+#!/usr/bin/env -S ulam common.ulam loft.ulam armor.ulam leg_armor.ulam
+// Ice-Crystal Lower Body & Leg Armor (matching examples/armor.ulam)
+// Full articulated harness:
+//   - Quilted gambeson hip brief & leg sleeves (LegGambeson)
+//   - Hinged dark-steel waist/hip belt + rivets (LegDarkSteel / LegRivets)
+//   - Scalloped 2-tier side tassets + center-front chevron plate (zone: "leg_tasset")
+//   - Articulated 3-lame overlapping cuisses / thigh plates (zone: "leg_cuisse")
+//   - Sculpted gothic poleyns / knee cops with lateral winged fans + cyan glow crest (zone: "leg_poleyn")
+//   - Full front shin & rear calf greaves (zone: "leg_greave")
+//   - Grounded 4-lame articulated sabatons with pointed gothic toe blades (zone: "leg_sabaton")
+//   - Posterior leather fastening straps & bright steel buckles (LegStraps / LegBuckles)
+//
+// Canonical object-space coordinates (meters): +Y up, +Z forward, +X left leg.
+// Sized directly against examples/skeleton_flesh.glb (feet grounded cleanly at y = 0.0).
+
+type LegCrossSection = (
+    cx: float,
+    cz: float,
+    rx: float,
+    rz: float,
+);
+
+// Piecewise-smooth anatomical leg centerline & radii measured from examples/skeleton_flesh.glb.
+// `sign` is +1.0 for left leg (+X), -1.0 for right leg (-X).
+fn leg_seg(y: float, sign: float, y0: float, y1: float, cx0: float, cx1: float, cz0: float, cz1: float, rx0: float, rx1: float, rz0: float, rz1: float) -> LegCrossSection {
+    t = smoothstep(y0, y1, y);
+    (
+        cx: sign * lerp(cx0, cx1, t),
+        cz: lerp(cz0, cz1, t),
+        rx: lerp(rx0, rx1, t),
+        rz: lerp(rz0, rz1, t),
+    )
+}
+
+fn leg_station(y: float, sign: float) -> LegCrossSection {
+    if y <= 0.080 {
+        (cx: sign * 0.212, cz: -0.034, rx: 0.033, rz: 0.046)
+    } else if y <= 0.140 {
+        leg_seg(y, sign, 0.080, 0.140, 0.212, 0.209, -0.034, -0.046, 0.033, 0.033, 0.046, 0.049)
+    } else if y <= 0.220 {
+        leg_seg(y, sign, 0.140, 0.220, 0.209, 0.196, -0.046, -0.049, 0.033, 0.036, 0.049, 0.059)
+    } else if y <= 0.300 {
+        leg_seg(y, sign, 0.220, 0.300, 0.196, 0.185, -0.049, -0.051, 0.036, 0.041, 0.059, 0.064)
+    } else if y <= 0.380 {
+        leg_seg(y, sign, 0.300, 0.380, 0.185, 0.179, -0.051, -0.049, 0.041, 0.044, 0.064, 0.062)
+    } else if y <= 0.460 {
+        leg_seg(y, sign, 0.380, 0.460, 0.179, 0.165, -0.049, -0.038, 0.044, 0.049, 0.062, 0.055)
+    } else if y <= 0.540 {
+        leg_seg(y, sign, 0.460, 0.540, 0.165, 0.149, -0.038, -0.019, 0.049, 0.054, 0.055, 0.061)
+    } else if y <= 0.620 {
+        leg_seg(y, sign, 0.540, 0.620, 0.149, 0.135, -0.019, -0.008, 0.054, 0.067, 0.061, 0.067)
+    } else if y <= 0.700 {
+        leg_seg(y, sign, 0.620, 0.700, 0.135, 0.121, -0.008, -0.007, 0.067, 0.075, 0.067, 0.078)
+    } else if y <= 0.780 {
+        leg_seg(y, sign, 0.700, 0.780, 0.121, 0.108, -0.007, -0.007, 0.075, 0.082, 0.078, 0.082)
+    } else if y <= 0.850 {
+        leg_seg(y, sign, 0.780, 0.850, 0.108, 0.102, -0.007, -0.013, 0.082, 0.084, 0.082, 0.088)
+    } else if y <= 0.920 {
+        leg_seg(y, sign, 0.850, 0.920, 0.102, 0.092, -0.013, -0.028, 0.084, 0.082, 0.088, 0.108)
+    } else if y <= 0.980 {
+        leg_seg(y, sign, 0.920, 0.980, 0.092, 0.088, -0.028, -0.031, 0.082, 0.078, 0.108, 0.113)
+    } else if y <= 1.040 {
+        leg_seg(y, sign, 0.980, 1.040, 0.088, 0.086, -0.031, -0.028, 0.078, 0.076, 0.113, 0.112)
+    } else {
+        (cx: sign * 0.086, cz: -0.028, rx: 0.076, rz: 0.112)
+    }
+}
+
+// Evaluates a point on the leg ellipse at height `y` and angle `angle`.
+// Angle convention: 0 = anterior (+Z), +pi/2 = lateral outward (+sign * X),
+// pi = posterior (-Z), -pi/2 = medial inward (-sign * X).
+fn leg_surface_point(y: float, angle: float, sign: float, offset: float = 0.0) -> (position: Vec3, normal: Vec3) {
+    st = leg_station(y, sign);
+    sa = sin(angle);
+    ca = cos(angle);
+    rx = st.rx + offset;
+    rz = st.rz + offset;
+    px = st.cx + sign * sa * rx;
+    pz = st.cz + ca * rz;
+    // Analytic outward ellipse normal
+    nx = sign * sa / max_f(rx, 0.01);
+    nz = ca / max_f(rz, 0.01);
+    (position: v3(px, y, pz), normal: norm3(v3(nx, 0.0, nz)))
+}
+
+// Pelvis / hip ellipse station (spans both legs cleanly at y = 0.96..1.10).
+fn pelvis_surface_point(y: float, angle: float, offset: float = 0.0) -> (position: Vec3, normal: Vec3) {
+    t = clamp((y - 0.96) / (1.12 - 0.96), 0.0, 1.0);
+    rx = lerp(0.180, 0.160, t) + offset;
+    rz_front = lerp(0.128, 0.128, t) + offset;
+    rz_back = lerp(0.136, 0.116, t) + offset;
+    cz = lerp(-0.026, -0.012, t);
+    sa = sin(angle);
+    ca = cos(angle);
+    rz = if ca >= 0.0 { rz_front } else { rz_back };
+    px = sa * rx;
+    pz = cz + ca * rz;
+    n = norm3(v3(sa / max_f(rx, 0.01), 0.0, ca / max_f(rz, 0.01)));
+    (position: v3(px, y, pz), normal: n)
+}
+
+// Structured crystal facets for all leg armor zones, reusing armor.ulam helpers.
+fn eval_leg_crystal_facet(zone: string, p: Vec3) -> (id: int, edge_dist: float, shade: float) {
+    ax = abs(p.x);
+    if zone == "leg_tasset" {
+        swept_chevron_facet(ax, p.y + p.z * 0.25, 1100, 0.56, 0.072)
+    } else if zone == "leg_cuisse" {
+        st = leg_station(clamp(p.y, 0.58, 0.92), 1.0);
+        dx = ax - st.cx;
+        swept_chevron_facet(abs(dx), p.y, 1200, 0.62, 0.064)
+    } else if zone == "leg_poleyn" {
+        st = leg_station(0.54, 1.0);
+        apex_plane_facet(ax - st.cx, (p.y - 0.545) * 1.25, 1300, 5, 0.38, sub_ring_radius: 0.056)
+    } else if zone == "leg_greave" {
+        st = leg_station(clamp(p.y, 0.09, 0.50), 1.0);
+        dx = ax - st.cx;
+        swept_chevron_facet(abs(dx), p.y, 1400, 0.42, 0.056)
+    } else if zone == "leg_sabaton" {
+        st = leg_station(0.08, 1.0);
+        band_plane_facet(ax - st.cx, p.z, 1500, 0.044, 0.35)
+    } else {
+        swept_chevron_facet(ax, p.y, 1600, 0.45, 0.060)
+    }
+}
+
+// Builds a single clean leg strap buckle positioned with explicit position, outward normal, and wrap tangent.
+fn build_leg_buckle(
+    pos: Vec3,
+    normal: Vec3,
+    tangent: Vec3,
+    half_w: float,
+    half_h: float,
+    buckle_color: Color,
+    keeper_color: Color,
+) -> (hardware: Surface, keeper: Surface) {
+    n = norm3(normal);
+    t = norm3(sub3(tangent, scale3(n, dot3(tangent, n))));
+    b = norm3(cross3(n, t));
+    c = add3(pos, scale3(n, 0.0042));
+    mk = fn(at: float, ab: float) -> (position: Vec3, normal: Vec3, uv: uv) {
+        (position: add3(c, add3(scale3(t, at), scale3(b, ab))), normal: n, uv: (u: 0.5, v: 0.5))
+    };
+    frame_profile = chamfered_bar(0.0028, 0.0042, bevel: 0.0012);
+    frame_loop = (
+        points: [
+            mk(-half_w, -half_h),
+            mk(half_w, -half_h),
+            mk(half_w, half_h),
+            mk(-half_w, half_h),
+        ],
+        closed: true,
+    );
+    frame = sweep_rail(frame_loop, frame_profile, res_v: 16, offset: 0.0, solid: true, color: buckle_color);
+    // Single central prong bar across the buckle
+    prong_loop = (
+        points: [mk(-half_w * 0.15, 0.0), mk(half_w * 0.85, 0.0)],
+        closed: false,
+    );
+    prong = sweep_rail(prong_loop, chamfered_bar(0.0016, 0.0026, bevel: 0.0006), res_v: 4, offset: 0.0012, solid: true, color: buckle_color);
+    keeper_loop = (
+        points: [mk(-half_w * 1.45, -half_h * 1.15), mk(-half_w * 1.45, half_h * 1.15)],
+        closed: false,
+    );
+    keeper = sweep_rail(keeper_loop, chamfered_bar(0.0032, 0.0028, bevel: 0.0008), res_v: 4, offset: 0.0010, solid: true, color: keeper_color);
+    (hardware: combine([frame, prong]), keeper: keeper)
+}
+
+// --- 1. Quilted Gambeson Under-Layer (hip brief + full leg sleeves) ---
+
+fn build_leg_gambeson(color: Color) -> Surface {
+    pelvis_brief = [
+        (
+            field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                ang = u * 2.0 * pi;
+                y = lerp(0.920, 1.075, t);
+                pt = pelvis_surface_point(y, ang, offset: 0.008);
+                (position: pt.position, color: color)
+            },
+            res_v: 10,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: true,
+            zone: "leg_gambeson_pelvis",
+        ),
+    ] |> bandmesh(res_u: 40) |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface };
+
+    build_sleeve = fn(sign: float) -> Surface {
+        [
+            (
+                field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                    u_sym = if sign > 0.0 { 1.0 - u } else { u };
+                    ang = u_sym * 2.0 * pi;
+                    y = lerp(0.088, 0.945, t);
+                    // Slightly snugger over ankle, generous padded clearance on thigh/hip so muscles never poke through
+                    off = lerp(0.005, 0.011, smoothstep(0.12, 0.72, t));
+                    pt = leg_surface_point(y, ang, sign, offset: off);
+                    (position: pt.position, color: color)
+                },
+                res_v: 28,
+                v0: 0.0,
+                v1: 1.0,
+                crease: false,
+                u_closed: true,
+                zone: "leg_gambeson",
+            ),
+        ] |> bandmesh(res_u: 32) |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+    };
+
+    combine([pelvis_brief, build_sleeve(1.0), build_sleeve(-1.0)])
+}
+
+// --- 2. Hinged Dark-Steel Waist Belt & Front Chevron Clasp ---
+
+fn build_leg_belt(trim_color: Color, rivet_color: Color) -> (belt: Surface, rivets: Surface) {
+    belt_y_at = fn(ang: float, t: float) -> float {
+        ca = cos(ang);
+        front_dip = -0.022 * smoothstep(0.35, 1.0, ca);
+        back_dip = -0.014 * smoothstep(0.45, 1.0, -ca);
+        y_center = 1.055 + front_dip + back_dip;
+        y_center + (t - 0.5) * 0.044
+    };
+
+    belt = [
+        (
+            field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                ang = u * 2.0 * pi;
+                y = belt_y_at(ang, t);
+                pt = pelvis_surface_point(y, ang, offset: 0.009);
+                (position: pt.position, color: trim_color)
+            },
+            res_v: 4,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: true,
+            zone: "leg_belt",
+        ),
+    ] |> bandmesh(res_u: 48)
+      |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+      |> solidify(thickness: 0.006, center: 0.0, bevel: 0.0015);
+
+    rivet_angles = [0.22, 0.55, 0.90, 1.28, 1.66, 2.05, 2.48, 2.90, -0.22, -0.55, -0.90, -1.28, -1.66, -2.05, -2.48, -2.90];
+    rivets = rivet_angles |>> fn(ang: float) -> Surface {
+        y = belt_y_at(ang, 0.5);
+        pt = pelvis_surface_point(y, ang, offset: 0.0185);
+        build_rivet_dome(pt.position, pt.normal, 0.0042, 0.0026, rivet_color)
+    };
+    (belt: belt, rivets: combine(rivets))
+}
+
+// --- 3. Scalloped Two-Tier Side Tassets & Front Tabard Chevron ---
+
+fn build_leg_tassets(plate_color: Color, rivet_color: Color) -> (tassets: Surface, rivets: Surface) {
+    // Two-tier flaring gothic tassets hanging over each outer hip/thigh
+    build_side_tassets = fn(sign: float) -> (plates: Surface, rivets: Surface) {
+        build_tier = fn(tier: int) -> Surface {
+            y_top = if tier == 0 { 1.038 } else { 0.915 };
+            y_bot_base = if tier == 0 { 0.892 } else { 0.745 };
+            arc_half = if tier == 0 { 0.52 } else { 0.50 };
+            flare_base = if tier == 0 { 0.022 } else { 0.029 };
+            flare_drop = if tier == 0 { 0.018 } else { 0.024 };
+
+            [
+                (
+                    field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                        u_sym = if sign > 0.0 { 1.0 - u } else { u };
+                        // u sweeps from front-hip (-arc_half) around outer thigh (+pi/2) to back-hip
+                        s = (u_sym - 0.5) * 2.0; // [-1, 1]
+                        ang = pi * 0.5 + s * arc_half;
+                        // Gothic V-point curving sharply downward at center of tasset (s = 0)
+                        tip_drop = (1.0 - pow(abs(s), 1.45)) * (if tier == 0 { 0.044 } else { 0.062 });
+                        y_bot = y_bot_base - tip_drop;
+                        y = lerp(y_bot, y_top, t);
+                        flare = flare_base + (1.0 - t) * flare_drop + (1.0 - s * s) * 0.008;
+                        // Central longitudinal ridge crease down outer face of tasset
+                        ridge = max_f(0.0, 1.0 - abs(s) * 2.6) * 0.009 * (0.45 + 0.55 * (1.0 - t));
+                        pt = leg_surface_point(min_f(y, 1.038), ang, sign, offset: flare + ridge);
+                        (position: pt.position, color: plate_color)
+                    },
+                    res_v: 10,
+                    v0: 0.0,
+                    v1: 1.0,
+                    crease: false,
+                    u_closed: false,
+                    zone: "leg_tasset",
+                ),
+            ] |> bandmesh(res_u: 18)
+              |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+              |> solidify(thickness: 0.007, center: 0.0, bevel: 0.0018)
+        };
+
+        // Top suspension rivets pinning upper tasset to hip belt
+        rivet_s = [-0.62, -0.22, 0.22, 0.62];
+        rivs = rivet_s |>> fn(s: float) -> Surface {
+            ang = pi * 0.5 + s * 0.62;
+            pt = leg_surface_point(1.018, ang, sign, offset: 0.032);
+            build_rivet_dome(pt.position, pt.normal, 0.0040, 0.0025, rivet_color)
+        };
+        (plates: combine([build_tier(0), build_tier(1)]), rivets: combine(rivs))
+    };
+
+    // Center-front gothic chevron apron plate (tucked under armor.ulam's front point)
+    front_chevron = [
+        (
+            field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                s = (u - 0.5) * 2.0; // [-1, 1]
+                ang = s * 0.42;
+                tip_drop = (1.0 - abs(s)) * 0.072;
+                y_bot = 0.915 - tip_drop;
+                y_top = 1.045;
+                y = lerp(y_bot, y_top, t);
+                ridge = (1.0 - abs(s)) * 0.011;
+                pt = pelvis_surface_point(y, ang, offset: 0.020 + ridge + (1.0 - t) * 0.008);
+                (position: pt.position, color: plate_color)
+            },
+            res_v: 8,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            zone: "leg_tasset",
+        ),
+    ] |> bandmesh(res_u: 16)
+      |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+      |> solidify(thickness: 0.007, center: 0.0, bevel: 0.0018);
+
+    // Center-back gothic chevron plate (matching back armor hem)
+    back_chevron = [
+        (
+            field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                s = (u - 0.5) * 2.0;
+                ang = pi + s * 0.46;
+                tip_drop = (1.0 - abs(s)) * 0.068;
+                y_bot = 0.925 - tip_drop;
+                y_top = 1.028;
+                y = lerp(y_bot, y_top, t);
+                ridge = (1.0 - abs(s)) * 0.008;
+                pt = pelvis_surface_point(y, ang, offset: 0.010 + ridge + (1.0 - t) * 0.006);
+                (position: pt.position, color: plate_color)
+            },
+            res_v: 8,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            zone: "leg_tasset",
+        ),
+    ] |> bandmesh(res_u: 16)
+      |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+      |> solidify(thickness: 0.007, center: 0.0, bevel: 0.0018);
+
+    left = build_side_tassets(1.0);
+    right = build_side_tassets(-1.0);
+    (
+        tassets: combine([left.plates, right.plates, front_chevron, back_chevron]),
+        rivets: combine([left.rivets, right.rivets]),
+    )
+}
+
+// --- 4. Articulated 3-Lame Cuisses (Thigh Armor) ---
+
+fn build_cuisses(plate_color: Color, strap_color: Color, buckle_color: Color) -> (plates: Surface, straps: Surface, buckles: Surface) {
+    build_side = fn(sign: float) -> (plates: Surface, straps: Surface, buckles: Surface) {
+        // 3 shingled overlapping lames wrapping front/outer/inner thigh
+        lames = [0, 1, 2] |>> fn(i: int) -> Surface {
+            y_top = 0.895 - i * 0.088;
+            y_bot_base = 0.788 - i * 0.088;
+            off_base = 0.012 + (2 - i) * 0.0038;
+            arc_min = -1.35 + i * 0.04;
+            arc_max = 1.92 - i * 0.04;
+            [
+                (
+                    field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                        u_sym = if sign > 0.0 { 1.0 - u } else { u };
+                        ang = lerp(arc_min, arc_max, u_sym);
+                        // Anterior gothic V-point downward along femur centerline (ang = 0)
+                        front_v = max_f(0.0, 1.0 - abs(ang) / 1.35);
+                        y_bot = y_bot_base - pow(front_v, 1.35) * 0.036;
+                        y = lerp(y_bot, y_top, t);
+                        // Sharp anterior ridge + subtle lateral flare at outer lip
+                        ridge = max_f(0.0, 1.0 - abs(ang) / 0.65) * 0.010;
+                        flare = (1.0 - t) * 0.0055;
+                        pt = leg_surface_point(y, ang, sign, offset: off_base + ridge + flare);
+                        (position: pt.position, color: plate_color)
+                    },
+                    res_v: 8,
+                    v0: 0.0,
+                    v1: 1.0,
+                    crease: false,
+                    u_closed: false,
+                    zone: "leg_cuisse",
+                ),
+            ] |> bandmesh(res_u: 24)
+              |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+              |> solidify(thickness: 0.0065, center: 0.0, bevel: 0.0016)
+        };
+
+        // Two posterior leather straps securing the cuisse around the back of the thigh
+        strap_ys = [0.800, 0.665];
+        strap_list = strap_ys |>> fn(sy: float) -> (strap: Surface, buckle: Surface) {
+            strap = [
+                (
+                    field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                        u_sym = if sign > 0.0 { 1.0 - u } else { u };
+                        // Wraps around posterior face (pi/2 .. 3*pi/2 + small overlap)
+                        ang = lerp(1.75, 2.0 * pi - 1.25, u_sym);
+                        y = sy + (t - 0.5) * 0.022;
+                        pt = leg_surface_point(y, ang, sign, offset: 0.0095);
+                        (position: pt.position, color: strap_color)
+                    },
+                    res_v: 3,
+                    v0: 0.0,
+                    v1: 1.0,
+                    crease: false,
+                    u_closed: false,
+                    zone: "leg_strap",
+                ),
+            ] |> bandmesh(res_u: 18)
+              |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+              |> solidify(thickness: 0.004, center: 0.0, bevel: 0.0010);
+
+            b_ang = 2.05;
+            b_pt = leg_surface_point(sy, b_ang, sign, offset: 0.0135);
+            b_next = leg_surface_point(sy, b_ang + 0.06, sign, offset: 0.0135);
+            b = build_leg_buckle(b_pt.position, b_pt.normal, sub3(b_next.position, b_pt.position), 0.010, 0.012, buckle_color, strap_color);
+            (strap: combine([strap, b.keeper]), buckle: b.hardware)
+        };
+
+        (
+            plates: combine(lames),
+            straps: combine(strap_list |>> fn(s: (strap: Surface, buckle: Surface)) -> Surface { s.strap }),
+            buckles: combine(strap_list |>> fn(s: (strap: Surface, buckle: Surface)) -> Surface { s.buckle }),
+        )
+    };
+
+    l = build_side(1.0);
+    r = build_side(-1.0);
+    (
+        plates: combine([l.plates, r.plates]),
+        straps: combine([l.straps, r.straps]),
+        buckles: combine([l.buckles, r.buckles]),
+    )
+}
+
+// --- 5. Sculpted Gothic Poleyns (Knee Guards with Winged Lateral Fans + Cyan Glow) ---
+
+fn build_poleyns(plate_color: Color, rivet_color: Color) -> (plates: Surface, glow: Surface, rivets: Surface) {
+    build_side = fn(sign: float) -> (plates: Surface, glow: Surface, rivets: Surface) {
+        // Pointed anterior knee dome cup
+        knee_cup = [
+            (
+                field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                    u_sym = if sign > 0.0 { 1.0 - u } else { u };
+                    s = (u_sym - 0.5) * 2.0; // [-1, 1]
+                    ang = s * 1.48;
+                    tv = (t - 0.5) * 2.0; // [-1, 1]
+                    // Pointed top & bottom gothic diamond silhouette
+                    y_span = 0.068 - abs(s) * 0.022;
+                    y = 0.542 + tv * y_span;
+                    // Strong forward prow dome peaking right over patella
+                    dome = (1.0 - s * s * 0.85) * (1.0 - tv * tv * 0.80);
+                    keel = max_f(0.0, 1.0 - abs(s) * 2.8) * (1.0 - abs(tv) * 0.55) * 0.015;
+                    off = 0.013 + dome * 0.026 + keel;
+                    pt = leg_surface_point(y, ang, sign, offset: off);
+                    (position: pt.position, color: plate_color)
+                },
+                res_v: 12,
+                v0: 0.0,
+                v1: 1.0,
+                crease: false,
+                u_closed: false,
+                zone: "leg_poleyn",
+            ),
+        ] |> bandmesh(res_u: 22)
+          |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+          |> solidify(thickness: 0.007, center: 0.0, bevel: 0.0018);
+
+        // Sweeping lateral gothic wing fan flaring outward on outer side of knee with tapered fin tip
+        wing_fan = [
+            (
+                field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                    u_sym = if sign > 0.0 { 1.0 - u } else { u };
+                    // u sweeps from front hinge (0) outward & back across the tapered wing tip (1)
+                    ang = lerp(0.92, 2.15, u_sym);
+                    // Height narrows into a crisp pointed gothic fin tip at the outer edge
+                    h_half = (0.044 + sin(u_sym * pi) * 0.010) * (1.0 - pow(u_sym, 1.45) * 0.68);
+                    y = 0.542 + (t - 0.5) * 2.0 * h_half;
+                    wing_flare = sin(u_sym * pi * 0.85) * 0.032 + (1.0 - abs(t - 0.5) * 2.0) * 0.007;
+                    pt = leg_surface_point(y, ang, sign, offset: 0.013 + wing_flare);
+                    (position: pt.position, color: plate_color)
+                },
+                res_v: 10,
+                v0: 0.0,
+                v1: 1.0,
+                crease: false,
+                u_closed: false,
+                zone: "leg_poleyn",
+            ),
+        ] |> bandmesh(res_u: 16)
+          |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+          |> solidify(thickness: 0.0055, center: 0.0, bevel: 0.0014);
+
+        // Symmetric cyan glowing vertical crystal slit seated clearly on both knee cup prows
+        glow_slit = [
+            (
+                field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                    u_sym = if sign > 0.0 { 1.0 - u } else { u };
+                    s = (u_sym - 0.5) * 2.0;
+                    tv = (t - 0.5) * 2.0;
+                    y = 0.542 + tv * 0.024;
+                    w = 0.0062 * (1.0 - abs(tv));
+                    // Exact mirror using sign * s so both left and right knees have identical outward-facing geometry
+                    dome = (1.0 - tv * tv * 0.80);
+                    keel = (1.0 - abs(tv) * 0.55) * 0.015;
+                    pt = leg_surface_point(y, 0.0, sign, offset: 0.022 + dome * 0.026 + keel);
+                    px = pt.position.x + sign * s * w;
+                    pz = pt.position.z - abs(s) * 0.0018;
+                    (position: v3(px, y, pz), color: rgb(0.55, 0.90, 1.00))
+                },
+                res_v: 6,
+                v0: 0.0,
+                v1: 1.0,
+                crease: false,
+                u_closed: false,
+                zone: "leg_glow",
+            ),
+        ] |> bandmesh(res_u: 6)
+          |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+          |> solidify(thickness: 0.0035, center: 0.5, bevel: 0.0005);
+
+        // Articulation hinge rivets on outer & inner edges of the knee cup
+        r_out = leg_surface_point(0.542, 1.15, sign, offset: 0.027);
+        r_in = leg_surface_point(0.542, -1.15, sign, offset: 0.023);
+        rivs = combine([
+            build_rivet_dome(r_out.position, r_out.normal, 0.0040, 0.0024, rivet_color),
+            build_rivet_dome(r_in.position, r_in.normal, 0.0040, 0.0024, rivet_color),
+        ]);
+
+        (plates: combine([knee_cup, wing_fan]), glow: glow_slit, rivets: rivs)
+    };
+
+    l = build_side(1.0);
+    r = build_side(-1.0);
+    (
+        plates: combine([l.plates, r.plates]),
+        glow: combine([l.glow, r.glow]),
+        rivets: combine([l.rivets, r.rivets]),
+    )
+}
+
+// --- 6. Anatomical Full Greaves (Front Shin + Rear Calf + Straps/Buckles) ---
+
+fn build_greaves(plate_color: Color, trim_color: Color, strap_color: Color, buckle_color: Color) -> (plates: Surface, trim: Surface, straps: Surface, buckles: Surface) {
+    build_side = fn(sign: float) -> (plates: Surface, trim: Surface, straps: Surface, buckles: Surface) {
+        // Front crystal shin plate with razor-sharp anterior tibial keel
+        front_shin = [
+            (
+                field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                    u_sym = if sign > 0.0 { 1.0 - u } else { u };
+                    s = (u_sym - 0.5) * 2.0;
+                    ang = s * 1.62;
+                    // Slight gothic upward arch over front ankle cuff so sabaton moves cleanly
+                    ankle_arch = max_f(0.0, 1.0 - abs(s) * 1.4) * 0.018;
+                    y_bot = 0.090 + ankle_arch;
+                    y_top = 0.492 + max_f(0.0, 1.0 - abs(s) * 1.6) * 0.016;
+                    y = lerp(y_bot, y_top, t);
+                    // Crisp anterior vertical keel ridge along shin crest
+                    keel = max_f(0.0, 1.0 - abs(s) * 3.0) * 0.012;
+                    // Gentle bell flare right above ankle malleoli
+                    ankle_flare = pow(max_f(0.0, 1.0 - t * 3.5), 1.8) * 0.008;
+                    pt = leg_surface_point(y, ang, sign, offset: 0.010 + keel + ankle_flare);
+                    (position: pt.position, color: plate_color)
+                },
+                res_v: 18,
+                v0: 0.0,
+                v1: 1.0,
+                crease: false,
+                u_closed: false,
+                zone: "leg_greave",
+            ),
+        ] |> bandmesh(res_u: 24)
+          |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+          |> solidify(thickness: 0.0065, center: 0.0, bevel: 0.0016);
+
+        // Rear calf shell wrapping gastrocnemius & Achilles tendon
+        rear_calf = [
+            (
+                field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                    u_sym = if sign > 0.0 { 1.0 - u } else { u };
+                    s = (u_sym - 0.5) * 2.0;
+                    ang = pi + s * 1.52;
+                    y_bot = 0.105;
+                    y_top = 0.455 - abs(s) * 0.015;
+                    y = lerp(y_bot, y_top, t);
+                    ankle_flare = pow(max_f(0.0, 1.0 - t * 3.5), 1.8) * 0.006;
+                    ridge = max_f(0.0, 1.0 - abs(s) * 3.5) * 0.005;
+                    pt = leg_surface_point(y, ang, sign, offset: 0.009 + ankle_flare + ridge);
+                    (position: pt.position, color: plate_color)
+                },
+                res_v: 16,
+                v0: 0.0,
+                v1: 1.0,
+                crease: false,
+                u_closed: false,
+                zone: "leg_greave",
+            ),
+        ] |> bandmesh(res_u: 20)
+          |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+          |> solidify(thickness: 0.006, center: 0.0, bevel: 0.0014);
+
+        // Dark steel flared ankle collar rim cuff
+        ankle_cuff = [
+            (
+                field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                    u_sym = if sign > 0.0 { 1.0 - u } else { u };
+                    ang = u_sym * 2.0 * pi;
+                    ca = cos(ang);
+                    y_base = 0.095 + smoothstep(0.35, 1.0, ca) * 0.018;
+                    y = y_base + (t - 0.5) * 0.022;
+                    pt = leg_surface_point(y, ang, sign, offset: 0.015);
+                    (position: pt.position, color: trim_color)
+                },
+                res_v: 3,
+                v0: 0.0,
+                v1: 1.0,
+                crease: false,
+                u_closed: true,
+                zone: "leg_ankle_cuff",
+            ),
+        ] |> bandmesh(res_u: 28)
+          |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+          |> solidify(thickness: 0.005, center: 0.0, bevel: 0.0012);
+
+        // Upper calf & ankle leather fastening straps with lateral steel buckles
+        strap_ys = [0.390, 0.175];
+        strap_list = strap_ys |>> fn(sy: float) -> (strap: Surface, buckle: Surface) {
+            strap = [
+                (
+                    field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                        u_sym = if sign > 0.0 { 1.0 - u } else { u };
+                        ang = lerp(1.15, 2.0 * pi - 1.15, u_sym);
+                        y = sy + (t - 0.5) * 0.018;
+                        pt = leg_surface_point(y, ang, sign, offset: 0.0155);
+                        (position: pt.position, color: strap_color)
+                    },
+                    res_v: 3,
+                    v0: 0.0,
+                    v1: 1.0,
+                    crease: false,
+                    u_closed: false,
+                    zone: "leg_strap",
+                ),
+            ] |> bandmesh(res_u: 16)
+              |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+              |> solidify(thickness: 0.0035, center: 0.0, bevel: 0.0008);
+
+            b_ang = 1.72;
+            b_pt = leg_surface_point(sy, b_ang, sign, offset: 0.0155);
+            b_next = leg_surface_point(sy, b_ang + 0.08, sign, offset: 0.0155);
+            b = build_leg_buckle(b_pt.position, b_pt.normal, sub3(b_next.position, b_pt.position), 0.0072, 0.0092, buckle_color, strap_color);
+            (strap: combine([strap, b.keeper]), buckle: b.hardware)
+        };
+
+        (
+            plates: combine([front_shin, rear_calf]),
+            trim: ankle_cuff,
+            straps: combine(strap_list |>> fn(s: (strap: Surface, buckle: Surface)) -> Surface { s.strap }),
+            buckles: combine(strap_list |>> fn(s: (strap: Surface, buckle: Surface)) -> Surface { s.buckle }),
+        )
+    };
+
+    l = build_side(1.0);
+    r = build_side(-1.0);
+    (
+        plates: combine([l.plates, r.plates]),
+        trim: combine([l.trim, r.trim]),
+        straps: combine([l.straps, r.straps]),
+        buckles: combine([l.buckles, r.buckles]),
+    )
+}
+
+// --- 7. Grounded 4-Lame Articulated Sabatons (Foot Armor) ---
+
+fn build_sabatons(plate_color: Color, trim_color: Color, rivet_color: Color) -> (plates: Surface, trim: Surface, rivets: Surface) {
+    build_side = fn(sign: float) -> (plates: Surface, trim: Surface, rivets: Surface) {
+        fx = sign * 0.210;
+
+        // Sculpted dark-steel armored sole + rounded heel cup rising smoothly into the ankle cuff (grounded at y = 0.0)
+        sole_heel = [
+            (
+                field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                    u_sym = if sign > 0.0 { 1.0 - u } else { u };
+                    // Closed oval footprint sweeping from enclosed heel (-0.124) to pointed toe (+0.205)
+                    ang = u_sym * 2.0 * pi;
+                    sa = sin(ang);
+                    ca = cos(ang);
+                    // Delayed pointed gothic forefoot taper so the metatarsal/toe fan (z=+0.09..+0.15, hw=0.044) stays fully enclosed
+                    toe_factor = smoothstep(0.45, 1.0, ca);
+                    hw_base = lerp(0.045, 0.053, smoothstep(-0.35, 0.25, ca)) * (1.0 - pow(toe_factor, 1.4) * 0.80);
+                    // Gentle inward curve toward the top of the heel/ankle cup so it hugs the ankle bone
+                    heel_tuck = smoothstep(0.0, -0.8, ca) * t * 0.008;
+                    hw = max_f(0.010, hw_base - heel_tuck);
+                    pz = lerp(-0.124, 0.205, (ca + 1.0) * 0.5);
+                    px = fx + sign * sa * hw;
+                    // Grounded base y = 0.002; raised forefoot rim (0.030) covers toe sides; smooth heel collar meets ankle cuff (y = 0.098)
+                    heel_lift = smoothstep(0.28, -0.78, ca) * 0.068;
+                    rim_h = 0.030 + heel_lift;
+                    py = lerp(0.002, rim_h, t);
+                    (position: v3(px, py, pz), color: trim_color)
+                },
+                res_v: 6,
+                v0: 0.0,
+                v1: 1.0,
+                crease: false,
+                u_closed: true,
+                zone: "leg_sabaton_base",
+            ),
+        ] |> bandmesh(res_u: 32)
+          |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+          |> solidify(thickness: 0.005, center: 0.0, bevel: 0.0012);
+
+        // 4 overlapping dorsal crystal lames sweeping continuously from inside ankle cuff to pointed gothic toe blade
+        lames = [0, 1, 2, 3] |>> fn(i: int) -> Surface {
+            z_start = -0.056 + i * 0.054;
+            z_end = z_start + (if i == 3 { 0.100 } else { 0.072 });
+            h_start = 0.106 - i * 0.016;
+            h_end = if i == 3 { 0.018 } else { 0.080 - i * 0.014 };
+            hw_start = 0.054 + (if i == 1 || i == 2 { 0.004 } else { 0.0 }) - (if i == 3 { -0.002 } else { i * 0.001 });
+            hw_end = if i == 3 { 0.016 } else { 0.056 - i * 0.002 };
+            lift = (3 - i) * 0.0035;
+
+            [
+                (
+                    field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                        u_sym = if sign > 0.0 { 1.0 - u } else { u };
+                        // u sweeps across top arch from medial (-pi/2) over crest (0) to lateral (+pi/2)
+                        s = (u_sym - 0.5) * 2.0; // [-1, 1]
+                        arch = cos(s * pi * 0.48);
+                        hw = lerp(hw_start, hw_end, t);
+                        pz_base = lerp(z_start, z_end, t);
+                        // Sleek forward point on each overlapping lame
+                        point_fwd = (1.0 - abs(s)) * (if i == 3 { 0.026 } else { 0.014 }) * t;
+                        pz = pz_base + point_fwd;
+                        px = fx + sign * s * hw;
+                        // Central dorsal crest ridge along the foot centerline
+                        h_mid = lerp(h_start, h_end, t);
+                        ridge = (1.0 - abs(s)) * 0.009 * (1.0 - 0.35 * t);
+                        py = 0.012 + arch * h_mid + ridge + lift;
+                        (position: v3(px, py, pz), color: plate_color)
+                    },
+                    res_v: 6,
+                    v0: 0.0,
+                    v1: 1.0,
+                    crease: false,
+                    u_closed: false,
+                    zone: "leg_sabaton",
+                ),
+            ] |> bandmesh(res_u: 14)
+              |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+              |> solidify(thickness: 0.0055, center: 0.0, bevel: 0.0014)
+        };
+
+        // Articulation rivets along both sides of the sabaton instep
+        rivs = [0, 1, 2] |>> fn(i: int) -> Surface {
+            rz = 0.005 + i * 0.046;
+            ry = 0.036 - i * 0.006;
+            Combine_lr = combine([
+                build_rivet_dome(v3(fx + sign * 0.048, ry, rz), v3(sign * 0.9, 0.3, 0.1), 0.0034, 0.0020, rivet_color),
+                build_rivet_dome(v3(fx - sign * 0.046, ry, rz), v3(-sign * 0.9, 0.3, 0.1), 0.0034, 0.0020, rivet_color),
+            ]);
+            Combine_lr
+        };
+
+        (plates: combine(lames), trim: sole_heel, rivets: combine(rivs))
+    };
+
+    l = build_side(1.0);
+    r = build_side(-1.0);
+    (
+        plates: combine([l.plates, r.plates]),
+        trim: combine([l.trim, r.trim]),
+        rivets: combine([l.rivets, r.rivets]),
+    )
+}
+
+// --- Full Lower Body / Leg Armor Assembly ---
+
+fn build_leg_armor() -> Surface {
+    // Linear-RGB PBR albedo palette matching examples/armor.ulam exactly.
+    plate_color = rgb(0.06, 0.22, 0.46);
+    trim_color = rgb(0.08, 0.11, 0.16);
+    strap_color = rgb(0.035, 0.048, 0.08);
+    rivet_color = rgb(0.36, 0.44, 0.54);
+    gambeson_color = rgb(0.040, 0.048, 0.062);
+
+    gambeson_tex = make_gambeson_texture(111);
+    dark_steel_tex = make_brushed_steel_texture(313, true);
+    bright_steel_tex = make_brushed_steel_texture(414, false);
+    leather_tex = make_leather_texture(515);
+
+    gambeson = build_leg_gambeson(gambeson_color)
+        |> allow_contact("LegCrystalPlates", max_depth: 0.025, reason: "gambeson sleeve nests beneath leg plates")
+        |> allow_contact("LegDarkSteel", max_depth: 0.020, reason: "gambeson sleeve tucks under belt and cuffs")
+        |> allow_contact("LegStraps", max_depth: 0.020, reason: "straps cinch against gambeson")
+        |> material(roughness: 0.78, metallic: 0.0, name: "LegGambeson")
+        |> with_texture(gambeson_tex, mode: "merge");
+
+    belt_parts = build_leg_belt(trim_color, rivet_color);
+    tasset_parts = build_leg_tassets(plate_color, rivet_color);
+    cuisse_parts = build_cuisses(plate_color, strap_color, rivet_color);
+    poleyn_parts = build_poleyns(plate_color, rivet_color);
+    greave_parts = build_greaves(plate_color, trim_color, strap_color, rivet_color);
+    sabaton_parts = build_sabatons(plate_color, trim_color, rivet_color);
+
+    // Identical crystal shader pipeline as examples/armor.ulam so upper & lower armor match seamlessly.
+    leg_crystal_shade_fn = fn(p: Vec3, n: Vec3, _uv: uv, vc: Color, zone: string, border_dist: float, texel_world_size: float) -> (color: Color, normal: Vec3, roughness: float, metallic: float, emissive: Color) {
+        facet = eval_leg_crystal_facet(zone, p);
+        bright = if zone == "leg_poleyn" || zone == "leg_sabaton" {
+            1.14
+        } else if zone == "leg_greave" {
+            1.02
+        } else if zone == "leg_cuisse" {
+            0.94
+        } else {
+            0.80
+        };
+        grain = noise(19, p.x * 16.0, p.y * 16.0, p.z * 16.0);
+        frost_n = noise(47, p.x * 28.0, p.y * 28.0, p.z * 28.0);
+        micro_crack_raw = worley(73, p.x * 22.0, p.y * 18.0, p.z * 22.0);
+        hair_crack_raw = worley(113, p.x * 42.0, p.y * 36.0, p.z * 42.0);
+        px_w = max_f(0.0009, texel_world_size * 1.05);
+
+        edge_break = smoothstep(0.28, 0.80, frost_n);
+        ridge_line = (1.0 - smoothstep(0.0, px_w * 1.15, facet.edge_dist)) * (0.35 + 0.65 * edge_break);
+        ridge_bevel = (1.0 - smoothstep(0.0, max_f(0.0024, px_w * 1.8), facet.edge_dist)) * 0.22;
+
+        lip_orientation = smoothstep(0.06, -0.42, n.y);
+        rim_band = (1.0 - smoothstep(0.0, max_f(0.0038, px_w * 3.0), border_dist)) * lip_orientation;
+        rim_line = (1.0 - smoothstep(0.0, max_f(0.0018, px_w * 1.8), border_dist)) * lip_orientation;
+
+        edge_bias = 0.25 + 0.75 * (1.0 - smoothstep(0.0, 0.038, facet.edge_dist));
+        micro_crack = (1.0 - smoothstep(0.0, max_f(0.0032, px_w * 6.0), micro_crack_raw.edge)) * 0.18 * edge_bias;
+        hair_crack = (1.0 - smoothstep(0.0, max_f(0.0026, px_w * 8.0), hair_crack_raw.edge)) * 0.10 * edge_bias;
+        vein = clamp(ridge_line * 0.55 + micro_crack + hair_crack, 0.0, 1.0);
+
+        facet_t = clamp(facet.shade * 0.66 + grain * 0.08 - 0.04, 0.0, 1.0);
+        deep_navy = rgb(0.001, 0.010, 0.045);
+        cerulean = rgb(0.006 * bright, 0.115 * bright, 0.340 * bright);
+        ice_cyan = rgb(0.065 * bright, 0.480 * bright, 0.880 * bright);
+        bright_lip_cyan = rgb(0.42, 0.88, 1.00);
+        frost = rgb(0.80, 0.96, 1.00);
+        base_c = if facet_t < 0.52 {
+            lerp_color(deep_navy, cerulean, facet_t / 0.52)
+        } else {
+            lerp_color(cerulean, ice_cyan, (facet_t - 0.52) / 0.48)
+        };
+        cavity = clamp(0.50 + 0.50 * (vc.b / 0.46), 0.46, 1.18);
+        lit = lerp_color(base_c, ice_cyan, ridge_bevel * 0.28 + grain * 0.05);
+        lip_lit = lerp_color(lit, bright_lip_cyan, clamp(rim_band * 0.34 + rim_line * 0.58, 0.0, 0.82));
+        raw_c = lerp_color(lip_lit, frost, vein * 0.52);
+        final_c = rgb(raw_c.r * cavity, raw_c.g * cavity, raw_c.b * cavity);
+
+        tilt_x = (facet_hash(facet.id + 3) - 0.5) * 0.26;
+        tilt_y = (facet_hash(facet.id + 17) - 0.5) * 0.26;
+        tilt_z = (facet_hash(facet.id + 29) - 0.5) * 0.26;
+        perturbed_n = norm3(v3(
+            n.x + tilt_x + (grain - 0.5) * 0.02,
+            n.y + tilt_y + (grain - 0.5) * 0.02,
+            n.z + tilt_z
+        ));
+        rough = lerp(0.04 + 0.08 * (1.0 - facet_t), 0.20, vein);
+        em_s = clamp(ridge_line * 0.20 + micro_crack * 0.12 + hair_crack * 0.08 + rim_line * 0.28, 0.0, 1.0) * cavity;
+        em_c = lerp_color(rgb(0.0, 0.0, 0.0), rgb(0.28, 0.76, 1.00), em_s);
+        (color: final_c, normal: perturbed_n, roughness: rough, metallic: 0.34, emissive: em_c)
+    };
+
+    // Merge all crystal plates into ONE submesh for uniform UV texel density and clean single draw call.
+    crystal_plates = merge_submeshes(
+        combine([
+            tasset_parts.tassets,
+            cuisse_parts.plates,
+            poleyn_parts.plates,
+            greave_parts.plates,
+            sabaton_parts.plates,
+        ]),
+        name: "LegCrystalPlates",
+    )
+        |> allow_contact("LegCrystalPlates", max_depth: 0.035, reason: "shingled leg plate overlaps")
+        |> allow_contact("LegGambeson", max_depth: 0.025, reason: "plates sit over gambeson sleeve")
+        |> allow_contact("LegDarkSteel", max_depth: 0.025, reason: "plates anchor to belt, ankle cuff, and sabaton base")
+        |> allow_contact("LegStraps", max_depth: 0.020, reason: "straps attach behind leg plates")
+        |> allow_contact("LegRivets", max_depth: 0.018, reason: "rivets fasten plates and hinges")
+        |> bake(rays: 0, curvature: 0.50)
+        |> unwrap(mode: "uvunwrap", packing: "fast")
+        |> bake(rays: 0, target: "texture", resolution: 1024, samples: 4, shade: leg_crystal_shade_fn)
+        |> material(roughness: 0.14, metallic: 0.28, clearcoat: 0.60, clearcoat_roughness: 0.07, normal_scale: 1.35, transmission: 0.14, ior: 1.34, thickness: 0.07, attenuation_color: rgb(0.03, 0.20, 0.72), attenuation_distance: 0.13, iridescence: 0.24, iridescence_ior: 1.38, name: "LegCrystalPlates");
+
+    dark_steel = merge_submeshes(
+        combine([belt_parts.belt, greave_parts.trim, sabaton_parts.trim]),
+        name: "LegDarkSteel",
+    )
+        |> allow_contact("LegCrystalPlates", max_depth: 0.025, reason: "plates hinge onto belt, ankle cuff, and sole")
+        |> allow_contact("LegGambeson", max_depth: 0.020, reason: "belt and cuff hug gambeson")
+        |> allow_contact("LegRivets", max_depth: 0.016, reason: "rivets seated into belt and sole")
+        |> material(roughness: 0.28, metallic: 0.85, name: "LegDarkSteel")
+        |> with_texture(dark_steel_tex, mode: "merge");
+
+    straps = merge_submeshes(
+        combine([cuisse_parts.straps, greave_parts.straps]),
+        name: "LegStraps",
+    )
+        |> allow_contact("LegCrystalPlates", max_depth: 0.020, reason: "straps fasten behind cuisses and greaves")
+        |> allow_contact("LegGambeson", max_depth: 0.020, reason: "straps wrap over gambeson")
+        |> allow_contact("LegBuckles", max_depth: 0.012, reason: "buckles clasp around straps")
+        |> material(roughness: 0.68, metallic: 0.06, name: "LegStraps")
+        |> with_texture(leather_tex, mode: "merge");
+
+    buckles = merge_submeshes(
+        combine([cuisse_parts.buckles, greave_parts.buckles]),
+        name: "LegBuckles",
+    )
+        |> allow_contact("LegStraps", max_depth: 0.012, reason: "buckles clasp around straps")
+        |> material(roughness: 0.24, metallic: 0.90, name: "LegBuckles")
+        |> with_texture(bright_steel_tex, mode: "merge");
+
+    rivets = merge_submeshes(
+        combine([belt_parts.rivets, tasset_parts.rivets, poleyn_parts.rivets, sabaton_parts.rivets]),
+        name: "LegRivets",
+    )
+        |> allow_contact("LegDarkSteel", max_depth: 0.016, reason: "rivets seated into belt and sole")
+        |> allow_contact("LegCrystalPlates", max_depth: 0.018, reason: "rivets seated into tassets, poleyns, and sabatons")
+        |> material(roughness: 0.24, metallic: 0.92, name: "LegRivets")
+        |> with_texture(bright_steel_tex, mode: "merge");
+
+    glow = merge_submeshes(poleyn_parts.glow, name: "LegGlow")
+        |> allow_contact("LegCrystalPlates", max_depth: 0.015, reason: "knee glow nests inside poleyn prow")
+        |> material(roughness: 0.10, metallic: 0.05, emissive_strength: 3.0, iridescence: 0.72, iridescence_ior: 1.45, name: "LegGlow");
+
+    combine([gambeson, dark_steel, crystal_plates, straps, buckles, rivets, glow])
+}
+
+fn main() -> Surface {
+    build_leg_armor()
+}

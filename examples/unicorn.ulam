@@ -1,0 +1,1166 @@
+#!/usr/bin/env -S ulam common.ulam unicorn.ulam
+// Procedural Unicorn (Equus monocerus)
+// Canonical object space: +Y up, +Z forward, +X left, ground plane at y = 0.0.
+// Proportions: ~1.44 m withers height, ~1.52 m chest-to-rump length, horn tip ~2.40 m.
+
+// ---------------------------------------------------------------------------
+// Shared Anatomical Landmarks (geometry, features, and rig all derive here)
+// ---------------------------------------------------------------------------
+
+// Torso spine & body masses
+let UNI_CHEST      = v3(0.00, 1.12,  0.54);
+let UNI_WITHERS    = v3(0.00, 1.38,  0.40);
+let UNI_MIDBACK    = v3(0.00, 1.16,  0.00);
+let UNI_LOIN       = v3(0.00, 1.24, -0.34);
+let UNI_CROUP      = v3(0.00, 1.26, -0.58);
+let UNI_RUMP       = v3(0.00, 1.14, -0.74);
+
+// Neck (gracefully arched Arabian crest)
+let UNI_NECK_BASE  = v3(0.00, 1.24,  0.60);
+let UNI_NECK_MID   = v3(0.00, 1.54,  0.76);
+let UNI_NECK_UPPER = v3(0.00, 1.80,  0.88);
+let UNI_POLL       = v3(0.00, 1.94,  0.96);
+
+// Head (noble profile looking forward and slightly down)
+let UNI_CRANIUM    = v3(0.00, 1.86,  1.00);
+let UNI_FOREHEAD   = v3(0.00, 1.86,  1.10);
+let UNI_JAW_CHEEK  = v3(0.00, 1.74,  1.02);
+let UNI_BRIDGE_MID = v3(0.00, 1.72,  1.24);
+let UNI_MUZZLE     = v3(0.00, 1.62,  1.38);
+let UNI_NOSTRIL_L  = v3(0.036, 1.652, 1.388);
+let UNI_EYE_L      = v3(0.088, 1.828, 1.096);
+let UNI_EYE_RADIUS = 0.024;
+
+// Horn (emerging from forehead center, angled forward-upward)
+let UNI_HORN_BASE  = v3(0.00, 1.90,  1.11);
+let UNI_HORN_TIP   = v3(0.00, 2.38,  1.43);
+
+// Ears (left = +X, mirrored)
+let UNI_EAR_BASE_L = v3(0.068, 1.93, 0.99);
+let UNI_EAR_TIP_L  = v3(0.098, 2.11, 1.02);
+
+// Front legs (left = +X, mirrored)
+let UNI_F_SHOULDER = v3(0.19, 1.18,  0.48);
+let UNI_F_ELBOW    = v3(0.17, 0.90,  0.38);
+let UNI_F_KNEE     = v3(0.16, 0.50,  0.43);
+let UNI_F_FETLOCK  = v3(0.16, 0.16,  0.40);
+let UNI_F_PASTERN  = v3(0.16, 0.075, 0.45);
+let UNI_F_HOOF     = v3(0.16, 0.00,  0.47);
+
+// Hind legs (left = +X, mirrored)
+let UNI_H_HIP      = v3(0.19, 1.18, -0.56);
+let UNI_H_STIFLE   = v3(0.20, 0.94, -0.42);
+let UNI_H_GASKIN   = v3(0.18, 0.72, -0.58);
+let UNI_H_HOCK     = v3(0.16, 0.54, -0.74);
+let UNI_H_FETLOCK  = v3(0.16, 0.16, -0.70);
+let UNI_H_PASTERN  = v3(0.16, 0.075, -0.65);
+let UNI_H_HOOF     = v3(0.16, 0.00, -0.63);
+
+// Tail dock
+let UNI_TAIL_DOCK  = v3(0.00, 1.28, -0.78);
+
+// ---------------------------------------------------------------------------
+// Palette (linear-RGB PBR albedo)
+// ---------------------------------------------------------------------------
+
+let COL_COAT_BASE    = rgb(0.90, 0.88, 0.86);
+let COL_COAT_SHADOW  = rgb(0.75, 0.72, 0.78);
+let COL_MUZZLE_BLUSH = rgb(0.84, 0.56, 0.58);
+let COL_EAR_INNER    = rgb(0.80, 0.52, 0.58);
+let COL_HOOF_GOLD    = rgb(0.86, 0.62, 0.22);
+let COL_HORN_BASE    = rgb(0.90, 0.68, 0.26);
+let COL_HORN_TIP     = rgb(0.98, 0.92, 0.72);
+let COL_EYE_IRIS     = rgb(0.10, 0.16, 0.58);
+let COL_EYE_PUPIL    = rgb(0.015, 0.015, 0.03);
+
+let COL_HAIR_PEARL   = rgb(0.88, 0.82, 0.94);
+let COL_HAIR_BLUSH   = rgb(0.82, 0.30, 0.54);
+let COL_HAIR_LAV     = rgb(0.42, 0.24, 0.78);
+let COL_HAIR_AQUA    = rgb(0.22, 0.64, 0.84);
+let COL_FEATHER      = rgb(0.90, 0.87, 0.93);
+
+// ---------------------------------------------------------------------------
+// Skeleton Rig
+// ---------------------------------------------------------------------------
+
+fn mirror_x(p: Vec3) -> Vec3 = v3(-p.x, p.y, p.z);
+
+let UNICORN_JOINTS = [
+    (name: "hips",          parent: -1, position: UNI_CROUP,      radius: 0.28),
+    (name: "spine",         parent:  0, position: UNI_MIDBACK,    radius: 0.28),
+    (name: "chest",         parent:  1, position: UNI_CHEST,      radius: 0.30),
+    (name: "neck_lower",    parent:  2, position: UNI_NECK_MID,   radius: 0.20),
+    (name: "neck_upper",    parent:  3, position: UNI_NECK_UPPER, radius: 0.16),
+    (name: "head",          parent:  4, position: UNI_CRANIUM,    radius: 0.36),
+    (name: "horn",          parent:  5, position: UNI_HORN_BASE,  radius: 0.16),
+    (name: "tail_dock",     parent:  0, position: UNI_TAIL_DOCK,  radius: 0.12),
+    (name: "l_shoulder",    parent:  2, position: UNI_F_SHOULDER, radius: 0.16),
+    (name: "l_knee",        parent:  8, position: UNI_F_KNEE,     radius: 0.08),
+    (name: "l_front_hoof",  parent:  9, position: UNI_F_HOOF,     radius: 0.07),
+    (name: "r_shoulder",    parent:  2, position: mirror_x(UNI_F_SHOULDER), radius: 0.16),
+    (name: "r_knee",        parent: 11, position: mirror_x(UNI_F_KNEE),     radius: 0.08),
+    (name: "r_front_hoof",  parent: 12, position: mirror_x(UNI_F_HOOF),     radius: 0.07),
+    (name: "l_hip",         parent:  0, position: UNI_H_HIP,      radius: 0.18),
+    (name: "l_hock",        parent: 14, position: UNI_H_HOCK,     radius: 0.09),
+    (name: "l_hind_hoof",   parent: 15, position: UNI_H_HOOF,     radius: 0.07),
+    (name: "r_hip",         parent:  0, position: mirror_x(UNI_H_HIP),      radius: 0.18),
+    (name: "r_hock",        parent: 17, position: mirror_x(UNI_H_HOCK),     radius: 0.09),
+    (name: "r_hind_hoof",   parent: 18, position: mirror_x(UNI_H_HOOF),     radius: 0.07),
+];
+
+// ---------------------------------------------------------------------------
+// Pastel Hair Color Ramp
+// ---------------------------------------------------------------------------
+
+fn pastel_ramp(phase: float, t: float) -> Color {
+    // Smooth pastel cycle along strand index and root->tip progress
+    p = fract(phase + t * 0.42);
+    c = if p < 0.33 {
+        lerp_color(COL_HAIR_PEARL, COL_HAIR_BLUSH, p / 0.33)
+    } else if p < 0.66 {
+        lerp_color(COL_HAIR_BLUSH, COL_HAIR_LAV, (p - 0.33) / 0.33)
+    } else {
+        lerp_color(COL_HAIR_LAV, COL_HAIR_AQUA, (p - 0.66) / 0.34)
+    };
+    // Keep roots brighter and pearlescent so hair blends softly into the white coat
+    root_pearl = 1.0 - smoothstep(0.0, 0.28, t);
+    lerp_color(c, COL_HAIR_PEARL, root_pearl * 0.65)
+}
+
+// ---------------------------------------------------------------------------
+// Sculpted Equine Body SDF
+// ---------------------------------------------------------------------------
+
+fn eval_leg_front(q: Vec3) -> float {
+    d = sdf_ellipsoid_rot(q, v3(0.185, 1.15, 0.44), v3(0.115, 0.25, 0.165), v3(0.28, 0.0, -0.06));
+    d = smin(d, sdf_tapered_capsule(q, UNI_F_SHOULDER, UNI_F_ELBOW, 0.112, 0.088), 0.055);
+    d = smin(d, sdf_tapered_capsule(q, UNI_F_ELBOW, UNI_F_KNEE, 0.086, 0.048), 0.036);
+    // Carpus (knee)
+    d = smin(d, sdf_ellipsoid(q, UNI_F_KNEE, v3(0.046, 0.056, 0.050)), 0.025);
+    // Slender cannon bone
+    d = smin(d, sdf_tapered_capsule(q, UNI_F_KNEE, UNI_F_FETLOCK, 0.038, 0.034), 0.018);
+    // Fetlock joint knob
+    d = smin(d, sdf_sphere(q, UNI_F_FETLOCK, 0.044), 0.020);
+    // Angled pastern
+    d = smin(d, sdf_tapered_capsule(q, UNI_F_FETLOCK, v3(0.16, 0.072, 0.452), 0.035, 0.040), 0.016);
+    d
+}
+
+fn eval_leg_hind(q: Vec3) -> float {
+    // 1. Powerful gluteal / croup hemisphere (forms natural midline cleft from rear)
+    glute = sdf_ellipsoid_rot(q, v3(0.148, 1.20, -0.53), v3(0.172, 0.235, 0.265), v3(-0.16, 0.04, 0.08));
+    // 2. Quadriceps / anterior thigh sweeping powerfully into the stifle
+    quad = sdf_ellipsoid_rot(q, v3(0.195, 1.03, -0.45), v3(0.132, 0.205, 0.165), v3(0.28, 0.0, -0.05));
+    // 3. Hamstrings / posterior buttock rounding down toward the gaskin
+    hamstring = sdf_ellipsoid_rot(q, v3(0.168, 1.00, -0.66), v3(0.138, 0.245, 0.165), v3(-0.22, 0.0, 0.04));
+
+    d = smin(glute, quad, 0.055);
+    d = smin(d, hamstring, 0.055);
+    // Core femur mass tying hip to stifle
+    d = smin(d, sdf_tapered_capsule(q, UNI_H_HIP, UNI_H_STIFLE, 0.142, 0.118), 0.048);
+    // Fuller, stronger gaskin muscle tapering down into the hock
+    d = smin(d, sdf_tapered_capsule(q, UNI_H_STIFLE, UNI_H_HOCK, 0.128, 0.058), 0.042);
+    gaskin_belly = sdf_ellipsoid_rot(q, v3(0.180, 0.78, -0.59), v3(0.088, 0.145, 0.105), v3(-0.34, 0.0, 0.0));
+    d = smin(d, gaskin_belly, 0.040);
+    // Prominent angled hock (tarsus)
+    d = smin(d, sdf_ellipsoid_rot(q, UNI_H_HOCK, v3(0.048, 0.072, 0.064), v3(0.35, 0.0, 0.0)), 0.025);
+    // Slender hind cannon bone
+    d = smin(d, sdf_tapered_capsule(q, UNI_H_HOCK, UNI_H_FETLOCK, 0.042, 0.036), 0.018);
+    // Fetlock joint knob
+    d = smin(d, sdf_sphere(q, UNI_H_FETLOCK, 0.045), 0.020);
+    // Angled pastern
+    d = smin(d, sdf_tapered_capsule(q, UNI_H_FETLOCK, v3(0.16, 0.072, -0.648), 0.036, 0.041), 0.016);
+    d
+}
+
+fn eval_head_sdf(q: Vec3) -> float {
+    // Cranium & forehead
+    d = sdf_ellipsoid_rot(q, v3(0.0, 1.855, 1.005), v3(0.112, 0.125, 0.145), v3(0.45, 0.0, 0.0));
+    // Broad rounded cheek/jowl (masseter)
+    jowl = sdf_ellipsoid_rot(q, v3(0.068, 1.755, 1.035), v3(0.068, 0.102, 0.108), v3(0.55, 0.18, 0.0));
+    d = smin(d, jowl, 0.040);
+    // Flat-ish noble nasal bridge tapering toward muzzle
+    bridge = sdf_tapered_capsule(q, v3(0.0, 1.84, 1.09), v3(0.0, 1.655, 1.365), 0.088, 0.056);
+    d = smin(d, bridge, 0.038);
+    // Slightly dished Arabian bridge refinement
+    dish = sdf_sphere(q, v3(0.0, 1.805, 1.30), 0.088);
+    d = sdf_smooth_subtract(d, dish, 0.035);
+    // Lower jaw bone running under the cheek toward the chin
+    jaw = sdf_tapered_capsule(q, v3(0.048, 1.72, 1.02), v3(0.024, 1.59, 1.335), 0.058, 0.034);
+    d = smin(d, jaw, 0.032);
+    // Soft rounded muzzle / upper lip
+    muzzle = sdf_ellipsoid_rot(q, v3(0.0, 1.622, 1.385), v3(0.062, 0.056, 0.072), v3(0.58, 0.0, 0.0));
+    d = smin(d, muzzle, 0.028);
+    // Lower lip / chin rounding
+    chin = sdf_ellipsoid(q, v3(0.0, 1.576, 1.352), v3(0.045, 0.036, 0.048));
+    d = smin(d, chin, 0.022);
+    // Gentle brow ridge framing the eye
+    brow = sdf_ellipsoid_rot(q, v3(0.078, 1.862, 1.086), v3(0.032, 0.022, 0.048), v3(0.32, 0.25, 0.0));
+    d = smin(d, brow, 0.020);
+    // Real recessed eye socket (no flat stickers)
+    socket = sdf_sphere(q, v3(0.095, 1.828, 1.096), 0.033);
+    d = sdf_smooth_subtract(d, socket, 0.014);
+    // Real carved mouth parting seam
+    mouth_cut = sdf_capsule(q, v3(0.0, 1.592, 1.435), v3(0.056, 1.615, 1.345), 0.008);
+    d = sdf_smooth_subtract(d, mouth_cut, 0.008);
+    // Real carved nostril hollows
+    nostril = sdf_ellipsoid_rot(q, UNI_NOSTRIL_L, v3(0.016, 0.022, 0.018), v3(0.35, 0.55, 0.0));
+    d = sdf_smooth_subtract(d, nostril, 0.010);
+
+    // Alert slender equine ears with real hollowed inner concha
+    ear_outer = sdf_tapered_capsule(q, UNI_EAR_BASE_L, UNI_EAR_TIP_L, 0.038, 0.012);
+    ear_hollow = sdf_tapered_capsule(
+        q,
+        add3(UNI_EAR_BASE_L, v3(0.008, 0.020, 0.022)),
+        add3(UNI_EAR_TIP_L, v3(0.002, -0.022, 0.016)),
+        0.021,
+        0.008
+    );
+    ear = sdf_smooth_subtract(ear_outer, ear_hollow, 0.010);
+    smin(d, ear, 0.024)
+}
+
+/// Pure analytic cubic Bezier point on the Y-Z symmetry plane (JIT-friendly).
+fn bezier_yz(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: float) -> Vec3 {
+    mt = 1.0 - t;
+    mt2 = mt * mt;
+    t2 = t * t;
+    w0 = mt2 * mt;
+    w1 = 3.0 * mt2 * t;
+    w2 = 3.0 * mt * t2;
+    w3 = t2 * t;
+    v3(
+        0.0,
+        w0 * p0.y + w1 * p1.y + w2 * p2.y + w3 * p3.y,
+        w0 * p0.z + w1 * p1.z + w2 * p2.z + w3 * p3.z
+    )
+}
+
+/// Evaluates the exact minimum signed distance to a continuous tapered Bezier tube
+/// without `smin` inflation between overlapping ellipsoids.
+fn eval_bezier_tube(
+    q: Vec3,
+    p0: Vec3,
+    p1: Vec3,
+    p2: Vec3,
+    p3: Vec3,
+    r0: float,
+    r1: float,
+    r2: float,
+    r3: float
+) -> float {
+    // 6 clean chordal segments along the cubic spine give silky continuous curvature
+    t0 = 0.0;
+    t1 = 1.0 / 6.0;
+    t2 = 2.0 / 6.0;
+    t3 = 3.0 / 6.0;
+    t4 = 4.0 / 6.0;
+    t5 = 5.0 / 6.0;
+    t6 = 1.0;
+
+    a0 = bezier_yz(p0, p1, p2, p3, t0);
+    a1 = bezier_yz(p0, p1, p2, p3, t1);
+    a2 = bezier_yz(p0, p1, p2, p3, t2);
+    a3 = bezier_yz(p0, p1, p2, p3, t3);
+    a4 = bezier_yz(p0, p1, p2, p3, t4);
+    a5 = bezier_yz(p0, p1, p2, p3, t5);
+    a6 = bezier_yz(p0, p1, p2, p3, t6);
+
+    d = sdf_tapered_capsule(q, a0, a1, r0, lerp(r0, r1, 0.5));
+    d = min_f(d, sdf_tapered_capsule(q, a1, a2, lerp(r0, r1, 0.5), r1));
+    d = min_f(d, sdf_tapered_capsule(q, a2, a3, r1, lerp(r1, r2, 0.5)));
+    d = min_f(d, sdf_tapered_capsule(q, a3, a4, lerp(r1, r2, 0.5), r2));
+    d = min_f(d, sdf_tapered_capsule(q, a4, a5, r2, lerp(r2, r3, 0.5)));
+    min_f(d, sdf_tapered_capsule(q, a5, a6, lerp(r2, r3, 0.5), r3))
+}
+
+fn eval_unicorn_body(p: Vec3) -> float {
+    q = v3(abs(p.x), p.y, p.z);
+
+    // Single continuous spline-driven torso tube (exact min_f, zero smin chest inflation)
+    // Slightly narrower side-to-side (x * 1.12) than tall for a noble equine barrel.
+    q_torso = v3(q.x * 1.12, q.y, q.z);
+    torso = eval_bezier_tube(
+        q_torso,
+        v3(0.0, 1.17, -0.52), // croup
+        v3(0.0, 1.15, -0.18), // loin/flank
+        v3(0.0, 1.14,  0.16), // ribcage
+        v3(0.0, 1.18,  0.40), // chest front (sleek, tucked back)
+        0.214,                // slightly recessed centerline so bilateral glutes define the croup
+        0.206,                // athletic flank
+        0.226,                // deep barrel
+        0.186                 // refined, flatter chest
+    );
+
+    // Withers ridge sloping smoothly into neck and back
+    withers = sdf_tapered_capsule(q, v3(0.0, 1.34, 0.36), v3(0.0, 1.24, 0.08), 0.094, 0.070);
+    torso = smin(torso, withers, 0.070);
+
+    // Single continuous spline-driven arched athletic stallion neck + muscular crest ridge
+    q_neck = v3(q.x * 1.06, q.y, q.z);
+    neck = eval_bezier_tube(
+        q_neck,
+        v3(0.0, 1.24, 0.39),
+        v3(0.0, 1.47, 0.61),
+        v3(0.0, 1.67, 0.79),
+        v3(0.0, 1.82, 0.94),
+        0.188,
+        0.172,
+        0.146,
+        0.112
+    );
+    neck_crest = sdf_tapered_capsule(q, v3(0.0, 1.38, 0.37), v3(0.0, 1.91, 0.91), 0.114, 0.082);
+    neck = smin(neck, neck_crest, 0.068);
+
+    // Tight blend so torso/neck junction stays taut instead of inflating the chest
+    d = smin(torso, neck, 0.070);
+    // Tail dock root
+    d = smin(d, sdf_tapered_capsule(q, v3(0.0, 1.27, -0.72), v3(0.0, 1.22, -0.84), 0.080, 0.048), 0.06);
+    // Head
+    d = smin(d, eval_head_sdf(q), 0.055);
+    // Fore & hind legs
+    d = smin(d, eval_leg_front(q), 0.055);
+    d = smin(d, eval_leg_hind(q), 0.055);
+
+    // Cut legs cleanly at coronet band so separate hooves seat flush
+    max_f(d, 0.072 - p.y)
+}
+
+fn shade_unicorn_body(p: Vec3, n: Vec3) -> Color {
+    // Pearlescent ivory base with cool lavender-silver underside shading
+    up_grad = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+    c = lerp_color(COL_COAT_SHADOW, COL_COAT_BASE, up_grad * 0.72 + 0.28);
+
+    // Soft blush tint on velvety muzzle
+    muzzle_d = len3(sub3(p, UNI_MUZZLE));
+    muzzle_mask = 1.0 - smoothstep(0.055, 0.165, muzzle_d);
+    c = lerp_color(c, COL_MUZZLE_BLUSH, muzzle_mask * 0.55);
+
+    // Soft blush inside ear hollows
+    q = v3(abs(p.x), p.y, p.z);
+    ear_mid = lerp3(UNI_EAR_BASE_L, UNI_EAR_TIP_L, 0.45);
+    ear_d = len3(sub3(q, add3(ear_mid, v3(0.008, 0.0, 0.020))));
+    ear_inner_mask = (1.0 - smoothstep(0.015, 0.055, ear_d)) * clamp(n.z, 0.0, 1.0);
+    c = lerp_color(c, COL_EAR_INNER, ear_inner_mask * 0.62);
+
+    // Subtle pearlescent leg shimmer near fetlocks
+    leg_tint = (1.0 - smoothstep(0.08, 0.42, p.y)) * 0.12;
+    lerp_color(c, COL_HAIR_PEARL, leg_tint)
+}
+
+// ---------------------------------------------------------------------------
+// Hooves (flared champagne-gold equine hooves seated flat at y = 0.0)
+// ---------------------------------------------------------------------------
+
+fn build_hoof(center_x: float, center_z: float) -> Surface {
+    gridmesh(
+        fn(u: float, t: float) -> Vertex {
+            angle = u * 2.0 * pi;
+            // Hoof wall flares wider at the ground (t=0) and tapers up to coronet band (t=1)
+            r_base = lerp(0.068, 0.048, t);
+            // Slightly elongated forward (+Z) and slightly flattened heel (-Z)
+            rx = r_base * 0.98;
+            rz = r_base * (1.06 + 0.08 * sin(angle));
+            px = center_x + cos(angle) * rx;
+            pz = center_z + sin(angle) * rz + lerp(0.012, -0.008, t);
+            py = t * 0.088;
+            // Subtle coronet ridge ring near top
+            coronet = bump(t, 0.92, 0.07) * 0.004;
+            px2 = px + cos(angle) * coronet;
+            pz2 = pz + sin(angle) * coronet;
+            color = lerp_color(scale_color(COL_HOOF_GOLD, 0.85), COL_HOOF_GOLD, smoothstep(0.0, 0.85, t));
+            (position: v3(px2, py, pz2), color: color)
+        },
+        24,
+        10
+    )
+}
+
+fn scale_color(c: Color, s: float) -> Color = rgb(c.r * s, c.g * s, c.b * s);
+
+fn build_hoof_sole(center_x: float, center_z: float) -> Surface {
+    gridmesh(
+        fn(u: float, t: float) -> Vertex {
+            angle = u * 2.0 * pi;
+            r = t * 0.068;
+            px = center_x + cos(angle) * r * 0.98;
+            pz = center_z + sin(angle) * r * (1.06 + 0.08 * sin(angle)) + 0.012;
+            (position: v3(px, 0.0, pz), color: scale_color(COL_HOOF_GOLD, 0.72))
+        },
+        24,
+        4
+    )
+}
+
+fn build_all_hooves() -> Surface {
+    hooves = [
+        build_hoof(UNI_F_HOOF.x, UNI_F_HOOF.z),
+        build_hoof_sole(UNI_F_HOOF.x, UNI_F_HOOF.z),
+        build_hoof(-UNI_F_HOOF.x, UNI_F_HOOF.z),
+        build_hoof_sole(-UNI_F_HOOF.x, UNI_F_HOOF.z),
+        build_hoof(UNI_H_HOOF.x, UNI_H_HOOF.z),
+        build_hoof_sole(UNI_H_HOOF.x, UNI_H_HOOF.z),
+        build_hoof(-UNI_H_HOOF.x, UNI_H_HOOF.z),
+        build_hoof_sole(-UNI_H_HOOF.x, UNI_H_HOOF.z),
+    ];
+    combine(hooves)
+        |> smooth_mesh(iterations: 1, strength: 0.25)
+        |> material(
+            roughness: 0.22,
+            metallic: 0.58,
+            clearcoat: 0.85,
+            clearcoat_roughness: 0.12,
+            iridescence: 0.55,
+            iridescence_ior: 1.42,
+            name: "unicorn_hooves"
+        )
+}
+
+// ---------------------------------------------------------------------------
+// Spiral Alicorn Horn (razor-sharp helical flutes)
+// ---------------------------------------------------------------------------
+
+fn build_horn() -> Surface {
+    axis_vec = sub3(UNI_HORN_TIP, UNI_HORN_BASE);
+    horn_len = len3(axis_vec);
+    fwd = norm3(axis_vec);
+    right = v3(1.0, 0.0, 0.0);
+    up = norm3(cross3(fwd, right));
+    turns = 6.5;
+    flutes = 3.0;
+
+    gridmesh(
+        fn(u: float, t: float) -> Vertex {
+            angle = u * 2.0 * pi;
+            // Smooth regal taper to a delicate tip
+            base_r = 0.036 * pow(1.0 - t, 0.92) + 0.002 * (1.0 - t);
+            // Crisp twisted spiral fluting that softens right at the base & tip
+            envelope = smoothstep(0.0, 0.08, t) * (1.0 - smoothstep(0.92, 1.0, t));
+            spiral = sin(angle * flutes + t * turns * 2.0 * pi);
+            ridge = 0.20 * (0.5 + 0.5 * spiral) * envelope;
+            r = base_r * (1.0 + ridge);
+            // Slight graceful upward arch along the horn
+            arch = sin(t * pi) * 0.014;
+            center = add3(
+                add3(UNI_HORN_BASE, scale3(fwd, t * horn_len)),
+                scale3(up, arch)
+            );
+            pos = add3(
+                center,
+                add3(
+                    scale3(right, cos(angle) * r),
+                    scale3(up, sin(angle) * r)
+                )
+            );
+            groove_tint = lerp(0.84, 1.0, 0.5 + 0.5 * spiral);
+            color = scale_color(lerp_color(COL_HORN_BASE, COL_HORN_TIP, t), groove_tint);
+            (position: pos, color: color)
+        },
+        40,
+        72
+    )
+    |> material(
+        roughness: 0.16,
+        metallic: 0.62,
+        clearcoat: 0.92,
+        clearcoat_roughness: 0.06,
+        iridescence: 0.72,
+        iridescence_ior: 1.48,
+        emissive: rgb(0.96, 0.90, 0.68),
+        emissive_strength: 0.08,
+        name: "unicorn_horn"
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Glossy Sapphire-Violet Eyes
+// ---------------------------------------------------------------------------
+
+fn build_eye(center: Vec3) -> Surface {
+    gridmesh(
+        fn(u: float, t: float) -> Vertex {
+            theta = u * 2.0 * pi;
+            phi = (t - 0.5) * pi;
+            dir = v3(cos(phi) * cos(theta), sin(phi), cos(phi) * sin(theta));
+            pos = add3(center, scale3(dir, UNI_EYE_RADIUS));
+            // Face eye slightly forward-outward
+            gaze = norm3(v3(0.72 * (if center.x >= 0.0 { 1.0 } else { -1.0 }), 0.06, 0.68));
+            align = dot3(dir, gaze);
+            pupil_mask = smoothstep(0.86, 0.90, align);
+            iris_mask = smoothstep(0.62, 0.68, align);
+            sclera = rgb(0.86, 0.86, 0.90);
+            color = lerp_color(sclera, COL_EYE_IRIS, iris_mask);
+            color = lerp_color(color, COL_EYE_PUPIL, pupil_mask);
+            (position: pos, color: color)
+        },
+        24,
+        16
+    )
+}
+
+fn build_eyes() -> Surface {
+    combine([
+        build_eye(UNI_EYE_L),
+        build_eye(mirror_x(UNI_EYE_L)),
+    ])
+    |> material(
+        roughness: 0.05,
+        metallic: 0.0,
+        clearcoat: 1.0,
+        clearcoat_roughness: 0.02,
+        ior: 1.48,
+        name: "unicorn_eyes"
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Flowing Sculpted Locks (shared generator for mane, forelock, tail, feathers)
+// ---------------------------------------------------------------------------
+
+fn build_lock(
+    curve: CubicPath,
+    width_root: float,
+    thickness_root: float,
+    wave_amp: float,
+    wave_freq: float,
+    phase: float,
+    res_u: int = 12,
+    res_v: int = 24
+) -> Surface {
+    sweep_profile(
+        curve: curve,
+        resolution_u: res_v,
+        resolution_v: res_u,
+        cap_ends: true,
+        profile: fn(u: float, v: float) -> (x: float, y: float) {
+            angle = u * 2.0 * pi;
+            // Taper smoothly to a soft wispy tip
+            taper = smoothstep(0.0, 0.06, v) * pow(max_f(1.0 - v, 0.0), 0.72);
+            // Flatten slightly for silky ribbon volume
+            rx = width_root * taper;
+            ry = thickness_root * taper;
+            // Gentle flowing S-wave along the strand
+            wave = sin(v * wave_freq * 2.0 * pi + phase * 6.28) * wave_amp * smoothstep(0.10, 0.95, v);
+            (x: cos(angle) * rx + wave, y: sin(angle) * ry)
+        },
+        color: fn(u: float, v: float) -> Color {
+            pastel_ramp(phase, v)
+        },
+    )
+}
+
+fn build_mane_and_forelock() -> Surface {
+    // Lush layered mane cascading cleanly over the thicker athletic crest
+    lock_0 = build_lock(catmull_rom([
+        v3(0.00, 1.96, 0.94),
+        v3(0.11, 1.90, 0.86),
+        v3(0.20, 1.74, 0.78),
+        v3(0.23, 1.56, 0.74),
+        v3(0.24, 1.38, 0.68),
+    ]), 0.088, 0.048, 0.018, 1.4, 0.00);
+
+    lock_1 = build_lock(catmull_rom([
+        v3(0.00, 1.92, 0.86),
+        v3(0.12, 1.85, 0.79),
+        v3(0.21, 1.68, 0.72),
+        v3(0.24, 1.48, 0.66),
+        v3(0.26, 1.28, 0.60),
+    ]), 0.094, 0.052, 0.020, 1.6, 0.14);
+
+    lock_2 = build_lock(catmull_rom([
+        v3(0.00, 1.84, 0.78),
+        v3(0.13, 1.78, 0.70),
+        v3(0.23, 1.60, 0.63),
+        v3(0.26, 1.40, 0.56),
+        v3(0.27, 1.22, 0.50),
+    ]), 0.098, 0.054, 0.022, 1.5, 0.28);
+
+    lock_3 = build_lock(catmull_rom([
+        v3(0.00, 1.74, 0.68),
+        v3(0.13, 1.68, 0.62),
+        v3(0.24, 1.50, 0.54),
+        v3(0.27, 1.31, 0.48),
+        v3(0.29, 1.15, 0.42),
+    ]), 0.095, 0.052, 0.020, 1.3, 0.42);
+
+    lock_4 = build_lock(catmull_rom([
+        v3(0.00, 1.62, 0.58),
+        v3(0.12, 1.56, 0.52),
+        v3(0.24, 1.40, 0.46),
+        v3(0.28, 1.26, 0.40),
+        v3(0.30, 1.12, 0.34),
+    ]), 0.090, 0.048, 0.018, 1.2, 0.58);
+
+    lock_5 = build_lock(catmull_rom([
+        v3(0.00, 1.50, 0.48),
+        v3(0.11, 1.46, 0.44),
+        v3(0.22, 1.33, 0.38),
+        v3(0.27, 1.21, 0.32),
+        v3(0.29, 1.10, 0.28),
+    ]), 0.082, 0.044, 0.016, 1.1, 0.72);
+
+    // Center crest ridge curls so the top silhouette looks full and sculpted
+    crest_0 = build_lock(catmull_rom([
+        v3(0.00, 1.98, 0.96),
+        v3(-0.04, 1.94, 0.88),
+        v3(0.02, 1.84, 0.76),
+        v3(0.05, 1.68, 0.64),
+        v3(0.06, 1.50, 0.52),
+    ]), 0.072, 0.052, 0.014, 1.5, 0.20);
+
+    crest_1 = build_lock(catmull_rom([
+        v3(0.00, 1.82, 0.74),
+        v3(-0.05, 1.74, 0.66),
+        v3(-0.08, 1.58, 0.56),
+        v3(-0.06, 1.40, 0.46),
+    ]), 0.068, 0.046, 0.014, 1.2, 0.82);
+
+    // Graceful swept forelock curling forward around the horn base
+    forelock_l = build_lock(catmull_rom([
+        v3(0.01, 1.94, 0.98),
+        v3(0.055, 1.94, 1.08),
+        v3(0.082, 1.87, 1.16),
+        v3(0.072, 1.77, 1.20),
+    ]), 0.050, 0.030, 0.010, 1.2, 0.12);
+
+    forelock_r = build_lock(catmull_rom([
+        v3(-0.01, 1.94, 0.98),
+        v3(-0.050, 1.93, 1.06),
+        v3(-0.075, 1.86, 1.14),
+        v3(-0.065, 1.78, 1.17),
+    ]), 0.042, 0.026, 0.008, 1.1, 0.50);
+
+    mane_left = combine([lock_0, lock_1, lock_2, lock_3, lock_4, lock_5]);
+    mane_right = mirror(mane_left, axis: "x");
+
+    combine([
+        mane_left, mane_right,
+        crest_0, crest_1, forelock_l, forelock_r,
+    ])
+    |> material(
+        roughness: 0.34,
+        metallic: 0.08,
+        sheen_color: rgb(0.95, 0.88, 1.0),
+        sheen_roughness: 0.38,
+        iridescence: 0.62,
+        iridescence_ior: 1.44,
+        name: "unicorn_mane"
+    )
+}
+
+fn build_tail() -> Surface {
+    // Lush flowing S-curved tail cascading cleanly clear of the hind legs
+    t_center = build_lock(catmull_rom([
+        v3(0.00, 1.25, -0.78),
+        v3(0.00, 1.22, -0.96),
+        v3(0.00, 1.02, -1.08),
+        v3(0.00, 0.68, -1.10),
+        v3(0.00, 0.36, -1.18),
+        v3(0.00, 0.14, -1.26),
+    ]), 0.118, 0.082, 0.022, 1.4, 0.10, res_u: 14, res_v: 32);
+
+    t_left = build_lock(catmull_rom([
+        v3(0.02, 1.24, -0.78),
+        v3(0.07, 1.18, -0.94),
+        v3(0.11, 0.96, -1.04),
+        v3(0.10, 0.64, -1.06),
+        v3(0.12, 0.32, -1.14),
+        v3(0.10, 0.16, -1.22),
+    ]), 0.096, 0.068, 0.024, 1.6, 0.30, res_u: 12, res_v: 28);
+
+    t_right = build_lock(catmull_rom([
+        v3(-0.02, 1.24, -0.78),
+        v3(-0.07, 1.18, -0.94),
+        v3(-0.11, 0.96, -1.04),
+        v3(-0.10, 0.64, -1.06),
+        v3(-0.12, 0.32, -1.14),
+        v3(-0.10, 0.16, -1.22),
+    ]), 0.096, 0.068, 0.024, 1.6, 0.56, res_u: 12, res_v: 28);
+
+    t_upper = build_lock(catmull_rom([
+        v3(0.00, 1.27, -0.79),
+        v3(0.03, 1.27, -1.00),
+        v3(0.05, 1.08, -1.16),
+        v3(0.02, 0.78, -1.20),
+        v3(0.04, 0.44, -1.28),
+    ]), 0.088, 0.062, 0.028, 1.7, 0.78, res_u: 12, res_v: 28);
+
+    t_low = build_lock(catmull_rom([
+        v3(0.00, 1.22, -0.79),
+        v3(-0.04, 1.12, -0.94),
+        v3(-0.06, 0.86, -0.98),
+        v3(-0.04, 0.54, -1.02),
+        v3(-0.06, 0.24, -1.08),
+    ]), 0.086, 0.058, 0.020, 1.3, 0.90, res_u: 12, res_v: 28);
+
+    combine([t_center, t_left, t_right, t_upper, t_low])
+        |> material(
+            roughness: 0.34,
+            metallic: 0.08,
+            sheen_color: rgb(0.95, 0.88, 1.0),
+            sheen_roughness: 0.38,
+            iridescence: 0.62,
+            iridescence_ior: 1.44,
+            name: "unicorn_tail"
+        )
+}
+
+// ---------------------------------------------------------------------------
+// Fetlock Feathering (silky tufts behind each hoof)
+// ---------------------------------------------------------------------------
+
+fn build_fetlock_feather(cx: float, cz: float) -> Surface {
+    c0 = catmull_rom([
+        v3(cx, 0.19, cz - 0.050),
+        v3(cx, 0.11, cz - 0.068),
+        v3(cx, 0.03, cz - 0.090),
+    ]);
+    c1 = catmull_rom([
+        v3(cx + 0.022, 0.18, cz - 0.044),
+        v3(cx + 0.030, 0.10, cz - 0.062),
+        v3(cx + 0.034, 0.03, cz - 0.082),
+    ]);
+    c2 = catmull_rom([
+        v3(cx - 0.022, 0.18, cz - 0.044),
+        v3(cx - 0.030, 0.10, cz - 0.062),
+        v3(cx - 0.034, 0.03, cz - 0.082),
+    ]);
+    combine([
+        build_lock(c0, 0.030, 0.020, 0.005, 1.0, 0.02, res_u: 8, res_v: 12),
+        build_lock(c1, 0.024, 0.016, 0.004, 1.0, 0.18, res_u: 8, res_v: 12),
+        build_lock(c2, 0.024, 0.016, 0.004, 1.0, 0.85, res_u: 8, res_v: 12),
+    ])
+}
+
+fn build_all_feathers() -> Surface {
+    combine([
+        build_fetlock_feather(UNI_F_HOOF.x, UNI_F_HOOF.z),
+        build_fetlock_feather(-UNI_F_HOOF.x, UNI_F_HOOF.z),
+        build_fetlock_feather(UNI_H_HOOF.x, UNI_H_HOOF.z),
+        build_fetlock_feather(-UNI_H_HOOF.x, UNI_H_HOOF.z),
+    ])
+    |> material(
+        roughness: 0.42,
+        metallic: 0.0,
+        sheen_color: rgb(0.95, 0.92, 1.0),
+        sheen_roughness: 0.45,
+        iridescence: 0.35,
+        name: "unicorn_feathers"
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Faceted Optical Crystal Diamonds on the Back
+// ---------------------------------------------------------------------------
+
+fn build_diamond_gem(radius: float, height_up: float, height_down: float, tint: Color) -> Surface {
+    facets = 6;
+    gridmesh(
+        fn(u: float, t: float) -> Vertex {
+            angle = u * 2.0 * pi;
+            // Piecewise profile: pavilion tip (0.0) -> girdle (0.45) -> crown shoulder (0.82) -> table center (1.0)
+            r = if t < 0.45 {
+                lerp(0.0, radius, t / 0.45)
+            } else if t < 0.82 {
+                lerp(radius, radius * 0.62, (t - 0.45) / 0.37)
+            } else {
+                lerp(radius * 0.62, 0.0, (t - 0.82) / 0.18)
+            };
+            y = if t < 0.45 {
+                lerp(-height_down, 0.0, t / 0.45)
+            } else if t < 0.82 {
+                lerp(0.0, height_up * 0.88, (t - 0.45) / 0.37)
+            } else {
+                lerp(height_up * 0.88, height_up, (t - 0.82) / 0.18)
+            };
+            (position: v3(cos(angle) * r, y, sin(angle) * r), color: tint)
+        },
+        facets,
+        3
+    )
+    |> crease_normals(angle: 0.0)
+}
+
+fn diamond_tint_at(ix: int, iz: int) -> Color {
+    c_clear = rgb(0.94, 0.97, 1.00);
+    c_aqua  = rgb(0.28, 0.80, 1.00);
+    c_rose  = rgb(0.98, 0.46, 0.78);
+    c_lav   = rgb(0.56, 0.40, 1.00);
+    c_gold  = rgb(1.00, 0.86, 0.46);
+    h = fract(hash3(42, ix * 1.0, iz * 1.0));
+    if h < 0.30 {
+        c_clear
+    } else if h < 0.48 {
+        c_aqua
+    } else if h < 0.66 {
+        c_rose
+    } else if h < 0.84 {
+        c_lav
+    } else {
+        c_gold
+    }
+}
+
+fn append_surface(acc: (has: bool, surf: Surface), item: Surface) -> (has: bool, surf: Surface) {
+    if acc.has {
+        (has: true, surf: combine([acc.surf, item]))
+    } else {
+        (has: true, surf: item)
+    }
+}
+
+fn build_diamond_row_rec(body: Surface, z: float, iz: int, ix: int, half_count: int, step_x: float, acc: (has: bool, surf: Surface)) -> (has: bool, surf: Surface) {
+    if ix > half_count {
+        acc
+    } else {
+        stagger = if (iz % 2) == 0 { 0.0 } else { step_x * 0.5 };
+        x = ix * step_x + stagger;
+        hit = raycast(body, v3(x, 1.85, z), v3(0.0, -1.0, 0.0));
+        next_acc = if hit.hit && hit.position.y > 1.04 && hit.normal.y > 0.08 {
+            up = norm3(hit.normal);
+            fwd = norm3(project_tangent(v3(0.0, 0.0, 1.0), up));
+            right = norm3(cross3(up, fwd));
+            // Oversized overlapping pavé crystals so zero white skin peeks through anywhere on the back
+            center_factor = 1.0 - clamp(abs(x) / 0.28, 0.0, 1.0);
+            r_jitter = 0.92 + 0.18 * fract(hash3(19, x * 12.0, z * 12.0));
+            radius = lerp(0.028, 0.039, center_factor) * r_jitter;
+            height_up = lerp(0.022, 0.038, center_factor) * r_jitter;
+            seat = add3(hit.position, scale3(up, height_up * 0.04));
+            gem = build_diamond_gem(radius, height_up, height_up * 0.60, diamond_tint_at(ix, iz));
+            placed = place(model: gem, on: (
+                position: seat,
+                up: up,
+                right: right,
+                forward: fwd,
+                scale: v3(1.0, 1.0, 1.0),
+            ));
+            append_surface(acc, placed)
+        } else {
+            acc
+        };
+        build_diamond_row_rec(body, z, iz, ix + 1, half_count, step_x, next_acc)
+    }
+}
+
+fn build_diamond_grid_rec(body: Surface, z_min: float, step_z: float, iz: int, z_count: int, step_x: float, half_count: int, acc: (has: bool, surf: Surface)) -> (has: bool, surf: Surface) {
+    if iz >= z_count {
+        acc
+    } else {
+        z = z_min + iz * step_z;
+        row = build_diamond_row_rec(body, z, iz, -half_count, half_count, step_x, acc);
+        build_diamond_grid_rec(body, z_min, step_z, iz + 1, z_count, step_x, half_count, row)
+    }
+}
+
+fn build_neck_ring_rec(
+    body: Surface,
+    center: Vec3,
+    right: Vec3,
+    up_n: Vec3,
+    it: int,
+    ia: int,
+    n_ang: int,
+    acc: (has: bool, surf: Surface)
+) -> (has: bool, surf: Surface) {
+    if ia >= n_ang {
+        acc
+    } else {
+        stagger = if (it % 2) == 0 { 0.0 } else { 0.5 };
+        angle = (ia + stagger) * (2.0 * pi / n_ang);
+        dir = norm3(add3(scale3(right, cos(angle)), scale3(up_n, sin(angle))));
+        origin = add3(center, scale3(dir, 0.45));
+        hit = raycast(body, origin, scale3(dir, -1.0));
+        // Only place on the upper crest & sides of the neck (leave the throat/underside bare)
+        on_upper_or_side = sin(angle) > -0.15;
+        next_acc = if on_upper_or_side && hit.hit && hit.position.y > 1.18 && hit.position.y < 1.88 && hit.distance > 0.14 && hit.distance < 0.36 {
+            up = norm3(hit.normal);
+            fwd = norm3(project_tangent(v3(0.0, 0.0, 1.0), up));
+            r_axis = norm3(cross3(up, fwd));
+            // Slightly overlapping pavé scale sized to neck curvature
+            r_jitter = 0.90 + 0.22 * fract(hash3(73, hit.position.x * 16.0, hit.position.y * 16.0));
+            radius = lerp(0.025, 0.035, 1.0 - (it * 1.0 / 20.0)) * r_jitter;
+            height_up = lerp(0.020, 0.030, 1.0 - (it * 1.0 / 20.0)) * r_jitter;
+            seat = add3(hit.position, scale3(up, height_up * 0.05));
+            gem = build_diamond_gem(radius, height_up, height_up * 0.60, diamond_tint_at(ia + 10, it + 40));
+            placed = place(model: gem, on: (
+                position: seat,
+                up: up,
+                right: r_axis,
+                forward: fwd,
+                scale: v3(1.0, 1.0, 1.0),
+            ));
+            append_surface(acc, placed)
+        } else {
+            acc
+        };
+        build_neck_ring_rec(body, center, right, up_n, it, ia + 1, n_ang, next_acc)
+    }
+}
+
+fn build_neck_diamonds_rec(
+    body: Surface,
+    it: int,
+    n_t: int,
+    n_ang: int,
+    acc: (has: bool, surf: Surface)
+) -> (has: bool, surf: Surface) {
+    if it >= n_t {
+        acc
+    } else {
+        p0 = v3(0.0, 1.24, 0.39);
+        p1 = v3(0.0, 1.47, 0.61);
+        p2 = v3(0.0, 1.67, 0.79);
+        p3 = v3(0.0, 1.82, 0.94);
+        t = lerp(0.02, 0.90, it / max_f(1.0, (n_t - 1) * 1.0));
+        c = bezier_yz(p0, p1, p2, p3, t);
+        c_prev = bezier_yz(p0, p1, p2, p3, max_f(0.0, t - 0.02));
+        c_next = bezier_yz(p0, p1, p2, p3, min_f(1.0, t + 0.02));
+        fwd = norm3(sub3(c_next, c_prev));
+        right = v3(1.0, 0.0, 0.0);
+        up_n = norm3(cross3(fwd, right));
+        ring_acc = build_neck_ring_rec(body, c, right, up_n, it, 0, n_ang, acc);
+        build_neck_diamonds_rec(body, it + 1, n_t, n_ang, ring_acc)
+    }
+}
+
+fn build_diamonds(body: Surface) -> Surface {
+    // Ultra-dense overlapping honeycomb pavé fully hiding the back from croup (z=-0.68) to withers (z=0.33)
+    seed_gem = build_diamond_gem(0.034, 0.034, 0.020, rgb(0.94, 0.97, 1.00));
+    seed_hit = raycast(body, v3(0.0, 1.85, -0.10), v3(0.0, -1.0, 0.0));
+    seed_up = norm3(seed_hit.normal);
+    seed_fwd = norm3(project_tangent(v3(0.0, 0.0, 1.0), seed_up));
+    seed_right = norm3(cross3(seed_up, seed_fwd));
+    seed_placed = place(model: seed_gem, on: (
+        position: add3(seed_hit.position, scale3(seed_up, 0.002)),
+        up: seed_up,
+        right: seed_right,
+        forward: seed_fwd,
+        scale: v3(1.0, 1.0, 1.0),
+    ));
+    back_gems = build_diamond_grid_rec(body, -0.68, 0.036, 0, 29, 0.034, 8, (has: true, surf: seed_placed));
+    // Wrap the entire athletic neck in the same ultra-dense overlapping pavé diamond layer
+    all_gems = build_neck_diamonds_rec(body, 0, 18, 24, back_gems);
+    all_gems.surf
+    |> material(
+        roughness: 0.02,
+        metallic: 0.0,
+        clearcoat: 1.0,
+        clearcoat_roughness: 0.01,
+        transmission: 0.90,
+        ior: 2.42,
+        thickness: 0.05,
+        attenuation_color: rgb(0.86, 0.94, 1.0),
+        attenuation_distance: 0.18,
+        iridescence: 0.92,
+        iridescence_ior: 1.56,
+        emissive: rgb(0.88, 0.94, 1.0),
+        emissive_strength: 0.24,
+        name: "unicorn_diamonds"
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Realistic Continuous Organic Dove Wings (Sculpted Airfoil + Shingled Plumage)
+// ---------------------------------------------------------------------------
+
+fn wing_lead_point(v: float) -> Vec3 {
+    // Grand majestic wingspan arch: shoulder -> lifted elbow -> high wrist bend -> sweeping dove tip
+    p0 = v3(0.130, 1.34,  0.24);
+    p1 = v3(0.520, 1.82,  0.18);
+    p2 = v3(1.060, 2.24, -0.02);
+    p3 = v3(1.620, 2.18, -0.36);
+    mt = 1.0 - v;
+    mt2 = mt * mt;
+    v2 = v * v;
+    w0 = mt2 * mt;
+    w1 = 3.0 * mt2 * v;
+    w2 = 3.0 * mt * v2;
+    w3 = v2 * v;
+    v3(
+        w0 * p0.x + w1 * p1.x + w2 * p2.x + w3 * p3.x,
+        w0 * p0.y + w1 * p1.y + w2 * p2.y + w3 * p3.y,
+        w0 * p0.z + w1 * p1.z + w2 * p2.z + w3 * p3.z
+    )
+}
+
+/// Asymmetric overlapping feather shingle wave (`0.0` at tucked shadow edge, `1.0` on raised feather belly).
+fn feather_shingle(phase: float) -> float {
+    f = fract(phase);
+    // Sharp tucked crease on one side, smooth rounded dome over the feather vane, soft dip to next edge
+    rise = smoothstep(0.0, 0.16, f);
+    dome = sin(f * pi);
+    clamp(rise * (0.45 + 0.55 * dome), 0.0, 1.0)
+}
+
+/// Evaluates 3 distinct overlapping feather tiers (coverts, secondaries, primaries)
+/// returning height relief and ambient crevice shading factor.
+fn wing_plumage_eval(c: float, v: float) -> (relief: float, shade: float, tier_edge: float) {
+    // Soft anatomical tier boundaries curving slightly toward the wingtip
+    c_covert = 0.62 + 0.06 * sin(v * pi);
+    c_second = 0.34 + 0.05 * sin(v * pi);
+
+    // Three staggered feather rows (coverts smaller/denser, primaries broader/sweeping)
+    p_cov = v * 15.0 + c * 1.4;
+    p_sec = v * 13.0 + c * 1.8 + 0.35;
+    p_pri = v * 11.0 + c * 2.2 + 0.15;
+
+    sh_cov = feather_shingle(p_cov);
+    sh_sec = feather_shingle(p_sec);
+    sh_pri = feather_shingle(p_pri);
+
+    w_cov = smoothstep(c_covert - 0.04, c_covert + 0.04, c);
+    w_sec = smoothstep(c_second - 0.04, c_second + 0.04, c) * (1.0 - w_cov);
+    w_pri = (1.0 - w_cov) * (1.0 - w_sec);
+
+    // Combine shingle height with subtle physical step at each overlapping tier edge
+    shingle = sh_cov * w_cov + sh_sec * w_sec + sh_pri * w_pri;
+    tier_step = 0.015 * w_cov + 0.010 * w_sec;
+
+    // Subtle crisp crevice right below each tier edge where feathers tuck underneath
+    edge_cov = bump(c, c_covert - 0.025, 0.032);
+    edge_sec = bump(c, c_second - 0.025, 0.032);
+    tier_edge = clamp(edge_cov + edge_sec * 0.85, 0.0, 1.0);
+
+    // Smooth fade right at the muscular leading edge (c -> 1.0) and extreme wingtip (v -> 1.0)
+    lead_fade = 1.0 - smoothstep(0.86, 0.99, c);
+    tip_fade = 1.0 - 0.55 * smoothstep(0.82, 1.0, v);
+    relief = (0.032 * shingle + tier_step) * lead_fade * tip_fade;
+
+    // Soft ambient occlusion darkening inside tucked feather seams so every golden feather reads clearly
+    seam_ao = lerp(1.0, shingle, lead_fade);
+    shade = clamp(0.64 + 0.36 * seam_ao - 0.16 * tier_edge, 0.50, 1.0);
+    (relief: relief, shade: shade, tier_edge: tier_edge)
+}
+
+fn build_single_wing() -> Surface {
+    gridmesh(
+        fn(u: float, v: float) -> Vertex {
+            theta = u * 2.0 * pi;
+            // c = 0.0 at trailing edge, c = 1.0 at rounded leading edge
+            c = 0.5 - 0.5 * cos(theta);
+            s_side = sin(theta); // +1 upper wing surface, -1 lower underwing
+
+            lead = wing_lead_point(v);
+            v_prev = max_f(0.0, v - 0.02);
+            v_next = min_f(1.0, v + 0.02);
+            span_tan = norm3(sub3(wing_lead_point(v_next), wing_lead_point(v_prev)));
+
+            // Trailing edge sweeps softly backward (-Z), gently downward (-Y), and slightly out near tip
+            trail_dir = norm3(v3(
+                lerp(0.08, 0.44, v),
+                lerp(-0.46, -0.14, v),
+                lerp(-0.88, -0.82, v)
+            ));
+            surf_n = norm3(cross3(span_tan, trail_dir));
+
+            // Grand broad rounded dove chord profile (never pinches flat at tip)
+            env_root = lerp(0.84, 1.0, smoothstep(0.0, 0.14, v));
+            env_tip = max_f(0.06, pow(max_f(1.0 - v, 0.0), 0.36));
+            // Distinct rounded scalloped dove feather tips along trailing edge
+            sc_wave = abs(sin((v * 11.0 + 0.15) * pi));
+            scallop_amp = lerp(0.045, 0.115, smoothstep(0.18, 0.80, v)) * (1.0 - smoothstep(0.90, 1.0, v));
+            scallop = 1.0 - scallop_amp * (1.0 - sc_wave);
+            chord_len = 0.86 * env_root * env_tip * scallop;
+
+            // Natural airfoil thickness tapering smoothly from fleshy shoulder to feather-thin trailing edge
+            t_shape = sqrt(max_f(c, 0.0)) * (1.0 - 0.74 * c) * 1.40;
+            base_thick = lerp(0.082, 0.016, pow(v, 0.75));
+            camber = 0.086 * sin(c * pi) * (1.0 - 0.55 * v) * smoothstep(0.0, 0.14, v);
+
+            plumage = wing_plumage_eval(c, v);
+            relief_signed = plumage.relief * (if s_side >= 0.0 { 1.0 } else { 0.68 });
+
+            base_pos = add3(lead, scale3(trail_dir, (1.0 - c) * chord_len));
+            offset_n = camber + s_side * (base_thick * t_shape + relief_signed);
+            pos = add3(base_pos, scale3(surf_n, offset_n));
+
+            // Solid royal gold with deep burnished bronze-gold in feather overlap creases
+            top_light = 0.88 + 0.12 * smoothstep(-0.4, 0.6, s_side);
+            bright = clamp(plumage.shade * top_light, 0.42, 1.0);
+            gold_dark = rgb(0.68, 0.42, 0.10);
+            gold_bright = rgb(0.98, 0.78, 0.30);
+            color = lerp_color(gold_dark, gold_bright, smoothstep(0.45, 0.98, bright));
+            (position: pos, color: color)
+        },
+        64,
+        96
+    )
+    |> smooth_mesh(iterations: 1, strength: 0.22)
+}
+
+fn build_wings() -> Surface {
+    left_wing = build_single_wing();
+    right_wing = mirror(left_wing, axis: "x");
+    combine([left_wing, right_wing])
+    |> material(
+        roughness: 0.22,
+        metallic: 0.94,
+        clearcoat: 0.75,
+        clearcoat_roughness: 0.12,
+        iridescence: 0.32,
+        iridescence_ior: 1.50,
+        name: "unicorn_wings"
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Main Assembly
+// ---------------------------------------------------------------------------
+
+fn main(res: int = 80) -> Surface {
+    body = sdf_mesh(
+        min: v3(-0.42, 0.04, -0.96),
+        max: v3(0.42, 2.22, 1.54),
+        res: res,
+        eval_sdf: eval_unicorn_body,
+        shade: shade_unicorn_body,
+        refine: [
+            (min: v3(-0.18, 1.52, 0.90), max: v3(0.18, 2.18, 1.48), scale: 2),
+        ],
+        ao_steps: 4,
+        ao_radius: 0.14,
+        ao_strength: 0.55,
+        mode: "dc"
+    )
+    |> smooth_mesh(iterations: 2, strength: 0.35)
+    |> material(
+        roughness: 0.42,
+        metallic: 0.04,
+        sheen_color: rgb(0.96, 0.94, 1.0),
+        sheen_roughness: 0.50,
+        iridescence: 0.36,
+        iridescence_ior: 1.38,
+        name: "unicorn_body"
+    );
+
+    unicorn = combine([
+        body,
+        build_all_hooves(),
+        build_horn(),
+        build_eyes(),
+        build_mane_and_forelock(),
+        build_tail(),
+        build_all_feathers(),
+        build_diamonds(body),
+        build_wings(),
+    ]);
+
+    skin_weights(
+        unicorn,
+        UNICORN_JOINTS,
+        field: fn(pos: Vec3, part: string, zone: string) -> [(joint: string, weight: float)] {
+            if part == "unicorn_horn" {
+                [(joint: "horn", weight: 1.0)]
+            } else if part == "unicorn_eyes" {
+                [(joint: "head", weight: 1.0)]
+            } else if part == "unicorn_wings" {
+                [(joint: "chest", weight: 1.0)]
+            } else if part == "unicorn_body" && pos.z > 1.02 && pos.y > 1.50 {
+                [(joint: "head", weight: 1.0)]
+            } else {
+                []
+            }
+        },
+        sharpness: 4.5
+    ) |> skin(UNICORN_JOINTS, sharpness: 4.5)
+}

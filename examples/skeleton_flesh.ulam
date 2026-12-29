@@ -356,7 +356,7 @@ fn build_torso_muscles() -> Surface {
         lat_low = make_muscle(
             v3(sign * 0.072, 1.120, -0.088),
             v3(sign * 0.186, 1.404, -0.034),
-            0.038, 0.022, 0.018, 0.012, 0.56, -0.020, sign * 0.018, 0.18, 0.20,
+            0.038, 0.022, 0.018, 0.012, 0.56, -0.020, sign * 0.012, 0.18, 0.20,
             v3(0.0, 0.0, -1.0), 30, 14, 14,
         );
 
@@ -421,7 +421,7 @@ fn build_arm_muscles() -> Surface {
         // Upper arm bellies centered on humeral axis (shifted slightly posteriorly vs anterior protrusion).
         delt_ant = make_muscle(v3(sign * 0.138, 1.500, -0.020), v3(sign * 0.276, 1.396, -0.020), 0.0255, 0.0235, 0.015, 0.010, 0.38, 0.004, sign * 0.008, 0.12, 0.20, v3(0.0, 0.0, 1.0), 40);
         delt_lat = make_muscle(v3(sign * 0.203, 1.524, -0.026), v3(sign * 0.288, 1.392, -0.022), 0.0315, 0.0295, 0.018, 0.011, 0.34, -0.004, sign * 0.020, 0.10, 0.22, v3(0.0, 0.0, 1.0), 41);
-        delt_post = make_muscle(v3(sign * 0.184, 1.508, -0.056), v3(sign * 0.280, 1.396, -0.028), 0.031, 0.029, 0.019, 0.012, 0.36, -0.012, sign * 0.012, 0.12, 0.20, v3(0.0, 0.0, 1.0), 42);
+        delt_post = make_muscle(v3(sign * 0.194, 1.502, -0.050), v3(sign * 0.280, 1.396, -0.028), 0.034, 0.031, 0.021, 0.013, 0.36, -0.014, sign * 0.016, 0.12, 0.20, v3(0.0, 0.0, 1.0), 42);
 
         // Biceps brachii (anterior upper arm flexor)
         bicep = make_muscle(v3(sign * 0.214, 1.456, -0.016), v3(sign * 0.394, 1.274, -0.010), 0.0175, 0.0190, 0.009, 0.007, 0.52, 0.006, 0.0, 0.18, 0.20, v3(0.0, 0.0, 1.0), 43);
@@ -452,9 +452,9 @@ fn build_leg_muscles() -> Surface {
             v3(0.0, 0.0, -1.0), 50, 16, 14,
         );
         glute_med = make_muscle(
-            v3(sign * 0.124, 1.088, -0.036),
-            v3(sign * 0.150, 0.978, -0.034),
-            0.032, 0.042, 0.018, 0.016, 0.42, 0.0, sign * 0.014, 0.12, 0.20,
+            v3(sign * 0.114, 1.112, -0.050),
+            v3(sign * 0.146, 0.986, -0.036),
+            0.036, 0.039, 0.020, 0.017, 0.44, -0.010, sign * 0.012, 0.14, 0.22,
             v3(0.0, 0.0, 1.0), 51, 14, 12,
         );
 
@@ -922,22 +922,22 @@ fn fascia_fat_field(point: Vec3) -> float {
     flank_bridge = scalis_segment(p, v3(0.116, 1.310, -0.010), v3(0.105, 1.084, -0.010), 0.0235, 0.0319);
     iliac_hip = scalis_arc(
         p,
-        v3(0.084, 1.064, -0.020),
+        v3(0.088, 1.078, -0.026),
         v3(0.550, 0.000, 0.84),
         v3(0.0, 1.0, 0.0),
-        0.056,
-        -0.85,
-        0.85,
-        0.016,
-        0.018,
+        0.062,
+        -0.90,
+        0.90,
+        0.024,
+        0.026,
     );
 
     // 4. Posterior trunk bridge
     back_upper = scalis_segment(p, v3(0.060, 1.422, -0.074), v3(0.186, 1.434, -0.048), 0.022, 0.021);
-    scap_post_bridge = scalis_segment(p, v3(0.088, 1.474, -0.074), v3(0.210, 1.464, -0.050), 0.022, 0.022);
+    scap_post_bridge = scalis_segment(p, v3(0.088, 1.474, -0.074), v3(0.214, 1.472, -0.046), 0.026, 0.026);
     lumbar_sheet = scalis_segment(p, v3(0.000, 1.342, -0.075), v3(0.000, 0.950, -0.072), 0.034, 0.030);
-    lumbar_lat = scalis_segment(p, v3(0.066, 1.324, -0.094), v3(0.074, 1.150, -0.088), 0.032, 0.030);
-    lumbar_flank_bridge = scalis_segment(p, v3(0.076, 1.188, -0.068), v3(0.114, 1.178, -0.018), 0.030, 0.028);
+    lumbar_lat = scalis_segment(p, v3(0.066, 1.324, -0.094), v3(0.074, 1.132, -0.086), 0.032, 0.032);
+    lumbar_flank_bridge = scalis_segment(p, v3(0.094, 1.096, -0.068), v3(0.118, 1.212, -0.028), 0.036, 0.030);
     glute_bridge = scalis_arc(
         p,
         v3(0.052, 0.996, -0.018),
@@ -973,14 +973,14 @@ fn fascia_fat_field(point: Vec3) -> float {
     mirror_ing = scalis_segment(pm, v3(0.000, 0.990, 0.030), v3(0.091, 1.032, 0.010), 0.0334, 0.0289);
     mirror_iliac = scalis_arc(
         pm,
-        v3(0.084, 1.064, -0.020),
+        v3(0.088, 1.078, -0.026),
         v3(0.550, 0.000, 0.84),
         v3(0.0, 1.0, 0.0),
-        0.056,
-        -0.85,
-        0.85,
-        0.016,
-        0.018,
+        0.062,
+        -0.90,
+        0.90,
+        0.024,
+        0.026,
     );
     mirror_glute = scalis_arc(
         pm,
@@ -1252,40 +1252,40 @@ fn apply_regional_soft_tissue_fit(surface: Surface) -> Surface {
             ax = abs(px);
             sign = if px >= 0.0 { 1.0 } else { -1.0 };
 
-            // Neck: neck_rad_scale = 0.954 (1.037 * 0.920), neck_z_off = -0.010 (kept flush with occiput)
+            // Neck: neck_rad_scale = 0.954, neck_z_off = -0.014
             w_neck = smoothstep(1.48, 1.52, py) * smoothstep(1.66, 1.62, py) * smoothstep(0.14, 0.09, ax);
             nx1 = if w_neck > 0.0 { lerp(px, px * 0.954, w_neck) } else { px };
-            nz1 = if w_neck > 0.0 { lerp(pz, -0.020 + (pz + 0.020) * 0.954 - 0.010, w_neck) } else { pz };
+            nz1 = if w_neck > 0.0 { lerp(pz, -0.020 + (pz + 0.020) * 0.954 - 0.014, w_neck) } else { pz };
 
-            // Upper arm: upper_arm_rad_scale = 1.058
+            // Upper arm: upper_arm_rad_scale = 1.100
             w_uarm = smoothstep(1.22, 1.28, py) * smoothstep(1.52, 1.46, py) * smoothstep(0.18, 0.22, ax) * smoothstep(0.45, 0.40, ax);
             t_uarm = clamp((py - 1.484) / (1.269 - 1.484), 0.0, 1.0);
             ua_x = sign * lerp(0.203, 0.398, t_uarm);
             ua_z = lerp(-0.022, -0.015, t_uarm);
-            nx2 = if w_uarm > 0.0 { lerp(nx1, ua_x + (nx1 - ua_x) * 1.058, w_uarm) } else { nx1 };
-            nz2 = if w_uarm > 0.0 { lerp(nz1, ua_z + (nz1 - ua_z) * 1.058, w_uarm) } else { nz1 };
+            nx2 = if w_uarm > 0.0 { lerp(nx1, ua_x + (nx1 - ua_x) * 1.100, w_uarm) } else { nx1 };
+            nz2 = if w_uarm > 0.0 { lerp(nz1, ua_z + (nz1 - ua_z) * 1.100, w_uarm) } else { nz1 };
 
-            // Calf: tapered from 1.04 at lower calf/Achilles (y<=0.20) to 1.164 at upper belly (y>=0.34)
+            // Calf: tapered from 1.05 at lower calf/Achilles (y<=0.20) to 1.18 at upper belly (y>=0.34)
             w_calf = smoothstep(0.10, 0.16, py) * smoothstep(0.52, 0.46, py);
             t_calf = clamp((py - 0.538) / (0.078 - 0.538), 0.0, 1.0);
             ca_x = sign * lerp(0.156, 0.210, t_calf);
             ca_z = lerp(-0.006, -0.034, t_calf);
-            calf_s = lerp(1.04, 1.164, smoothstep(0.18, 0.34, py));
+            calf_s = lerp(1.050, 1.180, smoothstep(0.18, 0.34, py));
             nx3 = if w_calf > 0.0 { lerp(nx2, ca_x + (nx2 - ca_x) * calf_s, w_calf) } else { nx2 };
             nz3 = if w_calf > 0.0 { lerp(nz2, ca_z + (nz2 - ca_z) * calf_s, w_calf) } else { nz2 };
 
-            // Pelvis: pelvis_scale_x = 0.926 (0.882 * 1.050), front_z = +0.010, back_z = -0.014
-            w_pelv = smoothstep(0.88, 0.94, py) * smoothstep(1.14, 1.08, py) * smoothstep(0.24, 0.17, ax);
+            // Pelvis: pelvis_scale_x = 0.926, front_z = +0.008, back_z = -0.014
+            w_pelv = smoothstep(0.88, 0.94, py) * smoothstep(1.18, 1.07, py) * smoothstep(0.24, 0.17, ax);
             nx4 = if w_pelv > 0.0 { nx3 * lerp(1.0, 0.926, w_pelv) } else { nx3 };
             nz4 = if w_pelv > 0.0 {
-                nz3 + (0.010 * smoothstep(-0.02, 0.05, nz3) - 0.014 * smoothstep(0.02, -0.05, nz3)) * w_pelv
+                nz3 + (0.008 * smoothstep(-0.02, 0.05, nz3) - 0.014 * smoothstep(0.02, -0.05, nz3)) * w_pelv
             } else {
                 nz3
             };
 
-            // Chest: chest_scale_x = 1.013 (0.965 * 1.050), front_z = +0.012, back_z = -0.014
+            // Chest: chest_scale_x = 1.020, front_z = +0.012, back_z = -0.014
             w_chest = smoothstep(1.28, 1.33, py) * smoothstep(1.52, 1.47, py) * smoothstep(0.22, 0.17, ax);
-            nx5 = if w_chest > 0.0 { nx4 * lerp(1.0, 1.013, w_chest) } else { nx4 };
+            nx5 = if w_chest > 0.0 { nx4 * lerp(1.0, 1.020, w_chest) } else { nx4 };
             nz5 = if w_chest > 0.0 {
                 nz4 + (0.012 * smoothstep(-0.02, 0.05, nz4) - 0.014 * smoothstep(0.02, -0.05, nz4)) * w_chest
             } else {
@@ -1293,7 +1293,7 @@ fn apply_regional_soft_tissue_fit(surface: Surface) -> Surface {
             };
 
             // Abdomen: abdomen_scale_x = 0.998, front_z = +0.006, back_z = +0.018 (+0.015 + 0.003)
-            w_ab = smoothstep(1.08, 1.13, py) * smoothstep(1.33, 1.28, py) * smoothstep(0.20, 0.15, ax);
+            w_ab = smoothstep(1.06, 1.17, py) * smoothstep(1.33, 1.28, py) * smoothstep(0.20, 0.15, ax);
             nx6 = if w_ab > 0.0 { nx5 * lerp(1.0, 0.998, w_ab) } else { nx5 };
             nz6 = if w_ab > 0.0 {
                 nz5 + (0.006 * smoothstep(-0.02, 0.05, nz5) + 0.018 * smoothstep(0.02, -0.04, nz5)) * w_ab
@@ -1301,12 +1301,12 @@ fn apply_regional_soft_tissue_fit(surface: Surface) -> Surface {
                 nz5
             };
 
-            // Thigh: thigh_scale_x = 1.128, thigh_scale_z = 0.893
+            // Thigh: thigh_scale_x = 1.150, thigh_scale_z = 0.893
             w_thigh = smoothstep(0.52, 0.58, py) * smoothstep(0.92, 0.86, py);
             t_thigh = clamp((py - 1.005) / (0.538 - 1.005), 0.0, 1.0);
             th_x = sign * lerp(0.110, 0.156, t_thigh);
             th_z = lerp(-0.036, -0.006, t_thigh);
-            nx7 = if w_thigh > 0.0 { lerp(nx6, th_x + (nx6 - th_x) * 1.128, w_thigh) } else { nx6 };
+            nx7 = if w_thigh > 0.0 { lerp(nx6, th_x + (nx6 - th_x) * 1.150, w_thigh) } else { nx6 };
             nz7 = if w_thigh > 0.0 { lerp(nz6, th_z + (nz6 - th_z) * 0.893, w_thigh) } else { nz6 };
 
             (position: v3(nx7, py, nz7), color: color)

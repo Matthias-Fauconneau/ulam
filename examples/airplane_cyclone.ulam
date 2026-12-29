@@ -1,0 +1,621 @@
+#!/usr/bin/env -S ulam common.ulam airplane_cyclone.ulam
+// Procedural Cyclone Formed Entirely by Commercial Airliners
+// Four iconic airline liveries (Air France, KLM, Lufthansa, Emirates) in dense,
+// banked helical streams forming a tornado/cyclone funnel. Only the very
+// bottommost 6 airliners lay eggs.
+
+type LiveryNames = (
+    fuselage: string,
+    windows: string,
+    wings: string,
+    winglets: string,
+    tailplane: string,
+    fin: string,
+    nacelles: string,
+    intake: string,
+);
+
+// --- Cyclone Parametric Field ---
+
+/// Centerline of the swirling funnel for normalized height `t` in `[0, 1]`.
+fn cyclone_center(t: float) -> Vec3 {
+    sway_x = sin(t * pi * 1.45 - 0.35) * (0.22 + 0.62 * t);
+    sway_z = cos(t * pi * 1.15 + 0.40) * (0.18 + 0.38 * t) - 0.18;
+    v3(sway_x, t * 12.2, sway_z)
+}
+
+/// Outer vortex radius at normalized height `t` in `[0, 1]`.
+fn cyclone_radius(t: float) -> float {
+    0.48 + 0.92 * t + 4.45 * pow(t, 2.15)
+}
+
+/// World position on a helical streamline at height `t`, angle `theta`, and radial scale `radial_factor`.
+fn spiral_point(t: float, theta: float, radial_factor: float) -> Vec3 {
+    center = cyclone_center(t);
+    radius = cyclone_radius(t) * radial_factor;
+    v3(
+        center.x + cos(theta) * radius,
+        center.y,
+        center.z + sin(theta) * radius,
+    )
+}
+
+/// Builds a right-handed banked flight `Frame` aligned to the ascending vortex spiral.
+fn cyclone_plane_frame(
+    t: float,
+    theta: float,
+    radial_factor: float,
+    turns_rate: float,
+    scale_value: float,
+    extra_bank: float,
+    extra_pitch: float,
+) -> Frame {
+    dt = 0.004;
+    pos = spiral_point(t, theta, radial_factor);
+    pos_next = spiral_point(t + dt, theta + dt * turns_rate * 2.0 * pi, radial_factor);
+    base_forward = norm3(sub3(pos_next, pos));
+    forward = norm3(add3(base_forward, v3(0.0, extra_pitch, 0.0)));
+
+    to_center = norm3(v3(-cos(theta), 0.0, -sin(theta)));
+    world_up = v3(0.0, 1.0, 0.0);
+    bank = clamp(lerp(0.80, 0.42, t) + extra_bank, 0.22, 0.90);
+    up_hint = norm3(lerp3(world_up, to_center, bank));
+
+    right = norm3(cross3(up_hint, forward));
+    up = norm3(cross3(forward, right));
+
+    (
+        position: pos,
+        up: up,
+        right: right,
+        forward: forward,
+        scale: v3(scale_value, scale_value, scale_value),
+    )
+}
+
+// --- Iconic Airline Livery Color Functions (Linear RGB) ---
+// 0 = Air France, 1 = KLM, 2 = Lufthansa, 3 = Emirates
+
+/// Fuselage vertex paint for normalized length `t` (0=tail, 1=nose) and cross-section `sa = sin(angle)`.
+fn livery_fuselage_color(livery_id: int, t: float, sa: float) -> Color {
+    white = rgb(0.92, 0.93, 0.94);
+    belly_gray = rgb(0.68, 0.70, 0.73);
+    af_navy = rgb(0.02, 0.05, 0.20);
+    af_red = rgb(0.76, 0.04, 0.05);
+    klm_blue = rgb(0.01, 0.34, 0.66);
+    klm_navy = rgb(0.01, 0.09, 0.24);
+    lh_navy = rgb(0.02, 0.05, 0.18);
+    lh_yellow = rgb(0.92, 0.62, 0.02);
+    ek_gold = rgb(0.76, 0.56, 0.18);
+    ek_red = rgb(0.72, 0.05, 0.05);
+
+    if livery_id == 0 {
+        // Air France: crisp white fuselage, subtle navy cheatline, red nose accent band, deep navy rear-belly trim
+        belly = lerp_color(white, belly_gray, 1.0 - smoothstep(-0.42, -0.30, sa));
+        cheatline = smoothstep(-0.14, -0.09, sa) * (1.0 - smoothstep(-0.02, 0.03, sa))
+            * smoothstep(0.10, 0.14, t) * (1.0 - smoothstep(0.84, 0.88, t));
+        red_slash = smoothstep(-0.14, -0.09, sa) * (1.0 - smoothstep(-0.02, 0.03, sa))
+            * smoothstep(0.76, 0.80, t) * (1.0 - smoothstep(0.86, 0.89, t));
+        tail_navy = (1.0 - smoothstep(0.10, 0.18, t)) * smoothstep(-0.30, 0.20, sa);
+        c1 = lerp_color(belly, af_navy, cheatline);
+        c2 = lerp_color(c1, af_red, red_slash);
+        lerp_color(c2, af_navy, tail_navy * 0.85)
+    } else if livery_id == 1 {
+        // KLM: unmistakable bright azure-blue upper fuselage, crisp white belly, dark navy dividing stripe
+        blue_top = smoothstep(-0.08, -0.02, sa);
+        navy_line = smoothstep(-0.15, -0.10, sa) * (1.0 - smoothstep(-0.06, -0.01, sa));
+        c1 = lerp_color(white, klm_blue, blue_top);
+        lerp_color(c1, klm_navy, navy_line)
+    } else if livery_id == 2 {
+        // Lufthansa: glossy white fuselage, deep midnight-navy belly & swept rear section, thin gold nose accent
+        rear_sweep = 1.0 - smoothstep(0.18, 0.30, t - sa * 0.14);
+        lower_belly = 1.0 - smoothstep(-0.38, -0.28, sa);
+        gold_strip = smoothstep(-0.12, -0.07, sa) * (1.0 - smoothstep(-0.03, 0.01, sa))
+            * smoothstep(0.68, 0.72, t) * (1.0 - smoothstep(0.83, 0.87, t));
+        c1 = lerp_color(white, lh_navy, max_f(lower_belly, rear_sweep));
+        lerp_color(c1, lh_yellow, gold_strip)
+    } else {
+        // Emirates: glossy white fuselage, signature champagne-gold belly & nose/mid swoosh, crisp red stripe
+        gold_belly = 1.0 - smoothstep(-0.34, -0.24, sa);
+        red_band = smoothstep(-0.24, -0.19, sa) * (1.0 - smoothstep(-0.13, -0.08, sa))
+            * smoothstep(0.28, 0.36, t) * (1.0 - smoothstep(0.76, 0.82, t));
+        gold_front = smoothstep(0.22, 0.30, t) * (1.0 - smoothstep(0.78, 0.86, t))
+            * smoothstep(-0.28, -0.22, sa) * (1.0 - smoothstep(-0.14, -0.08, sa));
+        c1 = lerp_color(white, ek_gold, max_f(gold_belly, gold_front * 0.6));
+        lerp_color(c1, ek_red, red_band)
+    }
+}
+
+/// Vertical tail fin pattern for normalized chord `chord_t` (0=leading edge, 1=trailing edge) and height `t` (0=base, 1=tip).
+fn livery_tail_fin_color(livery_id: int, chord_t: float, t: float) -> Color {
+    white = rgb(0.92, 0.93, 0.94);
+    af_navy = rgb(0.02, 0.05, 0.20);
+    af_red = rgb(0.76, 0.04, 0.05);
+    klm_blue = rgb(0.01, 0.34, 0.66);
+    klm_navy = rgb(0.01, 0.09, 0.24);
+    lh_navy = rgb(0.02, 0.05, 0.18);
+    lh_yellow = rgb(0.94, 0.64, 0.02);
+    ek_red = rgb(0.74, 0.04, 0.04);
+    ek_green = rgb(0.02, 0.38, 0.14);
+    ek_black = rgb(0.03, 0.03, 0.04);
+
+    if livery_id == 0 {
+        // Air France: white tail with bold diagonal red swoosh and navy-blue trailing stripes
+        d = chord_t - t * 0.28;
+        red_slash = smoothstep(0.62, 0.67, d) * (1.0 - smoothstep(0.76, 0.81, d));
+        navy_stripe1 = smoothstep(0.32, 0.36, d) * (1.0 - smoothstep(0.42, 0.46, d));
+        navy_stripe2 = smoothstep(0.46, 0.50, d) * (1.0 - smoothstep(0.56, 0.60, d));
+        navy_stripe3 = smoothstep(0.18, 0.22, d) * (1.0 - smoothstep(0.28, 0.32, d));
+        navies = clamp(navy_stripe1 + navy_stripe2 + navy_stripe3, 0.0, 1.0);
+        c1 = lerp_color(white, af_navy, navies);
+        lerp_color(c1, af_red, red_slash)
+    } else if livery_id == 1 {
+        // KLM: vibrant azure-blue tail with dark navy horizontal crown bar and white/gold accent band
+        navy_band = smoothstep(0.16, 0.20, t) * (1.0 - smoothstep(0.26, 0.30, t));
+        white_crown = smoothstep(0.46, 0.50, t) * (1.0 - smoothstep(0.66, 0.70, t))
+            * smoothstep(0.28, 0.34, chord_t) * (1.0 - smoothstep(0.66, 0.72, chord_t));
+        crown_dot = smoothstep(0.68, 0.72, t) * (1.0 - smoothstep(0.78, 0.82, t))
+            * smoothstep(0.38, 0.44, chord_t) * (1.0 - smoothstep(0.56, 0.62, chord_t));
+        c1 = lerp_color(klm_blue, klm_navy, navy_band);
+        lerp_color(c1, white, clamp(white_crown + crown_dot, 0.0, 1.0))
+    } else if livery_id == 2 {
+        // Lufthansa: deep midnight-navy tail with iconic bright golden-yellow circular crane emblem
+        dc = (chord_t - 0.50) * 1.15;
+        dt = (t - 0.50) * 1.05;
+        dist = sqrt(dc * dc + dt * dt);
+        ring = smoothstep(0.26, 0.30, dist) * (1.0 - smoothstep(0.32, 0.36, dist));
+        crane_bar = smoothstep(0.48, 0.52, t + (chord_t - 0.50) * 0.35)
+            * (1.0 - smoothstep(0.55, 0.59, t + (chord_t - 0.50) * 0.35))
+            * (1.0 - smoothstep(0.24, 0.29, dist));
+        lerp_color(lh_navy, lh_yellow, clamp(ring + crane_bar, 0.0, 1.0))
+    } else {
+        // Emirates: waving UAE flag tail — vertical red hoist bar + horizontal green, white, black bands
+        wave = 0.05 * sin(chord_t * pi * 2.0);
+        tw = t + wave;
+        red_bar = 1.0 - smoothstep(0.25, 0.30, chord_t);
+        green_band = smoothstep(0.64, 0.68, tw);
+        black_band = 1.0 - smoothstep(0.32, 0.36, tw);
+        flag_body = lerp_color(lerp_color(white, ek_green, green_band), ek_black, black_band);
+        lerp_color(flag_body, ek_red, red_bar)
+    }
+}
+
+// --- Commercial Twin-Engine Jet Airliner (Canonical: +Z forward, +X right, +Y up) ---
+
+/// Airfoil half-thickness profile along normalized chord `c` in `[0, 1]` (leading edge at `0`).
+fn airfoil_half_thickness(chord_t: float) -> float {
+    t = clamp(chord_t, 0.0, 1.0);
+    0.58 * sqrt(t) * (1.0 - t) * (1.0 - 0.16 * t) + 0.008 * (1.0 - t)
+}
+
+/// Builds a swept closed airfoil-section wing or horizontal tail half.
+fn build_swept_wing_half(
+    side: float,
+    root_x: float,
+    tip_x: float,
+    root_z_center: float,
+    tip_z_center: float,
+    root_chord: float,
+    tip_chord: float,
+    root_thickness: float,
+    tip_thickness: float,
+    root_y: float,
+    tip_y: float,
+    wing_color: Color,
+    edge_color: Color,
+    res_span: int,
+    res_chord: int,
+) -> Surface {
+    gridmesh(res_u: res_chord, res_v: res_span, field: fn(u: float, t: float) -> Vertex {
+        angle = u * 2.0 * pi;
+        chord_t = 0.5 * (1.0 - cos(angle));
+        upper_sign = if sin(angle) >= 0.0 { 1.0 } else { -1.0 };
+
+        span_x = lerp(root_x, tip_x, t);
+        local_chord = lerp(root_chord, tip_chord, t);
+        local_thick = lerp(root_thickness, tip_thickness, t);
+
+        z_center = lerp(root_z_center, tip_z_center, t);
+        z = z_center + (0.5 - chord_t) * local_chord;
+
+        camber = 0.010 * local_chord * sin(chord_t * pi);
+        half_thick = local_thick * airfoil_half_thickness(chord_t) * abs(sin(angle)) * 1.45;
+        y = lerp(root_y, tip_y, t) + camber + upper_sign * half_thick;
+
+        leading_edge = 1.0 - smoothstep(0.06, 0.14, chord_t);
+        paint = lerp_color(wing_color, edge_color, leading_edge * 0.65);
+
+        (position: v3(side * span_x, y, z), color: paint)
+    })
+}
+
+/// Builds an upturned blended winglet at the wingtip.
+fn build_winglet(
+    side: float,
+    base_x: float,
+    base_y: float,
+    base_z: float,
+    height: float,
+    cant_x: float,
+    sweep_z: float,
+    color: Color,
+) -> Surface {
+    gridmesh(res_u: 10, res_v: 6, field: fn(u: float, t: float) -> Vertex {
+        angle = u * 2.0 * pi;
+        chord_t = 0.5 * (1.0 - cos(angle));
+        side_sign = if sin(angle) >= 0.0 { 1.0 } else { -1.0 };
+
+        local_chord = lerp(0.115, 0.055, t);
+        local_thick = lerp(0.014, 0.007, t);
+
+        x = side * (base_x + t * cant_x + side_sign * local_thick * airfoil_half_thickness(chord_t) * abs(sin(angle)) * 1.5);
+        y = base_y + t * height;
+        z = base_z - t * sweep_z + (0.5 - chord_t) * local_chord;
+        (position: v3(x, y, z), color: color)
+    })
+}
+
+/// Builds a tall swept airliner vertical tail fin with crisp airline artwork.
+fn build_tail_fin(
+    z_base_center: float,
+    y_base: float,
+    height: float,
+    root_chord: float,
+    tip_chord: float,
+    sweep_z: float,
+    livery_id: int,
+) -> Surface {
+    gridmesh(res_u: 22, res_v: 16, field: fn(u: float, t: float) -> Vertex {
+        angle = u * 2.0 * pi;
+        chord_t = 0.5 * (1.0 - cos(angle));
+        side_sign = if sin(angle) >= 0.0 { 1.0 } else { -1.0 };
+
+        local_chord = lerp(root_chord, tip_chord, t);
+        local_thick = lerp(0.030, 0.012, t);
+
+        y = y_base + t * height;
+        z = lerp(z_base_center, z_base_center - sweep_z, t) + (0.5 - chord_t) * local_chord;
+        x = side_sign * local_thick * airfoil_half_thickness(chord_t) * abs(sin(angle)) * 1.6;
+
+        paint = livery_tail_fin_color(livery_id, chord_t, t);
+        (position: v3(x, y, z), color: paint)
+    })
+}
+
+/// Builds a single under-wing turbofan engine nacelle + pylon.
+fn build_engine(
+    side: float,
+    cx: float,
+    cy: float,
+    cz: float,
+    nacelle_color: Color,
+    trim_color: Color,
+    chrome_color: Color,
+    dark_color: Color,
+) -> (nacelle: Surface, intake: Surface) {
+    x = side * cx;
+    body = gridmesh(res_u: 14, res_v: 10, field: fn(u: float, t: float) -> Vertex {
+        angle = (1.0 - u) * 2.0 * pi;
+        z = cz + lerp(-0.15, 0.16, t);
+        bulge = 1.0 + 0.14 * sin(t * pi) - 0.18 * (1.0 - smoothstep(0.0, 0.25, t));
+        r = 0.056 * bulge;
+        stripe = smoothstep(0.72, 0.78, t) * (1.0 - smoothstep(0.88, 0.94, t));
+        paint = lerp_color(nacelle_color, trim_color, stripe);
+        (position: v3(x + cos(angle) * r, cy + sin(angle) * r, z), color: paint)
+    });
+
+    pylon = box_mesh(
+        x - 0.012,
+        x + 0.012,
+        cy + 0.042,
+        cy + 0.095,
+        cz - 0.09,
+        cz + 0.10,
+        chrome_color,
+    );
+
+    lip = cyl_z(x, cy, cz + 0.145, cz + 0.172, 0.058, 0.053, 14, chrome_color);
+    fan_face = cyl_z(x, cy, cz + 0.135, cz + 0.148, 0.048, 0.048, 12, dark_color);
+    exhaust = cyl_z(x, cy, cz - 0.20, cz - 0.145, 0.024, 0.044, 12, dark_color);
+
+    (
+        nacelle: combine([body, pylon]),
+        intake: combine([lip, fan_face, exhaust]),
+    )
+}
+
+/// Builds a complete modern twin-engine commercial airliner facing `+Z`.
+fn build_airliner(
+    livery_id: int,
+    winglet_color: Color,
+    nacelle_color: Color,
+    nacelle_trim: Color,
+    names: LiveryNames,
+) -> Surface {
+    wing_gray = rgb(0.74, 0.76, 0.79);
+    chrome = rgb(0.78, 0.80, 0.83);
+    dark_glass = rgb(0.05, 0.09, 0.15);
+
+    fuselage = gridmesh(res_u: 24, res_v: 24, field: fn(u: float, t: float) -> Vertex {
+        angle = u * 2.0 * pi;
+        z = lerp(-0.96, 0.86, t);
+
+        nose_t = clamp((t - 0.81) / 0.19, 0.0, 1.0);
+        nose_scale = sqrt(max_f(0.002, 1.0 - pow(nose_t, 2.05)));
+        tail_t = clamp(t / 0.26, 0.0, 1.0);
+        tail_scale = lerp(0.16, 1.0, smoothstep(0.0, 1.0, tail_t));
+
+        radius_x = 0.114 * nose_scale * tail_scale;
+        radius_y = 0.122 * nose_scale * lerp(0.20, 1.0, smoothstep(0.0, 1.0, tail_t));
+        y_center = lerp(0.072, 0.0, smoothstep(0.0, 0.26, t)) - 0.022 * pow(nose_t, 1.8);
+
+        ca = cos(angle);
+        sa = sin(angle);
+        paint = livery_fuselage_color(livery_id, t, sa);
+
+        (position: v3(ca * radius_x, y_center + sa * radius_y, z), color: paint)
+    }) |> material(
+        roughness: 0.20,
+        metallic: 0.12,
+        clearcoat: 0.88,
+        clearcoat_roughness: 0.10,
+        name: names.fuselage,
+    );
+
+    cockpit = gridmesh(res_u: 14, res_v: 6, field: fn(u: float, t: float) -> Vertex {
+        angle = lerp(-0.36 * pi, 0.36 * pi, u);
+        z = lerp(0.66, 0.77, t);
+        nose_t = clamp((z - 0.52) / 0.34, 0.0, 1.0);
+        r = 0.118 * sqrt(max_f(0.02, 1.0 - pow(nose_t, 2.05)));
+        x = sin(angle) * r * 0.96;
+        y = 0.036 + cos(angle) * 0.032 + (1.0 - t) * 0.018;
+        (position: v3(x, y, z), color: dark_glass)
+    });
+
+    window_row = fn(side: float) -> Surface {
+        combine(range(0, 12) |>> fn(w: int) -> Surface {
+            wz = lerp(-0.42, 0.52, w / 11.0);
+            box_mesh(side * 0.108, side * 0.118, 0.018, 0.044, wz - 0.014, wz + 0.014, dark_glass)
+        })
+    };
+    windows = combine([cockpit, window_row(1.0), window_row(-1.0)])
+        |> material(roughness: 0.06, metallic: 0.25, clearcoat: 1.0, name: names.windows);
+
+    wings = combine([
+        build_swept_wing_half(1.0, 0.08, 0.96, 0.06, -0.32, 0.34, 0.115, 0.058, 0.022, -0.042, 0.042, wing_gray, chrome, 10, 14),
+        build_swept_wing_half(-1.0, 0.08, 0.96, 0.06, -0.32, 0.34, 0.115, 0.058, 0.022, -0.042, 0.042, wing_gray, chrome, 10, 14),
+    ]) |> material(roughness: 0.30, metallic: 0.28, clearcoat: 0.55, name: names.wings);
+
+    winglets = combine([
+        build_winglet(1.0, 0.96, 0.042, -0.32, 0.16, 0.035, 0.075, winglet_color),
+        build_winglet(-1.0, 0.96, 0.042, -0.32, 0.16, 0.035, 0.075, winglet_color),
+    ]) |> material(roughness: 0.22, metallic: 0.16, clearcoat: 0.85, name: names.winglets);
+
+    tailplane = combine([
+        build_swept_wing_half(1.0, 0.03, 0.36, -0.78, -0.94, 0.17, 0.075, 0.028, 0.012, 0.065, 0.095, wing_gray, chrome, 5, 10),
+        build_swept_wing_half(-1.0, 0.03, 0.36, -0.78, -0.94, 0.17, 0.075, 0.028, 0.012, 0.065, 0.095, wing_gray, chrome, 5, 10),
+    ]) |> material(roughness: 0.30, metallic: 0.28, name: names.tailplane);
+
+    fin = build_tail_fin(-0.78, 0.07, 0.40, 0.29, 0.125, 0.18, livery_id)
+        |> material(
+            roughness: 0.20,
+            metallic: 0.14,
+            clearcoat: 0.88,
+            clearcoat_roughness: 0.10,
+            name: names.fin,
+        );
+
+    eng_r = build_engine(1.0, 0.34, -0.095, 0.06, nacelle_color, nacelle_trim, chrome, dark_glass);
+    eng_l = build_engine(-1.0, 0.34, -0.095, 0.06, nacelle_color, nacelle_trim, chrome, dark_glass);
+    nacelles = combine([eng_r.nacelle, eng_l.nacelle])
+        |> material(roughness: 0.22, metallic: 0.24, clearcoat: 0.82, name: names.nacelles);
+    intakes = combine([eng_r.intake, eng_l.intake])
+        |> material(roughness: 0.18, metallic: 0.88, name: names.intake);
+
+    combine([fuselage, windows, wings, winglets, tailplane, fin, nacelles, intakes])
+}
+
+// --- Eggs Laid by the Very Bottommost Airliners ---
+
+fn build_egg(shell_color: Color, spot_color: Color, name: string) -> Surface {
+    gridmesh(res_u: 18, res_v: 14, field: fn(u: float, v: float) -> Vertex {
+        angle = (1.0 - u) * 2.0 * pi;
+        phi = (v - 0.5) * pi;
+        sin_p = sin(phi);
+        cos_p = cos(phi);
+
+        taper = 1.0 - 0.22 * sin_p;
+        radius_xz = 0.72 * cos_p * taper;
+        y = sin_p * 1.00;
+        x = cos(angle) * radius_xz;
+        z = sin(angle) * radius_xz;
+
+        speck_wave = sin(angle * 7.0 + sin_p * 9.0) * cos(angle * 5.0 - sin_p * 11.0);
+        speck = smoothstep(0.68, 0.88, speck_wave);
+        color = lerp_color(shell_color, spot_color, speck * 0.35);
+
+        (position: v3(x, y, z), color: color)
+    }) |> material(
+        roughness: 0.38,
+        metallic: 0.0,
+        clearcoat: 0.22,
+        clearcoat_roughness: 0.35,
+        name: name,
+    )
+}
+
+fn egg_frame(pos: Vec3, scale_value: float, tilt_x: float, tilt_z: float) -> Frame {
+    up = norm3(rot3_z(rot3_x(v3(0.0, 1.0, 0.0), tilt_x), tilt_z));
+    forward_hint = norm3(rot3_z(rot3_x(v3(0.0, 0.0, 1.0), tilt_x), tilt_z));
+    right = norm3(cross3(up, forward_hint));
+    forward = norm3(cross3(right, up));
+    (
+        position: pos,
+        up: up,
+        right: right,
+        forward: forward,
+        scale: v3(scale_value, scale_value, scale_value),
+    )
+}
+
+// --- Assembly ---
+
+fn main(seed: int) -> Surface {
+    air_france = build_airliner(
+        0,
+        rgb(0.76, 0.04, 0.05),
+        rgb(0.92, 0.93, 0.94),
+        rgb(0.02, 0.05, 0.20),
+        (
+            fuselage: "af_fuselage",
+            windows: "af_windows",
+            wings: "af_wings",
+            winglets: "af_winglets",
+            tailplane: "af_tailplane",
+            fin: "af_fin",
+            nacelles: "af_nacelles",
+            intake: "af_intake",
+        ),
+    );
+    klm = build_airliner(
+        1,
+        rgb(0.01, 0.34, 0.66),
+        rgb(0.01, 0.34, 0.66),
+        rgb(0.01, 0.09, 0.24),
+        (
+            fuselage: "klm_fuselage",
+            windows: "klm_windows",
+            wings: "klm_wings",
+            winglets: "klm_winglets",
+            tailplane: "klm_tailplane",
+            fin: "klm_fin",
+            nacelles: "klm_nacelles",
+            intake: "klm_intake",
+        ),
+    );
+    lufthansa = build_airliner(
+        2,
+        rgb(0.02, 0.05, 0.18),
+        rgb(0.02, 0.05, 0.18),
+        rgb(0.94, 0.64, 0.02),
+        (
+            fuselage: "lh_fuselage",
+            windows: "lh_windows",
+            wings: "lh_wings",
+            winglets: "lh_winglets",
+            tailplane: "lh_tailplane",
+            fin: "lh_fin",
+            nacelles: "lh_nacelles",
+            intake: "lh_intake",
+        ),
+    );
+    emirates = build_airliner(
+        3,
+        rgb(0.74, 0.04, 0.04),
+        rgb(0.76, 0.56, 0.18),
+        rgb(0.74, 0.04, 0.04),
+        (
+            fuselage: "ek_fuselage",
+            windows: "ek_windows",
+            wings: "ek_wings",
+            winglets: "ek_winglets",
+            tailplane: "ek_tailplane",
+            fin: "ek_fin",
+            nacelles: "ek_nacelles",
+            intake: "ek_intake",
+        ),
+    );
+
+    // 224 airliners total (56 per airline) forming the complete funnel silhouette
+    planes_per_bucket = 56;
+    plane_count = planes_per_bucket * 4;
+    arm_count = 4.0;
+    turns_rate = 3.25;
+
+    make_bucket = fn(bucket_index: int) -> [Frame] {
+        range(0, planes_per_bucket) |>> fn(k: int) -> Frame {
+            i = k * 4 + bucket_index;
+            u = (i + 0.5) / plane_count;
+            jitter_t = (rand(seed, i, 1, 0) - 0.5) * 0.022;
+            t = clamp(0.02 + 0.96 * pow(u, 0.72) + jitter_t, 0.015, 0.99);
+
+            arm_index = i % 4;
+            arm_angle = arm_index * (2.0 * pi / arm_count);
+            theta = arm_angle + t * turns_rate * 2.0 * pi + (rand(seed, i, 2, 0) - 0.5) * 0.58;
+
+            peel = if rand(seed, i, 6, 0) > 0.86 { 0.18 * t } else { 0.0 };
+            radial_factor = 0.86 + (rand(seed, i, 3, 0) - 0.5) * 0.34 + peel;
+
+            plane_scale = lerp(0.50, 1.04, pow(t, 0.78)) * (0.86 + rand(seed, i, 4, 0) * 0.28);
+            extra_bank = (rand(seed, i, 5, 0) - 0.5) * 0.20;
+            extra_pitch = (rand(seed, i, 7, 0) - 0.5) * 0.10;
+            cyclone_plane_frame(t, theta, radial_factor, turns_rate, plane_scale, extra_bank, extra_pitch)
+        }
+    };
+
+    // --- Eggs laid ONLY by the very bottommost airliners (indices 0..5) ---
+    egg_cream = build_egg(rgb(0.92, 0.86, 0.72), rgb(0.68, 0.52, 0.36), "egg_cream");
+    egg_warm = build_egg(rgb(0.88, 0.74, 0.56), rgb(0.56, 0.38, 0.24), "egg_warm");
+    egg_cream_ground = build_egg(rgb(0.92, 0.86, 0.72), rgb(0.68, 0.52, 0.36), "egg_cream_ground");
+    egg_warm_ground = build_egg(rgb(0.88, 0.74, 0.56), rgb(0.56, 0.38, 0.24), "egg_warm_ground");
+
+    make_egg_bucket = fn(bucket_index: int) -> [Frame] {
+        range(0, 6) |>> fn(n: int) -> Frame {
+            egg_step = n % 2;
+            pair_idx = (n - egg_step) / 2;
+            i = int(pair_idx) * 2 + bucket_index;
+
+            u = (i + 0.5) / plane_count;
+            jitter_t = (rand(seed, i, 1, 0) - 0.5) * 0.022;
+            t = clamp(0.02 + 0.96 * pow(u, 0.72) + jitter_t, 0.015, 0.99);
+            arm_index = i % 4;
+            arm_angle = arm_index * (2.0 * pi / arm_count);
+            theta = arm_angle + t * turns_rate * 2.0 * pi + (rand(seed, i, 2, 0) - 0.5) * 0.58;
+            peel = if rand(seed, i, 6, 0) > 0.86 { 0.18 * t } else { 0.0 };
+            radial_factor = 0.86 + (rand(seed, i, 3, 0) - 0.5) * 0.34 + peel;
+            plane_scale = lerp(0.50, 1.04, pow(t, 0.78)) * (0.86 + rand(seed, i, 4, 0) * 0.28);
+            extra_bank = (rand(seed, i, 5, 0) - 0.5) * 0.20;
+            extra_pitch = (rand(seed, i, 7, 0) - 0.5) * 0.10;
+            pf = cyclone_plane_frame(t, theta, radial_factor, turns_rate, plane_scale, extra_bank, extra_pitch);
+
+            drop_y = 0.14 + egg_step * 0.32;
+            trail_back = 0.26 * plane_scale + egg_step * 0.12;
+            raw_pos = add3(
+                pf.position,
+                add3(
+                    scale3(pf.forward, -trail_back),
+                    v3(0.0, -drop_y, 0.0),
+                ),
+            );
+            egg_pos = v3(raw_pos.x, max_f(0.11, raw_pos.y), raw_pos.z);
+            egg_scale = (0.14 + (rand(seed, i, 8 + egg_step, 0) - 0.5) * 0.02) * (0.85 + 0.35 * plane_scale);
+            tilt_x = (rand(seed, i, 11 + egg_step, 0) - 0.5) * (0.25 + egg_step * 0.40);
+            tilt_z = (rand(seed, i, 14 + egg_step, 0) - 0.5) * (0.25 + egg_step * 0.40);
+            egg_frame(egg_pos, egg_scale, tilt_x, tilt_z)
+        }
+    };
+
+    make_ground_eggs = fn(count: int, seed_offset: int) -> [Frame] {
+        base_c = cyclone_center(0.0);
+        range(0, count) |>> fn(g: int) -> Frame {
+            ang = g * 2.39996 + seed_offset * 1.1;
+            rad = 0.15 + sqrt((g + 0.5) / count) * 0.55;
+            egg_scale = 0.13 + rand(seed, g + seed_offset, 20, 0) * 0.03;
+            pos = v3(base_c.x + cos(ang) * rad, egg_scale * 0.72, base_c.z + sin(ang) * rad);
+            tilt_x = (rand(seed, g + seed_offset, 21, 0) - 0.5) * 0.9;
+            tilt_z = (rand(seed, g + seed_offset, 22, 0) - 0.5) * 0.9;
+            egg_frame(pos, egg_scale, tilt_x, tilt_z)
+        }
+    };
+
+    combine([
+        instance(air_france, make_bucket(0)),
+        instance(klm, make_bucket(1)),
+        instance(lufthansa, make_bucket(2)),
+        instance(emirates, make_bucket(3)),
+        instance(egg_cream, make_egg_bucket(0)),
+        instance(egg_warm, make_egg_bucket(1)),
+        instance(egg_cream_ground, make_ground_eggs(2, 0)),
+        instance(egg_warm_ground, make_ground_eggs(2, 100)),
+    ])
+}

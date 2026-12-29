@@ -1,0 +1,660 @@
+#!/usr/bin/env -S ulam common.ulam loft.ulam armor.ulam arm_armor.ulam
+// Ice-Crystal Arm Armor (matching examples/armor.ulam, leg_armor.ulam, aquarius_helmet.ulam)
+// Full articulated harness:
+//   - Fitted quilted gambeson arm sleeve (ArmGambeson)
+//   - 2-lame overlapping rerebraces / upper-arm plates (zone: "arm_rerebrace")
+//   - Sculpted pointed gothic couters / elbow guards with lateral winged fins + cyan glow crest (zone: "arm_couter")
+//   - Full tapered dorsal & ventral vambraces / forearm guards (zone: "arm_vambrace")
+//   - Articulated 2-lame dorsal gauntlets / hand plates (zone: "arm_gauntlet")
+//   - Dark slate-steel wrist cuffs, inner straps, buckles, and rivets (ArmDarkSteel / ArmStraps / ArmBuckles / ArmRivets)
+//
+// Canonical object-space coordinates (meters): +Y up, +Z forward, +X left arm.
+// Aligned directly to skeleton_joints() in examples/skeleton_flesh.ulam.
+
+type ArmFrame = (
+    p0: Vec3,
+    p1: Vec3,
+    axis: Vec3,
+    outward: Vec3,
+    perp: Vec3,
+    length: float,
+);
+
+// Constructs a clean orthonormal frame along a bone segment from `p0` to `p1`.
+// `outward` points generally laterally away from the torso (`+sign * X`, biased perpendicular to `axis`).
+fn make_arm_frame(p0: Vec3, p1: Vec3, hint_out: Vec3) -> ArmFrame {
+    d = sub3(p1, p0);
+    length = len3(d);
+    axis = scale3(d, 1.0 / max_f(length, 0.0001));
+    proj = dot3(hint_out, axis);
+    out_raw = sub3(hint_out, scale3(axis, proj));
+    outward = norm3(out_raw);
+    perp = norm3(cross3(axis, outward));
+    (p0: p0, p1: p1, axis: axis, outward: outward, perp: perp, length: length)
+}
+
+fn upper_arm_frame(sign: float) -> ArmFrame {
+    make_arm_frame(
+        v3(sign * 0.203, 1.484, -0.022),
+        v3(sign * 0.398, 1.269, -0.015),
+        v3(sign * 1.0, 0.2, -0.15),
+    )
+}
+
+fn forearm_frame(sign: float) -> ArmFrame {
+    make_arm_frame(
+        v3(sign * 0.398, 1.269, -0.015),
+        v3(sign * 0.532, 1.139, 0.176),
+        v3(sign * 0.85, 0.25, -0.35),
+    )
+}
+
+fn hand_frame(sign: float) -> ArmFrame {
+    wrist = v3(sign * 0.532, 1.139, 0.176);
+    hand_end = add3(wrist, scale3(norm3(v3(sign * 0.48, -0.78, 0.40)), 0.105));
+    make_arm_frame(wrist, hand_end, v3(sign * 0.82, 0.35, -0.15))
+}
+
+// Evaluates a point and outward normal around an arm segment frame at normalized length `t` and angle `ang`.
+// `ang = 0` points along `frame.outward` (outer/lateral side), `pi` points inward toward the torso.
+fn arm_cyl_point(frame: ArmFrame, t: float, ang: float, radius: float) -> (position: Vec3, normal: Vec3) {
+    center = lerp3(frame.p0, frame.p1, t);
+    radial = add3(scale3(frame.outward, cos(ang)), scale3(frame.perp, sin(ang)));
+    (position: add3(center, scale3(radial, radius)), normal: norm3(radial))
+}
+
+fn upper_arm_radius(t: float) -> float {
+    lerp(0.068, 0.056, smoothstep(0.18, 0.96, t))
+}
+
+fn forearm_radius(t: float) -> float {
+    swell = bump(t, 0.28, 0.34) * 0.005;
+    lerp(0.040, 0.031, smoothstep(0.08, 0.96, t)) + swell
+}
+
+// Structured gem-cut crystal facets for all arm armor zones, reusing armor.ulam helpers.
+fn eval_arm_crystal_facet(zone: string, p: Vec3) -> (id: int, edge_dist: float, shade: float) {
+    ax = abs(p.x);
+    if zone == "arm_rerebrace" {
+        swept_chevron_facet(ax, p.y * 0.90 + p.z * 0.30, 3100, 0.56, 0.042)
+    } else if zone == "arm_couter" {
+        apex_plane_facet(ax - 0.398, (p.y - 1.269) * 1.2, 3200, 5, 0.35, sub_ring_radius: 0.040)
+    } else if zone == "arm_vambrace" {
+        swept_chevron_facet(ax, p.y + p.z * 0.65, 3300, 0.48, 0.040)
+    } else if zone == "arm_gauntlet" {
+        band_plane_facet(p.z, p.y - 1.12, 3400, 0.034, 0.28)
+    } else {
+        swept_chevron_facet(ax, p.y, 3500, 0.50, 0.040)
+    }
+}
+
+// Builds a compact arm strap buckle with explicit position, outward normal, and wrap tangent.
+fn build_arm_buckle(
+    pos: Vec3,
+    normal: Vec3,
+    tangent: Vec3,
+    half_w: float,
+    half_h: float,
+    buckle_color: Color,
+    keeper_color: Color,
+) -> (hardware: Surface, keeper: Surface) {
+    n = norm3(normal);
+    t = norm3(sub3(tangent, scale3(n, dot3(tangent, n))));
+    b = norm3(cross3(n, t));
+    c = add3(pos, scale3(n, 0.0032));
+    mk = fn(at: float, ab: float) -> (position: Vec3, normal: Vec3, uv: uv) {
+        (position: add3(c, add3(scale3(t, at), scale3(b, ab))), normal: n, uv: (u: 0.5, v: 0.5))
+    };
+    frame_loop = (
+        points: [
+            mk(-half_w, -half_h),
+            mk(half_w, -half_h),
+            mk(half_w, half_h),
+            mk(-half_w, half_h),
+        ],
+        closed: true,
+    );
+    frame = sweep_rail(frame_loop, chamfered_bar(0.0022, 0.0032, bevel: 0.0009), res_v: 16, offset: 0.0, solid: true, color: buckle_color);
+    keeper_loop = (
+        points: [mk(-half_w * 1.4, -half_h * 1.1), mk(-half_w * 1.4, half_h * 1.1)],
+        closed: false,
+    );
+    keeper = sweep_rail(keeper_loop, chamfered_bar(0.0024, 0.0024, bevel: 0.0006), res_v: 4, offset: 0.0008, solid: true, color: keeper_color);
+    (hardware: frame, keeper: keeper)
+}
+
+// --- 1. Fitted Quilted Gambeson Arm Under-Sleeves ---
+
+fn build_arm_gambeson(color: Color) -> Surface {
+    build_side = fn(sign: float) -> Surface {
+        uf = upper_arm_frame(sign);
+        ff = forearm_frame(sign);
+        upper_sleeve = [
+            (
+                field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                    ang = u * 2.0 * pi;
+                    tt = lerp(0.18, 0.99, t);
+                    pt = arm_cyl_point(uf, tt, ang, upper_arm_radius(tt) + 0.004);
+                    (position: pt.position, color: color)
+                },
+                res_v: 14,
+                v0: 0.0,
+                v1: 1.0,
+                crease: false,
+                u_closed: true,
+                zone: "arm_gambeson",
+            ),
+        ] |> bandmesh(res_u: 24) |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface };
+
+        fore_sleeve = [
+            (
+                field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                    ang = u * 2.0 * pi;
+                    tt = lerp(0.02, 0.96, t);
+                    pt = arm_cyl_point(ff, tt, ang, forearm_radius(tt) + 0.0035);
+                    (position: pt.position, color: color)
+                },
+                res_v: 14,
+                v0: 0.0,
+                v1: 1.0,
+                crease: false,
+                u_closed: true,
+                zone: "arm_gambeson",
+            ),
+        ] |> bandmesh(res_u: 24) |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface };
+
+        combine([upper_sleeve, fore_sleeve])
+    };
+    combine([build_side(1.0), build_side(-1.0)])
+}
+
+// --- 2. Rerebraces (2-Lame Upper Arm Plates) ---
+
+fn build_rerebraces(plate_color: Color, strap_color: Color, buckle_color: Color) -> (plates: Surface, straps: Surface, buckles: Surface) {
+    build_side = fn(sign: float) -> (plates: Surface, straps: Surface, buckles: Surface) {
+        uf = upper_arm_frame(sign);
+        lames = [0, 1] |>> fn(i: int) -> Surface {
+            t_start = 0.24 + i * 0.24;
+            t_end = t_start + 0.34;
+            lift = (1 - i) * 0.0035;
+            [
+                (
+                    field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                        s = (u - 0.5) * 2.0; // [-1, 1] across outer hemisphere
+                        ang = s * 2.15;
+                        // Subtle gothic V-point pointing toward elbow along outer arm centerline
+                        v_ext = (1.0 - abs(s)) * 0.055 * t;
+                        tt = lerp(t_start, t_end, t) + v_ext;
+                        r_base = upper_arm_radius(clamp(tt, 0.0, 1.0)) + 0.012 + lift;
+                        keel = max_f(0.0, 1.0 - abs(s) * 2.8) * 0.008;
+                        flare = t * 0.004;
+                        pt = arm_cyl_point(uf, tt, ang, r_base + keel + flare);
+                        (position: pt.position, color: plate_color)
+                    },
+                    res_v: 8,
+                    v0: 0.0,
+                    v1: 1.0,
+                    crease: false,
+                    u_closed: false,
+                    zone: "arm_rerebrace",
+                ),
+            ] |> bandmesh(res_u: 18)
+              |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+              |> solidify(thickness: 0.005, center: 0.0, bevel: 0.0012)
+        };
+
+        // Inner leather fastening strap securing the rerebrace around the bicep
+        s_t = 0.56;
+        strap = [
+            (
+                field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                    ang = lerp(1.65, 2.0 * pi - 1.65, u);
+                    tt = s_t + (t - 0.5) * 0.065;
+                    pt = arm_cyl_point(uf, tt, ang, upper_arm_radius(s_t) + 0.0075);
+                    (position: pt.position, color: strap_color)
+                },
+                res_v: 3,
+                v0: 0.0,
+                v1: 1.0,
+                crease: false,
+                u_closed: false,
+                zone: "arm_strap",
+            ),
+        ] |> bandmesh(res_u: 14)
+          |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+          |> solidify(thickness: 0.003, center: 0.0, bevel: 0.0008);
+
+        b_pt = arm_cyl_point(uf, s_t, 2.35, upper_arm_radius(s_t) + 0.0105);
+        b_next = arm_cyl_point(uf, s_t, 2.45, upper_arm_radius(s_t) + 0.0105);
+        b = build_arm_buckle(b_pt.position, b_pt.normal, sub3(b_next.position, b_pt.position), 0.0065, 0.0085, buckle_color, strap_color);
+
+        (plates: combine(lames), straps: combine([strap, b.keeper]), buckles: b.hardware)
+    };
+
+    l = build_side(1.0);
+    r = build_side(-1.0);
+    (
+        plates: combine([l.plates, r.plates]),
+        straps: combine([l.straps, r.straps]),
+        buckles: combine([l.buckles, r.buckles]),
+    )
+}
+
+// --- 3. Sculpted Pointed Couters (Elbow Guards + Lateral Wing Fans + Glow Crest) ---
+
+fn build_couters(plate_color: Color, rivet_color: Color) -> (plates: Surface, glow: Surface, rivets: Surface) {
+    build_side = fn(sign: float) -> (plates: Surface, glow: Surface, rivets: Surface) {
+        uf = upper_arm_frame(sign);
+        ff = forearm_frame(sign);
+        elbow = v3(sign * 0.398, 1.269, -0.015);
+        axis = norm3(add3(uf.axis, ff.axis));
+        out_raw = sub3(v3(sign * 1.0, 0.15, -0.25), scale3(axis, dot3(v3(sign * 1.0, 0.15, -0.25), axis)));
+        outward = norm3(out_raw);
+        perp = norm3(cross3(axis, outward));
+        ef = (p0: elbow, p1: add3(elbow, axis), axis: axis, outward: outward, perp: perp, length: 1.0);
+
+        // Pointed gothic dome cup wrapping outer elbow point
+        cup = [
+            (
+                field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                    s = (u - 0.5) * 2.0; // [-1, 1]
+                    tv = (t - 0.5) * 2.0; // [-1, 1]
+                    ang = s * 1.65;
+                    span = 0.056 - abs(s) * 0.018;
+                    dome = (1.0 - s * s * 0.80) * (1.0 - tv * tv * 0.78);
+                    keel = max_f(0.0, 1.0 - abs(s) * 2.8) * (1.0 - abs(tv) * 0.5) * 0.013;
+                    r = 0.044 + dome * 0.020 + keel;
+                    c = add3(elbow, scale3(axis, tv * span));
+                    radial = add3(scale3(outward, cos(ang)), scale3(perp, sin(ang)));
+                    (position: add3(c, scale3(radial, r)), color: plate_color)
+                },
+                res_v: 10,
+                v0: 0.0,
+                v1: 1.0,
+                crease: false,
+                u_closed: false,
+                zone: "arm_couter",
+            ),
+        ] |> bandmesh(res_u: 18)
+          |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+          |> solidify(thickness: 0.0055, center: 0.0, bevel: 0.0014);
+
+        // Flared lateral gothic wing fin sweeping outward from elbow hinge
+        wing = [
+            (
+                field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                    ang = lerp(-0.55, 0.55, t);
+                    h_half = (0.036 + sin(u * pi) * 0.012) * (1.0 - pow(u, 1.4) * 0.72);
+                    along = lerp(-h_half, h_half, t);
+                    flare = 0.048 + sin(u * pi * 0.85) * 0.036;
+                    c = add3(elbow, scale3(axis, along));
+                    radial = add3(scale3(outward, cos(ang)), scale3(perp, sin(ang)));
+                    (position: add3(c, scale3(radial, flare)), color: plate_color)
+                },
+                res_v: 8,
+                v0: 0.0,
+                v1: 1.0,
+                crease: false,
+                u_closed: false,
+                zone: "arm_couter",
+            ),
+        ] |> bandmesh(res_u: 12)
+          |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+          |> solidify(thickness: 0.0048, center: 0.0, bevel: 0.0012);
+
+        // Symmetric glowing cyan diamond crest on the couter elbow prow
+        glow_slit = [
+            (
+                field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                    s = (u - 0.5) * 2.0;
+                    tv = (t - 0.5) * 2.0;
+                    w = 0.0048 * (1.0 - abs(tv));
+                    c = add3(elbow, scale3(axis, tv * 0.018));
+                    p = add3(c, add3(scale3(outward, 0.072 - tv * tv * 0.004), scale3(perp, sign * s * w)));
+                    (position: p, color: rgb(0.55, 0.90, 1.00))
+                },
+                res_v: 6,
+                v0: 0.0,
+                v1: 1.0,
+                crease: false,
+                u_closed: false,
+                zone: "arm_glow",
+            ),
+        ] |> bandmesh(res_u: 6)
+          |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+          |> solidify(thickness: 0.003, center: 0.5, bevel: 0.0005);
+
+        // Hinge rivets on elbow cup sides
+        r1 = add3(elbow, add3(scale3(perp, 0.044), scale3(outward, 0.022)));
+        r2 = add3(elbow, add3(scale3(perp, -0.044), scale3(outward, 0.022)));
+        rivs = combine([
+            build_rivet_dome(r1, perp, 0.0034, 0.0020, rivet_color),
+            build_rivet_dome(r2, scale3(perp, -1.0), 0.0034, 0.0020, rivet_color),
+        ]);
+
+        (plates: combine([cup, wing]), glow: glow_slit, rivets: rivs)
+    };
+
+    l = build_side(1.0);
+    r = build_side(-1.0);
+    (
+        plates: combine([l.plates, r.plates]),
+        glow: combine([l.glow, r.glow]),
+        rivets: combine([l.rivets, r.rivets]),
+    )
+}
+
+// --- 4. Tapered Dorsal & Ventral Vambraces (Forearm Armor) ---
+
+fn build_vambraces(plate_color: Color, trim_color: Color, strap_color: Color, buckle_color: Color) -> (plates: Surface, trim: Surface, straps: Surface, buckles: Surface) {
+    build_side = fn(sign: float) -> (plates: Surface, trim: Surface, straps: Surface, buckles: Surface) {
+        ff = forearm_frame(sign);
+
+        // Outer dorsal forearm crystal shell with sharp longitudinal keel
+        outer_shell = [
+            (
+                field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                    s = (u - 0.5) * 2.0;
+                    ang = s * 1.72;
+                    tt = lerp(0.08, 0.96, t);
+                    r_base = forearm_radius(tt) + 0.0085;
+                    keel = max_f(0.0, 1.0 - abs(s) * 2.8) * 0.009;
+                    cuff_flare = pow(max_f(0.0, t - 0.72) / 0.28, 1.6) * 0.005;
+                    pt = arm_cyl_point(ff, tt, ang, r_base + keel + cuff_flare);
+                    (position: pt.position, color: plate_color)
+                },
+                res_v: 14,
+                v0: 0.0,
+                v1: 1.0,
+                crease: false,
+                u_closed: false,
+                zone: "arm_vambrace",
+            ),
+        ] |> bandmesh(res_u: 18)
+          |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+          |> solidify(thickness: 0.005, center: 0.0, bevel: 0.0012);
+
+        // Inner ventral forearm crystal shell so forearm reads armored 360°
+        inner_shell = [
+            (
+                field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                    s = (u - 0.5) * 2.0;
+                    ang = pi + s * 1.38;
+                    tt = lerp(0.14, 0.92, t);
+                    r_base = forearm_radius(tt) + 0.007;
+                    pt = arm_cyl_point(ff, tt, ang, r_base);
+                    (position: pt.position, color: plate_color)
+                },
+                res_v: 12,
+                v0: 0.0,
+                v1: 1.0,
+                crease: false,
+                u_closed: false,
+                zone: "arm_vambrace",
+            ),
+        ] |> bandmesh(res_u: 14)
+          |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+          |> solidify(thickness: 0.0045, center: 0.0, bevel: 0.0010);
+
+        // Dark-steel flared wrist collar cuff
+        wrist_cuff = [
+            (
+                field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                    ang = u * 2.0 * pi;
+                    tt = lerp(0.90, 0.99, t);
+                    pt = arm_cyl_point(ff, tt, ang, forearm_radius(tt) + 0.0115);
+                    (position: pt.position, color: trim_color)
+                },
+                res_v: 3,
+                v0: 0.0,
+                v1: 1.0,
+                crease: false,
+                u_closed: true,
+                zone: "arm_wrist_cuff",
+            ),
+        ] |> bandmesh(res_u: 24)
+          |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+          |> solidify(thickness: 0.004, center: 0.0, bevel: 0.0010);
+
+        // Forearm fastening straps with small lateral steel buckles
+        strap_ts = [0.32, 0.72];
+        strap_list = strap_ts |>> fn(st: float) -> (strap: Surface, buckle: Surface) {
+            strap = [
+                (
+                    field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                        ang = lerp(1.35, 2.0 * pi - 1.35, u);
+                        tt = st + (t - 0.5) * 0.060;
+                        pt = arm_cyl_point(ff, tt, ang, forearm_radius(st) + 0.0105);
+                        (position: pt.position, color: strap_color)
+                    },
+                    res_v: 3,
+                    v0: 0.0,
+                    v1: 1.0,
+                    crease: false,
+                    u_closed: false,
+                    zone: "arm_strap",
+                ),
+            ] |> bandmesh(res_u: 12)
+              |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+              |> solidify(thickness: 0.003, center: 0.0, bevel: 0.0007);
+
+            b_pt = arm_cyl_point(ff, st, 2.15, forearm_radius(st) + 0.013);
+            b_next = arm_cyl_point(ff, st, 2.26, forearm_radius(st) + 0.013);
+            b = build_arm_buckle(b_pt.position, b_pt.normal, sub3(b_next.position, b_pt.position), 0.0055, 0.0072, buckle_color, strap_color);
+            (strap: combine([strap, b.keeper]), buckle: b.hardware)
+        };
+
+        (
+            plates: combine([outer_shell, inner_shell]),
+            trim: wrist_cuff,
+            straps: combine(strap_list |>> fn(s: (strap: Surface, buckle: Surface)) -> Surface { s.strap }),
+            buckles: combine(strap_list |>> fn(s: (strap: Surface, buckle: Surface)) -> Surface { s.buckle }),
+        )
+    };
+
+    l = build_side(1.0);
+    r = build_side(-1.0);
+    (
+        plates: combine([l.plates, r.plates]),
+        trim: combine([l.trim, r.trim]),
+        straps: combine([l.straps, r.straps]),
+        buckles: combine([l.buckles, r.buckles]),
+    )
+}
+
+// --- 5. Articulated 2-Lame Dorsal Gauntlets (Hand Plates) ---
+
+fn build_gauntlets(plate_color: Color, rivet_color: Color) -> (plates: Surface, rivets: Surface) {
+    build_side = fn(sign: float) -> (plates: Surface, rivets: Surface) {
+        hf = hand_frame(sign);
+        lames = [0, 1] |>> fn(i: int) -> Surface {
+            t_start = 0.02 + i * 0.36;
+            t_end = t_start + 0.44;
+            lift = (1 - i) * 0.003;
+            [
+                (
+                    field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                        s = (u - 0.5) * 2.0; // [-1, 1] across dorsal back of hand
+                        ang = s * 1.15;
+                        // Sleek forward gothic point over the knuckles
+                        point = (1.0 - abs(s)) * 0.14 * t;
+                        tt = lerp(t_start, t_end, t) + point;
+                        r_base = lerp(0.032, 0.042, smoothstep(0.0, 0.85, tt)) + lift;
+                        ridge = (1.0 - abs(s)) * 0.006;
+                        pt = arm_cyl_point(hf, tt, ang, r_base + ridge);
+                        (position: pt.position, color: plate_color)
+                    },
+                    res_v: 6,
+                    v0: 0.0,
+                    v1: 1.0,
+                    crease: false,
+                    u_closed: false,
+                    zone: "arm_gauntlet",
+                ),
+            ] |> bandmesh(res_u: 12)
+              |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+              |> solidify(thickness: 0.0042, center: 0.0, bevel: 0.0010)
+        };
+
+        r1 = arm_cyl_point(hf, 0.25, 0.95, 0.038);
+        r2 = arm_cyl_point(hf, 0.25, -0.95, 0.038);
+        rivs = combine([
+            build_rivet_dome(r1.position, r1.normal, 0.0030, 0.0018, rivet_color),
+            build_rivet_dome(r2.position, r2.normal, 0.0030, 0.0018, rivet_color),
+        ]);
+
+        (plates: combine(lames), rivets: rivs)
+    };
+
+    l = build_side(1.0);
+    r = build_side(-1.0);
+    (plates: combine([l.plates, r.plates]), rivets: combine([l.rivets, r.rivets]))
+}
+
+// --- Full Arm Armor Assembly ---
+
+fn build_arm_armor() -> Surface {
+    // Identical linear-RGB PBR palette as armor.ulam, leg_armor.ulam, and aquarius_helmet.ulam.
+    plate_color = rgb(0.06, 0.22, 0.46);
+    trim_color = rgb(0.08, 0.11, 0.16);
+    strap_color = rgb(0.035, 0.048, 0.08);
+    rivet_color = rgb(0.36, 0.44, 0.54);
+    gambeson_color = rgb(0.040, 0.048, 0.062);
+
+    gambeson_tex = make_gambeson_texture(131);
+    dark_steel_tex = make_brushed_steel_texture(333, true);
+    bright_steel_tex = make_brushed_steel_texture(434, false);
+    leather_tex = make_leather_texture(535);
+
+    gambeson = build_arm_gambeson(gambeson_color)
+        |> allow_contact("ArmCrystalPlates", max_depth: 0.022, reason: "gambeson sleeve nests beneath arm plates")
+        |> allow_contact("ArmDarkSteel", max_depth: 0.018, reason: "gambeson sleeve tucks under wrist cuffs")
+        |> allow_contact("ArmStraps", max_depth: 0.018, reason: "straps cinch against arm gambeson")
+        |> material(roughness: 0.78, metallic: 0.0, name: "ArmGambeson")
+        |> with_texture(gambeson_tex, mode: "merge");
+
+    rerebrace_parts = build_rerebraces(plate_color, strap_color, rivet_color);
+    couter_parts = build_couters(plate_color, rivet_color);
+    vambrace_parts = build_vambraces(plate_color, trim_color, strap_color, rivet_color);
+    gauntlet_parts = build_gauntlets(plate_color, rivet_color);
+
+    arm_crystal_shade_fn = fn(p: Vec3, n: Vec3, _uv: uv, vc: Color, zone: string, border_dist: float, texel_world_size: float) -> (color: Color, normal: Vec3, roughness: float, metallic: float, emissive: Color) {
+        facet = eval_arm_crystal_facet(zone, p);
+        bright = if zone == "arm_couter" || zone == "arm_gauntlet" {
+            1.16
+        } else if zone == "arm_vambrace" {
+            1.06
+        } else {
+            0.96
+        };
+        grain = noise(19, p.x * 20.0, p.y * 20.0, p.z * 20.0);
+        frost_n = noise(47, p.x * 32.0, p.y * 32.0, p.z * 32.0);
+        micro_crack_raw = worley(73, p.x * 24.0, p.y * 20.0, p.z * 24.0);
+        hair_crack_raw = worley(113, p.x * 46.0, p.y * 40.0, p.z * 46.0);
+        px_w = max_f(0.0008, texel_world_size * 1.05);
+
+        edge_break = smoothstep(0.28, 0.80, frost_n);
+        ridge_line = (1.0 - smoothstep(0.0, px_w * 1.15, facet.edge_dist)) * (0.35 + 0.65 * edge_break);
+        ridge_bevel = (1.0 - smoothstep(0.0, max_f(0.0022, px_w * 1.8), facet.edge_dist)) * 0.22;
+
+        lip_orientation = smoothstep(0.08, -0.40, n.y);
+        rim_band = (1.0 - smoothstep(0.0, max_f(0.0034, px_w * 3.0), border_dist)) * lip_orientation;
+        rim_line = (1.0 - smoothstep(0.0, max_f(0.0017, px_w * 1.8), border_dist)) * lip_orientation;
+
+        edge_bias = 0.25 + 0.75 * (1.0 - smoothstep(0.0, 0.032, facet.edge_dist));
+        micro_crack = (1.0 - smoothstep(0.0, max_f(0.0028, px_w * 6.0), micro_crack_raw.edge)) * 0.16 * edge_bias;
+        hair_crack = (1.0 - smoothstep(0.0, max_f(0.0024, px_w * 8.0), hair_crack_raw.edge)) * 0.09 * edge_bias;
+        vein = clamp(ridge_line * 0.55 + micro_crack + hair_crack, 0.0, 1.0);
+
+        facet_t = clamp(facet.shade * 0.66 + grain * 0.08 - 0.03, 0.0, 1.0);
+        deep_navy = rgb(0.001, 0.010, 0.045);
+        cerulean = rgb(0.006 * bright, 0.115 * bright, 0.340 * bright);
+        ice_cyan = rgb(0.065 * bright, 0.480 * bright, 0.880 * bright);
+        bright_lip_cyan = rgb(0.42, 0.88, 1.00);
+        frost = rgb(0.82, 0.96, 1.00);
+        base_c = if facet_t < 0.52 {
+            lerp_color(deep_navy, cerulean, facet_t / 0.52)
+        } else {
+            lerp_color(cerulean, ice_cyan, (facet_t - 0.52) / 0.48)
+        };
+        cavity = clamp(0.50 + 0.50 * (vc.b / 0.46), 0.46, 1.18);
+        lit = lerp_color(base_c, ice_cyan, ridge_bevel * 0.28 + grain * 0.05);
+        lip_lit = lerp_color(lit, bright_lip_cyan, clamp(rim_band * 0.34 + rim_line * 0.58, 0.0, 0.82));
+        raw_c = lerp_color(lip_lit, frost, vein * 0.52);
+        final_c = rgb(raw_c.r * cavity, raw_c.g * cavity, raw_c.b * cavity);
+
+        tilt_x = (facet_hash(facet.id + 3) - 0.5) * 0.25;
+        tilt_y = (facet_hash(facet.id + 17) - 0.5) * 0.25;
+        tilt_z = (facet_hash(facet.id + 29) - 0.5) * 0.25;
+        perturbed_n = norm3(v3(
+            n.x + tilt_x + (grain - 0.5) * 0.02,
+            n.y + tilt_y + (grain - 0.5) * 0.02,
+            n.z + tilt_z
+        ));
+        rough = lerp(0.04 + 0.08 * (1.0 - facet_t), 0.19, vein);
+        em_s = clamp(ridge_line * 0.22 + micro_crack * 0.12 + hair_crack * 0.08 + rim_line * 0.28, 0.0, 1.0) * cavity;
+        em_c = lerp_color(rgb(0.0, 0.0, 0.0), rgb(0.30, 0.78, 1.00), em_s);
+        (color: final_c, normal: perturbed_n, roughness: rough, metallic: 0.34, emissive: em_c)
+    };
+
+    crystal_plates = merge_submeshes(
+        combine([
+            rerebrace_parts.plates,
+            couter_parts.plates,
+            vambrace_parts.plates,
+            gauntlet_parts.plates,
+        ]),
+        name: "ArmCrystalPlates",
+    )
+        |> allow_contact("ArmCrystalPlates", max_depth: 0.030, reason: "shingled arm plate overlaps")
+        |> allow_contact("ArmGambeson", max_depth: 0.022, reason: "plates sit over arm gambeson")
+        |> allow_contact("ArmDarkSteel", max_depth: 0.020, reason: "vambrace meets wrist cuff")
+        |> allow_contact("ArmStraps", max_depth: 0.018, reason: "straps attach behind arm plates")
+        |> allow_contact("ArmRivets", max_depth: 0.016, reason: "rivets fasten couters and gauntlets")
+        |> bake(rays: 0, curvature: 0.50)
+        |> unwrap(mode: "uvunwrap", packing: "fast")
+        |> bake(rays: 0, target: "texture", resolution: 1024, samples: 4, shade: arm_crystal_shade_fn)
+        |> material(roughness: 0.14, metallic: 0.28, clearcoat: 0.60, clearcoat_roughness: 0.07, normal_scale: 1.35, transmission: 0.14, ior: 1.34, thickness: 0.06, attenuation_color: rgb(0.03, 0.20, 0.72), attenuation_distance: 0.12, iridescence: 0.26, iridescence_ior: 1.38, name: "ArmCrystalPlates");
+
+    dark_steel = merge_submeshes(vambrace_parts.trim, name: "ArmDarkSteel")
+        |> allow_contact("ArmCrystalPlates", max_depth: 0.020, reason: "wrist cuff joins vambrace and gauntlet")
+        |> allow_contact("ArmGambeson", max_depth: 0.018, reason: "wrist cuff hugs gambeson")
+        |> material(roughness: 0.28, metallic: 0.85, name: "ArmDarkSteel")
+        |> with_texture(dark_steel_tex, mode: "merge");
+
+    straps = merge_submeshes(
+        combine([rerebrace_parts.straps, vambrace_parts.straps]),
+        name: "ArmStraps",
+    )
+        |> allow_contact("ArmCrystalPlates", max_depth: 0.018, reason: "straps fasten behind rerebraces and vambraces")
+        |> allow_contact("ArmGambeson", max_depth: 0.018, reason: "straps wrap over arm gambeson")
+        |> allow_contact("ArmBuckles", max_depth: 0.010, reason: "buckles clasp around straps")
+        |> material(roughness: 0.68, metallic: 0.06, name: "ArmStraps")
+        |> with_texture(leather_tex, mode: "merge");
+
+    buckles = merge_submeshes(
+        combine([rerebrace_parts.buckles, vambrace_parts.buckles]),
+        name: "ArmBuckles",
+    )
+        |> allow_contact("ArmStraps", max_depth: 0.010, reason: "buckles clasp around straps")
+        |> material(roughness: 0.24, metallic: 0.90, name: "ArmBuckles")
+        |> with_texture(bright_steel_tex, mode: "merge");
+
+    rivets = merge_submeshes(
+        combine([couter_parts.rivets, gauntlet_parts.rivets]),
+        name: "ArmRivets",
+    )
+        |> allow_contact("ArmCrystalPlates", max_depth: 0.016, reason: "rivets seated into couters and gauntlets")
+        |> material(roughness: 0.24, metallic: 0.92, name: "ArmRivets")
+        |> with_texture(bright_steel_tex, mode: "merge");
+
+    glow = merge_submeshes(couter_parts.glow, name: "ArmGlow")
+        |> allow_contact("ArmCrystalPlates", max_depth: 0.015, reason: "elbow glow nests on couter prow")
+        |> material(roughness: 0.10, metallic: 0.05, emissive_strength: 3.0, iridescence: 0.72, iridescence_ior: 1.45, name: "ArmGlow");
+
+    combine([gambeson, dark_steel, crystal_plates, straps, buckles, rivets, glow])
+}
+
+fn main() -> Surface {
+    build_arm_armor()
+}
