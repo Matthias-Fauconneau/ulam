@@ -42,7 +42,7 @@
     <td><a href="examples/frog_pond.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/frog_pond.webp" alt="frog_pond" /></a></td>
   </tr>
   <tr>
-    <td><a href="examples/armored_mannequin.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/armored_mannequin.webp" alt="armored_mannequin" /></a></td>
+    <td><a href="examples/armored_figure.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/armored_figure.webp" alt="armored_figure" /></a></td>
     <td><a href="examples/disguised_face.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/disguised_face.webp" alt="disguised_face" /></a></td>
     <td><a href="examples/run_boy_run.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/run_boy_run.webp" alt="run_boy_run" /></a></td>
     <td><a href="examples/megalodon.ulam"><img src="https://raw.githubusercontent.com/Matthias-Fauconneau/gh-assets/master/ulam/megalodon.png" alt="megalodon" /></a></td>

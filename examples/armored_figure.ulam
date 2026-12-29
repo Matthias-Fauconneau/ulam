@@ -1,29 +1,42 @@
-#!/usr/bin/env -S ulam common.ulam loft.ulam armor.ulam skeleton.ulam skull.ulam scalis.ulam cage.ulam human.ulam head_cage.ulam head.ulam skeleton_flesh.ulam armored_mannequin.ulam
-// Rigged Anatomical Ecorche Wearing the Ice-Crystal Torso Armor
-// Composes examples/skeleton_flesh.ulam and examples/armor.ulam, and skins both meshes
-// to the shared skeleton joints so `pose(...)`, `ik(...)`, and `viewer --pose` move them together.
+#!/usr/bin/env -S ulam common.ulam loft.ulam armor.ulam skeleton.ulam skull.ulam scalis.ulam cage.ulam human.ulam head_cage.ulam head.ulam skeleton_flesh.ulam armored_figure.ulam
+// Rigged Human in Opaque Skin Wearing the Ice-Crystal Torso Armor
+// Composes an opaque skin-only build of examples/skeleton_flesh.ulam with examples/armor.ulam,
+// fits the armor onto the 1.85 m human proportions, and skins both meshes to skeleton_joints()
+// so `pose(...)`, `ik(...)`, and `viewer --pose` move them together.
 
-/// Builds the skeleton_flesh model dressed in the ice-crystal armor, both rigged to skeleton_joints().
-fn build_armored_mannequin() -> Surface {
-    skull_surface = refit_skull_to_head_envelope(build_placed_skull(48, 36, 0));
-    body_skel_surface = combine([
-        build_spine(),
-        build_sternum(),
-        build_ribcage(),
-        build_clavicles(),
-        build_scapulae(),
-        build_pelvis(),
-        build_arms(),
-        build_legs(),
-    ]);
-    skel_surface = combine([skull_surface, body_skel_surface]);
-    musc_surface = apply_regional_soft_tissue_fit(build_muscles());
-    body = combine([skel_surface, musc_surface]) |> apply_sliding_skin_weights(skeleton_joints()) |> skin(skeleton_joints(), sharpness: 3.2);
+// Capture skeleton_flesh.ulam's parameterized entry point before the `main` below shadows it.
+let skeleton_flesh_main = main;
 
-    armor_placed = translate_surface(
-        build_armor_loft(),
-        v3(0.0, 1.02, 0.0),
+// The armor loft was authored in the coordinates of a 2.3 m figure (torso base 1.02 m); the
+// skeleton_flesh human is 1.85 m tall with matching body proportions at 0.764x scale. Mapping the
+// old torso landmarks (waist 1.400 -> spine 1.169, chest 1.680 -> chest 1.383) gives scale 0.764
+// and world Y offset 0.8787.
+let ARMOR_FIT_SCALE: float = 0.764;
+let ARMOR_FIT_OFFSET: Vec3 = (x: 0.0, y: 0.8787, z: 0.0);
+
+fn fit_armor_to_human(surface: Surface) -> Surface {
+    place(model: surface, on: (
+        position: ARMOR_FIT_OFFSET,
+        up: v3(0.0, 1.0, 0.0),
+        right: v3(1.0, 0.0, 0.0),
+        forward: v3(0.0, 0.0, 1.0),
+        scale: v3(ARMOR_FIT_SCALE, ARMOR_FIT_SCALE, ARMOR_FIT_SCALE),
+    ))
+}
+
+/// Builds the opaque-skinned human dressed in the ice-crystal armor, both rigged to skeleton_joints().
+fn build_armored_figure() -> Surface {
+    // Opaque skin-only human: skeleton, muscles, and fascia are internal wrapping references only.
+    body = skeleton_flesh_main(
+        include_skeleton: false,
+        include_muscles: false,
+        include_fascia: false,
+        include_skin: true,
+        include_rig: true,
+        skin_transmission: 0.0,
     );
+
+    armor_placed = fit_armor_to_human(build_armor_loft());
 
     // Rigid skin binding for armor plates:
     // - Pauldrons (and their lip trims) rotate rigidly 100% with `shoulder_l` / `shoulder_r`
@@ -76,8 +89,8 @@ fn build_armored_mannequin() -> Surface {
         sharpness: 4.5,
     );
 
-    // Combine with skeleton_flesh (which is already rigged to skeleton_joints)
+    // Body is already skinned to skeleton_joints; combine with explicitly weighted armor.
     combine([body, armor_weighted])
 }
 
-fn main() -> Surface = build_armored_mannequin();
+fn main() -> Surface = build_armored_figure();
