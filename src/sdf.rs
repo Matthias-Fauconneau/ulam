@@ -470,12 +470,17 @@ where
 /// Avoids rebuilding axis coordinates, coarse block culling, binary-search lookups, and
 /// iterative edge bisection: along any axis-aligned grid edge, trilinear interpolation is
 /// exact linear interpolation between the two endpoint node values.
+///
+/// When `compute_normals` is `false` and `mode` is `SdfExtractMode::SurfaceNets`, skips
+/// per-edge central-difference gradient computation (useful when the caller recomputes
+/// smooth vertex normals immediately afterward).
 pub fn extract_sdf_mesh_from_grid(
 	xs: &[f32],
 	ys: &[f32],
 	zs: &[f32],
 	values: &[f32],
 	mode: SdfExtractMode,
+	compute_normals: bool,
 ) -> SdfMeshData {
 	let nx = xs.len() - 1;
 	let ny = ys.len() - 1;
@@ -565,6 +570,7 @@ pub fn extract_sdf_mesh_from_grid(
 		if len > 1e-8 { [gx / len, gy / len, gz / len] } else { [0.0, 1.0, 0.0] }
 	};
 
+	let need_grads = compute_normals || matches!(mode, SdfExtractMode::DualContouring);
 	let cell_components: Vec<([u8; 12], Vec<([f32; 3], [f32; 3])>)> = surface_cells
 		.par_iter()
 		.map(|&(ix, iy, iz)| {
@@ -591,13 +597,17 @@ pub fn extract_sdf_mesh_from_grid(
 						p0[1] + (p1[1] - p0[1]) * t,
 						p0[2] + (p1[2] - p0[2]) * t,
 					];
-					let g0 = grid_grad(ix + c0[0], iy + c0[1], iz + c0[2]);
-					let g1 = grid_grad(ix + c1[0], iy + c1[1], iz + c1[2]);
-					let gx = g0[0] + (g1[0] - g0[0]) * t;
-					let gy = g0[1] + (g1[1] - g0[1]) * t;
-					let gz = g0[2] + (g1[2] - g0[2]) * t;
-					let gl = (gx * gx + gy * gy + gz * gz).sqrt();
-					let n = if gl > 1e-8 { [gx / gl, gy / gl, gz / gl] } else { [0.0, 1.0, 0.0] };
+					let n = if need_grads {
+						let g0 = grid_grad(ix + c0[0], iy + c0[1], iz + c0[2]);
+						let g1 = grid_grad(ix + c1[0], iy + c1[1], iz + c1[2]);
+						let gx = g0[0] + (g1[0] - g0[0]) * t;
+						let gy = g0[1] + (g1[1] - g0[1]) * t;
+						let gz = g0[2] + (g1[2] - g0[2]) * t;
+						let gl = (gx * gx + gy * gy + gz * gz).sqrt();
+						if gl > 1e-8 { [gx / gl, gy / gl, gz / gl] } else { [0.0, 1.0, 0.0] }
+					} else {
+						[0.0, 1.0, 0.0]
+					};
 					edge_crossings[e_idx] = (p, n);
 					has_edge[e_idx] = true;
 				}

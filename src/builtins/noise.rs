@@ -31,7 +31,23 @@ fn hash_u64(seed: u64, x: i64, y: i64, z: i64) -> u64 {
 
 	#[inline]
 	pub(crate) fn hash_coords(seed: u64, x: i64, y: i64, z: i64) -> f64 {
-		(hash_u64(seed, x, y, z) >> 11) as f64 / ((1u64 << 53) as f64) // [0.0, 1.0)
+		(hash_u64(seed, x, y, z) >> 11) as f64 * (1.0 / ((1u64 << 53) as f64)) // [0.0, 1.0)
+	}
+
+	#[inline]
+	fn hash_cell_jitter(h_base: u64, axis: u64) -> f32 {
+		// Bit-identical to `hash_coords(h_base, axis as i64, 0, 0) as f32` with `y = 0, z = 0`
+		// folded and avoiding f64 conversion/division via 24-bit mantissa precision.
+		const P1: u64 = 0x9e3779b97f4a7c15;
+		const P2: u64 = 0xbf58476d1ce4e5b9;
+		const P3: u64 = 0x94d049bb133111eb;
+		let mut h = h_base.wrapping_mul(P1);
+		h ^= axis.wrapping_mul(P2);
+		h = (h ^ (h >> 30)).wrapping_mul(P3);
+		h = (h ^ (h >> 27)).wrapping_mul(P1);
+		h = (h ^ (h >> 31)).wrapping_mul(P3);
+		h ^= h >> 33;
+		((h >> 40) as f32) * (1.0 / ((1u32 << 24) as f32))
 	}
 
 /// Core Worley noise shared by the `worley` builtin and the JIT extern
@@ -48,45 +64,71 @@ pub fn worley_core(seed: u64, px: f32, py: f32, pz_opt: Option<f32>) -> (f32, f3
 	let mut best_dy = 0.0f32;
 	let mut best_dz = 0.0f32;
 
-	let mut eval_cell = |cx: i64, cy: i64, cz: i64, pz_val: Option<f32>| {
-		let h_base = hash_u64(seed, cx, cy, cz);
-		let jx = 0.08 + 0.84 * (hash_coords(h_base, 1, 0, 0) as f32);
-		let jy = 0.08 + 0.84 * (hash_coords(h_base, 2, 0, 0) as f32);
-		let dx = px - (cx as f32 + jx);
-		let dy = py - (cy as f32 + jy);
-		let dz = match pz_val {
-			Some(pz) => {
-				let jz = 0.08 + 0.84 * (hash_coords(h_base, 3, 0, 0) as f32);
-				pz - (cz as f32 + jz)
-			},
-			None => 0.0,
-		};
-		let dist_sq = dx * dx + dy * dy + dz * dz;
-		if dist_sq < d1_sq {
-			d2_sq = d1_sq;
-			d1_sq = dist_sq;
-			best_hash = h_base;
-			best_dx = dx;
-			best_dy = dy;
-			best_dz = dz;
-		} else if dist_sq < d2_sq {
-			d2_sq = dist_sq;
-		}
-	};
-
 	if let Some(pz) = pz_opt {
 		let iz = pz.floor() as i64;
-		for dx in -1..=1 {
-			for dy in -1..=1 {
-				for dz in -1..=1 {
-					eval_cell(ix + dx, iy + dy, iz + dz, Some(pz));
+		for dx_i in -1..=1 {
+			let cx = ix + dx_i;
+			let cx_f = cx as f32;
+			for dy_i in -1..=1 {
+				let cy = iy + dy_i;
+				let cy_f = cy as f32;
+				for dz_i in -1..=1 {
+					let cz = iz + dz_i;
+					let h_base = hash_u64(seed, cx, cy, cz);
+					let jx = 0.08 + 0.84 * hash_cell_jitter(h_base, 1);
+					let dx = px - (cx_f + jx);
+					let dx2 = dx * dx;
+					if dx2 >= d2_sq {
+						continue;
+					}
+					let jy = 0.08 + 0.84 * hash_cell_jitter(h_base, 2);
+					let dy = py - (cy_f + jy);
+					let dxy2 = dx2 + dy * dy;
+					if dxy2 >= d2_sq {
+						continue;
+					}
+					let jz = 0.08 + 0.84 * hash_cell_jitter(h_base, 3);
+					let dz = pz - (cz as f32 + jz);
+					let dist_sq = dxy2 + dz * dz;
+					if dist_sq < d1_sq {
+						d2_sq = d1_sq;
+						d1_sq = dist_sq;
+						best_hash = h_base;
+						best_dx = dx;
+						best_dy = dy;
+						best_dz = dz;
+					} else if dist_sq < d2_sq {
+						d2_sq = dist_sq;
+					}
 				}
 			}
 		}
 	} else {
-		for dx in -1..=1 {
-			for dy in -1..=1 {
-				eval_cell(ix + dx, iy + dy, 0, None);
+		for dx_i in -1..=1 {
+			let cx = ix + dx_i;
+			let cx_f = cx as f32;
+			for dy_i in -1..=1 {
+				let cy = iy + dy_i;
+				let h_base = hash_u64(seed, cx, cy, 0);
+				let jx = 0.08 + 0.84 * hash_cell_jitter(h_base, 1);
+				let dx = px - (cx_f + jx);
+				let dx2 = dx * dx;
+				if dx2 >= d2_sq {
+					continue;
+				}
+				let jy = 0.08 + 0.84 * hash_cell_jitter(h_base, 2);
+				let dy = py - (cy as f32 + jy);
+				let dist_sq = dx2 + dy * dy;
+				if dist_sq < d1_sq {
+					d2_sq = d1_sq;
+					d1_sq = dist_sq;
+					best_hash = h_base;
+					best_dx = dx;
+					best_dy = dy;
+					best_dz = 0.0;
+				} else if dist_sq < d2_sq {
+					d2_sq = dist_sq;
+				}
 			}
 		}
 	}
@@ -95,7 +137,7 @@ pub fn worley_core(seed: u64, px: f32, py: f32, pz_opt: Option<f32>) -> (f32, f3
 	let d2 = d2_sq.sqrt();
 	let edge = d2 - d1;
 	let cell_id = (best_hash & 0x7fff_ffff_ffff_ffff) as i64;
-	let cell_hash = ((best_hash >> 11) as f64 / ((1u64 << 53) as f64)) as f32;
+	let cell_hash = ((best_hash >> 40) as f32) * (1.0 / ((1u32 << 24) as f32));
 	(d1, d2, edge, cell_hash, cell_id, best_dx, best_dy, best_dz)
 }
 

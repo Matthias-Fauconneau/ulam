@@ -733,7 +733,7 @@ pub fn morph_wrap_surface_adaptive(
 	crate::eval::trace::log_stage_done("morph_wrap::combine", t_phase.elapsed());
 	let t_phase = std::time::Instant::now();
 
-	let extracted = extract_sdf_mesh_from_grid(&xs, &ys, &zs, &sd_grid, SdfExtractMode::SurfaceNets);
+	let extracted = extract_sdf_mesh_from_grid(&xs, &ys, &zs, &sd_grid, SdfExtractMode::SurfaceNets, false);
 	crate::eval::trace::log_stage_done("morph_wrap::extract", t_phase.elapsed());
 
 	let vert_count = extracted.positions.len();
