@@ -257,8 +257,8 @@ fn build_leg_tassets(plate_color: Color, rivet_color: Color) -> (tassets: Surfac
         build_tier = fn(tier: int) -> Surface {
             y_top = if tier == 0 { 1.038 } else { 0.915 };
             y_bot_base = if tier == 0 { 0.892 } else { 0.745 };
-            arc_half = if tier == 0 { 0.52 } else { 0.50 };
-            flare_base = if tier == 0 { 0.022 } else { 0.029 };
+            arc_half = if tier == 0 { 0.44 } else { 0.46 };
+            flare_base = if tier == 0 { 0.018 } else { 0.029 };
             flare_drop = if tier == 0 { 0.018 } else { 0.024 };
 
             [
@@ -697,15 +697,15 @@ fn build_sabatons(plate_color: Color, trim_color: Color, rivet_color: Color) -> 
                     ca = cos(ang);
                     // Delayed pointed gothic forefoot taper so the metatarsal/toe fan (z=+0.09..+0.15, hw=0.044) stays fully enclosed
                     toe_factor = smoothstep(0.45, 1.0, ca);
-                    hw_base = lerp(0.045, 0.053, smoothstep(-0.35, 0.25, ca)) * (1.0 - pow(toe_factor, 1.4) * 0.80);
+                    hw_base = lerp(0.046, 0.047, smoothstep(-0.35, 0.25, ca)) * (1.0 - pow(toe_factor, 1.4) * 0.80);
                     // Gentle inward curve toward the top of the heel/ankle cup so it hugs the ankle bone
                     heel_tuck = smoothstep(0.0, -0.8, ca) * t * 0.008;
-                    hw = max_f(0.010, hw_base - heel_tuck);
+                    hw = max_f(0.008, hw_base - heel_tuck);
                     pz = lerp(-0.124, 0.205, (ca + 1.0) * 0.5);
                     px = fx + sign * sa * hw;
-                    // Grounded base y = 0.002; raised forefoot rim (0.030) covers toe sides; smooth heel collar meets ankle cuff (y = 0.098)
+                    // Grounded base y = 0.002; tuck forefoot rim (0.022) inside dorsal lames; smooth heel collar meets ankle cuff
                     heel_lift = smoothstep(0.28, -0.78, ca) * 0.068;
-                    rim_h = 0.030 + heel_lift;
+                    rim_h = 0.022 + heel_lift;
                     py = lerp(0.002, rim_h, t);
                     (position: v3(px, py, pz), color: trim_color)
                 },
