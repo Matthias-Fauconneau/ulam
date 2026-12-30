@@ -79,6 +79,10 @@ pub fn is_tracked_builtin(name: &str) -> bool {
 			| "with_texture"
 			| "texture"
 			| "bandmesh"
+			| "morph_wrap_mesh"
+			| "remesh_isotropic"
+			| "smooth_union"
+			| "skin_weights"
 	)
 }
 
@@ -131,7 +135,14 @@ pub fn log_stage_done(name: &str, elapsed: Duration) {
 	// Always print core expensive geometry stages; suppress tiny helper calls (<50ms)
 	let always_show = matches!(
 		name,
-		"sdf_mesh" | "simplify" | "unwrap" | "bake" | "skin" | "extrude_shells"
+		"sdf_mesh"
+			| "simplify"
+			| "unwrap"
+			| "bake"
+			| "skin"
+			| "extrude_shells"
+			| "morph_wrap_mesh"
+			| "remesh_isotropic"
 	);
 	if !always_show && elapsed < Duration::from_millis(50) {
 		return;

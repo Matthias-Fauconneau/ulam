@@ -471,12 +471,11 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 				if res_y > 0 { seam_grid[1] = res_y.max(4); }
 				if res_z > 0 { seam_grid[2] = res_z.max(4); }
 
-				let dc_mesh = crate::sdf::extract_dual_contouring_refined(
+				let dc_mesh = crate::sdf::extract_dual_contouring_refined_parallel(
 					seam_bmin,
 					seam_bmax,
 					seam_grid,
 					&refine_boxes,
-					None,
 					|p| {
 						// Smoothly fade the blend radius `k` to 0 at the region/seam-band perimeter
 						// so `smin(a, b, 0) = min(a, b)` matches the un-inflated input surfaces with zero step.
@@ -1023,12 +1022,11 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 				})));
 			}
 
-			let mesh = crate::sdf::extract_dual_contouring_refined(
+			let mesh = crate::sdf::extract_dual_contouring_refined_parallel(
 				bmin,
 				bmax,
 				grid_res,
 				&refine_boxes,
-				None,
 				|p| {
 					let mut d = mesh_sdfs[0].signed_distance(p);
 					for sdf in &mesh_sdfs[1..] {

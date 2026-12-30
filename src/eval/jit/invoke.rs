@@ -301,6 +301,18 @@ impl CompiledClosure {
 		None
 	}
 
+	/// Returns the flat slot index for a scalar `string` parameter at `param_idx`.
+	pub fn param_string_slot_at(&self, param_idx: usize) -> Option<usize> {
+		let mut offset = 0usize;
+		for (idx, pty) in self._keepalive.param_tys.iter().enumerate() {
+			if idx == param_idx {
+				return (*pty == OwnedJType::String).then_some(offset);
+			}
+			offset += pty.flat_arity();
+		}
+		None
+	}
+
 	fn ret_record_typed_slot(&self, field: &str, subfield: Option<&str>, expected: &OwnedJType) -> Option<usize> {
 		let OwnedJType::Record(fields) = &self._keepalive.ret_ty else {
 			return None;

@@ -185,7 +185,7 @@ impl Surface {
 		resolution: usize,
 		curvature: f32,
 		shade_samples: usize,
-		mut shade: Option<&mut dyn FnMut([f32; 3], [f32; 3], [f32; 2], [f32; 3], &str, f32, f32) -> std::result::Result<ShadeSample, String>>,
+		mut shade: Option<BakeShade<'_>>,
 		want_border_distance: bool,
 	) -> std::result::Result<Self, String> {
 		use rayon::prelude::*;
@@ -497,7 +497,10 @@ impl Surface {
 						for (vi, (&pos, &norm)) in sm.positions.iter().zip(normals.iter()).enumerate() {
 							let uv = sm.uvs.get(vi).copied().unwrap_or([0.0, 0.0]);
 							let vcol = sm.colors.get(vi).copied().unwrap_or([1.0, 1.0, 1.0]);
-							let s = shade_fn(pos, norm, uv, vcol, vert_zones[vi], 1000.0, 0.0)?;
+							let s = match shade_fn {
+								BakeShade::Sequential(f) => f(pos, norm, uv, vcol, vert_zones[vi], 1000.0, 0.0)?,
+								BakeShade::Parallel(f) => f(pos, norm, uv, vcol, vert_zones[vi], 1000.0, 0.0)?,
+							};
 							if let Some(c) = s.color {
 								colors[vi] = c;
 							}
@@ -865,10 +868,22 @@ impl Surface {
 							Vec::new()
 						};
 
-						for (idx, sample) in samples.iter().enumerate() {
-							let Some((tri_idx, pos, norm, tan, uv, vcol)) = sample else {
-								continue;
-							};
+						// Borrow plain slices so `shade_texel` is `Sync` (avoiding capturing `&SubMesh`).
+						let sm_indices = sm.indices.as_slice();
+						let sm_positions = sm.positions.as_slice();
+						let sm_uvs = sm.uvs.as_slice();
+						let sm_colors = sm.colors.as_slice();
+
+						// Helper to shade a single texel given a read-only or mutable callback.
+						let shade_texel = |idx: usize,
+							sample: &(usize, [f32; 3], [f32; 3], [f32; 4], [f32; 2], [f32; 3]),
+							rgb_out: &mut [u8],
+							emissive_out: &mut [u8],
+							mr_out: &mut [u8],
+							normal_out: &mut [u8],
+							call: &mut dyn FnMut([f32; 3], [f32; 3], [f32; 2], [f32; 3], &str, f32, f32) -> std::result::Result<ShadeSample, String>|
+						 -> std::result::Result<(bool, bool, bool, bool), String> {
+							let (tri_idx, pos, norm, tan, uv, vcol) = sample;
 							let zone = tri_zones[*tri_idx];
 							let unit_n = normalize3(*norm, [0.0, 1.0, 0.0]);
 
@@ -928,9 +943,9 @@ impl Surface {
 								}
 							};
 
-							let tri_texel = sm.indices[*tri_idx];
+							let tri_texel = sm_indices[*tri_idx];
 							let (ti0, ti1, ti2) = (tri_texel[0] as usize, tri_texel[1] as usize, tri_texel[2] as usize);
-							let (tp0, tp1, tp2) = (sm.positions[ti0], sm.positions[ti1], sm.positions[ti2]);
+							let (tp0, tp1, tp2) = (sm_positions[ti0], sm_positions[ti1], sm_positions[ti2]);
 							let interp_border_dist = |w0: f32, w1: f32, w2: f32| -> f32 {
 								if vertex_border_dists.is_empty() {
 									1000.0
@@ -964,15 +979,13 @@ impl Surface {
 										/ 3.0
 								}
 							};
-							// Approximate world-space width of one texel on this triangle so
-							// procedural shaders can keep hairline edges anti-aliased at any UV scale.
 							let e1 = [tp1[0] - tp0[0], tp1[1] - tp0[1], tp1[2] - tp0[2]];
 							let e2 = [tp2[0] - tp0[0], tp2[1] - tp0[1], tp2[2] - tp0[2]];
 							let cx = e1[1] * e2[2] - e1[2] * e2[1];
 							let cy = e1[2] * e2[0] - e1[0] * e2[2];
 							let cz = e1[0] * e2[1] - e1[1] * e2[0];
 							let world_area = 0.5 * (cx * cx + cy * cy + cz * cz).sqrt();
-							let (tu0, tu1, tu2) = (sm.uvs[ti0], sm.uvs[ti1], sm.uvs[ti2]);
+							let (tu0, tu1, tu2) = (sm_uvs[ti0], sm_uvs[ti1], sm_uvs[ti2]);
 							let uv_px_area = 0.5
 								* ((tu1[0] - tu0[0]) * (tu2[1] - tu0[1]) - (tu2[0] - tu0[0]) * (tu1[1] - tu0[1])).abs()
 								* (width as f32 * height as f32);
@@ -982,14 +995,14 @@ impl Surface {
 								0.0
 							};
 							if grid_n == 1 {
-								let s = shade_fn(*pos, unit_n, *uv, *vcol, zone, center_border_dist, texel_world_size)?;
+								let s = call(*pos, unit_n, *uv, *vcol, zone, center_border_dist, texel_world_size)?;
 								accumulate(s, unit_n);
 							} else {
-								let tri = sm.indices[*tri_idx];
+								let tri = sm_indices[*tri_idx];
 								let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-								let uv0 = [sm.uvs[i0][0] * width as f32, sm.uvs[i0][1] * height as f32];
-								let uv1 = [sm.uvs[i1][0] * width as f32, sm.uvs[i1][1] * height as f32];
-								let uv2 = [sm.uvs[i2][0] * width as f32, sm.uvs[i2][1] * height as f32];
+								let uv0 = [sm_uvs[i0][0] * width as f32, sm_uvs[i0][1] * height as f32];
+								let uv1 = [sm_uvs[i1][0] * width as f32, sm_uvs[i1][1] * height as f32];
+								let uv2 = [sm_uvs[i2][0] * width as f32, sm_uvs[i2][1] * height as f32];
 								let denom = (uv1[1] - uv2[1]) * (uv0[0] - uv2[0])
 									+ (uv2[0] - uv1[0]) * (uv0[1] - uv2[1]);
 								let px = idx % width;
@@ -997,7 +1010,7 @@ impl Surface {
 								let mut hits = 0u32;
 								if denom.abs() >= 1e-8 {
 									let inv_denom = 1.0 / denom;
-									let (p0, p1, p2) = (sm.positions[i0], sm.positions[i1], sm.positions[i2]);
+									let (p0, p1, p2) = (sm_positions[i0], sm_positions[i1], sm_positions[i2]);
 									let (n0, n1, n2) = (normals[i0], normals[i1], normals[i2]);
 									for &[ox, oy] in &sub_offsets {
 										let cx = px as f32 + ox;
@@ -1024,11 +1037,11 @@ impl Surface {
 												unit_n,
 											);
 											let suv = [
-												sm.uvs[i0][0] * w0 + sm.uvs[i1][0] * w1 + sm.uvs[i2][0] * w2,
-												sm.uvs[i0][1] * w0 + sm.uvs[i1][1] * w1 + sm.uvs[i2][1] * w2,
+												sm_uvs[i0][0] * w0 + sm_uvs[i1][0] * w1 + sm_uvs[i2][0] * w2,
+												sm_uvs[i0][1] * w0 + sm_uvs[i1][1] * w1 + sm_uvs[i2][1] * w2,
 											];
 											let svcol = if has_colors {
-												let (c0, c1, c2) = (sm.colors[i0], sm.colors[i1], sm.colors[i2]);
+												let (c0, c1, c2) = (sm_colors[i0], sm_colors[i1], sm_colors[i2]);
 												[
 													c0[0] * w0 + c1[0] * w1 + c2[0] * w2,
 													c0[1] * w0 + c1[1] * w1 + c2[1] * w2,
@@ -1037,51 +1050,111 @@ impl Surface {
 											} else {
 												*vcol
 											};
-											let s = shade_fn(spos, snorm, suv, svcol, zone, interp_border_dist(w0, w1, w2), texel_world_size)?;
+											let s = call(spos, snorm, suv, svcol, zone, interp_border_dist(w0, w1, w2), texel_world_size)?;
 											accumulate(s, snorm);
 											hits += 1;
 										}
 									}
 								}
 								if hits == 0 {
-									let s = shade_fn(*pos, unit_n, *uv, *vcol, zone, center_border_dist, texel_world_size)?;
+									let s = call(*pos, unit_n, *uv, *vcol, zone, center_border_dist, texel_world_size)?;
 									accumulate(s, unit_n);
 								}
 							}
 
+							let mut c_flag = false;
+							let mut e_flag = false;
+							let mut mr_flag = false;
+							let mut n_flag = false;
 							if c_cnt > 0 {
 								let inv = 1.0 / c_cnt as f32;
-								rgb_buf[idx * 3] = linear_to_srgb_u8(c_sum[0] * inv);
-								rgb_buf[idx * 3 + 1] = linear_to_srgb_u8(c_sum[1] * inv);
-								rgb_buf[idx * 3 + 2] = linear_to_srgb_u8(c_sum[2] * inv);
-								has_color = true;
+								rgb_out[0] = linear_to_srgb_u8(c_sum[0] * inv);
+								rgb_out[1] = linear_to_srgb_u8(c_sum[1] * inv);
+								rgb_out[2] = linear_to_srgb_u8(c_sum[2] * inv);
+								c_flag = true;
 							}
 							if e_cnt > 0 {
 								let inv = 1.0 / e_cnt as f32;
-								emissive_buf[idx * 3] = linear_to_srgb_u8(e_sum[0] * inv);
-								emissive_buf[idx * 3 + 1] = linear_to_srgb_u8(e_sum[1] * inv);
-								emissive_buf[idx * 3 + 2] = linear_to_srgb_u8(e_sum[2] * inv);
-								has_emissive = true;
+								emissive_out[0] = linear_to_srgb_u8(e_sum[0] * inv);
+								emissive_out[1] = linear_to_srgb_u8(e_sum[1] * inv);
+								emissive_out[2] = linear_to_srgb_u8(e_sum[2] * inv);
+								e_flag = true;
 							}
 							if r_cnt > 0 || m_cnt > 0 {
 								if r_cnt > 0 {
-									mr_buf[idx * 3 + 1] = ((r_sum / r_cnt as f32).clamp(0.0, 1.0) * 255.0).round() as u8;
+									mr_out[1] = ((r_sum / r_cnt as f32).clamp(0.0, 1.0) * 255.0).round() as u8;
 								}
 								if m_cnt > 0 {
-									mr_buf[idx * 3 + 2] = ((m_sum / m_cnt as f32).clamp(0.0, 1.0) * 255.0).round() as u8;
+									mr_out[2] = ((m_sum / m_cnt as f32).clamp(0.0, 1.0) * 255.0).round() as u8;
 								}
-								has_mr = true;
+								mr_flag = true;
 							}
 							if n_cnt > 0 {
 								let world_sn = normalize3(n_sum, unit_n);
 								let tx = dot(world_sn, t_vec);
 								let ty = dot(world_sn, b_vec);
 								let tz = dot(world_sn, unit_n);
-								normal_buf[idx * 3] = ((tx * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
-								normal_buf[idx * 3 + 1] = ((ty * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
-								normal_buf[idx * 3 + 2] = ((tz * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
-								has_normal = true;
+								normal_out[0] = ((tx * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+								normal_out[1] = ((ty * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+								normal_out[2] = ((tz * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+								n_flag = true;
 							}
+							Ok((c_flag, e_flag, mr_flag, n_flag))
+						};
+
+						match shade_fn {
+							BakeShade::Parallel(par_fn) => {
+								use std::sync::atomic::{AtomicBool, Ordering};
+								let a_color = AtomicBool::new(false);
+								let a_emissive = AtomicBool::new(false);
+								let a_mr = AtomicBool::new(false);
+								let a_normal = AtomicBool::new(false);
+								let res: std::result::Result<(), String> = samples
+									.par_iter()
+									.zip(rgb_buf.par_chunks_exact_mut(3))
+									.zip(emissive_buf.par_chunks_exact_mut(3))
+									.zip(mr_buf.par_chunks_exact_mut(3))
+									.zip(normal_buf.par_chunks_exact_mut(3))
+									.enumerate()
+									.try_for_each(|(idx, ((((sample, rgb_out), em_out), mr_out), nrm_out))| {
+										let Some(sample) = sample else {
+											return Ok(());
+										};
+										let mut adapter = |p, n, uv, c, z: &str, bd, tw| par_fn(p, n, uv, c, z, bd, tw);
+										let (cf, ef, mrf, nf) = shade_texel(idx, sample, rgb_out, em_out, mr_out, nrm_out, &mut adapter)?;
+										if cf { a_color.store(true, Ordering::Relaxed); }
+										if ef { a_emissive.store(true, Ordering::Relaxed); }
+										if mrf { a_mr.store(true, Ordering::Relaxed); }
+										if nf { a_normal.store(true, Ordering::Relaxed); }
+										Ok(())
+									});
+								res?;
+								has_color = a_color.load(Ordering::Relaxed);
+								has_emissive = a_emissive.load(Ordering::Relaxed);
+								has_mr = a_mr.load(Ordering::Relaxed);
+								has_normal = a_normal.load(Ordering::Relaxed);
+							},
+							BakeShade::Sequential(seq_fn) => {
+								for (idx, sample) in samples.iter().enumerate() {
+									let Some(sample) = sample else {
+										continue;
+									};
+									let base = idx * 3;
+									let (cf, ef, mrf, nf) = shade_texel(
+										idx,
+										sample,
+										&mut rgb_buf[base..base + 3],
+										&mut emissive_buf[base..base + 3],
+										&mut mr_buf[base..base + 3],
+										&mut normal_buf[base..base + 3],
+										*seq_fn,
+									)?;
+									has_color |= cf;
+									has_emissive |= ef;
+									has_mr |= mrf;
+									has_normal |= nf;
+								}
+							},
 						}
 
 						let dilate_rgb = |buf: &mut Vec<u8>| {

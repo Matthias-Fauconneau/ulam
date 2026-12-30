@@ -254,6 +254,14 @@ pub struct ShadeSample {
 	pub emissive: Option<[f32; 3]>,
 }
 
+/// Callback strategy for [`Surface::bake`] shading evaluation.
+pub enum BakeShade<'a> {
+	/// Sequential fallback for interpreted closures that mutate evaluator state.
+	Sequential(&'a mut dyn FnMut([f32; 3], [f32; 3], [f32; 2], [f32; 3], &str, f32, f32) -> std::result::Result<ShadeSample, String>),
+	/// Thread-safe JIT-compiled shader evaluated in parallel across texels via `rayon`.
+	Parallel(&'a (dyn Fn([f32; 3], [f32; 3], [f32; 2], [f32; 3], &str, f32, f32) -> std::result::Result<ShadeSample, String> + Sync)),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SurfaceSample {
 	pub frame: crate::frame::Frame,

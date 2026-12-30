@@ -444,6 +444,53 @@ where
 }
 
 /// Extracts a watertight triangle mesh with optional axis-aligned local refinement boxes
+/// using Dual Contouring (QEF vertex placement) and parallel `rayon` evaluation for a `Sync` field.
+pub fn extract_dual_contouring_refined_parallel<F>(
+	min: [f32; 3],
+	max: [f32; 3],
+	res: [usize; 3],
+	refine: &[SdfRefineBox],
+	eval: F,
+) -> SdfMeshData
+where
+	F: Fn([f32; 3]) -> f32 + Sync,
+{
+	extract_sdf_mesh_refined_parallel(
+		min,
+		max,
+		res,
+		refine,
+		SdfExtractMode::DualContouring,
+		eval,
+	)
+}
+
+/// Parallel variant of [`extract_sdf_mesh_refined`] for thread-safe (`Sync`) field closures.
+/// Uses `rayon` for coarse sampling, active-block evaluation, edge bisection, and gradients.
+pub fn extract_sdf_mesh_refined_parallel<F>(
+	min: [f32; 3],
+	max: [f32; 3],
+	res: [usize; 3],
+	refine: &[SdfRefineBox],
+	mode: SdfExtractMode,
+	eval: F,
+) -> SdfMeshData
+where
+	F: Fn([f32; 3]) -> f32 + Sync,
+{
+	extract_sdf_mesh_refined_inner(
+		min,
+		max,
+		res,
+		refine,
+		mode,
+		None,
+		|_| 0.0,
+		Some(&eval),
+	)
+}
+
+/// Extracts a watertight triangle mesh with optional axis-aligned local refinement boxes
 /// using either Dual Contouring or Naive Surface Nets vertex placement.
 pub fn extract_sdf_mesh_refined<F>(
 	min: [f32; 3],
@@ -452,7 +499,24 @@ pub fn extract_sdf_mesh_refined<F>(
 	refine: &[SdfRefineBox],
 	mode: SdfExtractMode,
 	jit: Option<&SdfJit<'_>>,
+	fallback_eval: F,
+) -> SdfMeshData
+where
+	F: FnMut([f32; 3]) -> f32,
+{
+	extract_sdf_mesh_refined_inner(min, max, res, refine, mode, jit, fallback_eval, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_sdf_mesh_refined_inner<F>(
+	min: [f32; 3],
+	max: [f32; 3],
+	res: [usize; 3],
+	refine: &[SdfRefineBox],
+	mode: SdfExtractMode,
+	jit: Option<&SdfJit<'_>>,
 	mut fallback_eval: F,
+	par_eval: Option<&(dyn Fn([f32; 3]) -> f32 + Sync)>,
 ) -> SdfMeshData
 where
 	F: FnMut([f32; 3]) -> f32,
@@ -497,6 +561,8 @@ where
 	}
 	let coarse_vals: Vec<f32> = if let Some(j) = jit {
 		coarse_coords.par_iter().map(|&(ix, iy, iz)| j.eval(node_pos(ix, iy, iz))).collect()
+	} else if let Some(pe) = par_eval {
+		coarse_coords.par_iter().map(|&(ix, iy, iz)| pe(node_pos(ix, iy, iz))).collect()
 	} else {
 		coarse_coords.iter().map(|&(ix, iy, iz)| fallback_eval(node_pos(ix, iy, iz))).collect()
 	};
@@ -573,6 +639,8 @@ where
 
 	let eval_results: Vec<f32> = if let Some(j) = jit {
 		to_eval.par_iter().map(|&(ix, iy, iz, _)| j.eval(node_pos(ix, iy, iz))).collect()
+	} else if let Some(pe) = par_eval {
+		to_eval.par_iter().map(|&(ix, iy, iz, _)| pe(node_pos(ix, iy, iz))).collect()
 	} else {
 		to_eval.iter().map(|&(ix, iy, iz, _)| fallback_eval(node_pos(ix, iy, iz))).collect()
 	};
@@ -666,6 +734,16 @@ where
 			.par_iter()
 			.map(|task| {
 				let mut eval = |p| j.eval(p);
+				let p = bisect_edge(&mut eval, task.p0, task.d0, task.p1);
+				let n = eval_gradient(&mut eval, p, task.grad_h);
+				(p, n)
+			})
+			.collect()
+	} else if let Some(pe) = par_eval {
+		edge_tasks
+			.par_iter()
+			.map(|task| {
+				let mut eval = |p| pe(p);
 				let p = bisect_edge(&mut eval, task.p0, task.d0, task.p1);
 				let n = eval_gradient(&mut eval, p, task.grad_h);
 				(p, n)

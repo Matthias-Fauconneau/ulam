@@ -560,6 +560,13 @@ pub(super) fn register_material_texture<'t>(env: &mut Environment<'t>) {
 				nx_slot: usize,
 				ny_slot: usize,
 				nz_slot: usize,
+				uv_slots: Option<[usize; 2]>,
+				vcol_slots: Option<[usize; 3]>,
+				zone_slot: Option<usize>,
+				zone_ids: std::collections::HashMap<String, i64>,
+				empty_zone_id: i64,
+				border_dist_slot: Option<usize>,
+				texel_world_size_slot: Option<usize>,
 				color_slots: Option<[usize; 3]>,
 				roughness_slot: Option<usize>,
 				metallic_slot: Option<usize>,
@@ -574,121 +581,216 @@ pub(super) fn register_material_texture<'t>(env: &mut Environment<'t>) {
 			};
 			let mut bake_jit: Option<BakeShadeJit> = None;
 			if let Some(shade_fn) = shade_value.as_ref() {
-				if shade_arity == 2 && !crate::eval::jit::disabled() {
-					let closure = crate::eval::jit::compile_closure_checked(shade_fn).map_err(|reason| {
-						TypeError::JitCompileError {
-							context: "bake(shade)",
-							reason,
-							span,
-						}
-					})?;
-					let out_slots = closure.float_output_slots().unwrap_or(0);
-					let in_slots = closure.input_slots();
-					let max_slots = out_slots.max(in_slots);
-					let px_slot = closure.record_float_field_slot(0, "x");
-					let py_slot = closure.record_float_field_slot(0, "y");
-					let pz_slot = closure.record_float_field_slot(0, "z");
-					let nx_slot = closure.record_float_field_slot(1, "x");
-					let ny_slot = closure.record_float_field_slot(1, "y");
-					let nz_slot = closure.record_float_field_slot(1, "z");
-					if in_slots == 6 && max_slots <= 64 {
-						if let (Some(px), Some(py), Some(pz), Some(nx), Some(ny), Some(nz)) =
-							(px_slot, py_slot, pz_slot, nx_slot, ny_slot, nz_slot)
-						{
-							let color_slots = match (
-								closure.ret_record_float_slot("color", Some("r")),
-								closure.ret_record_float_slot("color", Some("g")),
-								closure.ret_record_float_slot("color", Some("b")),
+				if (2..=7).contains(&shade_arity) && !crate::eval::jit::disabled() {
+					let compiled_opt = if shade_arity == 2 {
+						Some(crate::eval::jit::compile_closure_checked(shade_fn).map_err(|reason| {
+							TypeError::JitCompileError {
+								context: "bake(shade)",
+								reason,
+								span,
+							}
+						})?)
+					} else {
+						crate::eval::jit::compile_closure_checked(shade_fn).ok()
+					};
+					if let Some(closure) = compiled_opt {
+						let out_slots = closure.float_output_slots().unwrap_or(0);
+						let in_slots = closure.input_slots();
+						let max_slots = out_slots.max(in_slots);
+						let px_slot = closure.record_float_field_slot(0, "x");
+						let py_slot = closure.record_float_field_slot(0, "y");
+						let pz_slot = closure.record_float_field_slot(0, "z");
+						let nx_slot = closure.record_float_field_slot(1, "x");
+						let ny_slot = closure.record_float_field_slot(1, "y");
+						let nz_slot = closure.record_float_field_slot(1, "z");
+						let uv_slots = if shade_arity >= 3 {
+							match (
+								closure.record_float_field_slot(2, "u"),
+								closure.record_float_field_slot(2, "v"),
+							) {
+								(Some(u), Some(v)) => Some([u, v]),
+								_ => None,
+							}
+						} else {
+							None
+						};
+						let vcol_slots = if shade_arity >= 4 {
+							match (
+								closure.record_float_field_slot(3, "r"),
+								closure.record_float_field_slot(3, "g"),
+								closure.record_float_field_slot(3, "b"),
 							) {
 								(Some(r), Some(g), Some(b)) => Some([r, g, b]),
-								_ => match (
-									closure.ret_record_float_slot("r", None),
-									closure.ret_record_float_slot("g", None),
-									closure.ret_record_float_slot("b", None),
+								_ => None,
+							}
+						} else {
+							None
+						};
+						let zone_slot = if shade_arity >= 5 {
+							closure.param_string_slot_at(4)
+						} else {
+							None
+						};
+						let border_dist_slot = if shade_arity >= 6 {
+							closure.param_float_slot_at(5)
+						} else {
+							None
+						};
+						let texel_world_size_slot = if shade_arity >= 7 {
+							closure.param_float_slot_at(6)
+						} else {
+							None
+						};
+						let optional_ok = (shade_arity < 3 || uv_slots.is_some())
+							&& (shade_arity < 4 || vcol_slots.is_some())
+							&& (shade_arity < 5 || zone_slot.is_some())
+							&& (shade_arity < 6 || border_dist_slot.is_some())
+							&& (shade_arity < 7 || texel_world_size_slot.is_some());
+						if optional_ok && max_slots <= 64 {
+							if let (Some(px), Some(py), Some(pz), Some(nx), Some(ny), Some(nz)) =
+								(px_slot, py_slot, pz_slot, nx_slot, ny_slot, nz_slot)
+							{
+								let color_slots = match (
+									closure.ret_record_float_slot("color", Some("r")),
+									closure.ret_record_float_slot("color", Some("g")),
+									closure.ret_record_float_slot("color", Some("b")),
+								) {
+									(Some(r), Some(g), Some(b)) => Some([r, g, b]),
+									_ => match (
+										closure.ret_record_float_slot("r", None),
+										closure.ret_record_float_slot("g", None),
+										closure.ret_record_float_slot("b", None),
+									) {
+										(Some(r), Some(g), Some(b)) => Some([r, g, b]),
+										_ => None,
+									},
+								};
+								let roughness_slot = closure.ret_record_float_slot("roughness", None);
+								let metallic_slot = closure.ret_record_float_slot("metallic", None);
+								let normal_slots = match (
+									closure.ret_record_float_slot("normal", Some("x")),
+									closure.ret_record_float_slot("normal", Some("y")),
+									closure.ret_record_float_slot("normal", Some("z")),
+								) {
+									(Some(x), Some(y), Some(z)) => Some([x, y, z]),
+									_ => None,
+								};
+								let emissive_slots = match (
+									closure.ret_record_float_slot("emissive", Some("r")),
+									closure.ret_record_float_slot("emissive", Some("g")),
+									closure.ret_record_float_slot("emissive", Some("b")),
 								) {
 									(Some(r), Some(g), Some(b)) => Some([r, g, b]),
 									_ => None,
-								},
-							};
-							let roughness_slot = closure.ret_record_float_slot("roughness", None);
-							let metallic_slot = closure.ret_record_float_slot("metallic", None);
-							let normal_slots = match (
-								closure.ret_record_float_slot("normal", Some("x")),
-								closure.ret_record_float_slot("normal", Some("y")),
-								closure.ret_record_float_slot("normal", Some("z")),
-							) {
-								(Some(x), Some(y), Some(z)) => Some([x, y, z]),
-								_ => None,
-							};
-							let emissive_slots = match (
-								closure.ret_record_float_slot("emissive", Some("r")),
-								closure.ret_record_float_slot("emissive", Some("g")),
-								closure.ret_record_float_slot("emissive", Some("b")),
-							) {
-								(Some(r), Some(g), Some(b)) => Some([r, g, b]),
-								_ => None,
-							};
-							bake_jit = Some(BakeShadeJit {
-								closure,
-								max_slots,
-								px_slot: px,
-								py_slot: py,
-								pz_slot: pz,
-								nx_slot: nx,
-								ny_slot: ny,
-								nz_slot: nz,
-								color_slots,
-								roughness_slot,
-								metallic_slot,
-								normal_slots,
-								emissive_slots,
-							});
+								};
+								let mut zone_ids = std::collections::HashMap::new();
+								let empty_zone_id = if zone_slot.is_some() {
+									let empty_id = crate::eval::jit::intern_string("");
+									for sm in &surface.submeshes {
+										for zr in &sm.zones {
+											if !zr.name.is_empty() && !zone_ids.contains_key(zr.name.as_str()) {
+												zone_ids.insert(zr.name.clone(), crate::eval::jit::intern_string(&zr.name));
+											}
+										}
+									}
+									empty_id
+								} else {
+									0
+								};
+								bake_jit = Some(BakeShadeJit {
+									closure,
+									max_slots,
+									px_slot: px,
+									py_slot: py,
+									pz_slot: pz,
+									nx_slot: nx,
+									ny_slot: ny,
+									nz_slot: nz,
+									uv_slots,
+									vcol_slots,
+									zone_slot,
+									zone_ids,
+									empty_zone_id,
+									border_dist_slot,
+									texel_world_size_slot,
+									color_slots,
+									roughness_slot,
+									metallic_slot,
+									normal_slots,
+									emissive_slots,
+								});
+							}
 						}
 					}
 				}
 			}
 
+			let invoke_jit = |pos: [f32; 3], norm: [f32; 3], uv: [f32; 2], vcol: [f32; 3], zone: &str, border_distance: f32, texel_world_size: f32| -> std::result::Result<crate::surface::ShadeSample, String> {
+				let jit = bake_jit.as_ref().expect("bake_jit checked");
+				let mut slots = [0u64; 64];
+				slots[jit.px_slot] = pos[0].to_bits() as u64;
+				slots[jit.py_slot] = pos[1].to_bits() as u64;
+				slots[jit.pz_slot] = pos[2].to_bits() as u64;
+				slots[jit.nx_slot] = norm[0].to_bits() as u64;
+				slots[jit.ny_slot] = norm[1].to_bits() as u64;
+				slots[jit.nz_slot] = norm[2].to_bits() as u64;
+				if let Some([ui, vi]) = jit.uv_slots {
+					slots[ui] = uv[0].to_bits() as u64;
+					slots[vi] = uv[1].to_bits() as u64;
+				}
+				if let Some([ri, gi, bi]) = jit.vcol_slots {
+					slots[ri] = vcol[0].to_bits() as u64;
+					slots[gi] = vcol[1].to_bits() as u64;
+					slots[bi] = vcol[2].to_bits() as u64;
+				}
+				if let Some(zi) = jit.zone_slot {
+					let id = if zone.is_empty() {
+						jit.empty_zone_id
+					} else {
+						jit.zone_ids.get(zone).copied().unwrap_or_else(|| crate::eval::jit::intern_string(zone))
+					};
+					slots[zi] = id as u64;
+				}
+				if let Some(bdi) = jit.border_dist_slot {
+					slots[bdi] = border_distance.to_bits() as u64;
+				}
+				if let Some(twi) = jit.texel_world_size_slot {
+					slots[twi] = texel_world_size.to_bits() as u64;
+				}
+				jit.closure.call_raw(&mut slots[..jit.max_slots]);
+				let mut sample = crate::surface::ShadeSample::default();
+				if let Some([ri, gi, bi]) = jit.color_slots {
+					sample.color = Some([
+						f32::from_bits(slots[ri] as u32),
+						f32::from_bits(slots[gi] as u32),
+						f32::from_bits(slots[bi] as u32),
+					]);
+				}
+				if let Some(ri) = jit.roughness_slot {
+					sample.roughness = Some(f32::from_bits(slots[ri] as u32).clamp(0.0, 1.0));
+				}
+				if let Some(mi) = jit.metallic_slot {
+					sample.metallic = Some(f32::from_bits(slots[mi] as u32).clamp(0.0, 1.0));
+				}
+				if let Some([xi, yi, zi]) = jit.normal_slots {
+					sample.normal = Some([
+						f32::from_bits(slots[xi] as u32),
+						f32::from_bits(slots[yi] as u32),
+						f32::from_bits(slots[zi] as u32),
+					]);
+				}
+				if let Some([ri, gi, bi]) = jit.emissive_slots {
+					sample.emissive = Some([
+						f32::from_bits(slots[ri] as u32),
+						f32::from_bits(slots[gi] as u32),
+						f32::from_bits(slots[bi] as u32),
+					]);
+				}
+				Ok(sample)
+			};
+
 			let mut shade_error: Option<TypeError<'t>> = None;
 			let mut invoke_shade = |pos: [f32; 3], norm: [f32; 3], uv: [f32; 2], vcol: [f32; 3], zone: &str, border_distance: f32, texel_world_size: f32| -> std::result::Result<crate::surface::ShadeSample, String> {
-				if let Some(jit) = bake_jit.as_ref() {
-					let mut slots = [0u64; 64];
-					slots[jit.px_slot] = pos[0].to_bits() as u64;
-					slots[jit.py_slot] = pos[1].to_bits() as u64;
-					slots[jit.pz_slot] = pos[2].to_bits() as u64;
-					slots[jit.nx_slot] = norm[0].to_bits() as u64;
-					slots[jit.ny_slot] = norm[1].to_bits() as u64;
-					slots[jit.nz_slot] = norm[2].to_bits() as u64;
-					jit.closure.call_raw(&mut slots[..jit.max_slots]);
-					let mut sample = crate::surface::ShadeSample::default();
-					if let Some([ri, gi, bi]) = jit.color_slots {
-						sample.color = Some([
-							f32::from_bits(slots[ri] as u32),
-							f32::from_bits(slots[gi] as u32),
-							f32::from_bits(slots[bi] as u32),
-						]);
-					}
-					if let Some(ri) = jit.roughness_slot {
-						sample.roughness = Some(f32::from_bits(slots[ri] as u32).clamp(0.0, 1.0));
-					}
-					if let Some(mi) = jit.metallic_slot {
-						sample.metallic = Some(f32::from_bits(slots[mi] as u32).clamp(0.0, 1.0));
-					}
-					if let Some([xi, yi, zi]) = jit.normal_slots {
-						sample.normal = Some([
-							f32::from_bits(slots[xi] as u32),
-							f32::from_bits(slots[yi] as u32),
-							f32::from_bits(slots[zi] as u32),
-						]);
-					}
-					if let Some([ri, gi, bi]) = jit.emissive_slots {
-						sample.emissive = Some([
-							f32::from_bits(slots[ri] as u32),
-							f32::from_bits(slots[gi] as u32),
-							f32::from_bits(slots[bi] as u32),
-						]);
-					}
-					return Ok(sample);
-				}
 				let shade_fn = shade_value.as_ref().expect("shade checked");
 				let mut call_args = vec![
 					EvaluatedArg {
@@ -837,12 +939,13 @@ pub(super) fn register_material_texture<'t>(env: &mut Environment<'t>) {
 			};
 
 			let against_refs: Vec<&Surface> = against_surfaces.iter().map(|s| s.as_ref()).collect();
-			let shade_arg: Option<&mut dyn FnMut([f32; 3], [f32; 3], [f32; 2], [f32; 3], &str, f32, f32) -> std::result::Result<crate::surface::ShadeSample, String>> =
-				if shade_value.is_some() {
-					Some(&mut invoke_shade)
-				} else {
-					None
-				};
+			let shade_arg: Option<crate::surface::BakeShade<'_>> = if bake_jit.is_some() {
+				Some(crate::surface::BakeShade::Parallel(&invoke_jit))
+			} else if shade_value.is_some() {
+				Some(crate::surface::BakeShade::Sequential(&mut invoke_shade))
+			} else {
+				None
+			};
 			// Skip expensive per-texel border-edge distance queries when the 6th parameter
 			// is explicitly ignored (prefixed with `_`, e.g. to read the 7th `texel_world_size` arg).
 			let want_border_distance = match shade_value.as_ref() {

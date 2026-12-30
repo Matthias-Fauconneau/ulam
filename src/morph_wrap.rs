@@ -9,7 +9,7 @@
 use rayon::prelude::*;
 use crate::{
 	remesh::resolve_non_manifold_edges,
-	sdf::{build_axis_coords, extract_sdf_mesh_refined, SdfExtractMode, SdfRefineBox},
+	sdf::{build_axis_coords, extract_sdf_mesh_refined_parallel, SdfExtractMode, SdfRefineBox},
 	surface::{PbrMaterial, SubMesh, Surface},
 };
 
@@ -438,6 +438,8 @@ pub fn morph_wrap_surface_adaptive(
 			dilated[i] = true;
 		}
 	}
+	drop(exterior);
+	drop(queue);
 
 	// Sub-voxel boundary distance seeding eliminates binary-mask voxel stair-stepping
 	// and outward rounding puffing on shallow-curved domes (e.g., lateral temples/cranium).
@@ -521,6 +523,7 @@ pub fn morph_wrap_surface_adaptive(
 			}
 		}
 	}
+	drop(dilated);
 
 	// Exterior EDT (distance from each solid voxel to continuous dilated boundary)
 	edt_3d(&mut d_out_sq, &xs, &ys, &zs);
@@ -528,8 +531,8 @@ pub fn morph_wrap_surface_adaptive(
 	// Interior EDT (distance from each exterior voxel to continuous dilated boundary)
 	edt_3d(&mut d_in_sq, &xs, &ys, &zs);
 
-	// Combine into exact closed signed distance with guaranteed clearance `sd <= d_mesh - thickness_local`
-	let mut sd_grid = vec![0.0f32; total];
+	// Combine into exact closed signed distance in-place inside `d_out_sq`
+	// with guaranteed clearance `sd <= d_mesh - thickness_local`.
 	for i in 0..total {
 		let r_b = r_at(i);
 		let thick = thickness_default.min(r_b * 0.9);
@@ -539,7 +542,7 @@ pub fn morph_wrap_surface_adaptive(
 		let closed_sd = d_to_dilated - d_to_outside + r_erode;
 		let d_mesh = min_d2[i].sqrt();
 		let guaranteed = closed_sd.min(d_mesh - thick);
-		sd_grid[i] = if let Some(fy) = floor_y {
+		d_out_sq[i] = if let Some(fy) = floor_y {
 			let iy = (i / stride_y) % ny;
 			let py = ys[iy];
 			guaranteed.max(-(py - fy))
@@ -547,6 +550,10 @@ pub fn morph_wrap_surface_adaptive(
 			guaranteed
 		};
 	}
+	drop(d_in_sq);
+	drop(min_d2);
+	drop(r_local);
+	let sd_grid = d_out_sq;
 
 	// Trilinear sample closure over exact rectilinear `(xs, ys, zs)` grid
 	let sample_sd = |p: [f32; 3]| -> f32 {
@@ -571,13 +578,12 @@ pub fn morph_wrap_surface_adaptive(
 		c0 + (c1 - c0) * tx
 	};
 
-	let extracted = extract_sdf_mesh_refined(
+	let extracted = extract_sdf_mesh_refined_parallel(
 		min,
 		max,
 		base_res,
 		refine,
 		SdfExtractMode::SurfaceNets,
-		None,
 		sample_sd,
 	);
 
