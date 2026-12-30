@@ -512,21 +512,28 @@ fn tangential_smooth_and_project(
 
 	let strength = 0.5f32;
 	let mut updated = sm.positions.clone();
-	for i in 0..n {
-		if boundary.contains(&(i as u32)) || neighbor_count[i] == 0 {
-			continue;
-		}
-		let p = sm.positions[i];
-		let avg = scale3(neighbor_sum[i], 1.0 / neighbor_count[i] as f32);
-		let delta = sub3(avg, p);
-		let norm = normals[i];
-		let tang = sub3(delta, scale3(norm, dot3(delta, norm)));
-		let moved = add3(p, scale3(tang, strength));
-		updated[i] = if let Some(q) = query {
-			q.closest_point(moved).point
-		} else {
-			moved
-		};
+	let positions = sm.positions.as_slice();
+	{
+		use rayon::prelude::*;
+		updated
+			.par_iter_mut()
+			.enumerate()
+			.for_each(|(i, dst)| {
+				if boundary.contains(&(i as u32)) || neighbor_count[i] == 0 {
+					return;
+				}
+				let p = positions[i];
+				let avg = scale3(neighbor_sum[i], 1.0 / neighbor_count[i] as f32);
+				let delta = sub3(avg, p);
+				let norm = normals[i];
+				let tang = sub3(delta, scale3(norm, dot3(delta, norm)));
+				let moved = add3(p, scale3(tang, strength));
+				*dst = if let Some(q) = query {
+					q.closest_point(moved).point
+				} else {
+					moved
+				};
+			});
 	}
 	sm.positions = updated;
 }

@@ -381,12 +381,20 @@ impl MeshSdf {
 			[0.0002917, 0.0001733, 0.9999999],
 		];
 		let mut odd = 0usize;
-		for d in dirs {
-			if self.count_ray_hits(p, d) % 2 == 1 {
-				odd += 1;
-			}
+		if self.count_ray_hits(p, dirs[0]) % 2 == 1 {
+			odd += 1;
 		}
-		odd >= 2
+		if self.count_ray_hits(p, dirs[1]) % 2 == 1 {
+			odd += 1;
+		}
+		// Majority of 3 rays is already decided if the first two agree.
+		if odd == 2 {
+			return true;
+		}
+		if odd == 0 {
+			return false;
+		}
+		self.count_ray_hits(p, dirs[2]) % 2 == 1
 	}
 
 	/// Evaluates the signed Euclidean distance from `p` (negative inside, positive outside).
