@@ -299,7 +299,7 @@ pub fn morph_wrap_surface_adaptive(
 	floor_y: Option<f32>,
 	color: [f32; 3],
 	refine: &[SdfRefineBox],
-	r_bridge_fn: Option<&dyn Fn([f32; 3]) -> f32>,
+	r_bridge_fn: Option<&(dyn Fn([f32; 3]) -> f32 + Sync)>,
 ) -> Surface {
 	let r_bridge_default = r_bridge.max(0.002);
 	let thickness_default = thickness.max(0.0005);
@@ -315,37 +315,61 @@ pub fn morph_wrap_surface_adaptive(
 	let stride_y = nz;
 	let total = nx * ny * nz;
 
-	// Evaluate per-voxel bridge radius when a spatially varying callback is supplied.
+	// Evaluate per-voxel bridge radius in parallel across X slabs when supplied.
+	let t_phase = std::time::Instant::now();
 	let (r_local, max_r_bridge): (Option<Vec<f32>>, f32) = if let Some(eval_r) = r_bridge_fn {
 		let mut vals = vec![r_bridge_default; total];
-		let mut r_max = 0.002f32;
-		for ix in 0..nx {
-			let px = xs[ix];
-			let bx = ix * stride_x;
-			for iy in 0..ny {
-				let py = ys[iy];
-				let bxy = bx + iy * stride_y;
-				for iz in 0..nz {
-					let pz = zs[iz];
-					let r = eval_r([px, py, pz]).max(0.002);
-					vals[bxy + iz] = r;
-					if r > r_max {
-						r_max = r;
+		let r_max = vals
+			.par_chunks_mut(stride_x)
+			.enumerate()
+			.map(|(ix, slice)| {
+				let px = xs[ix];
+				let mut local_max = 0.002f32;
+				for iy in 0..ny {
+					let py = ys[iy];
+					let row = iy * stride_y;
+					for iz in 0..nz {
+						let pz = zs[iz];
+						let r = eval_r([px, py, pz]).max(0.002);
+						slice[row + iz] = r;
+						if r > local_max {
+							local_max = r;
+						}
 					}
 				}
-			}
-		}
+				local_max
+			})
+			.reduce(|| 0.002f32, f32::max);
 		(Some(vals), r_max)
 	} else {
 		(None, r_bridge_default)
 	};
 
 	let pad_r = max_r_bridge + 0.5 * (max_dx * max_dx + max_dy * max_dy + max_dz * max_dz).sqrt();
+	crate::eval::trace::log_stage_done("morph_wrap::r_local", t_phase.elapsed());
+	let t_phase = std::time::Instant::now();
 	let r_bridge_default_sq = r_bridge_default * r_bridge_default;
 
 	let mut dilated = vec![false; total];
 	let mut min_d2 = vec![INF; total];
 
+	// Bin triangles into disjoint X slabs so each Rayon worker rasterizes into its own
+	// exclusive `min_d2` / `dilated` slice with zero locks, atomics, or duplicate voxel buffers.
+	struct RasterTri {
+		a: [f32; 3],
+		b: [f32; 3],
+		c: [f32; 3],
+		ix0: usize,
+		ix1: usize,
+		iy0: usize,
+		iy1: usize,
+		iz0: usize,
+		iz1: usize,
+	}
+	let num_slabs = (rayon::current_num_threads() * 4).clamp(1, nx.max(1));
+	let slab_w = nx.div_ceil(num_slabs).max(1);
+	let actual_slabs = nx.div_ceil(slab_w);
+	let mut slab_bins: Vec<Vec<RasterTri>> = (0..actual_slabs).map(|_| Vec::new()).collect();
 	for sm in &surface.submeshes {
 		for tri in &sm.indices {
 			let a = sm.positions[tri[0] as usize];
@@ -363,36 +387,64 @@ pub fn morph_wrap_surface_adaptive(
 			let (iy0, iy1) = range_indices(&ys, tmin_y, tmax_y);
 			let (iz0, iz1) = range_indices(&zs, tmin_z, tmax_z);
 
-			for ix in ix0..=ix1 {
-				let px = xs[ix];
-				let base_x = ix * stride_x;
-				for iy in iy0..=iy1 {
-					let py = ys[iy];
-					let base_xy = base_x + iy * stride_y;
-					for iz in iz0..=iz1 {
-						let pz = zs[iz];
-						let idx = base_xy + iz;
-						let d2 = dist_sq_point_triangle([px, py, pz], a, b, c);
-						if d2 < min_d2[idx] {
-							min_d2[idx] = d2;
-						}
-						let thresh_sq = if let Some(ref rl) = r_local {
-							let r = rl[idx];
-							r * r
-						} else {
-							r_bridge_default_sq
-						};
-						if d2 <= thresh_sq {
-							dilated[idx] = true;
-						}
-					}
-				}
+			let s0 = ix0 / slab_w;
+			let s1 = ix1 / slab_w;
+			for slab in slab_bins.iter_mut().take(s1 + 1).skip(s0) {
+				slab.push(RasterTri { a, b, c, ix0, ix1, iy0, iy1, iz0, iz1 });
 			}
 		}
 	}
 
+	let slab_elems = slab_w * stride_x;
+	min_d2
+		.par_chunks_mut(slab_elems)
+		.zip(dilated.par_chunks_mut(slab_elems))
+		.zip(slab_bins.par_iter())
+		.enumerate()
+		.for_each(|(slab_idx, ((d2_slice, dil_slice), tris))| {
+			let x_start = slab_idx * slab_w;
+			let x_end = ((slab_idx + 1) * slab_w).min(nx);
+			let rl_slice = r_local.as_ref().map(|rl| {
+				let lo = x_start * stride_x;
+				let hi = x_end * stride_x;
+				&rl[lo..hi]
+			});
+			for rt in tris {
+				let lo_x = rt.ix0.max(x_start);
+				let hi_x = rt.ix1.min(x_end - 1);
+				for ix in lo_x..=hi_x {
+					let px = xs[ix];
+					let local_base_x = (ix - x_start) * stride_x;
+					for iy in rt.iy0..=rt.iy1 {
+						let py = ys[iy];
+						let local_base_xy = local_base_x + iy * stride_y;
+						for iz in rt.iz0..=rt.iz1 {
+							let pz = zs[iz];
+							let lidx = local_base_xy + iz;
+							let d2 = dist_sq_point_triangle([px, py, pz], rt.a, rt.b, rt.c);
+							if d2 < d2_slice[lidx] {
+								d2_slice[lidx] = d2;
+							}
+							let thresh_sq = if let Some(rl) = rl_slice {
+								let r = rl[lidx];
+								r * r
+							} else {
+								r_bridge_default_sq
+							};
+							if d2 <= thresh_sq {
+								dil_slice[lidx] = true;
+							}
+						}
+					}
+				}
+			}
+		});
+	drop(slab_bins);
+
 	// Flood-fill from the grid boundary over `!dilated` so internal cavities (skull interior,
 	// ribcage lumen, hollow pelvis/joints) are sealed solid before running the 3D EDT.
+	crate::eval::trace::log_stage_done("morph_wrap::rasterize", t_phase.elapsed());
+	let t_phase = std::time::Instant::now();
 	let mut exterior = vec![false; total];
 	let mut queue = Vec::with_capacity(total / 8);
 	let push_if_outside = |idx: usize, ext: &mut [bool], q: &mut Vec<usize>| {
@@ -455,6 +507,8 @@ pub fn morph_wrap_surface_adaptive(
 	}
 	drop(exterior);
 	drop(queue);
+	crate::eval::trace::log_stage_done("morph_wrap::flood_fill", t_phase.elapsed());
+	let t_phase = std::time::Instant::now();
 
 	// Sub-voxel boundary distance seeding eliminates binary-mask voxel stair-stepping
 	// and outward rounding puffing on shallow-curved domes (e.g., lateral temples/cranium).
@@ -544,12 +598,18 @@ pub fn morph_wrap_surface_adaptive(
 			}
 		});
 	drop(dilated);
+	crate::eval::trace::log_stage_done("morph_wrap::seed_boundary", t_phase.elapsed());
+	let t_phase = std::time::Instant::now();
 
 	// Exterior EDT (distance from each solid voxel to continuous dilated boundary)
 	edt_3d(&mut d_out_sq, &xs, &ys, &zs);
+	crate::eval::trace::log_stage_done("morph_wrap::edt_out", t_phase.elapsed());
+	let t_phase = std::time::Instant::now();
 
 	// Interior EDT (distance from each exterior voxel to continuous dilated boundary)
 	edt_3d(&mut d_in_sq, &xs, &ys, &zs);
+	crate::eval::trace::log_stage_done("morph_wrap::edt_in", t_phase.elapsed());
+	let t_phase = std::time::Instant::now();
 
 	// Combine into exact closed signed distance in-place inside `d_out_sq`
 	// with guaranteed clearance `sd <= d_mesh - thickness_local`.
@@ -577,6 +637,8 @@ pub fn morph_wrap_surface_adaptive(
 	drop(min_d2);
 	drop(r_local);
 	let sd_grid = d_out_sq;
+	crate::eval::trace::log_stage_done("morph_wrap::combine", t_phase.elapsed());
+	let t_phase = std::time::Instant::now();
 
 	// Trilinear sample closure over exact rectilinear `(xs, ys, zs)` grid
 	let sample_sd = |p: [f32; 3]| -> f32 {
@@ -609,6 +671,7 @@ pub fn morph_wrap_surface_adaptive(
 		SdfExtractMode::SurfaceNets,
 		sample_sd,
 	);
+	crate::eval::trace::log_stage_done("morph_wrap::extract", t_phase.elapsed());
 
 	let vert_count = extracted.positions.len();
 	let mut sm = SubMesh {
