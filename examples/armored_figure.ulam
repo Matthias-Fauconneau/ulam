@@ -1,4 +1,4 @@
-#!/usr/bin/env -S ulam common.ulam loft.ulam armor.ulam leg_armor.ulam aquarius_helmet.ulam arm_armor.ulam skeleton.ulam skull.ulam scalis.ulam cage.ulam human.ulam head_cage.ulam head.ulam skeleton_flesh.ulam armored_figure.ulam
+#!/usr/bin/env -S ulam common.ulam loft.ulam armor.ulam leg_armor.ulam aquarius_helmet.ulam arm_armor.ulam skeleton.ulam skull.ulam scalis.ulam cage.ulam human.ulam head_cage.ulam head.ulam skeleton_flesh.ulam gloves.ulam armored_figure.ulam
 // Rigged Human in Opaque Skin Wearing the Ice-Crystal Torso Armor
 // Composes an opaque skin-only build of examples/skeleton_flesh.ulam with examples/armor.ulam,
 // fits the armor onto the 1.85 m human proportions, and skins both meshes to skeleton_joints()
@@ -141,7 +141,7 @@ fn build_armored_figure() -> Surface {
     // - Couters, vambraces, wrist cuffs, and gauntlets track `elbow_l` / `elbow_r` / `wrist_l` / `wrist_r` rigidly.
     // - `ArmGambeson` returns `[]` so the sleeve flexes smoothly across elbow & wrist.
     arm_armor_weighted = skin_weights(
-        build_arm_armor(),
+        build_arm_armor(include_gauntlets: false),
         skeleton_joints(),
         fn(pos: Vec3, part: string, zone: string) -> [(joint: string, weight: float)] {
             is_left = pos.x >= 0.0;
@@ -167,8 +167,22 @@ fn build_armored_figure() -> Surface {
         sharpness: 4.5,
     );
 
-    // Body is already skinned to skeleton_joints; combine with explicitly weighted armor.
-    combine([body, armor_weighted, leg_armor_weighted, helmet_weighted, arm_armor_weighted])
+    // Rigid skin binding for the black leather gloves with forged iron armor plates: track wrist_l / wrist_r.
+    gloves_weighted = skin_weights(
+        build_knight_gloves(body),
+        skeleton_joints(),
+        fn(pos: Vec3, _part: string, _zone: string) -> [(joint: string, weight: float)] {
+            if pos.x >= 0.0 {
+                [(joint: "wrist_l", weight: 1.0)]
+            } else {
+                [(joint: "wrist_r", weight: 1.0)]
+            }
+        },
+        sharpness: 4.5,
+    );
+
+    // Body is already skinned to skeleton_joints; combine with explicitly weighted armor and gloves.
+    combine([body, armor_weighted, leg_armor_weighted, helmet_weighted, arm_armor_weighted, gloves_weighted])
 }
 
 fn main() -> Surface = build_armored_figure();

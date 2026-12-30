@@ -513,7 +513,7 @@ fn build_gauntlets(plate_color: Color, rivet_color: Color) -> (plates: Surface, 
 
 // --- Full Arm Armor Assembly ---
 
-fn build_arm_armor() -> Surface {
+fn build_arm_armor(include_gauntlets: bool = true) -> Surface {
     // Identical linear-RGB PBR palette as armor.ulam, leg_armor.ulam, and aquarius_helmet.ulam.
     plate_color = rgb(0.06, 0.22, 0.46);
     trim_color = rgb(0.08, 0.11, 0.16);
@@ -597,13 +597,13 @@ fn build_arm_armor() -> Surface {
         (color: final_c, normal: perturbed_n, roughness: rough, metallic: 0.34, emissive: em_c)
     };
 
+    plate_list = if include_gauntlets {
+        [rerebrace_parts.plates, couter_parts.plates, vambrace_parts.plates, gauntlet_parts.plates]
+    } else {
+        [rerebrace_parts.plates, couter_parts.plates, vambrace_parts.plates]
+    };
     crystal_plates = merge_submeshes(
-        combine([
-            rerebrace_parts.plates,
-            couter_parts.plates,
-            vambrace_parts.plates,
-            gauntlet_parts.plates,
-        ]),
+        combine(plate_list),
         name: "ArmCrystalPlates",
     )
         |> allow_contact("ArmCrystalPlates", max_depth: 0.030, reason: "shingled arm plate overlaps")
@@ -640,8 +640,13 @@ fn build_arm_armor() -> Surface {
         |> material(roughness: 0.24, metallic: 0.90, name: "ArmBuckles")
         |> with_texture(bright_steel_tex, mode: "merge");
 
+    rivet_list = if include_gauntlets {
+        [couter_parts.rivets, gauntlet_parts.rivets]
+    } else {
+        [couter_parts.rivets]
+    };
     rivets = merge_submeshes(
-        combine([couter_parts.rivets, gauntlet_parts.rivets]),
+        combine(rivet_list),
         name: "ArmRivets",
     )
         |> allow_contact("ArmCrystalPlates", max_depth: 0.016, reason: "rivets seated into couters and gauntlets")

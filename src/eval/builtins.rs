@@ -377,4 +377,70 @@ pub fn register_core_builtins<'t>(ref mut env: &mut Environment<'t>) {
 			Ok(acc)
 		},
 	);
+	/// Returns a new list containing only the elements of `list` for which `predicate(item)` returns `true`.
+	register(
+		env,
+		"filter",
+		vec![
+			Parameter {
+				name: nospan("list"),
+				ty: nospan(Type::anonymous(TypeKind::List(Box::new(nospan(Type::anonymous(TypeKind::Any)))))),
+				default: None,
+			},
+			Parameter {
+				name: nospan("predicate"),
+				ty: nospan(Type::anonymous(TypeKind::Function {
+					parameter_types: vec![nospan(Type::anonymous(TypeKind::Any))],
+					return_type: Box::new(nospan(bool::expected_type())),
+				})),
+				default: None,
+			},
+		],
+		Type::anonymous(TypeKind::List(Box::new(nospan(Type::anonymous(TypeKind::Any))))),
+		|env, [list_arg, predicate_arg]: [&EvaluatedArg<'t>; _]| {
+			let items = match &*list_arg.value {
+				Value::List(items) => items.clone(),
+				other => unreachable!("Expected List for filter(), got {:?}", other),
+			};
+			let predicate = predicate_arg.value.clone();
+			let call_span = predicate_arg.span;
+			let mut kept = Vec::with_capacity(items.len());
+			for item in items.iter() {
+				let args = [EvaluatedArg {
+					name: None,
+					value: Spanned::new(item.clone(), list_arg.span),
+					span: list_arg.span,
+				}];
+				let keep = match env.invoke_callable(predicate.clone(), &args, call_span)? {
+					Value::Bool(b) => b,
+					other => unreachable!("Expected bool from filter() predicate, got {:?}", other),
+				};
+				if keep {
+					kept.push(item.clone());
+				}
+			}
+			Ok(Value::List(Rc::new(kept)))
+		},
+	);
+}
+
+#[cfg(test)]
+mod tests {
+	use crate::{builtins::register_std_builtins, eval::Environment, parser::parser};
+	use chumsky::Parser;
+
+	#[test]
+	fn filter_builtin_keeps_matching_elements_and_supports_pipe() {
+		let src = r#"
+			fn main() -> [int] {
+				[1, 2, 3, 4, 5, 6] |> filter(fn(x: int) -> bool { x % 2 == 0 })
+			}
+		"#;
+		let program = parser().parse(src).into_result().expect("parse");
+		let mut env = Environment::new_root();
+		register_std_builtins(&mut env);
+		env.load_program(&program).expect("load_program");
+		let result = env.invoke_entry("main", program.span, &[]).expect("invoke main");
+		assert_eq!(format!("{result:?}"), "List([Integer(2), Integer(4), Integer(6)])");
+	}
 }

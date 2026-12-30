@@ -1,0 +1,516 @@
+#!/usr/bin/env -S ulam common.ulam loft.ulam armor.ulam skeleton.ulam skull.ulam scalis.ulam cage.ulam human.ulam head_cage.ulam head.ulam skeleton_flesh.ulam gloves.ulam
+// Black Leather Gloves with Forged Iron Armor Plates for the Knight (examples/armored_figure.ulam)
+//
+// Components:
+//   - Fitted black pebbled leather glove shell (GloveLeather), extracted directly from the exact
+//     hand skin mesh inside `arm_wrist_cuff` and offset outward along vertex normals so every
+//     finger, thumb, webbing, and palm hollow matches the knight's hand cleanly.
+//   - Forged dark iron armor plates (GloveIronPlates):
+//       * 2 articulated dorsal metacarpal lames with central ridge over the back of the hand
+//       * Narrow iron wrist collar trim band anchored distal to the arm armor wrist cuff
+//       * Sculpted transverse iron knuckle bar with 4 faceted gadling knuckle bosses
+//       * Articulated dorsal iron finger lames (proximal, middle, and distal tip caps) on all 4 fingers
+//       * Articulated dorsal iron thumb plates (proximal + distal)
+//   - Forged iron rivets (GloveIronRivets) fastening the metacarpal plates, collar, and knuckle bar
+//
+// Canonical object-space coordinates (meters): +Y up, +Z forward, +X left hand.
+// Aligned directly to skeleton_joints() / build_hand_fascia() in examples/skeleton_flesh.ulam.
+
+// Procedural 256x256 neutral black pebbled leather texture.
+fn make_black_leather_texture(seed: int) -> Texture {
+    texture(width: 256, height: 256, eval: fn(u: float, v: float) -> (color: Color, normal: Vec3, roughness: float) {
+        grain = worley(seed, u * 34.0, v * 34.0);
+        fine = worley(seed + 17, u * 72.0, v * 72.0);
+        wear = noise(seed + 41, u * 14.0, v * 14.0);
+        crease = 1.0 - smoothstep(0.0, 0.22, grain.edge);
+        fine_crease = 1.0 - smoothstep(0.0, 0.20, fine.edge);
+        dark = rgb(0.005, 0.005, 0.006);
+        mid = rgb(0.015, 0.015, 0.017);
+        light = rgb(0.028, 0.028, 0.031);
+        crown = clamp((1.0 - crease) * 0.72 + (1.0 - fine_crease) * 0.28, 0.0, 1.0);
+        base = lerp_color(dark, mid, crown);
+        color = lerp_color(base, light, clamp(wear * 0.55 * crown, 0.0, 1.0));
+        nx = (grain.hash - 0.5) * 0.34 + (fine.hash - 0.5) * 0.14;
+        ny = (fract(grain.hash * 3.91) - 0.5) * 0.34 + (fract(fine.hash * 5.37) - 0.5) * 0.14;
+        normal = norm3(v3(nx, ny, 1.0));
+        roughness = lerp(0.46, 0.74, clamp(crease * 0.65 + (1.0 - wear) * 0.35, 0.0, 1.0));
+        (color: color, normal: normal, roughness: roughness)
+    })
+}
+
+// Procedural 256x256 dark forged hammered iron texture.
+fn make_forged_iron_texture(seed: int) -> Texture {
+    texture(width: 256, height: 256, eval: fn(u: float, v: float) -> (color: Color, normal: Vec3, roughness: float) {
+        streak = noise(seed, u * 10.0, v * 68.0);
+        hammer = worley(seed + 23, u * 18.0, v * 18.0);
+        pitting = worley(seed + 59, u * 44.0, v * 44.0);
+        dark_iron = rgb(0.105, 0.110, 0.120);
+        bright_iron = rgb(0.285, 0.295, 0.315);
+        tone = clamp(streak * 0.52 + hammer.hash * 0.32 + pitting.hash * 0.16, 0.0, 1.0);
+        color = lerp_color(dark_iron, bright_iron, tone);
+        nx = (hammer.hash - 0.5) * 0.22 + (pitting.hash - 0.5) * 0.10;
+        ny = (streak - 0.5) * 0.22 + (fract(hammer.hash * 4.13) - 0.5) * 0.18;
+        normal = norm3(v3(nx, ny, 1.0));
+        roughness = lerp(0.24, 0.44, clamp((1.0 - streak) * 0.55 + (1.0 - hammer.edge) * 0.45, 0.0, 1.0));
+        (color: color, normal: normal, roughness: roughness)
+    })
+}
+
+type HandLandmarks = (
+    sign: float,
+    elbow: Vec3,
+    wrist: Vec3,
+    fore_axis: Vec3,
+    palm_fwd: Vec3,
+    palm_across: Vec3,
+    palm_dorsal: Vec3,
+    knuckle_mid: Vec3,
+    pinky_k: Vec3,
+    pinky_p1: Vec3,
+    pinky_p2: Vec3,
+    pinky_tip: Vec3,
+    ring_k: Vec3,
+    ring_p1: Vec3,
+    ring_p2: Vec3,
+    ring_tip: Vec3,
+    mid_k: Vec3,
+    mid_p1: Vec3,
+    mid_p2: Vec3,
+    mid_tip: Vec3,
+    idx_k: Vec3,
+    idx_p1: Vec3,
+    idx_p2: Vec3,
+    idx_tip: Vec3,
+    t_base: Vec3,
+    t_mid: Vec3,
+    t_j1: Vec3,
+    t_tip: Vec3,
+);
+
+fn knight_hand_landmarks(sign: float) -> HandLandmarks {
+    elbow = v3(sign * 0.398, 1.269, -0.015);
+    wrist = v3(sign * 0.532, 1.139, 0.176);
+    fore_axis = norm3(sub3(wrist, elbow));
+
+    pinky_k = v3(sign * 0.592, 1.063, 0.225);
+    pinky_p1 = v3(sign * 0.599, 1.042, 0.235);
+    pinky_p2 = v3(sign * 0.601, 1.026, 0.242);
+    pinky_tip = v3(sign * 0.602, 1.015, 0.247);
+
+    ring_k = v3(sign * 0.590, 1.074, 0.247);
+    ring_p1 = v3(sign * 0.601, 1.047, 0.264);
+    ring_p2 = v3(sign * 0.606, 1.024, 0.279);
+    ring_tip = v3(sign * 0.607, 1.009, 0.289);
+
+    mid_k = v3(sign * 0.581, 1.083, 0.266);
+    mid_p1 = v3(sign * 0.590, 1.055, 0.291);
+    mid_p2 = v3(sign * 0.593, 1.032, 0.311);
+    mid_tip = v3(sign * 0.594, 1.016, 0.323);
+
+    idx_k = v3(sign * 0.563, 1.097, 0.286);
+    idx_p1 = v3(sign * 0.567, 1.081, 0.310);
+    idx_p2 = v3(sign * 0.567, 1.063, 0.330);
+    idx_tip = v3(sign * 0.566, 1.051, 0.339);
+
+    t_base = v3(sign * 0.538, 1.130, 0.186);
+    t_mid = v3(sign * 0.534, 1.132, 0.227);
+    t_j1 = v3(sign * 0.510, 1.123, 0.252);
+    t_tip = v3(sign * 0.496, 1.108, 0.288);
+
+    knuckle_mid = lerp3(pinky_k, idx_k, 0.50);
+    palm_fwd = norm3(sub3(mid_k, wrist));
+    palm_across_raw = sub3(idx_k, pinky_k);
+    palm_across = norm3(sub3(palm_across_raw, scale3(palm_fwd, dot3(palm_across_raw, palm_fwd))));
+    dorsal_raw = cross3(palm_across, palm_fwd);
+    palm_dorsal = if sign >= 0.0 { norm3(dorsal_raw) } else { norm3(scale3(dorsal_raw, -1.0)) };
+
+    (
+        sign: sign,
+        elbow: elbow,
+        wrist: wrist,
+        fore_axis: fore_axis,
+        palm_fwd: palm_fwd,
+        palm_across: palm_across,
+        palm_dorsal: palm_dorsal,
+        knuckle_mid: knuckle_mid,
+        pinky_k: pinky_k,
+        pinky_p1: pinky_p1,
+        pinky_p2: pinky_p2,
+        pinky_tip: pinky_tip,
+        ring_k: ring_k,
+        ring_p1: ring_p1,
+        ring_p2: ring_p2,
+        ring_tip: ring_tip,
+        mid_k: mid_k,
+        mid_p1: mid_p1,
+        mid_p2: mid_p2,
+        mid_tip: mid_tip,
+        idx_k: idx_k,
+        idx_p1: idx_p1,
+        idx_p2: idx_p2,
+        idx_tip: idx_tip,
+        t_base: t_base,
+        t_mid: t_mid,
+        t_j1: t_j1,
+        t_tip: t_tip,
+    )
+}
+
+// Signed distance placing the glove wrist cut cleanly inside `arm_wrist_cuff` (forearm t=0.92).
+fn hand_wrist_plane_dist(pos: Vec3) -> float {
+    sign = if pos.x >= 0.0 { 1.0 } else { -1.0 };
+    elbow = v3(sign * 0.398, 1.269, -0.015);
+    wrist = v3(sign * 0.532, 1.139, 0.176);
+    axis = norm3(sub3(wrist, elbow));
+    cut_origin = lerp3(elbow, wrist, 0.90);
+    dot3(sub3(pos, cut_origin), axis)
+}
+
+fn hand_glove_cut_field(pos: Vec3) -> float {
+    d_wrist = hand_wrist_plane_dist(pos);
+    d_side = abs(pos.x) - 0.43;
+    d_height = 1.24 - pos.y;
+    min_f(d_wrist, min_f(d_side, d_height))
+}
+
+// Extracts both hands from `body` and offsets them slightly outward along their vertex normals
+// to form tight, anatomically exact black leather gloves.
+fn build_leather_glove_shell(body: Surface, leather_color: Color, leather_tex: Texture) -> Surface {
+    glove_raw = body
+        |> cut_by_field(field: hand_glove_cut_field, threshold: 0.0)
+        |> split_by_region(region: fn(pos: Vec3, _norm: Vec3, _uv: uv) -> string {
+            if hand_glove_cut_field(pos) >= 0.0 {
+                "glove"
+            } else {
+                "body"
+            }
+        })
+        |> parts()
+        |> filter(fn(s: Surface) -> bool { part_name(s) == "glove" })
+        |> combine();
+
+    glove_fitted = glove_raw
+        |> map_vertices(
+            field: fn(pos: Vec3, norm: Vec3, tex_uv: uv, _color: Color) -> (position: Vec3, normal: Vec3, uv: uv, color: Color) {
+                d_w = hand_wrist_plane_dist(pos);
+                // Slightly thicker cuff lip inside wrist collar; snug 2.0 mm leather over palm and digits.
+                offset = lerp(0.0028, 0.0020, smoothstep(0.0, 0.032, d_w));
+                new_pos = add3(pos, scale3(norm3(norm), offset));
+                (position: new_pos, normal: norm, uv: tex_uv, color: leather_color)
+            },
+            recompute_normals: false,
+        )
+        |> merge_submeshes(name: "GloveLeather")
+        |> unwrap_box_uvs(gutter: 0.02);
+
+    glove_fitted
+        |> allow_contact("skin", max_depth: 0.012, reason: "fitted leather glove wraps the knight's bare hand")
+        |> allow_contact("GloveIronPlates", max_depth: 0.014, reason: "iron plates seat snugly onto the leather glove")
+        |> allow_contact("GloveIronRivets", max_depth: 0.010, reason: "iron rivets fasten through leather glove")
+        |> allow_contact("ArmDarkSteel", max_depth: 0.020, reason: "glove wrist tucks inside wrist cuff")
+        |> allow_contact("ArmCrystalPlates", max_depth: 0.020, reason: "glove cuff enters forearm vambrace")
+        |> material(roughness: 0.58, metallic: 0.04, clearcoat: 0.14, clearcoat_roughness: 0.42, normal_scale: 1.25, name: "GloveLeather")
+        |> with_texture(leather_tex, mode: "merge")
+}
+
+// Builds a curved dorsal iron plate along a phalanx segment from `p0` to `p1`.
+fn build_finger_iron_lame(
+    p0: Vec3,
+    p1: Vec3,
+    dorsal_hint: Vec3,
+    radius_start: float,
+    radius_end: float,
+    arc_half: float,
+    thickness: float,
+    iron_color: Color,
+    zone_name: string,
+    is_tip: bool = false,
+) -> Surface {
+    d = sub3(p1, p0);
+    axis = norm3(d);
+    dorsal = norm3(sub3(dorsal_hint, scale3(axis, dot3(dorsal_hint, axis))));
+    side = norm3(cross3(axis, dorsal));
+
+    [
+        (
+            field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                s = (u - 0.5) * 2.0; // [-1, 1] across dorsal arc
+                taper = if is_tip { lerp(1.0, 0.58, pow(t, 1.5)) } else { 1.0 };
+                ang = s * arc_half * taper;
+                c = lerp3(p0, p1, t);
+                r = lerp(radius_start, radius_end, t);
+                ridge = max_f(0.0, 1.0 - abs(s) * 2.2) * 0.0014 * (1.0 - (if is_tip { t * 0.5 } else { 0.0 }));
+                flare = (1.0 - t) * 0.0005;
+                radial = add3(scale3(dorsal, cos(ang)), scale3(side, sin(ang)));
+                (position: add3(c, scale3(radial, r + ridge + flare)), color: iron_color)
+            },
+            res_v: 5,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            zone: zone_name,
+        ),
+    ]
+        |> bandmesh(res_u: 10)
+        |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+        |> solidify(thickness: thickness, center: 0.0, bevel: 0.0006)
+}
+
+// Builds a faceted pyramidal iron knuckle boss (gadling) centered on a dorsal knuckle.
+fn build_knuckle_boss(
+    pos: Vec3,
+    normal: Vec3,
+    across: Vec3,
+    fwd: Vec3,
+    half_w: float,
+    half_l: float,
+    height: float,
+    iron_color: Color,
+) -> Surface {
+    n = norm3(normal);
+    t_dir = norm3(across);
+    b_dir = norm3(fwd);
+    [
+        (
+            field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                ang = u * 2.0 * pi;
+                // Diamond/faceted hexagonal profile rising to a crisp central ridge peak
+                scale = 1.0 - t * 0.96;
+                ca = cos(ang);
+                sa = sin(ang);
+                // Mild squircle sharpening for forged medieval facet planes
+                px = (if ca >= 0.0 { pow(ca, 0.72) } else { -pow(-ca, 0.72) }) * half_w * scale;
+                py = (if sa >= 0.0 { pow(sa, 0.72) } else { -pow(-sa, 0.72) }) * half_l * scale;
+                pz = t * height;
+                p = add3(pos, add3(add3(scale3(t_dir, px), scale3(b_dir, py)), scale3(n, pz)));
+                (position: p, color: iron_color)
+            },
+            res_v: 3,
+            v0: 0.0,
+            v1: 1.0,
+            crease: true,
+            u_closed: true,
+            zone: "glove_knuckle_boss",
+        ),
+    ]
+        |> bandmesh(res_u: 8)
+        |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+}
+
+// Builds all forged iron armor plates and rivets for one hand.
+fn build_iron_plates_for_hand(h: HandLandmarks, iron_color: Color, rivet_color: Color) -> (plates: Surface, rivets: Surface) {
+    // Interpolate knuckle arch across the 4 MCP knuckles (`s` in [-1, 1]: pinky -> index).
+    knuckle_at = fn(s: float) -> Vec3 {
+        u = clamp((s + 1.0) * 0.5, 0.0, 1.0);
+        if u < 0.3333 {
+            lerp3(h.pinky_k, h.ring_k, u / 0.3333)
+        } else if u < 0.6667 {
+            lerp3(h.ring_k, h.mid_k, (u - 0.3333) / 0.3333)
+        } else {
+            lerp3(h.mid_k, h.idx_k, (u - 0.6667) / 0.3333)
+        }
+    };
+
+    // Wrist-side anchor arch spanning just distal of `arm_wrist_cuff`.
+    wrist_arch_at = fn(s: float) -> Vec3 {
+        base = add3(h.wrist, scale3(h.palm_fwd, 0.008));
+        add3(base, scale3(h.palm_across, s * 0.028))
+    };
+
+    // Shared dorsal surface evaluator so metacarpal lames and their rivets match identically.
+    meta_surface_pos = fn(s: float, tt: float, lift: float) -> Vec3 {
+        w_p = wrist_arch_at(s);
+        k_p = knuckle_at(s);
+        c = lerp3(w_p, k_p, tt);
+        wrap = -s * s * 0.0052;
+        keel = max_f(0.0, 1.0 - abs(s) * 2.3) * 0.0042;
+        thick_d = lerp(0.0200, 0.0168, smoothstep(0.0, 1.0, tt)) + lift;
+        add3(c, scale3(h.palm_dorsal, thick_d + wrap + keel))
+    };
+
+    // 1. Two overlapping articulated dorsal metacarpal iron lames covering the back of the hand.
+    metacarpal_lames = [0, 1] |>> fn(i: int) -> Surface {
+        t0 = if i == 0 { 0.00 } else { 0.42 };
+        t1 = if i == 0 { 0.50 } else { 0.96 };
+        lift = if i == 0 { 0.0018 } else { 0.0 };
+        [
+            (
+                field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                    s = (u - 0.5) * 2.0; // [-1, 1] pinky -> index
+                    tt = lerp(t0, t1, t);
+                    (position: meta_surface_pos(s, tt, lift), color: iron_color)
+                },
+                res_v: 6,
+                v0: 0.0,
+                v1: 1.0,
+                crease: false,
+                u_closed: false,
+                zone: "glove_metacarpal",
+            ),
+        ]
+            |> bandmesh(res_u: 14)
+            |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+            |> solidify(thickness: 0.0036, center: 0.0, bevel: 0.0009)
+    };
+
+    // 2. Sculpted narrow forged-iron wrist band rim framing the proximal edge of the glove back.
+    wrist_band_pos = fn(s: float, t: float) -> Vec3 {
+        base = add3(h.wrist, scale3(h.palm_fwd, lerp(-0.004, 0.012, t)));
+        across_p = add3(base, scale3(h.palm_across, s * 0.030));
+        wrap = -s * s * 0.0068;
+        add3(across_p, scale3(h.palm_dorsal, 0.0222 + wrap))
+    };
+    wrist_band = [
+        (
+            field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                s = (u - 0.5) * 2.0;
+                (position: wrist_band_pos(s, t), color: iron_color)
+            },
+            res_v: 3,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            zone: "glove_wrist_band",
+        ),
+    ]
+        |> bandmesh(res_u: 14)
+        |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+        |> solidify(thickness: 0.0032, center: 0.0, bevel: 0.0008);
+
+    // 3. Raised transverse iron knuckle guard bar spanning all 4 MCP knuckles.
+    knuckle_bar = [
+        (
+            field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+                s = (u - 0.5) * 2.0;
+                k = knuckle_at(s);
+                tv = (t - 0.5) * 2.0;
+                ridge = (1.0 - abs(tv)) * 0.0048;
+                pos = add3(
+                    k,
+                    add3(
+                        scale3(h.palm_fwd, tv * 0.0095),
+                        scale3(h.palm_dorsal, 0.0156 - s * s * 0.0022 + ridge),
+                    ),
+                );
+                (position: pos, color: iron_color)
+            },
+            res_v: 4,
+            v0: 0.0,
+            v1: 1.0,
+            crease: false,
+            u_closed: false,
+            zone: "glove_knuckle_bar",
+        ),
+    ]
+        |> bandmesh(res_u: 16)
+        |> fn(r: (surface: Surface, loops: [Loop])) -> Surface { r.surface }
+        |> solidify(thickness: 0.0032, center: 0.0, bevel: 0.0008);
+
+    // 4. Faceted iron knuckle bosses (gadlings) seated directly into the transverse knuckle bar.
+    knuckle_specs = [
+        (k: h.pinky_k, s: -1.0),
+        (k: h.ring_k, s: -0.3333),
+        (k: h.mid_k, s: 0.3333),
+        (k: h.idx_k, s: 1.0),
+    ];
+    knuckle_bosses = knuckle_specs |>> fn(spec: (k: Vec3, s: float)) -> Surface {
+        boss_lift = 0.0156 - spec.s * spec.s * 0.0022 + 0.0036;
+        boss_pos = add3(spec.k, scale3(h.palm_dorsal, boss_lift));
+        build_knuckle_boss(boss_pos, h.palm_dorsal, h.palm_across, h.palm_fwd, 0.0060, 0.0065, 0.0046, iron_color)
+    };
+
+    // 5. Articulated dorsal iron finger lames (proximal, middle, distal tip cap) on all 4 fingers.
+    // Radii are matched to `build_hand_fascia()` + morph_wrap skin (~4 mm) + leather glove (2 mm).
+    build_finger_armor = fn(k: Vec3, p1: Vec3, p2: Vec3, tip: Vec3, r0: float, r1: float, r2: float, r3: float) -> Surface {
+        l_prox = build_finger_iron_lame(
+            lerp3(k, p1, 0.14), lerp3(k, p1, 0.92), h.palm_dorsal,
+            r0, r1, 1.18, 0.0022, iron_color, "glove_finger_plate", false,
+        );
+        l_mid = build_finger_iron_lame(
+            lerp3(p1, p2, 0.10), lerp3(p1, p2, 0.92), h.palm_dorsal,
+            r1 * 0.98, r2, 1.15, 0.0020, iron_color, "glove_finger_plate", false,
+        );
+        l_dist = build_finger_iron_lame(
+            lerp3(p2, tip, 0.10), lerp3(p2, tip, 0.86), h.palm_dorsal,
+            r2 * 0.96, r3, 1.10, 0.0018, iron_color, "glove_finger_tip", true,
+        );
+        combine([l_prox, l_mid, l_dist])
+    };
+
+    finger_plates = [
+        build_finger_armor(h.pinky_k, h.pinky_p1, h.pinky_p2, h.pinky_tip, 0.0108, 0.0098, 0.0090, 0.0080),
+        build_finger_armor(h.ring_k, h.ring_p1, h.ring_p2, h.ring_tip, 0.0114, 0.0104, 0.0096, 0.0084),
+        build_finger_armor(h.mid_k, h.mid_p1, h.mid_p2, h.mid_tip, 0.0118, 0.0108, 0.0098, 0.0086),
+        build_finger_armor(h.idx_k, h.idx_p1, h.idx_p2, h.idx_tip, 0.0116, 0.0106, 0.0096, 0.0084),
+    ];
+
+    // 6. Articulated dorsal iron thumb plates (proximal + distal).
+    thumb_dorsal = norm3(add3(scale3(h.palm_dorsal, 0.82), scale3(h.palm_across, 0.56)));
+    thumb_prox = build_finger_iron_lame(
+        lerp3(h.t_mid, h.t_j1, 0.05), lerp3(h.t_mid, h.t_j1, 0.94), thumb_dorsal,
+        0.0144, 0.0124, 1.18, 0.0024, iron_color, "glove_thumb_plate", false,
+    );
+    thumb_dist = build_finger_iron_lame(
+        lerp3(h.t_j1, h.t_tip, 0.08), lerp3(h.t_j1, h.t_tip, 0.84), thumb_dorsal,
+        0.0122, 0.0102, 1.10, 0.0020, iron_color, "glove_thumb_tip", true,
+    );
+
+    // 7. Forged iron rivets seated directly into the wrist band and metacarpal lames.
+    rivets = [
+        build_rivet_dome(add3(wrist_band_pos(-0.78, 0.5), scale3(h.palm_dorsal, 0.0028)), h.palm_dorsal, 0.0026, 0.0016, rivet_color),
+        build_rivet_dome(add3(wrist_band_pos(0.00, 0.5), scale3(h.palm_dorsal, 0.0028)), h.palm_dorsal, 0.0026, 0.0016, rivet_color),
+        build_rivet_dome(add3(wrist_band_pos(0.78, 0.5), scale3(h.palm_dorsal, 0.0028)), h.palm_dorsal, 0.0026, 0.0016, rivet_color),
+        build_rivet_dome(add3(meta_surface_pos(-0.74, 0.44, 0.0018), scale3(h.palm_dorsal, 0.0030)), h.palm_dorsal, 0.0026, 0.0016, rivet_color),
+        build_rivet_dome(add3(meta_surface_pos(0.74, 0.44, 0.0018), scale3(h.palm_dorsal, 0.0030)), h.palm_dorsal, 0.0026, 0.0016, rivet_color),
+        build_rivet_dome(add3(meta_surface_pos(-0.76, 0.86, 0.0), scale3(h.palm_dorsal, 0.0030)), h.palm_dorsal, 0.0026, 0.0016, rivet_color),
+        build_rivet_dome(add3(meta_surface_pos(0.76, 0.86, 0.0), scale3(h.palm_dorsal, 0.0030)), h.palm_dorsal, 0.0026, 0.0016, rivet_color),
+    ];
+
+    (
+        plates: combine([
+            combine(metacarpal_lames),
+            wrist_band,
+            knuckle_bar,
+            combine(knuckle_bosses),
+            combine(finger_plates),
+            thumb_prox,
+            thumb_dist,
+        ]),
+        rivets: combine(rivets),
+    )
+}
+
+// Builds both black leather gloves with forged iron armor plates and rivets fitted onto `body`.
+fn build_knight_gloves(body: Surface) -> Surface {
+    leather_color = rgb(0.012, 0.012, 0.014);
+    iron_color = rgb(0.20, 0.21, 0.23);
+    rivet_color = rgb(0.34, 0.36, 0.39);
+
+    leather_tex = make_black_leather_texture(719);
+    iron_tex = make_forged_iron_texture(733);
+
+    glove_leather = build_leather_glove_shell(body, leather_color, leather_tex);
+
+    left = build_iron_plates_for_hand(knight_hand_landmarks(1.0), iron_color, rivet_color);
+    right = build_iron_plates_for_hand(knight_hand_landmarks(-1.0), iron_color, rivet_color);
+
+    iron_plates = merge_submeshes(combine([left.plates, right.plates]), name: "GloveIronPlates")
+        |> allow_contact("GloveLeather", max_depth: 0.014, reason: "iron plates rest flush on leather glove")
+        |> allow_contact("GloveIronPlates", max_depth: 0.012, reason: "overlapping metacarpal and finger iron lames")
+        |> allow_contact("GloveIronRivets", max_depth: 0.008, reason: "rivets seated into iron plates")
+        |> allow_contact("ArmDarkSteel", max_depth: 0.018, reason: "wrist iron trim meets vambrace wrist cuff")
+        |> unwrap_box_uvs(gutter: 0.02)
+        |> material(roughness: 0.34, metallic: 0.90, clearcoat: 0.12, clearcoat_roughness: 0.28, normal_scale: 1.15, name: "GloveIronPlates")
+        |> with_texture(iron_tex, mode: "merge");
+
+    iron_rivets = merge_submeshes(combine([left.rivets, right.rivets]), name: "GloveIronRivets")
+        |> allow_contact("GloveIronPlates", max_depth: 0.008, reason: "rivets fasten iron glove plates")
+        |> allow_contact("GloveLeather", max_depth: 0.010, reason: "rivets pierce leather glove")
+        |> unwrap_box_uvs(gutter: 0.02)
+        |> material(roughness: 0.26, metallic: 0.92, name: "GloveIronRivets")
+        |> with_texture(iron_tex, mode: "merge");
+
+    combine([glove_leather, iron_plates, iron_rivets])
+}
