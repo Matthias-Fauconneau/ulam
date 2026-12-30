@@ -3,11 +3,10 @@ use super::*;
 struct MeshSdfNode {
 	min: [f32; 3],
 	max: [f32; 3],
-	/// For internal nodes: index of left child (`right = left + 1`)? We store explicit indices.
-	left: usize,
-	right: usize,
-	tri_start: usize,
-	tri_end: usize,
+	left: u32,
+	right: u32,
+	tri_start: u32,
+	tri_end: u32,
 }
 
 /// BVH-accelerated signed distance field over a closed triangle `Surface`.
@@ -92,8 +91,8 @@ impl MeshSdf {
 			max: mx,
 			left: 0,
 			right: 0,
-			tri_start: start,
-			tri_end: end,
+			tri_start: start as u32,
+			tri_end: end as u32,
 		});
 		if end - start <= 8 {
 			return node_idx;
@@ -112,8 +111,8 @@ impl MeshSdf {
 			let cb = (b[0][axis] + b[1][axis] + b[2][axis]) * (1.0 / 3.0);
 			ca.total_cmp(&cb)
 		});
-		let left = Self::build_node(tris, nodes, start, mid);
-		let right = Self::build_node(tris, nodes, mid, end);
+		let left = Self::build_node(tris, nodes, start, mid) as u32;
+		let right = Self::build_node(tris, nodes, mid, end) as u32;
 		nodes[node_idx].left = left;
 		nodes[node_idx].right = right;
 		node_idx
@@ -189,7 +188,59 @@ impl MeshSdf {
 
 	#[inline]
 	fn point_tri_dist_sq(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> f32 {
-		Self::point_tri_closest(p, a, b, c).0
+		let sub = |u: [f32; 3], v: [f32; 3]| [u[0] - v[0], u[1] - v[1], u[2] - v[2]];
+		let dot = |u: [f32; 3], v: [f32; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+		let ab = sub(b, a);
+		let ac = sub(c, a);
+		let ap = sub(p, a);
+		let d1 = dot(ab, ap);
+		let d2 = dot(ac, ap);
+		if d1 <= 0.0 && d2 <= 0.0 {
+			return dot(ap, ap);
+		}
+		let bp = sub(p, b);
+		let d3 = dot(ab, bp);
+		let d4 = dot(ac, bp);
+		if d3 >= 0.0 && d4 <= d3 {
+			return dot(bp, bp);
+		}
+		let vc = d1 * d4 - d3 * d2;
+		if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+			let v = d1 / (d1 - d3);
+			let dx = ab[0] * v - ap[0];
+			let dy = ab[1] * v - ap[1];
+			let dz = ab[2] * v - ap[2];
+			return dx * dx + dy * dy + dz * dz;
+		}
+		let cp = sub(p, c);
+		let d5 = dot(ab, cp);
+		let d6 = dot(ac, cp);
+		if d6 >= 0.0 && d5 <= d6 {
+			return dot(cp, cp);
+		}
+		let vb = d5 * d2 - d1 * d6;
+		if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+			let w = d2 / (d2 - d6);
+			let dx = ac[0] * w - ap[0];
+			let dy = ac[1] * w - ap[1];
+			let dz = ac[2] * w - ap[2];
+			return dx * dx + dy * dy + dz * dz;
+		}
+		let va = d3 * d6 - d5 * d4;
+		if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+			let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+			let dx = (c[0] - b[0]) * w - bp[0];
+			let dy = (c[1] - b[1]) * w - bp[1];
+			let dz = (c[2] - b[2]) * w - bp[2];
+			return dx * dx + dy * dy + dz * dz;
+		}
+		let denom = 1.0 / (va + vb + vc);
+		let v = vb * denom;
+		let w = vc * denom;
+		let dx = ab[0] * v + ac[0] * w - ap[0];
+		let dy = ab[1] * v + ac[1] * w - ap[1];
+		let dz = ab[2] * v + ac[2] * w - ap[2];
+		dx * dx + dy * dy + dz * dz
 	}
 
 	/// Finds the closest point `(position, face_normal, distance)` on any triangle of the mesh.
@@ -197,16 +248,18 @@ impl MeshSdf {
 		let mut best_sq = f32::INFINITY;
 		let mut best_pt = p;
 		let mut best_n = [0.0f32, 1.0, 0.0];
-		let mut stack = [0usize; 64];
+		let root_d = Self::aabb_dist_sq(p, self.nodes[0].min, self.nodes[0].max);
+		let mut stack = [(0u32, root_d); 64];
 		let mut sp = 1usize;
 		while sp > 0 {
 			sp -= 1;
-			let node = &self.nodes[stack[sp]];
-			if Self::aabb_dist_sq(p, node.min, node.max) >= best_sq {
+			let (idx, node_d) = stack[sp];
+			if node_d >= best_sq {
 				continue;
 			}
+			let node = &self.nodes[idx as usize];
 			if node.left == 0 && node.right == 0 {
-				for tri in &self.tris[node.tri_start..node.tri_end] {
+				for tri in &self.tris[node.tri_start as usize..node.tri_end as usize] {
 					let (d_sq, q) = Self::point_tri_closest(p, tri[0], tri[1], tri[2]);
 					if d_sq < best_sq {
 						best_sq = d_sq;
@@ -223,24 +276,24 @@ impl MeshSdf {
 					}
 				}
 			} else {
-				let dl = Self::aabb_dist_sq(p, self.nodes[node.left].min, self.nodes[node.left].max);
-				let dr = Self::aabb_dist_sq(p, self.nodes[node.right].min, self.nodes[node.right].max);
+				let dl = Self::aabb_dist_sq(p, self.nodes[node.left as usize].min, self.nodes[node.left as usize].max);
+				let dr = Self::aabb_dist_sq(p, self.nodes[node.right as usize].min, self.nodes[node.right as usize].max);
 				if dl < dr {
 					if dr < best_sq && sp < stack.len() {
-						stack[sp] = node.right;
+						stack[sp] = (node.right, dr);
 						sp += 1;
 					}
 					if dl < best_sq && sp < stack.len() {
-						stack[sp] = node.left;
+						stack[sp] = (node.left, dl);
 						sp += 1;
 					}
 				} else {
 					if dl < best_sq && sp < stack.len() {
-						stack[sp] = node.left;
+						stack[sp] = (node.left, dl);
 						sp += 1;
 					}
 					if dr < best_sq && sp < stack.len() {
-						stack[sp] = node.right;
+						stack[sp] = (node.right, dr);
 						sp += 1;
 					}
 				}
@@ -252,41 +305,43 @@ impl MeshSdf {
 	/// Computes exact unsigned Euclidean distance from `p` to the closest triangle.
 	pub fn unsigned_distance(&self, p: [f32; 3]) -> f32 {
 		let mut best_sq = f32::INFINITY;
-		let mut stack = [0usize; 64];
+		let root_d = Self::aabb_dist_sq(p, self.nodes[0].min, self.nodes[0].max);
+		let mut stack = [(0u32, root_d); 64];
 		let mut sp = 1usize;
 		while sp > 0 {
 			sp -= 1;
-			let node = &self.nodes[stack[sp]];
-			if Self::aabb_dist_sq(p, node.min, node.max) >= best_sq {
+			let (idx, node_d) = stack[sp];
+			if node_d >= best_sq {
 				continue;
 			}
+			let node = &self.nodes[idx as usize];
 			if node.left == 0 && node.right == 0 {
-				for tri in &self.tris[node.tri_start..node.tri_end] {
+				for tri in &self.tris[node.tri_start as usize..node.tri_end as usize] {
 					let d_sq = Self::point_tri_dist_sq(p, tri[0], tri[1], tri[2]);
 					if d_sq < best_sq {
 						best_sq = d_sq;
 					}
 				}
 			} else {
-				let dl = Self::aabb_dist_sq(p, self.nodes[node.left].min, self.nodes[node.left].max);
-				let dr = Self::aabb_dist_sq(p, self.nodes[node.right].min, self.nodes[node.right].max);
+				let dl = Self::aabb_dist_sq(p, self.nodes[node.left as usize].min, self.nodes[node.left as usize].max);
+				let dr = Self::aabb_dist_sq(p, self.nodes[node.right as usize].min, self.nodes[node.right as usize].max);
 				// Push farther child first so closer child is popped next for tighter pruning.
 				if dl < dr {
 					if dr < best_sq && sp < stack.len() {
-						stack[sp] = node.right;
+						stack[sp] = (node.right, dr);
 						sp += 1;
 					}
 					if dl < best_sq && sp < stack.len() {
-						stack[sp] = node.left;
+						stack[sp] = (node.left, dl);
 						sp += 1;
 					}
 				} else {
 					if dl < best_sq && sp < stack.len() {
-						stack[sp] = node.left;
+						stack[sp] = (node.left, dl);
 						sp += 1;
 					}
 					if dr < best_sq && sp < stack.len() {
-						stack[sp] = node.right;
+						stack[sp] = (node.right, dr);
 						sp += 1;
 					}
 				}
@@ -322,16 +377,16 @@ impl MeshSdf {
 			u[0] * v[1] - u[1] * v[0],
 		];
 		let mut hits = 0usize;
-		let mut stack = [0usize; 64];
+		let mut stack = [0u32; 64];
 		let mut sp = 1usize;
 		while sp > 0 {
 			sp -= 1;
-			let node = &self.nodes[stack[sp]];
+			let node = &self.nodes[stack[sp] as usize];
 			if !Self::ray_aabb_hit(o, inv_d, node.min, node.max) {
 				continue;
 			}
 			if node.left == 0 && node.right == 0 {
-				for tri in &self.tris[node.tri_start..node.tri_end] {
+				for tri in &self.tris[node.tri_start as usize..node.tri_end as usize] {
 					let e1 = sub(tri[1], tri[0]);
 					let e2 = sub(tri[2], tri[0]);
 					let h = cross(dir, e2);
@@ -339,20 +394,33 @@ impl MeshSdf {
 					if a.abs() < 1e-8 {
 						continue;
 					}
-					let f = 1.0 / a;
+					// Defer `1.0 / a` division until after barycentric bounds pass.
 					let s = sub(o, tri[0]);
-					let u = f * dot(s, h);
-					if !(0.0..=1.0).contains(&u) {
-						continue;
-					}
-					let q = cross(s, e1);
-					let v = f * dot(dir, q);
-					if v < 0.0 || u + v > 1.0 {
-						continue;
-					}
-					let t = f * dot(e2, q);
-					if t > 1e-6 {
-						hits += 1;
+					let u_raw = dot(s, h);
+					if a > 0.0 {
+						if u_raw < 0.0 || u_raw > a {
+							continue;
+						}
+						let q = cross(s, e1);
+						let v_raw = dot(dir, q);
+						if v_raw < 0.0 || u_raw + v_raw > a {
+							continue;
+						}
+						if dot(e2, q) > 1e-6 * a {
+							hits += 1;
+						}
+					} else {
+						if u_raw > 0.0 || u_raw < a {
+							continue;
+						}
+						let q = cross(s, e1);
+						let v_raw = dot(dir, q);
+						if v_raw > 0.0 || u_raw + v_raw < a {
+							continue;
+						}
+						if dot(e2, q) < 1e-6 * a {
+							hits += 1;
+						}
 					}
 				}
 			} else if sp + 2 <= stack.len() {
