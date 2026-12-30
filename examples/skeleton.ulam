@@ -580,16 +580,16 @@ fn build_arms() -> Surface {
         // Forearm axis vectors for clean radius/ulna offset
         fore_lat = v3(sign, 0.0, 0.0);
         ulna_s = add3(elbow, scale3(fore_lat, -0.009));
-        ulna_e = add3(wrist, scale3(fore_lat, -0.010));
+        ulna_e = add3(wrist, scale3(fore_lat, -0.008));
         rad_s = add3(elbow, scale3(fore_lat, 0.011));
-        rad_e = add3(wrist, scale3(fore_lat, 0.012));
+        rad_e = add3(wrist, scale3(fore_lat, 0.009));
 
-        ulna = make_long_bone(add3(ulna_s, v3(0.0, 0.014, -0.010)), ulna_e, 0.0125, 0.0068, 0.0072, 1.1, 1.2, 0.0, v3(0.0, 0.0, 1.0), 10, 12);
-        radius = make_long_bone(rad_s, rad_e, 0.0085, 0.0070, 0.0115, 1.25, 0.82, 0.003, v3(0.0, 0.0, 1.0), 10, 12);
+        ulna = make_long_bone(add3(ulna_s, v3(0.0, 0.014, -0.010)), ulna_e, 0.0125, 0.0068, 0.0064, 1.08, 1.10, 0.0, v3(0.0, 0.0, 1.0), 10, 12);
+        radius = make_long_bone(rad_s, rad_e, 0.0085, 0.0068, 0.0092, 1.15, 0.85, 0.003, v3(0.0, 0.0, 1.0), 10, 12);
 
         // Hand: carpal cluster + exact human.usdc finger joint chains
         hand_dir = norm3(v3(sign * 0.48, -0.78, 0.40));
-        carpals = make_sphere_bone(add3(wrist, v3(sign * 0.016, -0.014, 0.016)), 0.022, 0.014, 0.014, 10, 7, -0.10);
+        carpals = make_sphere_bone(add3(wrist, v3(sign * 0.012, -0.012, 0.014)), 0.012, 0.010, 0.012, 10, 7, -0.10);
 
         finger_chains = [
             // Exact human.usdc finger joint centerlines (slightly slenderized to clear skin wall)

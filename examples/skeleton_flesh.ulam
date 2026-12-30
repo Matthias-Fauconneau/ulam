@@ -569,14 +569,26 @@ fn facial_feature_pin(
     clamp(max_f(p_profile, 0.90 * p_brow), 0.0, 1.0)
 }
 
+fn hand_smooth_pin(pos: Vec3) -> float {
+    // Protect hands and digits from shrinking/pinching during full-body smoothing passes,
+    // while leaving a gentle residual weight to relax voxel stair-stepping.
+    ax = abs(pos.x);
+    smoothstep(0.495, 0.520, ax)
+        * smoothstep(0.985, 1.012, pos.y)
+        * smoothstep(1.175, 1.148, pos.y)
+        * smoothstep(0.155, 0.190, pos.z)
+}
+
 fn pre_smooth_weight(
     pos: Vec3,
     head_cage_scale: float,
     head_cage_y_off: float,
     head_cage_z_off: float,
 ) -> float {
-    // Keep voxel/muscle pre-smoothing near zero along crisp facial profile landmarks; full elsewhere.
-    clamp(1.0 - 0.98 * facial_feature_pin(pos, head_cage_scale, head_cage_y_off, head_cage_z_off), 0.0, 1.0)
+    // Keep voxel/muscle pre-smoothing near zero along crisp facial profile landmarks; gentle on hands; full elsewhere.
+    face_w = 1.0 - 0.98 * facial_feature_pin(pos, head_cage_scale, head_cage_y_off, head_cage_z_off);
+    hand_w = 1.0 - 0.78 * hand_smooth_pin(pos);
+    clamp(min_f(face_w, hand_w), 0.0, 1.0)
 }
 
 fn bony_anchor_pin(
@@ -629,10 +641,12 @@ fn soft_transition_weight(
     face_soft = max_f(cheeks, temples);
     zone_boost = clamp(max_f(max_f(max_f(flanks, rectus_obliques), max_f(anterior_thigh, delt_pec_seam)), max_f(neck_trap, face_soft)), 0.0, 1.0);
     // Body skin is decoupled from the crisp Catmull-Clark head, so allow a warmer
-    // natural drape across the torso/hips/limbs while keeping bony landmarks legible.
+    // natural drape across the torso/hips/limbs while keeping bony landmarks and digits legible.
     in_head = smoothstep(1.62, 1.65, pos.y) * smoothstep(0.115, 0.085, ax);
+    in_hand = hand_smooth_pin(pos);
     base_floor = lerp(0.52, 0.08, in_head);
-    clamp(free * (base_floor + (1.0 - base_floor) * zone_boost), 0.0, 1.0)
+    hand_capped = lerp(base_floor + (1.0 - base_floor) * zone_boost, 0.14, in_hand);
+    clamp(free * hand_capped, 0.0, 1.0)
 }
 
 /// Finds the largest closed boundary loop on `surface` whose average Y is within `y_tol` of `target_y`.
@@ -794,7 +808,8 @@ fn build_translucent_skin(
         floor_y: 0.0,
         color: skin_color,
         refine: [
-            (min: v3(-0.105, 1.595, -0.125), max: v3(0.105, 1.885, 0.130), scale: 2),
+            // Head above neck_mid_y is discarded and replaced by sculpted `head_parts.macro`,
+            // so refining the head region would only inflate the tensor-product grid.
             (min: v3(0.490, 0.990, 0.180), max: v3(0.635, 1.180, 0.365), scale: 4),
             (min: v3(-0.635, 0.990, 0.180), max: v3(-0.490, 1.180, 0.365), scale: 4),
             (min: v3(0.150, -0.010, 0.080), max: v3(0.270, 0.065, 0.180), scale: 4),
@@ -802,8 +817,8 @@ fn build_translucent_skin(
         ],
         r_bridge_zones: [
             (min: v3(-0.105, 1.595, -0.125), max: v3(0.105, 1.885, 0.130), r_bridge: r_bridge_head),
-            (min: v3(0.485, 0.990, 0.215), max: v3(0.635, 1.160, 0.365), r_bridge: 0.0045),
-            (min: v3(-0.635, 0.990, 0.215), max: v3(-0.485, 1.160, 0.365), r_bridge: 0.0045),
+            (min: v3(0.485, 0.990, 0.185), max: v3(0.635, 1.180, 0.365), r_bridge: 0.0045),
+            (min: v3(-0.635, 0.990, 0.185), max: v3(-0.485, 1.180, 0.365), r_bridge: 0.0045),
             (min: v3(0.150, -0.010, 0.088), max: v3(0.270, 0.060, 0.180), r_bridge: 0.0045),
             (min: v3(-0.270, -0.010, 0.088), max: v3(-0.150, 0.060, 0.180), r_bridge: 0.0045),
         ],
@@ -861,9 +876,9 @@ fn build_translucent_skin(
                         "body_keep"
                     }
                 });
-            combine(parts(p_cut) |>> fn(sp: Surface) -> Surface {
-                if part_name(sp) == "body_keep" { sp } else { combine([]) }
-            })
+            parts(p_cut)
+                |> filter(fn(sp: Surface) -> bool { part_name(sp) == "body_keep" })
+                |> combine()
         } else {
             p
         }
@@ -959,8 +974,8 @@ fn fascia_fat_field(point: Vec3) -> float {
     upper_arm_bridge = scalis_segment(p, v3(0.206, 1.466, -0.032), v3(0.394, 1.270, -0.024), 0.032, 0.024);
     elbow_bridge = scalis_segment(p, v3(0.388, 1.286, -0.012), v3(0.418, 1.246, 0.014), 0.024, 0.022);
 
-    // 6. Load-bearing palmar, ankle/malleolus/Achilles & plantar fat pads aligned to human.usdc hands & feet
-    palm_pad = scalis_segment(p, v3(0.532, 1.139, 0.176), v3(0.568, 1.092, 0.242), 0.022, 0.020);
+    // 6. Load-bearing ankle/malleolus/Achilles & plantar fat pads aligned to human.usdc feet
+    // (Hands now use the continuous high-resolution swept palm & digit sheaths in build_hand_fascia.)
     ankle_bridge = scalis_segment(p, v3(0.212, 0.114, -0.030), v3(0.212, 0.038, -0.018), 0.024, 0.027);
     achilles_bridge = scalis_segment(p, v3(0.212, 0.148, -0.056), v3(0.208, 0.032, -0.072), 0.020, 0.023);
     instep_pad = scalis_segment(p, v3(0.212, 0.046, -0.010), v3(0.212, 0.026, 0.072), 0.023, 0.019);
@@ -999,7 +1014,7 @@ fn fascia_fat_field(point: Vec3) -> float {
         + axilla_bridge + flank_bridge + iliac_hip
         + back_upper + scap_post_bridge + lumbar_sheet + lumbar_lat + lumbar_flank_bridge + glute_bridge + infraglute_ham
         + it_band + ant_thigh_bridge + medial_thigh_bridge + popliteal_bridge + upper_arm_bridge + elbow_bridge
-        + palm_pad + ankle_bridge + achilles_bridge + instep_pad + heel_pad + arch_pad + ball_pad
+        + ankle_bridge + achilles_bridge + instep_pad + heel_pad + arch_pad + ball_pad
         + mirror_ing + mirror_iliac + mirror_glute
 }
 
@@ -1078,9 +1093,9 @@ fn build_crisp_head_skin(
         |> split_by_region(region: fn(pos: Vec3) -> string {
             if pos.y >= neck_cut_y { "head_upper" } else { "head_skirt" }
         });
-    head_upper = combine(parts(head_xform) |>> fn(p: Surface) -> Surface {
-        if part_name(p) == "head_upper" { p } else { combine([]) }
-    });
+    head_upper = parts(head_xform)
+        |> filter(fn(p: Surface) -> bool { part_name(p) == "head_upper" })
+        |> combine();
     combine([head_upper, hp.features])
 }
 
@@ -1117,6 +1132,235 @@ fn fascia_fat_sdf(point: Vec3) -> float {
     d = (iso_threshold - fascia_fat_field(point)) * 0.036;
     // Keep plantar fat pads flat on y = 0.0
     smax(d, -(point.y + 0.001), 0.006)
+}
+
+/// Smooth closed-end elliptical soft-tissue sheath connecting `p0 -> p1` without
+/// hourglass bone cap pinches, used for palmar/metacarpal pads and hand webbing.
+fn make_fascia_sheath(
+    p0: Vec3,
+    p1: Vec3,
+    r0_w: float,
+    r0_d: float,
+    r1_w: float,
+    r1_d: float,
+    hint_up: Vec3,
+    color: Color,
+    res_u: int = 12,
+    res_v: int = 10,
+) -> Surface {
+    bf = frame_between(p0, p1, hint_up);
+    length = bf.length;
+    field = fn(u: float, t: float) -> Vertex {
+        angle = u * 2.0 * pi;
+        cap_s = smoothstep(0.0, 0.14, t);
+        cap_e = smoothstep(1.0, 0.88, t);
+        cap = min_f(cap_s, cap_e);
+        // x = right (across hand width), z = forward (aligned with hint_up / dorsal-palmar)
+        rw = lerp(r0_w, r1_w, t) * cap;
+        rd = lerp(r0_d, r1_d, t) * cap;
+        (position: v3(cos(angle) * rw, t * length, sin(angle) * rd), color: color)
+    };
+    place(gridmesh(field, res_u, res_v), on: bf.frame)
+}
+
+/// Evaluates a smooth continuous anatomical palm loft swept from distal forearm through wrist
+/// to the MCP knuckle arch, derived directly from the exact hand landmarks (zero cuff step).
+fn make_palm_loft(
+    fore_distal: Vec3,
+    wrist: Vec3,
+    pinky_k: Vec3,
+    idx_k: Vec3,
+    mid_k: Vec3,
+    sign: float,
+    color: Color,
+    res_u: int = 20,
+    res_v: int = 16,
+) -> Surface {
+    knuckle_mid = lerp3(pinky_k, idx_k, 0.50);
+    palm_fwd = norm3(sub3(mid_k, wrist));
+    palm_across_raw = sub3(idx_k, pinky_k);
+    // Project across vector orthogonal to palm_fwd
+    palm_across = norm3(sub3(palm_across_raw, scale3(palm_fwd, dot3(palm_across_raw, palm_fwd))));
+    // Orient dorsal normal consistently away from the palmar surface for both left and right hands
+    dorsal_raw = cross3(palm_across, palm_fwd);
+    palm_dorsal = if sign >= 0.0 { norm3(dorsal_raw) } else { norm3(scale3(dorsal_raw, -1.0)) };
+    half_knuckle_span = len3(palm_across_raw) * 0.5;
+
+    center_at = fn(t: float) -> Vec3 {
+        if t < 0.30 {
+            u = clamp(t / 0.30, 0.0, 1.0);
+            lerp3(fore_distal, wrist, u)
+        } else {
+            u = clamp((t - 0.30) / 0.70, 0.0, 1.0);
+            lerp3(wrist, knuckle_mid, u)
+        }
+    };
+
+    field = fn(u: float, t: float) -> Vertex {
+        angle = u * 2.0 * pi;
+        ca = cos(angle);
+        sa = sin(angle);
+        // Squircle rounding keeps palm broad and flat without boxy edges
+        sq_w = if ca >= 0.0 { pow(ca, 0.80) } else { -pow(-ca, 0.80) };
+        sq_d = if sa >= 0.0 { pow(sa, 0.85) } else { -pow(-sa, 0.85) };
+
+        c = center_at(t);
+        // Taper smoothly into the forearm at t=0 so no wrist cuff or ridge forms
+        cap_s = smoothstep(0.0, 0.30, t);
+        cap_e = sqrt(clamp((1.0 - t) / 0.08, 0.0, 1.0));
+        cap = min_f(cap_s, cap_e);
+
+        // Width flares smoothly from wrist (0.018) to MCP knuckle span
+        palm_t = smoothstep(0.24, 0.94, t);
+        half_w = lerp(0.0175, half_knuckle_span + 0.0028, palm_t) * cap;
+        // Dorsopalmar half-thickness comfortably envelopes the carpal cluster and metacarpals
+        half_d = lerp(0.0138, 0.0102, smoothstep(0.18, 0.95, t)) * cap;
+
+        // Gentle palmar concave hollow in the center; fuller thenar/hypothenar edges
+        palmar_mask = smoothstep(0.0, -0.7, sa) * bump(t, 0.62, 0.26);
+        hollow = -0.0018 * palmar_mask * (1.0 - ca * ca);
+        thenar_bulge = 0.0032 * smoothstep(0.15, 0.85, ca) * smoothstep(0.1, -0.6, sa) * bump(t, 0.50, 0.24);
+        hypothenar_bulge = 0.0020 * smoothstep(-0.15, -0.85, ca) * smoothstep(0.1, -0.6, sa) * bump(t, 0.58, 0.24);
+
+        w_off = sq_w * half_w;
+        d_off = sq_d * half_d + (hollow - thenar_bulge - hypothenar_bulge) * cap;
+        pos = add3(c, add3(scale3(palm_across, w_off), scale3(palm_dorsal, d_off)));
+        (position: pos, color: color)
+    };
+    gridmesh(field, res_u, res_v)
+}
+
+/// Evaluates a smooth continuous Catmull-Rom-like closed digit sheath through 4 joint centers
+/// (with rounded proximal cap and hemispherical distal fingertip pulp, zero inter-segment pinches).
+fn make_digit_sheath_4(
+    p0: Vec3,
+    p1: Vec3,
+    p2: Vec3,
+    p3: Vec3,
+    r0: float,
+    r1: float,
+    r2: float,
+    r3: float,
+    flat_ratio: float,
+    hint_dorsal: Vec3,
+    color: Color,
+    res_u: int = 12,
+    res_v: int = 20,
+) -> Surface {
+    tangent_at = fn(t: float) -> Vec3 {
+        if t < 0.3333 {
+            lerp3(norm3(sub3(p1, p0)), norm3(sub3(p2, p0)), clamp(t / 0.3333, 0.0, 1.0))
+        } else if t < 0.6667 {
+            lerp3(norm3(sub3(p2, p0)), norm3(sub3(p3, p1)), clamp((t - 0.3333) / 0.3333, 0.0, 1.0))
+        } else {
+            lerp3(norm3(sub3(p3, p1)), norm3(sub3(p3, p2)), clamp((t - 0.6667) / 0.3333, 0.0, 1.0))
+        }
+    };
+    center_at = fn(t: float) -> Vec3 {
+        if t < 0.3333 {
+            lerp3(p0, p1, clamp(t / 0.3333, 0.0, 1.0))
+        } else if t < 0.6667 {
+            lerp3(p1, p2, clamp((t - 0.3333) / 0.3333, 0.0, 1.0))
+        } else {
+            lerp3(p2, p3, clamp((t - 0.6667) / 0.3333, 0.0, 1.0))
+        }
+    };
+    radius_at = fn(t: float) -> float {
+        base = if t < 0.3333 {
+            lerp(r0, r1, clamp(t / 0.3333, 0.0, 1.0))
+        } else if t < 0.6667 {
+            lerp(r1, r2, clamp((t - 0.3333) / 0.3333, 0.0, 1.0))
+        } else {
+            lerp(r2, r3, clamp((t - 0.6667) / 0.3333, 0.0, 1.0))
+        };
+        // Subtle physiological joint breadth at PIP/DIP without sausage-link pinching
+        joint_swell = bump(t, 0.333, 0.09) * 0.05 + bump(t, 0.667, 0.09) * 0.04;
+        // Smoothly embed proximal root inside palm loft and round distal fingertip dome
+        cap_s = smoothstep(0.0, 0.05, t);
+        cap_e = sqrt(clamp((1.0 - t) / 0.10, 0.0, 1.0));
+        cap = min_f(cap_s, cap_e);
+        base * (1.0 + joint_swell) * cap
+    };
+
+    field = fn(u: float, t: float) -> Vertex {
+        angle = u * 2.0 * pi;
+        c = center_at(t);
+        dir = norm3(tangent_at(t));
+        side_a = norm3(cross3(hint_dorsal, dir));
+        side_b = norm3(cross3(dir, side_a));
+        r = radius_at(t);
+        flat = lerp(flat_ratio, 0.96, smoothstep(0.35, 0.95, t));
+        pos = add3(c, add3(scale3(side_a, cos(angle) * r), scale3(side_b, sin(angle) * r * flat)));
+        (position: pos, color: color)
+    };
+    gridmesh(field, res_u, res_v)
+}
+
+/// First-principles continuous écorché hand soft tissue (swept palm loft, thenar bridge,
+/// and pinch-free tapered digit sheaths) aligned directly to the exact `human.usdc`
+/// hand/finger joint centerlines in `skeleton.ulam`.
+fn build_hand_fascia() -> Surface {
+    fascia_color = rgb(0.92, 0.81, 0.54);
+    build_side = fn(sign: float) -> Surface {
+        dorsal = norm3(v3(sign * 0.72, 0.56, -0.41));
+        wrist = v3(sign * 0.532, 1.139, 0.176);
+        fore_distal = v3(sign * 0.494, 1.178, 0.130);
+
+        // Exact finger chains from examples/skeleton.ulam
+        pinky_k = v3(sign * 0.592, 1.063, 0.225);
+        pinky_p1 = v3(sign * 0.599, 1.042, 0.235);
+        pinky_p2 = v3(sign * 0.601, 1.026, 0.242);
+        pinky_tip = v3(sign * 0.602, 1.015, 0.247);
+
+        ring_k = v3(sign * 0.590, 1.074, 0.247);
+        ring_p1 = v3(sign * 0.601, 1.047, 0.264);
+        ring_p2 = v3(sign * 0.606, 1.024, 0.279);
+        ring_tip = v3(sign * 0.607, 1.009, 0.289);
+
+        mid_k = v3(sign * 0.581, 1.083, 0.266);
+        mid_p1 = v3(sign * 0.590, 1.055, 0.291);
+        mid_p2 = v3(sign * 0.593, 1.032, 0.311);
+        mid_tip = v3(sign * 0.594, 1.016, 0.323);
+
+        idx_k = v3(sign * 0.563, 1.097, 0.286);
+        idx_p1 = v3(sign * 0.567, 1.081, 0.310);
+        idx_p2 = v3(sign * 0.567, 1.063, 0.330);
+        idx_tip = v3(sign * 0.566, 1.051, 0.339);
+
+        t_base = v3(sign * 0.538, 1.130, 0.186);
+        t_mid = v3(sign * 0.534, 1.132, 0.227);
+        t_j1 = v3(sign * 0.510, 1.123, 0.252);
+        t_tip = v3(sign * 0.496, 1.108, 0.288);
+
+        // Single smooth swept palm loft from distal forearm through wrist to MCP knuckle arch
+        palm = make_palm_loft(fore_distal, wrist, pinky_k, idx_k, mid_k, sign, fascia_color);
+
+        // Smooth thenar muscle bridge tying thumb root cleanly into the palm
+        thenar = make_fascia_sheath(
+            v3(sign * 0.530, 1.138, 0.184),
+            t_mid,
+            0.014, 0.011,
+            0.0095, 0.0085,
+            dorsal, fascia_color, 12, 10,
+        );
+
+        // Extend each finger root ~12 mm back into the palm loft so bases merge seamlessly
+        pinky_root = lerp3(pinky_k, wrist, 0.18);
+        ring_root = lerp3(ring_k, wrist, 0.18);
+        mid_root = lerp3(mid_k, wrist, 0.18);
+        idx_root = lerp3(idx_k, wrist, 0.18);
+
+        // Continuous pinch-free finger & thumb sheaths (outer skin adds ~4.05 mm inside hand r_bridge box)
+        pinky = make_digit_sheath_4(pinky_root, pinky_p1, pinky_p2, pinky_tip, 0.0044, 0.0036, 0.0029, 0.0022, 0.88, dorsal, fascia_color);
+        ring = make_digit_sheath_4(ring_root, ring_p1, ring_p2, ring_tip, 0.0050, 0.0041, 0.0034, 0.0026, 0.88, dorsal, fascia_color);
+        middle = make_digit_sheath_4(mid_root, mid_p1, mid_p2, mid_tip, 0.0054, 0.0044, 0.0036, 0.0028, 0.88, dorsal, fascia_color);
+        index = make_digit_sheath_4(idx_root, idx_p1, idx_p2, idx_tip, 0.0052, 0.0042, 0.0034, 0.0026, 0.88, dorsal, fascia_color);
+        thumb = make_digit_sheath_4(t_base, t_mid, t_j1, t_tip, 0.0102, 0.0072, 0.0052, 0.0036, 0.90, dorsal, fascia_color);
+
+        combine([palm, thenar, pinky, ring, middle, index, thumb])
+    };
+    combine([build_side(1.0), build_side(-1.0)])
+        |> material(roughness: 0.34, metallic: 0.0, alpha_mode: "OPAQUE", name: "hand_fascia")
 }
 
 fn build_fascia_fat(fascia_res: int, fascia_opacity: float) -> Surface {
@@ -1366,7 +1610,14 @@ fn main(
     skel_surface = if need_skel { combine([skull_surface, body_skel_surface]) } else { combine([]) };
 
     musc_surface = if need_musc { apply_regional_soft_tissue_fit(build_muscles()) } else { combine([]) };
-    fascia_surface = if need_fascia { apply_regional_soft_tissue_fit(build_fascia_fat(fascia_res, fascia_opacity)) } else { combine([]) };
+    fascia_surface = if need_fascia {
+        combine([
+            apply_regional_soft_tissue_fit(build_fascia_fat(fascia_res, fascia_opacity)),
+            build_hand_fascia(),
+        ])
+    } else {
+        combine([])
+    };
     head_envelope = if need_fascia && (!include_skin || skin_transmission > 0.01) {
         // Light 2 mm dermis clearance under the crisp outer head_skin when skin is translucent,
         // avoiding z-fighting without uniform 6 mm inset pinching. Omitted when opaque skin is active
