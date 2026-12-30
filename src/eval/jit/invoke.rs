@@ -387,6 +387,10 @@ impl OwnedJType {
 /// Returns an `Err(reason)` describing why compilation failed (unless
 /// `ULAM_NO_JIT=1` is set, in which case callers should skip this function).
 pub fn compile_closure_checked<'t>(callee: &Value<'t>) -> Result<CompiledClosure, String> {
+	compile_closure_checked_with_opt(callee, false)
+}
+
+fn compile_closure_checked_with_opt<'t>(callee: &Value<'t>, fast_compile: bool) -> Result<CompiledClosure, String> {
 	if disabled() {
 		return Err("JIT disabled by ULAM_NO_JIT".to_string());
 	}
@@ -410,7 +414,7 @@ pub fn compile_closure_checked<'t>(callee: &Value<'t>) -> Result<CompiledClosure
 				return cached.clone();
 			}
 		}
-		let compiled = compile_entry("<jit-closure>", &parameters, &return_type, body.clone(), &captured, body_key);
+		let compiled = compile_entry_with_opt("<jit-closure>", &parameters, &return_type, body.clone(), &captured, body_key, fast_compile);
 		if let Some(c) = compiled.clone() {
 			if cache.len() >= 4096 {
 				cache.clear();
@@ -437,7 +441,7 @@ pub fn compile_closures_checked<'t>(callees: &[&Value<'t>]) -> Result<Vec<Compil
 		return Err("JIT disabled by ULAM_NO_JIT".to_string());
 	}
 	if callees.len() <= 1 {
-		return callees.iter().map(|c| compile_closure_checked(c)).collect();
+		return callees.iter().map(|c| compile_closure_checked_with_opt(c, true)).collect();
 	}
 	let mut results: Vec<Option<CompiledClosure>> = (0..callees.len()).map(|_| None).collect();
 	let mut uncached_indices: Vec<usize> = Vec::new();

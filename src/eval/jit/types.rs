@@ -132,23 +132,6 @@ pub(super) enum OwnedJType {
 }
 
 impl OwnedJType {
-	fn flat_kinds(&self, out: &mut Vec<JKind>) {
-		match self {
-			OwnedJType::Float => out.push(JKind::Float),
-			OwnedJType::Int | OwnedJType::String | OwnedJType::CubicPath | OwnedJType::Function => out.push(JKind::Int),
-			OwnedJType::Bool => out.push(JKind::Bool),
-			OwnedJType::Record(fields) => {
-				for (_, field_ty) in fields {
-					field_ty.flat_kinds(out);
-				}
-			},
-			OwnedJType::List(_) => {
-				out.push(JKind::Int);
-				out.push(JKind::Int);
-			},
-		}
-	}
-
 	pub(super) fn from_borrowed(ty: &JType) -> OwnedJType {
 		match ty {
 			JType::Float => OwnedJType::Float,
@@ -241,6 +224,63 @@ impl OwnedJType {
 			_ => None,
 		}
 	}
+	/// Rebuilds a `Value<'static>` directly from a packed `u64` word slice without
+	/// intermediate `Vec<JKind>` or `Vec<SVal>` allocations.
+	unsafe fn build_from_words(ptr: *const u64, cursor: &mut usize, ty: &OwnedJType) -> Option<Value<'static>> {
+		match ty {
+			OwnedJType::Float => {
+				let word = unsafe { *ptr.add(*cursor) };
+				*cursor += 1;
+				Some(Value::Float(f32::from_bits(word as u32)))
+			},
+			OwnedJType::Int => {
+				let word = unsafe { *ptr.add(*cursor) };
+				*cursor += 1;
+				Some(Value::Integer(word as i64))
+			},
+			OwnedJType::Bool => {
+				let word = unsafe { *ptr.add(*cursor) };
+				*cursor += 1;
+				Some(Value::Bool(word != 0))
+			},
+			OwnedJType::String => {
+				let word = unsafe { *ptr.add(*cursor) };
+				*cursor += 1;
+				Some(Value::String(lookup_interned_string(word as i64)?.to_string()))
+			},
+			OwnedJType::CubicPath | OwnedJType::Function => None,
+			OwnedJType::Record(field_tys) => {
+				let mut fields = Vec::with_capacity(field_tys.len());
+				for (name, field_ty) in field_tys {
+					fields.push((*name, unsafe { Self::build_from_words(ptr, cursor, field_ty) }?));
+				}
+				Some(Value::Record(Rc::new(fields)))
+			},
+			OwnedJType::List(elem_ty) => {
+				let ptr_val = unsafe { *ptr.add(*cursor) } as i64;
+				let len_val = unsafe { *ptr.add(*cursor + 1) } as i64;
+				*cursor += 2;
+				if len_val < 0 {
+					return None;
+				}
+				if len_val == 0 {
+					return Some(Value::List(Rc::new(Vec::new())));
+				}
+				if ptr_val == 0 {
+					return None;
+				}
+				let len = len_val as usize;
+				let inner_ptr = ptr_val as *const u64;
+				let mut items = Vec::with_capacity(len);
+				let mut elem_cursor = 0usize;
+				for _ in 0..len {
+					items.push(unsafe { Self::build_from_words(inner_ptr, &mut elem_cursor, elem_ty) }?);
+				}
+				Some(Value::List(Rc::new(items)))
+			},
+		}
+	}
+
 	pub(super) fn build(svals: &[SVal], ty: &OwnedJType, cursor: &mut usize) -> Option<Value<'static>> {
 		match ty {
 			OwnedJType::Float => match svals.get(*cursor)? {
@@ -299,21 +339,11 @@ impl OwnedJType {
 					return None;
 				}
 				let len = len_val as usize;
-				let mut elem_kinds = Vec::new();
-				elem_ty.flat_kinds(&mut elem_kinds);
-				let elem_arity = elem_kinds.len();
 				let ptr = ptr_val as *const u64;
 				let mut items = Vec::with_capacity(len);
-				let mut elem_svals = Vec::with_capacity(elem_arity);
-				for i in 0..len {
-					elem_svals.clear();
-					let base = i * elem_arity;
-					for (slot, kind) in elem_kinds.iter().enumerate() {
-						let word = unsafe { *ptr.add(base + slot) };
-						elem_svals.push(SVal::unpack(*kind, word));
-					}
-					let mut elem_cursor = 0usize;
-					items.push(Self::build(&elem_svals, elem_ty, &mut elem_cursor)?);
+				let mut elem_cursor = 0usize;
+				for _ in 0..len {
+					items.push(unsafe { Self::build_from_words(ptr, &mut elem_cursor, elem_ty) }?);
 				}
 				Some(Value::List(Rc::new(items)))
 			},

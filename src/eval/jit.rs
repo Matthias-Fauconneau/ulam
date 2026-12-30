@@ -180,6 +180,6 @@ use collect::match_range_pipe_map_unbounded;
 pub(crate) use invoke::count_exprs_capped;
 pub use invoke::{CompiledClosure, compile_closure, compile_closure_checked, compile_closures_checked, try_invoke};
 pub(crate) use module::{CompiledFn, MultiCompiledFn, compile_multi_module};
-use module::{CallFn, JIT_CACHE, compile_entry, compile_module_batch};
+use module::{CallFn, JIT_CACHE, compile_entry, compile_entry_with_opt, compile_module_batch};
 pub(crate) use types::{JType, SVal};
 use types::{JKind, OwnedJType, is_record_superset, jtype_of_type, permute_to_match, sort_jtype_records, types_equal_modulo_order};

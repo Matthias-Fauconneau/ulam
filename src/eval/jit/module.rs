@@ -122,31 +122,40 @@ pub(super) type CallFn = unsafe extern "C" fn(i64, i64) -> i64;
 
 /// JIT builder targeting a baseline ISA (no native CPU features such as
 /// FMA/AVX), ensuring deterministic, contraction-free FP codegen.
+fn build_baseline_isa(fast_compile: bool) -> Option<std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>> {
+	let mut flag_builder = cranelift_codegen::settings::builder();
+	flag_builder.set("use_colocated_libcalls", "false").ok()?;
+	flag_builder.set("is_pic", if cfg!(target_arch = "x86_64") { "true" } else { "false" }).ok()?;
+	if !cfg!(debug_assertions) {
+		flag_builder.set("enable_verifier", "false").ok()?;
+	}
+	if fast_compile {
+		flag_builder.set("opt_level", "none").ok()?;
+	}
+	let triple_name = match (std::env::consts::ARCH, std::env::consts::OS) {
+		("x86_64", "linux") => "x86_64-unknown-linux-gnu",
+		("aarch64", "linux") => "aarch64-unknown-linux-gnu",
+		("aarch64", "android") => "aarch64-linux-android",
+		("x86_64", "android") => "x86_64-linux-android",
+		("x86_64", "macos") => "x86_64-apple-darwin",
+		("aarch64", "macos") => "aarch64-apple-darwin",
+		("x86_64", "windows") => "x86_64-pc-windows-msvc",
+		("aarch64", "windows") => "aarch64-pc-windows-msvc",
+		_ => return None,
+	};
+	let isa_builder = cranelift_codegen::isa::lookup_by_name(triple_name).ok()?;
+	isa_builder.finish(cranelift_codegen::settings::Flags::new(flag_builder)).ok()
+}
+
 fn jit_builder_baseline() -> Option<JITBuilder> {
 	static BASELINE_ISA: OnceLock<Option<std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>>> = OnceLock::new();
-	let isa = BASELINE_ISA
-		.get_or_init(|| {
-			let mut flag_builder = cranelift_codegen::settings::builder();
-			flag_builder.set("use_colocated_libcalls", "false").ok()?;
-			flag_builder.set("is_pic", if cfg!(target_arch = "x86_64") { "true" } else { "false" }).ok()?;
-			if !cfg!(debug_assertions) {
-				flag_builder.set("enable_verifier", "false").ok()?;
-			}
-			let triple_name = match (std::env::consts::ARCH, std::env::consts::OS) {
-				("x86_64", "linux") => "x86_64-unknown-linux-gnu",
-				("aarch64", "linux") => "aarch64-unknown-linux-gnu",
-				("aarch64", "android") => "aarch64-linux-android",
-				("x86_64", "android") => "x86_64-linux-android",
-				("x86_64", "macos") => "x86_64-apple-darwin",
-				("aarch64", "macos") => "aarch64-apple-darwin",
-				("x86_64", "windows") => "x86_64-pc-windows-msvc",
-				("aarch64", "windows") => "aarch64-pc-windows-msvc",
-				_ => return None,
-			};
-			let isa_builder = cranelift_codegen::isa::lookup_by_name(triple_name).ok()?;
-			isa_builder.finish(cranelift_codegen::settings::Flags::new(flag_builder)).ok()
-		})
-		.clone()?;
+	let isa = BASELINE_ISA.get_or_init(|| build_baseline_isa(false)).clone()?;
+	Some(JITBuilder::with_isa(isa, default_libcall_names()))
+}
+
+fn jit_builder_baseline_fast_compile() -> Option<JITBuilder> {
+	static BASELINE_ISA_FAST: OnceLock<Option<std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>>> = OnceLock::new();
+	let isa = BASELINE_ISA_FAST.get_or_init(|| build_baseline_isa(true)).clone()?;
 	Some(JITBuilder::with_isa(isa, default_libcall_names()))
 }
 
@@ -275,7 +284,11 @@ pub(crate) fn compile_multi_module<'t>(
 	}))
 }
 
-pub(crate) fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key: &str) -> Option<Rc<CompiledFn>> {
+pub(crate) fn compile_module_with_opt<'t>(
+	infos: &HashMap<String, FnInfo<'t>>,
+	entry_key: &str,
+	fast_compile: bool,
+) -> Option<Rc<CompiledFn>> {
 	let trace_start = trace_jit_enabled().then(std::time::Instant::now);
 	let mut max_in = 0usize;
 	let mut max_out = 0usize;
@@ -294,7 +307,7 @@ pub(crate) fn compile_module<'t>(infos: &HashMap<String, FnInfo<'t>>, entry_key:
 	// Build the ISA from a baseline triple without the native CPU preset:
 	// no FMA/AVX means no FP contraction, so JIT arithmetic stays
 	// bit-identical to the interpreter's sequential f32 ops on any host.
-	let mut builder = match jit_builder_baseline() {
+	let mut builder = match if fast_compile { jit_builder_baseline_fast_compile() } else { jit_builder_baseline() } {
 		Some(b) => b,
 		None => {
 			if trace_jit_enabled() {
@@ -656,10 +669,22 @@ pub(super) fn compile_entry<'t>(
 	captured: &Environment<'t>,
 	body_key: usize,
 ) -> Option<Rc<CompiledFn>> {
+	compile_entry_with_opt(_name_hint, parameters, return_type, body, captured, body_key, false)
+}
+
+pub(super) fn compile_entry_with_opt<'t>(
+	_name_hint: &str,
+	parameters: &[Parameter<'t>],
+	return_type: &Spanned<crate::ast::Type<'t>>,
+	body: Rc<Spanned<Expr<'t>>>,
+	captured: &Environment<'t>,
+	body_key: usize,
+	fast_compile: bool,
+) -> Option<Rc<CompiledFn>> {
 	let entry_key = format!("#entry#{body_key:x}");
 	let mut infos: HashMap<String, FnInfo<'t>> = HashMap::new();
 	let mut stack = vec![entry_key.clone()];
 	collect_fn_inner(&entry_key, parameters, return_type, body, captured, &mut stack, &mut infos)?;
-	compile_module(&infos, &entry_key)
+	compile_module_with_opt(&infos, &entry_key, fast_compile)
 }
 
