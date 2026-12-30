@@ -9,7 +9,7 @@
 use rayon::prelude::*;
 use crate::{
 	remesh::resolve_non_manifold_edges,
-	sdf::{build_axis_coords, extract_sdf_mesh_refined_parallel, SdfExtractMode, SdfRefineBox},
+	sdf::{build_axis_coords, extract_sdf_mesh_from_grid, SdfExtractMode, SdfRefineBox},
 	surface::{PbrMaterial, SubMesh, Surface},
 };
 
@@ -25,10 +25,18 @@ fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
 	a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-/// Exact squared Euclidean distance from point `p` to triangle `(a, b, c)` (Ericson, RTCD).
-fn dist_sq_point_triangle(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> f32 {
-	let ab = sub3(b, a);
-	let ac = sub3(c, a);
+/// Exact squared Euclidean distance from point `p` to triangle `(a, b, c)` (Ericson, RTCD)
+/// using precomputed edge vectors `ab = b - a`, `ac = c - a`, `bc = c - b`.
+#[inline]
+fn dist_sq_point_triangle_precomputed(
+	p: [f32; 3],
+	a: [f32; 3],
+	b: [f32; 3],
+	c: [f32; 3],
+	ab: [f32; 3],
+	ac: [f32; 3],
+	bc: [f32; 3],
+) -> f32 {
 	let ap = sub3(p, a);
 	let d1 = dot3(ab, ap);
 	let d2 = dot3(ac, ap);
@@ -67,7 +75,6 @@ fn dist_sq_point_triangle(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) ->
 	let va = d3 * d6 - d5 * d4;
 	if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
 		let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-		let bc = sub3(c, b);
 		let proj = [b[0] + w * bc[0] - p[0], b[1] + w * bc[1] - p[1], b[2] + w * bc[2] - p[2]];
 		return dot3(proj, proj);
 	}
@@ -242,23 +249,6 @@ fn edt_3d(field: &mut [f32], xs: &[f32], ys: &[f32], zs: &[f32]) {
 }
 
 #[inline]
-fn find_span(coords: &[f32], value: f32) -> (usize, f32) {
-	let last = coords.len() - 1;
-	if value <= coords[0] {
-		return (0, 0.0);
-	}
-	if value >= coords[last] {
-		return (last - 1, 1.0);
-	}
-	let idx = coords.partition_point(|&c| c <= value);
-	let i0 = (idx - 1).min(last - 1);
-	let c0 = coords[i0];
-	let c1 = coords[i0 + 1];
-	let t = ((value - c0) / (c1 - c0).max(1e-8)).clamp(0.0, 1.0);
-	(i0, t)
-}
-
-#[inline]
 fn range_indices(coords: &[f32], lo: f32, hi: f32) -> (usize, usize) {
 	let last = coords.len() - 1;
 	let i0 = coords.partition_point(|&c| c < lo).saturating_sub(1);
@@ -359,6 +349,11 @@ pub fn morph_wrap_surface_adaptive(
 		a: [f32; 3],
 		b: [f32; 3],
 		c: [f32; 3],
+		ab: [f32; 3],
+		ac: [f32; 3],
+		bc: [f32; 3],
+		normal: [f32; 3],
+		has_normal: bool,
 		ix0: usize,
 		ix1: usize,
 		iy0: usize,
@@ -375,6 +370,18 @@ pub fn morph_wrap_surface_adaptive(
 			let a = sm.positions[tri[0] as usize];
 			let b = sm.positions[tri[1] as usize];
 			let c = sm.positions[tri[2] as usize];
+			let ab = sub3(b, a);
+			let ac = sub3(c, a);
+			let bc = sub3(c, b);
+			let nx_v = ab[1] * ac[2] - ab[2] * ac[1];
+			let ny_v = ab[2] * ac[0] - ab[0] * ac[2];
+			let nz_v = ab[0] * ac[1] - ab[1] * ac[0];
+			let n_len = (nx_v * nx_v + ny_v * ny_v + nz_v * nz_v).sqrt();
+			let (normal, has_normal) = if n_len > 1e-12 {
+				([nx_v / n_len, ny_v / n_len, nz_v / n_len], true)
+			} else {
+				([0.0; 3], false)
+			};
 
 			let tmin_x = a[0].min(b[0]).min(c[0]) - pad_r;
 			let tmin_y = a[1].min(b[1]).min(c[1]) - pad_r;
@@ -390,7 +397,7 @@ pub fn morph_wrap_surface_adaptive(
 			let s0 = ix0 / slab_w;
 			let s1 = ix1 / slab_w;
 			for slab in slab_bins.iter_mut().take(s1 + 1).skip(s0) {
-				slab.push(RasterTri { a, b, c, ix0, ix1, iy0, iy1, iz0, iz1 });
+				slab.push(RasterTri { a, b, c, ab, ac, bc, normal, has_normal, ix0, ix1, iy0, iy1, iz0, iz1 });
 			}
 		}
 	}
@@ -414,23 +421,41 @@ pub fn morph_wrap_surface_adaptive(
 				let hi_x = rt.ix1.min(x_end - 1);
 				for ix in lo_x..=hi_x {
 					let px = xs[ix];
+					let dx_n = (px - rt.a[0]) * rt.normal[0];
 					let local_base_x = (ix - x_start) * stride_x;
 					for iy in rt.iy0..=rt.iy1 {
 						let py = ys[iy];
+						let dxy_n = dx_n + (py - rt.a[1]) * rt.normal[1];
 						let local_base_xy = local_base_x + iy * stride_y;
 						for iz in rt.iz0..=rt.iz1 {
 							let pz = zs[iz];
 							let lidx = local_base_xy + iz;
-							let d2 = dist_sq_point_triangle([px, py, pz], rt.a, rt.b, rt.c);
-							if d2 < d2_slice[lidx] {
-								d2_slice[lidx] = d2;
-							}
+							let cur_d2 = d2_slice[lidx];
 							let thresh_sq = if let Some(rl) = rl_slice {
 								let r = rl[lidx];
 								r * r
 							} else {
 								r_bridge_default_sq
 							};
+							if rt.has_normal {
+								let d_plane = dxy_n + (pz - rt.a[2]) * rt.normal[2];
+								let dp2 = d_plane * d_plane;
+								if dp2 >= cur_d2 && dp2 > thresh_sq {
+									continue;
+								}
+							}
+							let d2 = dist_sq_point_triangle_precomputed(
+								[px, py, pz],
+								rt.a,
+								rt.b,
+								rt.c,
+								rt.ab,
+								rt.ac,
+								rt.bc,
+							);
+							if d2 < cur_d2 {
+								d2_slice[lidx] = d2;
+							}
 							if d2 <= thresh_sq {
 								dil_slice[lidx] = true;
 							}
@@ -446,67 +471,135 @@ pub fn morph_wrap_surface_adaptive(
 	crate::eval::trace::log_stage_done("morph_wrap::rasterize", t_phase.elapsed());
 	let t_phase = std::time::Instant::now();
 	let mut exterior = vec![false; total];
-	let mut queue = Vec::with_capacity(total / 8);
-	let push_if_outside = |idx: usize, ext: &mut [bool], q: &mut Vec<usize>| {
-		if !dilated[idx] && !ext[idx] {
-			ext[idx] = true;
-			q.push(idx);
+	if nx <= u16::MAX as usize && ny <= u16::MAX as usize && nz <= u16::MAX as usize {
+		let mut queue: Vec<[u16; 3]> = Vec::with_capacity(total / 8);
+		let push_if_outside = |ix: usize, iy: usize, iz: usize, ext: &mut [bool], q: &mut Vec<[u16; 3]>| {
+			let idx = ix * stride_x + iy * stride_y + iz;
+			if !dilated[idx] && !ext[idx] {
+				ext[idx] = true;
+				q.push([ix as u16, iy as u16, iz as u16]);
+			}
+		};
+		for ix in 0..nx {
+			for iy in 0..ny {
+				push_if_outside(ix, iy, 0, &mut exterior, &mut queue);
+				push_if_outside(ix, iy, nz - 1, &mut exterior, &mut queue);
+			}
+			for iz in 0..nz {
+				push_if_outside(ix, 0, iz, &mut exterior, &mut queue);
+				push_if_outside(ix, ny - 1, iz, &mut exterior, &mut queue);
+			}
 		}
-	};
-	for ix in 0..nx {
-		let bx = ix * stride_x;
 		for iy in 0..ny {
-			let bxy = bx + iy * stride_y;
-			push_if_outside(bxy, &mut exterior, &mut queue);
-			push_if_outside(bxy + (nz - 1), &mut exterior, &mut queue);
+			for iz in 0..nz {
+				push_if_outside(0, iy, iz, &mut exterior, &mut queue);
+				push_if_outside(nx - 1, iy, iz, &mut exterior, &mut queue);
+			}
 		}
-		for iz in 0..nz {
-			push_if_outside(bx + iz, &mut exterior, &mut queue);
-			push_if_outside(bx + (ny - 1) * stride_y + iz, &mut exterior, &mut queue);
+		let mut head = 0usize;
+		while head < queue.len() {
+			let [ix16, iy16, iz16] = queue[head];
+			head += 1;
+			let ix = ix16 as usize;
+			let iy = iy16 as usize;
+			let iz = iz16 as usize;
+			let idx = ix * stride_x + iy * stride_y + iz;
+			if ix > 0 {
+				let nidx = idx - stride_x;
+				if !dilated[nidx] && !exterior[nidx] {
+					exterior[nidx] = true;
+					queue.push([ix16 - 1, iy16, iz16]);
+				}
+			}
+			if ix + 1 < nx {
+				let nidx = idx + stride_x;
+				if !dilated[nidx] && !exterior[nidx] {
+					exterior[nidx] = true;
+					queue.push([ix16 + 1, iy16, iz16]);
+				}
+			}
+			if iy > 0 {
+				let nidx = idx - stride_y;
+				if !dilated[nidx] && !exterior[nidx] {
+					exterior[nidx] = true;
+					queue.push([ix16, iy16 - 1, iz16]);
+				}
+			}
+			if iy + 1 < ny {
+				let nidx = idx + stride_y;
+				if !dilated[nidx] && !exterior[nidx] {
+					exterior[nidx] = true;
+					queue.push([ix16, iy16 + 1, iz16]);
+				}
+			}
+			if iz > 0 {
+				let nidx = idx - 1;
+				if !dilated[nidx] && !exterior[nidx] {
+					exterior[nidx] = true;
+					queue.push([ix16, iy16, iz16 - 1]);
+				}
+			}
+			if iz + 1 < nz {
+				let nidx = idx + 1;
+				if !dilated[nidx] && !exterior[nidx] {
+					exterior[nidx] = true;
+					queue.push([ix16, iy16, iz16 + 1]);
+				}
+			}
 		}
-	}
-	for iy in 0..ny {
-		let by = iy * stride_y;
-		for iz in 0..nz {
-			push_if_outside(by + iz, &mut exterior, &mut queue);
-			push_if_outside((nx - 1) * stride_x + by + iz, &mut exterior, &mut queue);
+	} else {
+		let mut queue = Vec::with_capacity(total / 8);
+		let push_if_outside = |idx: usize, ext: &mut [bool], q: &mut Vec<usize>| {
+			if !dilated[idx] && !ext[idx] {
+				ext[idx] = true;
+				q.push(idx);
+			}
+		};
+		for ix in 0..nx {
+			let bx = ix * stride_x;
+			for iy in 0..ny {
+				let bxy = bx + iy * stride_y;
+				push_if_outside(bxy, &mut exterior, &mut queue);
+				push_if_outside(bxy + (nz - 1), &mut exterior, &mut queue);
+			}
+			for iz in 0..nz {
+				push_if_outside(bx + iz, &mut exterior, &mut queue);
+				push_if_outside(bx + (ny - 1) * stride_y + iz, &mut exterior, &mut queue);
+			}
 		}
-	}
-	let mut head = 0usize;
-	while head < queue.len() {
-		let idx = queue[head];
-		head += 1;
-		let ix = idx / stride_x;
-		let rem = idx - ix * stride_x;
-		let iy = rem / stride_y;
-		let iz = rem - iy * stride_y;
-		if ix > 0 {
-			push_if_outside(idx - stride_x, &mut exterior, &mut queue);
+		for iy in 0..ny {
+			let by = iy * stride_y;
+			for iz in 0..nz {
+				push_if_outside(by + iz, &mut exterior, &mut queue);
+				push_if_outside((nx - 1) * stride_x + by + iz, &mut exterior, &mut queue);
+			}
 		}
-		if ix + 1 < nx {
-			push_if_outside(idx + stride_x, &mut exterior, &mut queue);
-		}
-		if iy > 0 {
-			push_if_outside(idx - stride_y, &mut exterior, &mut queue);
-		}
-		if iy + 1 < ny {
-			push_if_outside(idx + stride_y, &mut exterior, &mut queue);
-		}
-		if iz > 0 {
-			push_if_outside(idx - 1, &mut exterior, &mut queue);
-		}
-		if iz + 1 < nz {
-			push_if_outside(idx + 1, &mut exterior, &mut queue);
+		let mut head = 0usize;
+		while head < queue.len() {
+			let idx = queue[head];
+			head += 1;
+			let ix = idx / stride_x;
+			let rem = idx - ix * stride_x;
+			let iy = rem / stride_y;
+			let iz = rem - iy * stride_y;
+			if ix > 0 { push_if_outside(idx - stride_x, &mut exterior, &mut queue); }
+			if ix + 1 < nx { push_if_outside(idx + stride_x, &mut exterior, &mut queue); }
+			if iy > 0 { push_if_outside(idx - stride_y, &mut exterior, &mut queue); }
+			if iy + 1 < ny { push_if_outside(idx + stride_y, &mut exterior, &mut queue); }
+			if iz > 0 { push_if_outside(idx - 1, &mut exterior, &mut queue); }
+			if iz + 1 < nz { push_if_outside(idx + 1, &mut exterior, &mut queue); }
 		}
 	}
 	// Mark every non-exterior (enclosed cavity) voxel as solid interior
-	for i in 0..total {
-		if !exterior[i] {
-			dilated[i] = true;
-		}
-	}
+	dilated
+		.par_iter_mut()
+		.zip(exterior.par_iter())
+		.for_each(|(d, &ext)| {
+			if !ext {
+				*d = true;
+			}
+		});
 	drop(exterior);
-	drop(queue);
 	crate::eval::trace::log_stage_done("morph_wrap::flood_fill", t_phase.elapsed());
 	let t_phase = std::time::Instant::now();
 
@@ -640,37 +733,7 @@ pub fn morph_wrap_surface_adaptive(
 	crate::eval::trace::log_stage_done("morph_wrap::combine", t_phase.elapsed());
 	let t_phase = std::time::Instant::now();
 
-	// Trilinear sample closure over exact rectilinear `(xs, ys, zs)` grid
-	let sample_sd = |p: [f32; 3]| -> f32 {
-		let (x0, tx) = find_span(&xs, p[0]);
-		let (y0, ty) = find_span(&ys, p[1]);
-		let (z0, tz) = find_span(&zs, p[2]);
-		let at = |ix: usize, iy: usize, iz: usize| sd_grid[ix * stride_x + iy * stride_y + iz];
-		let c000 = at(x0, y0, z0);
-		let c001 = at(x0, y0, z0 + 1);
-		let c010 = at(x0, y0 + 1, z0);
-		let c011 = at(x0, y0 + 1, z0 + 1);
-		let c100 = at(x0 + 1, y0, z0);
-		let c101 = at(x0 + 1, y0, z0 + 1);
-		let c110 = at(x0 + 1, y0 + 1, z0);
-		let c111 = at(x0 + 1, y0 + 1, z0 + 1);
-		let c00 = c000 + (c001 - c000) * tz;
-		let c01 = c010 + (c011 - c010) * tz;
-		let c10 = c100 + (c101 - c100) * tz;
-		let c11 = c110 + (c111 - c110) * tz;
-		let c0 = c00 + (c01 - c00) * ty;
-		let c1 = c10 + (c11 - c10) * ty;
-		c0 + (c1 - c0) * tx
-	};
-
-	let extracted = extract_sdf_mesh_refined_parallel(
-		min,
-		max,
-		base_res,
-		refine,
-		SdfExtractMode::SurfaceNets,
-		sample_sd,
-	);
+	let extracted = extract_sdf_mesh_from_grid(&xs, &ys, &zs, &sd_grid, SdfExtractMode::SurfaceNets);
 	crate::eval::trace::log_stage_done("morph_wrap::extract", t_phase.elapsed());
 
 	let vert_count = extracted.positions.len();

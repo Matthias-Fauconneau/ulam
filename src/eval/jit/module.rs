@@ -129,6 +129,9 @@ fn jit_builder_baseline() -> Option<JITBuilder> {
 			let mut flag_builder = cranelift_codegen::settings::builder();
 			flag_builder.set("use_colocated_libcalls", "false").ok()?;
 			flag_builder.set("is_pic", if cfg!(target_arch = "x86_64") { "true" } else { "false" }).ok()?;
+			if !cfg!(debug_assertions) {
+				flag_builder.set("enable_verifier", "false").ok()?;
+			}
 			let triple_name = match (std::env::consts::ARCH, std::env::consts::OS) {
 				("x86_64", "linux") => "x86_64-unknown-linux-gnu",
 				("aarch64", "linux") => "aarch64-unknown-linux-gnu",

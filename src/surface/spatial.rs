@@ -402,6 +402,282 @@ impl Surface {
 
 	/// Casts a directional ray against triangles of `self`, optionally restricted to a named
 	/// material/part (`part_filter`). Returns the closest hit within `max_dist`.
+	/// Uses a thread-local BVH cache keyed by `Weak<Surface>` so repeated raycasts against
+	/// the same `Rc<Surface>` avoid linear triangle scans.
+	pub fn raycast_rc_filtered(
+		surface: &Rc<Self>,
+		origin: [f32; 3],
+		dir: [f32; 3],
+		max_dist: f32,
+		part_filter: Option<&str>,
+	) -> Option<RaycastHit> {
+		use std::cell::RefCell;
+		use std::rc::Weak;
+
+		struct RayBvhNode {
+			min: [f32; 3],
+			max: [f32; 3],
+			left: usize,
+			right: usize,
+			tri_start: usize,
+			tri_end: usize,
+		}
+
+		struct RayTriRef {
+			submesh_idx: usize,
+			tri_idx: usize,
+			min: [f32; 3],
+			max: [f32; 3],
+		}
+
+		struct RayBvh {
+			tris: Vec<RayTriRef>,
+			nodes: Vec<RayBvhNode>,
+		}
+
+		impl RayBvh {
+			fn build(surface: &Surface) -> Option<Self> {
+				let mut tris = Vec::new();
+				for (submesh_idx, mesh) in surface.submeshes.iter().enumerate() {
+					let pos_len = mesh.positions.len();
+					for (tri_idx, tri) in mesh.indices.iter().enumerate() {
+						let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+						if i0 >= pos_len || i1 >= pos_len || i2 >= pos_len {
+							continue;
+						}
+						let v0 = mesh.positions[i0];
+						let v1 = mesh.positions[i1];
+						let v2 = mesh.positions[i2];
+						let min = [
+							v0[0].min(v1[0]).min(v2[0]),
+							v0[1].min(v1[1]).min(v2[1]),
+							v0[2].min(v1[2]).min(v2[2]),
+						];
+						let max = [
+							v0[0].max(v1[0]).max(v2[0]),
+							v0[1].max(v1[1]).max(v2[1]),
+							v0[2].max(v1[2]).max(v2[2]),
+						];
+						tris.push(RayTriRef { submesh_idx, tri_idx, min, max });
+					}
+				}
+				if tris.is_empty() {
+					return None;
+				}
+				let mut nodes = Vec::with_capacity(tris.len().max(1));
+				let count = tris.len();
+				Self::build_node(&mut tris, &mut nodes, 0, count);
+				Some(Self { tris, nodes })
+			}
+
+			fn build_node(tris: &mut [RayTriRef], nodes: &mut Vec<RayBvhNode>, start: usize, end: usize) -> usize {
+				let mut mn = [f32::INFINITY; 3];
+				let mut mx = [f32::NEG_INFINITY; 3];
+				for t in &tris[start..end] {
+					for a in 0..3 {
+						mn[a] = mn[a].min(t.min[a]);
+						mx[a] = mx[a].max(t.max[a]);
+					}
+				}
+				let node_idx = nodes.len();
+				nodes.push(RayBvhNode {
+					min: mn,
+					max: mx,
+					left: usize::MAX,
+					right: usize::MAX,
+					tri_start: start,
+					tri_end: end,
+				});
+				if end - start <= 8 {
+					return node_idx;
+				}
+				let ext = [mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]];
+				let axis = if ext[0] >= ext[1] && ext[0] >= ext[2] {
+					0
+				} else if ext[1] >= ext[2] {
+					1
+				} else {
+					2
+				};
+				let mid = (start + end) / 2;
+				tris[start..end].select_nth_unstable_by(mid - start, |a, b| {
+					let ca = a.min[axis] + a.max[axis];
+					let cb = b.min[axis] + b.max[axis];
+					ca.partial_cmp(&cb).unwrap_or(std::cmp::Ordering::Equal)
+				});
+				let left = Self::build_node(tris, nodes, start, mid);
+				let right = Self::build_node(tris, nodes, mid, end);
+				nodes[node_idx].left = left;
+				nodes[node_idx].right = right;
+				node_idx
+			}
+
+			#[inline]
+			fn hit_aabb(min: [f32; 3], max: [f32; 3], origin: [f32; 3], inv_d: [f32; 3], max_t: f32) -> bool {
+				let mut tmin = 0.0f32;
+				let mut tmax = max_t;
+				for a in 0..3 {
+					let t0 = (min[a] - origin[a]) * inv_d[a];
+					let t1 = (max[a] - origin[a]) * inv_d[a];
+					let (lo, hi) = if t0 <= t1 { (t0, t1) } else { (t1, t0) };
+					tmin = tmin.max(lo);
+					tmax = tmax.min(hi);
+					if tmax < tmin {
+						return false;
+					}
+				}
+				true
+			}
+
+			fn query(
+				&self,
+				surface: &Surface,
+				origin: [f32; 3],
+				d: [f32; 3],
+				max_dist: f32,
+				part_filter: Option<&str>,
+			) -> Option<RaycastHit> {
+				let inv_d = [
+					if d[0].abs() > 1e-12 { 1.0 / d[0] } else { f32::INFINITY * d[0].signum() },
+					if d[1].abs() > 1e-12 { 1.0 / d[1] } else { f32::INFINITY * d[1].signum() },
+					if d[2].abs() > 1e-12 { 1.0 / d[2] } else { f32::INFINITY * d[2].signum() },
+				];
+				let mut best_t = max_dist.max(0.0);
+				let mut best_hit: Option<(usize, usize, f32, f32, f32)> = None;
+				let cross = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] {
+					[
+						a[1] * b[2] - a[2] * b[1],
+						a[2] * b[0] - a[0] * b[2],
+						a[0] * b[1] - a[1] * b[0],
+					]
+				};
+				let dot = |a: [f32; 3], b: [f32; 3]| -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] };
+				let sub = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] };
+				let norm = |a: [f32; 3]| -> [f32; 3] {
+					let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+					if l > 1e-8 { [a[0] / l, a[1] / l, a[2] / l] } else { [0.0, 1.0, 0.0] }
+				};
+				let filter = part_filter.filter(|f| !f.is_empty());
+
+				let mut stack = [0usize; 64];
+				let mut sp = 1usize;
+				stack[0] = 0;
+				while sp > 0 {
+					sp -= 1;
+					let node = &self.nodes[stack[sp]];
+					if !Self::hit_aabb(node.min, node.max, origin, inv_d, best_t) {
+						continue;
+					}
+					if node.left == usize::MAX {
+						for tr in &self.tris[node.tri_start..node.tri_end] {
+							let mesh = &surface.submeshes[tr.submesh_idx];
+							if let Some(f_name) = filter {
+								let part_name = mesh.material.name.as_deref().unwrap_or("");
+								if part_name != f_name {
+									continue;
+								}
+							}
+							let tri = mesh.indices[tr.tri_idx];
+							let v0 = mesh.positions[tri[0] as usize];
+							let v1 = mesh.positions[tri[1] as usize];
+							let v2 = mesh.positions[tri[2] as usize];
+							let e1 = sub(v1, v0);
+							let e2 = sub(v2, v0);
+							let h = cross(d, e2);
+							let a = dot(e1, h);
+							if a.abs() < 1e-8 {
+								continue;
+							}
+							let f = 1.0 / a;
+							let s = sub(origin, v0);
+							let u = f * dot(s, h);
+							if !(0.0..=1.0).contains(&u) {
+								continue;
+							}
+							let q = cross(s, e1);
+							let v = f * dot(d, q);
+							if v < 0.0 || u + v > 1.0 {
+								continue;
+							}
+							let t = f * dot(e2, q);
+							if t > 1e-6 && t < best_t {
+								best_t = t;
+								best_hit = Some((tr.submesh_idx, tr.tri_idx, t, u, v));
+							}
+						}
+					} else if sp + 2 <= stack.len() {
+						stack[sp] = node.left;
+						stack[sp + 1] = node.right;
+						sp += 2;
+					}
+				}
+
+				let (submesh_idx, tri_idx, t, u, v) = best_hit?;
+				let mesh = &surface.submeshes[submesh_idx];
+				let tri = mesh.indices[tri_idx];
+				let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+				let w = 1.0 - u - v;
+				let position = [
+					origin[0] + d[0] * t,
+					origin[1] + d[1] * t,
+					origin[2] + d[2] * t,
+				];
+				let normal = if mesh.normals.len() == mesh.positions.len() {
+					let n0 = mesh.normals[i0];
+					let n1 = mesh.normals[i1];
+					let n2 = mesh.normals[i2];
+					norm([
+						n0[0] * w + n1[0] * u + n2[0] * v,
+						n0[1] * w + n1[1] * u + n2[1] * v,
+						n0[2] * w + n1[2] * u + n2[2] * v,
+					])
+				} else {
+					let v0 = mesh.positions[i0];
+					let v1 = mesh.positions[i1];
+					let v2 = mesh.positions[i2];
+					norm(cross(sub(v1, v0), sub(v2, v0)))
+				};
+				let uv = if mesh.uvs.len() == mesh.positions.len() {
+					let t0 = mesh.uvs[i0];
+					let t1 = mesh.uvs[i1];
+					let t2 = mesh.uvs[i2];
+					[t0[0] * w + t1[0] * u + t2[0] * v, t0[1] * w + t1[1] * u + t2[1] * v]
+				} else {
+					[0.0, 0.0]
+				};
+				let part = mesh.material.name.as_deref().unwrap_or("").to_string();
+				Some(RaycastHit { position, normal, uv, distance: t, part })
+			}
+		}
+
+		let dir_len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+		if dir_len <= 1e-8 || !dir_len.is_finite() {
+			return None;
+		}
+		let d = [dir[0] / dir_len, dir[1] / dir_len, dir[2] / dir_len];
+
+		thread_local! {
+			static CACHE: RefCell<Vec<(Weak<Surface>, RayBvh)>> = RefCell::new(Vec::new());
+		}
+		let weak_key = Rc::downgrade(surface);
+		CACHE.with(|cache| {
+			let mut cache = cache.borrow_mut();
+			cache.retain(|(w, _)| w.strong_count() > 0);
+			if let Some(pos) = cache.iter().position(|(w, _)| Weak::ptr_eq(w, &weak_key)) {
+				return cache[pos].1.query(surface, origin, d, max_dist, part_filter);
+			}
+			let bvh = RayBvh::build(surface)?;
+			let hit = bvh.query(surface, origin, d, max_dist, part_filter);
+			if cache.len() >= 8 {
+				cache.remove(0);
+			}
+			cache.push((weak_key, bvh));
+			hit
+		})
+	}
+
+	/// Casts a directional ray against triangles of `self`, optionally restricted to a named
+	/// material/part (`part_filter`). Returns the closest hit within `max_dist`.
 	pub fn raycast_filtered(
 		&self,
 		origin: [f32; 3],

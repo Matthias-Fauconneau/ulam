@@ -129,12 +129,6 @@ pub fn try_invoke<'t>(callee: &Value<'t>, args: &[EvaluatedArg<'t>]) -> Option<V
 		},
 		_ => return None,
 	};
-	// Per-instance anonymous closures (pebble/canopy field callbacks) are tiny
-	// and numerous: compiling each costs more than interpreting it. Only
-	// substantial closures (bandmesh fields) are worth JIT attempts.
-	if !is_named && count_exprs_capped(&body, 40) < 40 {
-		return None;
-	}
 	let body_key = Rc::as_ptr(&body) as usize;
 	let callee_name = match callee {
 		Value::Function { name, .. } => name.unwrap_or("<closure>"),
@@ -146,6 +140,18 @@ pub fn try_invoke<'t>(callee: &Value<'t>, args: &[EvaluatedArg<'t>]) -> Option<V
 			if Rc::as_ptr(cached_body) as usize == body_key {
 				return cached.clone();
 			}
+		}
+		// Per-instance anonymous closures (pebble/canopy field callbacks) are tiny
+		// and numerous: compiling each costs more than interpreting it. Only
+		// substantial closures (bandmesh fields) are worth JIT attempts.
+		// Checked after cache lookup so cached/skipped closures never re-walk their AST.
+		if !is_named && count_exprs_capped(&body, 40) < 40 {
+			if cache.len() >= 4096 {
+				cache.clear();
+			}
+			let owned_body: Rc<Spanned<Expr<'static>>> = unsafe { std::mem::transmute(body.clone()) };
+			cache.insert(body_key, (owned_body, None));
+			return None;
 		}
 		let compiled = compile_entry("<jit-entry>", &parameters, &return_type, body.clone(), &captured, body_key);
 		if trace_jit_enabled() {
@@ -209,14 +215,16 @@ pub fn try_invoke<'t>(callee: &Value<'t>, args: &[EvaluatedArg<'t>]) -> Option<V
 	unsafe {
 		call_fn(slots.as_ptr() as i64, slots.as_mut_ptr() as i64);
 	}
-	let ret_svals: Vec<SVal> = compiled
-		.flat_ret
-		.iter()
-		.enumerate()
-		.map(|(idx, kind)| SVal::unpack(*kind, slots[idx]))
-		.collect();
+	let mut ret_svals_buf = [SVal::I(0); 128];
+	if compiled.flat_ret.len() > ret_svals_buf.len() {
+		return None;
+	}
+	for (idx, kind) in compiled.flat_ret.iter().enumerate() {
+		ret_svals_buf[idx] = SVal::unpack(*kind, slots[idx]);
+	}
+	let ret_svals = &ret_svals_buf[..compiled.flat_ret.len()];
 	let mut cursor = 0usize;
-	let built_static: Value<'static> = match OwnedJType::build(&ret_svals, &compiled.ret_ty, &mut cursor) {
+	let built_static: Value<'static> = match OwnedJType::build(ret_svals, &compiled.ret_ty, &mut cursor) {
 		Some(v) => v,
 		None => {
 			if trace_jit_enabled() {

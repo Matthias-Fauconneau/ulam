@@ -1,10 +1,40 @@
 //! Botsch-Kobbelt isotropic (and optional curvature-adaptive) triangle remeshing.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use crate::{
 	sculpt::SurfaceQuery,
 	surface::{SubMesh, Surface},
 };
+
+#[derive(Default)]
+struct FxHasher {
+	state: u64,
+}
+
+impl Hasher for FxHasher {
+	#[inline]
+	fn finish(&self) -> u64 {
+		self.state
+	}
+	#[inline]
+	fn write(&mut self, bytes: &[u8]) {
+		for chunk in bytes.chunks_exact(8) {
+			let word = u64::from_ne_bytes(chunk.try_into().unwrap());
+			self.state = (self.state.rotate_left(5) ^ word).wrapping_mul(0x517cc1b727220a95);
+		}
+		for &b in bytes.chunks_exact(8).remainder() {
+			self.state = (self.state.rotate_left(5) ^ b as u64).wrapping_mul(0x517cc1b727220a95);
+		}
+	}
+	#[inline]
+	fn write_u64(&mut self, i: u64) {
+		self.state = (self.state.rotate_left(5) ^ i).wrapping_mul(0x517cc1b727220a95);
+	}
+}
+
+type FxHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+type FxHashSet<T> = HashSet<T, BuildHasherDefault<FxHasher>>;
 
 #[inline]
 fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -51,32 +81,61 @@ fn norm3(a: [f32; 3]) -> [f32; 3] {
 }
 
 #[inline]
-fn edge_key(a: u32, b: u32) -> (u32, u32) {
-	if a < b { (a, b) } else { (b, a) }
+fn edge_key_u64(a: u32, b: u32) -> u64 {
+	let (u, v) = if a < b { (a, b) } else { (b, a) };
+	((u as u64) << 32) | (v as u64)
 }
 
-fn build_edge_map(indices: &[[u32; 3]]) -> HashMap<(u32, u32), Vec<(usize, u32)>> {
-	let mut map: HashMap<(u32, u32), Vec<(usize, u32)>> = HashMap::with_capacity(indices.len() * 2);
+#[derive(Clone, Copy)]
+struct EdgeInc {
+	key: u64,
+	tri: u32,
+	opp: u32,
+}
+
+fn build_sorted_edges(indices: &[[u32; 3]]) -> Vec<EdgeInc> {
+	let mut edges = Vec::with_capacity(indices.len() * 3);
 	for (ti, tri) in indices.iter().enumerate() {
-		let edges = [(tri[0], tri[1], tri[2]), (tri[1], tri[2], tri[0]), (tri[2], tri[0], tri[1])];
-		for (u, v, opp) in edges {
+		let ti = ti as u32;
+		let e = [(tri[0], tri[1], tri[2]), (tri[1], tri[2], tri[0]), (tri[2], tri[0], tri[1])];
+		for (u, v, opp) in e {
 			if u != v {
-				map.entry(edge_key(u, v)).or_default().push((ti, opp));
+				edges.push(EdgeInc { key: edge_key_u64(u, v), tri: ti, opp });
 			}
 		}
 	}
-	map
+	edges.sort_unstable_by_key(|e| e.key);
+	edges
 }
 
-fn build_boundary_vertices(indices: &[[u32; 3]]) -> HashSet<u32> {
-	let edge_map = build_edge_map(indices);
-	let mut boundary = HashSet::new();
-	for ((u, v), tris) in edge_map {
-		if tris.len() == 1 {
-			boundary.insert(u);
-			boundary.insert(v);
+#[inline]
+fn for_each_edge_group(edges: &[EdgeInc], mut f: impl FnMut(u32, u32, &[EdgeInc])) {
+	let mut i = 0;
+	while i < edges.len() {
+		let key = edges[i].key;
+		let mut j = i + 1;
+		while j < edges.len() && edges[j].key == key {
+			j += 1;
 		}
+		let u = (key >> 32) as u32;
+		let v = key as u32;
+		f(u, v, &edges[i..j]);
+		i = j;
 	}
+}
+
+fn build_boundary_mask(n: usize, edges: &[EdgeInc]) -> Vec<bool> {
+	let mut boundary = vec![false; n];
+	for_each_edge_group(edges, |u, v, group| {
+		if group.len() == 1 {
+			if (u as usize) < n {
+				boundary[u as usize] = true;
+			}
+			if (v as usize) < n {
+				boundary[v as usize] = true;
+			}
+		}
+	});
 	boundary
 }
 
@@ -130,44 +189,44 @@ fn compute_local_target_edges(
 }
 
 fn split_long_edges(sm: &mut SubMesh, target_edges: &mut Vec<f32>, preserve_bounds: bool) {
-	let edge_map = build_edge_map(&sm.indices);
-	let mut split_map: HashMap<(u32, u32), u32> = HashMap::new();
+	let edges = build_sorted_edges(&sm.indices);
+	let mut split_map: FxHashMap<u64, u32> = FxHashMap::default();
 	let has_uvs = sm.uvs.len() == sm.positions.len();
 	let has_colors = sm.colors.len() == sm.positions.len();
 	let has_normals = sm.normals.len() == sm.positions.len();
 
-	for ((u, v), tris) in &edge_map {
-		if preserve_bounds && tris.len() == 1 {
-			continue;
+	for_each_edge_group(&edges, |u, v, group| {
+		if preserve_bounds && group.len() == 1 {
+			return;
 		}
-		let pu = sm.positions[*u as usize];
-		let pv = sm.positions[*v as usize];
-		let local_h = 0.5 * (target_edges[*u as usize] + target_edges[*v as usize]);
+		let pu = sm.positions[u as usize];
+		let pv = sm.positions[v as usize];
+		let local_h = 0.5 * (target_edges[u as usize] + target_edges[v as usize]);
 		let len = len3(sub3(pv, pu));
 		if len > (4.0 / 3.0) * local_h {
 			let mid_idx = sm.positions.len() as u32;
 			sm.positions.push(scale3(add3(pu, pv), 0.5));
 			target_edges.push(local_h);
 			if has_normals {
-				sm.normals.push(norm3(add3(sm.normals[*u as usize], sm.normals[*v as usize])));
+				sm.normals.push(norm3(add3(sm.normals[u as usize], sm.normals[v as usize])));
 			}
 			if has_uvs {
-				let uu = sm.uvs[*u as usize];
-				let uv = sm.uvs[*v as usize];
+				let uu = sm.uvs[u as usize];
+				let uv = sm.uvs[v as usize];
 				sm.uvs.push([0.5 * (uu[0] + uv[0]), 0.5 * (uu[1] + uv[1])]);
 			}
 			if has_colors {
-				let cu = sm.colors[*u as usize];
-				let cv = sm.colors[*v as usize];
+				let cu = sm.colors[u as usize];
+				let cv = sm.colors[v as usize];
 				sm.colors.push([
 					0.5 * (cu[0] + cv[0]),
 					0.5 * (cu[1] + cv[1]),
 					0.5 * (cu[2] + cv[2]),
 				]);
 			}
-			split_map.insert((*u, *v), mid_idx);
+			split_map.insert(edge_key_u64(u, v), mid_idx);
 		}
-	}
+	});
 
 	if split_map.is_empty() {
 		return;
@@ -178,9 +237,9 @@ fn split_long_edges(sm: &mut SubMesh, target_edges: &mut Vec<f32>, preserve_boun
 
 	for tri in old_indices {
 		let [v0, v1, v2] = tri;
-		let m01 = split_map.get(&edge_key(v0, v1)).copied();
-		let m12 = split_map.get(&edge_key(v1, v2)).copied();
-		let m20 = split_map.get(&edge_key(v2, v0)).copied();
+		let m01 = split_map.get(&edge_key_u64(v0, v1)).copied();
+		let m12 = split_map.get(&edge_key_u64(v1, v2)).copied();
+		let m20 = split_map.get(&edge_key_u64(v2, v0)).copied();
 
 		match (m01, m12, m20) {
 			(None, None, None) => new_indices.push([v0, v1, v2]),
@@ -225,27 +284,28 @@ fn split_long_edges(sm: &mut SubMesh, target_edges: &mut Vec<f32>, preserve_boun
 
 fn collapse_short_edges(sm: &mut SubMesh, target_edges: &[f32], preserve_bounds: bool) {
 	let n = sm.positions.len();
+	let edges = build_sorted_edges(&sm.indices);
 	let boundary = if preserve_bounds {
-		build_boundary_vertices(&sm.indices)
+		build_boundary_mask(n, &edges)
 	} else {
-		HashSet::new()
+		vec![false; n]
 	};
 
-	let edge_map = build_edge_map(&sm.indices);
 	let mut candidates: Vec<(u32, u32, f32)> = Vec::new();
-	for ((u, v), tris) in &edge_map {
-		if tris.len() != 2 {
-			continue;
+	for_each_edge_group(&edges, |u, v, group| {
+		if group.len() != 2 {
+			return;
 		}
-		if boundary.contains(u) || boundary.contains(v) {
-			continue;
+		if boundary[u as usize] || boundary[v as usize] {
+			return;
 		}
-		let local_h = 0.5 * (target_edges[*u as usize] + target_edges[*v as usize]);
-		let len = len3(sub3(sm.positions[*v as usize], sm.positions[*u as usize]));
+		let local_h = 0.5 * (target_edges[u as usize] + target_edges[v as usize]);
+		let len = len3(sub3(sm.positions[v as usize], sm.positions[u as usize]));
 		if len < (4.0 / 5.0) * local_h {
-			candidates.push((*u, *v, len));
+			candidates.push((u, v, len));
 		}
-	}
+	});
+	drop(edges);
 	candidates.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
 
 	// Build vertex-to-triangle adjacency
@@ -259,6 +319,8 @@ fn collapse_short_edges(sm: &mut SubMesh, target_edges: &[f32], preserve_bounds:
 	let mut remap: Vec<u32> = (0..n as u32).collect();
 	let mut touched = vec![false; n];
 	let mut dead_tri = vec![false; sm.indices.len()];
+	let mut neighbors_u: Vec<u32> = Vec::with_capacity(16);
+	let mut neighbors_v: Vec<u32> = Vec::with_capacity(16);
 
 	for (u, v, _) in candidates {
 		let ui = u as usize;
@@ -274,8 +336,8 @@ fn collapse_short_edges(sm: &mut SubMesh, target_edges: &[f32], preserve_bounds:
 		// does not flip any incident non-degenerate triangle.
 		let mut flips = false;
 		let mut shared_count = 0usize;
-		let mut neighbors_u: HashSet<u32> = HashSet::new();
-		let mut neighbors_v: HashSet<u32> = HashSet::new();
+		neighbors_u.clear();
+		neighbors_v.clear();
 		let mut live_u = 0usize;
 		let mut live_v = 0usize;
 		for &ti in &vert_tris[ui] {
@@ -285,8 +347,8 @@ fn collapse_short_edges(sm: &mut SubMesh, target_edges: &[f32], preserve_bounds:
 			live_u += 1;
 			let tri = sm.indices[ti];
 			for &w in &tri {
-				if w != u {
-					neighbors_u.insert(w);
+				if w != u && !neighbors_u.contains(&w) {
+					neighbors_u.push(w);
 				}
 			}
 		}
@@ -297,12 +359,12 @@ fn collapse_short_edges(sm: &mut SubMesh, target_edges: &[f32], preserve_bounds:
 			live_v += 1;
 			let tri = sm.indices[ti];
 			for &w in &tri {
-				if w != v {
-					neighbors_v.insert(w);
+				if w != v && !neighbors_v.contains(&w) {
+					neighbors_v.push(w);
 				}
 			}
 		}
-		let shared_neighbors = neighbors_u.intersection(&neighbors_v).count();
+		let shared_neighbors = neighbors_u.iter().filter(|w| neighbors_v.contains(w)).count();
 		if shared_neighbors != 2 || live_u + live_v <= 6 {
 			continue;
 		}
@@ -395,36 +457,37 @@ fn collapse_short_edges(sm: &mut SubMesh, target_edges: &[f32], preserve_bounds:
 
 fn flip_edges_for_valence(sm: &mut SubMesh, preserve_bounds: bool) {
 	let n = sm.positions.len();
+	let edges = build_sorted_edges(&sm.indices);
 	let boundary = if preserve_bounds {
-		build_boundary_vertices(&sm.indices)
+		build_boundary_mask(n, &edges)
 	} else {
-		HashSet::new()
+		vec![false; n]
 	};
 
 	let mut valence = vec![0i32; n];
-	let edge_map = build_edge_map(&sm.indices);
-	for ((u, v), _) in &edge_map {
-		valence[*u as usize] += 1;
-		valence[*v as usize] += 1;
-	}
+	let mut existing_edges: FxHashSet<u64> = FxHashSet::default();
+	for_each_edge_group(&edges, |u, v, _| {
+		valence[u as usize] += 1;
+		valence[v as usize] += 1;
+		existing_edges.insert(edge_key_u64(u, v));
+	});
 
-	let mut existing_edges: HashSet<(u32, u32)> = edge_map.keys().copied().collect();
 	let mut touched_tri = vec![false; sm.indices.len()];
 
-	for ((u, v), tris) in edge_map {
-		if tris.len() != 2 {
-			continue;
+	for_each_edge_group(&edges, |u, v, group| {
+		if group.len() != 2 {
+			return;
 		}
-		let (t0, opp0) = tris[0];
-		let (t1, opp1) = tris[1];
+		let (t0, opp0) = (group[0].tri as usize, group[0].opp);
+		let (t1, opp1) = (group[1].tri as usize, group[1].opp);
 		if touched_tri[t0] || touched_tri[t1] || opp0 == opp1 {
-			continue;
+			return;
 		}
-		if existing_edges.contains(&edge_key(opp0, opp1)) {
-			continue;
+		if existing_edges.contains(&edge_key_u64(opp0, opp1)) {
+			return;
 		}
 
-		let target = |idx: u32| if boundary.contains(&idx) { 4 } else { 6 };
+		let target = |idx: u32| if boundary[idx as usize] { 4 } else { 6 };
 		let dev_before = (valence[u as usize] - target(u)).pow(2)
 			+ (valence[v as usize] - target(v)).pow(2)
 			+ (valence[opp0 as usize] - target(opp0)).pow(2)
@@ -435,7 +498,7 @@ fn flip_edges_for_valence(sm: &mut SubMesh, preserve_bounds: bool) {
 			+ (valence[opp1 as usize] + 1 - target(opp1)).pow(2);
 
 		if dev_after >= dev_before {
-			continue;
+			return;
 		}
 
 		// Preserve triangle winding orientation
@@ -458,20 +521,20 @@ fn flip_edges_for_valence(sm: &mut SubMesh, preserve_bounds: bool) {
 		let n0_new = cross3(sub3(pd, pc), sub3(pb, pc));
 		let n1_new = cross3(sub3(pc, pd), sub3(pa, pd));
 		if dot3(n0_new, add3(n0_old, n1_old)) <= 0.0 || dot3(n1_new, add3(n0_old, n1_old)) <= 0.0 {
-			continue;
+			return;
 		}
 
 		sm.indices[t0] = [a, pd_idx(opp1), opp0];
 		sm.indices[t1] = [b, opp0, pd_idx(opp1)];
-		existing_edges.remove(&edge_key(u, v));
-		existing_edges.insert(edge_key(opp0, opp1));
+		existing_edges.remove(&edge_key_u64(u, v));
+		existing_edges.insert(edge_key_u64(opp0, opp1));
 		valence[u as usize] -= 1;
 		valence[v as usize] -= 1;
 		valence[opp0 as usize] += 1;
 		valence[opp1 as usize] += 1;
 		touched_tri[t0] = true;
 		touched_tri[t1] = true;
-	}
+	});
 }
 
 #[inline]
@@ -490,9 +553,10 @@ fn tangential_smooth_and_project(
 	}
 	let normals = Surface::compute_smooth_normals(&sm.positions, &sm.indices);
 	let boundary = if preserve_bounds {
-		build_boundary_vertices(&sm.indices)
+		let edges = build_sorted_edges(&sm.indices);
+		build_boundary_mask(n, &edges)
 	} else {
-		HashSet::new()
+		vec![false; n]
 	};
 
 	let mut neighbor_sum = vec![[0.0f32; 3]; n];
@@ -519,7 +583,7 @@ fn tangential_smooth_and_project(
 			.par_iter_mut()
 			.enumerate()
 			.for_each(|(i, dst)| {
-				if boundary.contains(&(i as u32)) || neighbor_count[i] == 0 {
+				if boundary[i] || neighbor_count[i] == 0 {
 					return;
 				}
 				let p = positions[i];
@@ -596,11 +660,13 @@ fn compact_unused_vertices(sm: &mut SubMesh) {
 pub(crate) fn resolve_non_manifold_edges(sm: &mut SubMesh) {
 	let eps = 1.5e-4f32;
 	for _pass in 0..4 {
-		let edge_map = build_edge_map(&sm.indices);
-		let bad_edges: Vec<((u32, u32), Vec<(usize, u32)>)> = edge_map
-			.into_iter()
-			.filter(|(_, tris)| tris.len() > 2)
-			.collect();
+		let edges = build_sorted_edges(&sm.indices);
+		let mut bad_edges: Vec<(u32, u32, Vec<usize>)> = Vec::new();
+		for_each_edge_group(&edges, |u, v, group| {
+			if group.len() > 2 {
+				bad_edges.push((u, v, group.iter().map(|e| e.tri as usize).collect()));
+			}
+		});
 		if bad_edges.is_empty() {
 			break;
 		}
@@ -608,11 +674,10 @@ pub(crate) fn resolve_non_manifold_edges(sm: &mut SubMesh) {
 		let has_uvs = sm.uvs.len() == sm.positions.len();
 		let has_colors = sm.colors.len() == sm.positions.len();
 
-		for ((u, v), tris) in bad_edges {
+		for (u, v, tris) in bad_edges {
 			// Re-verify the edge still has > 2 incident triangles containing both u and v
 			let live_tris: Vec<usize> = tris
 				.into_iter()
-				.map(|(ti, _)| ti)
 				.filter(|&ti| {
 					let t = sm.indices[ti];
 					t.contains(&u) && t.contains(&v)

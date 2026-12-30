@@ -465,6 +465,272 @@ where
 	)
 }
 
+/// Fast zero-isosurface extraction directly from a pre-evaluated rectilinear scalar grid.
+///
+/// Avoids rebuilding axis coordinates, coarse block culling, binary-search lookups, and
+/// iterative edge bisection: along any axis-aligned grid edge, trilinear interpolation is
+/// exact linear interpolation between the two endpoint node values.
+pub fn extract_sdf_mesh_from_grid(
+	xs: &[f32],
+	ys: &[f32],
+	zs: &[f32],
+	values: &[f32],
+	mode: SdfExtractMode,
+) -> SdfMeshData {
+	let nx = xs.len() - 1;
+	let ny = ys.len() - 1;
+	let nz = zs.len() - 1;
+	let stride_x = (ny + 1) * (nz + 1);
+	let stride_y = nz + 1;
+	let node_idx = |ix: usize, iy: usize, iz: usize| -> usize {
+		ix * stride_x + iy * stride_y + iz
+	};
+	let node_pos = |ix: usize, iy: usize, iz: usize| -> [f32; 3] {
+		[xs[ix], ys[iy], zs[iz]]
+	};
+	let min_step = |coords: &[f32]| -> f32 {
+		coords.windows(2).map(|w| w[1] - w[0]).fold(f32::INFINITY, f32::min)
+	};
+	let max_step = |coords: &[f32]| -> f32 {
+		coords.windows(2).map(|w| w[1] - w[0]).fold(0.0f32, f32::max)
+	};
+	let (min_dx, max_dx) = (min_step(xs), max_step(xs));
+	let (min_dy, max_dy) = (min_step(ys), max_step(ys));
+	let (min_dz, max_dz) = (min_step(zs), max_step(zs));
+
+	// Parallel scan across X slices for sign-changing surface cells.
+	let surface_cells: Vec<(usize, usize, usize)> = (0..nx)
+		.into_par_iter()
+		.flat_map_iter(|ix| {
+			let mut local = Vec::new();
+			for iy in 0..ny {
+				for iz in 0..nz {
+					let mut any_neg = false;
+					let mut any_pos = false;
+					let mut all_valid = true;
+					for &[cx, cy, cz] in &CUBE_CORNERS {
+						let v = values[node_idx(ix + cx, iy + cy, iz + cz)];
+						if !v.is_finite() {
+							all_valid = false;
+							break;
+						}
+						if v < 0.0 {
+							any_neg = true;
+						} else {
+							any_pos = true;
+						}
+					}
+					if all_valid && any_neg && any_pos {
+						local.push((ix, iy, iz));
+					}
+				}
+			}
+			local.into_iter()
+		})
+		.collect();
+
+	// Central-difference gradient directly from adjacent rectilinear grid nodes.
+	let grid_grad = |ix: usize, iy: usize, iz: usize| -> [f32; 3] {
+		let gx = if ix > 0 && ix < nx {
+			(values[node_idx(ix + 1, iy, iz)] - values[node_idx(ix - 1, iy, iz)])
+				/ (xs[ix + 1] - xs[ix - 1]).max(1e-8)
+		} else if ix < nx {
+			(values[node_idx(ix + 1, iy, iz)] - values[node_idx(ix, iy, iz)])
+				/ (xs[ix + 1] - xs[ix]).max(1e-8)
+		} else {
+			(values[node_idx(ix, iy, iz)] - values[node_idx(ix - 1, iy, iz)])
+				/ (xs[ix] - xs[ix - 1]).max(1e-8)
+		};
+		let gy = if iy > 0 && iy < ny {
+			(values[node_idx(ix, iy + 1, iz)] - values[node_idx(ix, iy - 1, iz)])
+				/ (ys[iy + 1] - ys[iy - 1]).max(1e-8)
+		} else if iy < ny {
+			(values[node_idx(ix, iy + 1, iz)] - values[node_idx(ix, iy, iz)])
+				/ (ys[iy + 1] - ys[iy]).max(1e-8)
+		} else {
+			(values[node_idx(ix, iy, iz)] - values[node_idx(ix, iy - 1, iz)])
+				/ (ys[iy] - ys[iy - 1]).max(1e-8)
+		};
+		let gz = if iz > 0 && iz < nz {
+			(values[node_idx(ix, iy, iz + 1)] - values[node_idx(ix, iy, iz - 1)])
+				/ (zs[iz + 1] - zs[iz - 1]).max(1e-8)
+		} else if iz < nz {
+			(values[node_idx(ix, iy, iz + 1)] - values[node_idx(ix, iy, iz)])
+				/ (zs[iz + 1] - zs[iz]).max(1e-8)
+		} else {
+			(values[node_idx(ix, iy, iz)] - values[node_idx(ix, iy, iz - 1)])
+				/ (zs[iz] - zs[iz - 1]).max(1e-8)
+		};
+		let len = (gx * gx + gy * gy + gz * gz).sqrt();
+		if len > 1e-8 { [gx / len, gy / len, gz / len] } else { [0.0, 1.0, 0.0] }
+	};
+
+	let cell_components: Vec<([u8; 12], Vec<([f32; 3], [f32; 3])>)> = surface_cells
+		.par_iter()
+		.map(|&(ix, iy, iz)| {
+			let mut corner_vals = [0.0f32; 8];
+			for (ci, &[cx, cy, cz]) in CUBE_CORNERS.iter().enumerate() {
+				corner_vals[ci] = values[node_idx(ix + cx, iy + cy, iz + cz)];
+			}
+			let (comp_map, num_comp) = decompose_cell_edge_components(&corner_vals);
+			let cmin = [xs[ix], ys[iy], zs[iz]];
+			let cmax = [xs[ix + 1], ys[iy + 1], zs[iz + 1]];
+			let mut edge_crossings = [([0.0f32; 3], [0.0f32; 3]); 12];
+			let mut has_edge = [false; 12];
+			for (e_idx, &[e0, e1]) in CUBE_EDGES.iter().enumerate() {
+				let d0 = corner_vals[e0];
+				let d1 = corner_vals[e1];
+				if (d0 < 0.0) != (d1 < 0.0) {
+					let c0 = CUBE_CORNERS[e0];
+					let c1 = CUBE_CORNERS[e1];
+					let t = (d0 / (d0 - d1)).clamp(0.0, 1.0);
+					let p0 = node_pos(ix + c0[0], iy + c0[1], iz + c0[2]);
+					let p1 = node_pos(ix + c1[0], iy + c1[1], iz + c1[2]);
+					let p = [
+						p0[0] + (p1[0] - p0[0]) * t,
+						p0[1] + (p1[1] - p0[1]) * t,
+						p0[2] + (p1[2] - p0[2]) * t,
+					];
+					let g0 = grid_grad(ix + c0[0], iy + c0[1], iz + c0[2]);
+					let g1 = grid_grad(ix + c1[0], iy + c1[1], iz + c1[2]);
+					let gx = g0[0] + (g1[0] - g0[0]) * t;
+					let gy = g0[1] + (g1[1] - g0[1]) * t;
+					let gz = g0[2] + (g1[2] - g0[2]) * t;
+					let gl = (gx * gx + gy * gy + gz * gz).sqrt();
+					let n = if gl > 1e-8 { [gx / gl, gy / gl, gz / gl] } else { [0.0, 1.0, 0.0] };
+					edge_crossings[e_idx] = (p, n);
+					has_edge[e_idx] = true;
+				}
+			}
+			let mut verts = Vec::with_capacity(num_comp);
+			let mut crossings = Vec::with_capacity(6);
+			for c in 0..num_comp {
+				crossings.clear();
+				for e_idx in 0..12 {
+					if has_edge[e_idx] && comp_map[e_idx] as usize == c {
+						crossings.push(edge_crossings[e_idx]);
+					}
+				}
+				let v = match mode {
+					SdfExtractMode::DualContouring => {
+						solve_cell_qef_from_crossings(cmin, cmax, &crossings)
+					}
+					SdfExtractMode::SurfaceNets => solve_cell_surface_nets(&crossings),
+				};
+				verts.push(v);
+			}
+			(comp_map, verts)
+		})
+		.collect();
+
+	let cell_idx = |ix: usize, iy: usize, iz: usize| -> usize {
+		(ix * ny + iy) * nz + iz
+	};
+	let mut cell_to_active = vec![u32::MAX; nx * ny * nz];
+	let mut cell_edge_vtx: Vec<[u32; 12]> = Vec::with_capacity(surface_cells.len());
+	let mut positions = Vec::with_capacity(surface_cells.len());
+	let mut normals = Vec::with_capacity(surface_cells.len());
+	for (&(ix, iy, iz), (comp_map, verts)) in surface_cells.iter().zip(&cell_components) {
+		let base_v = positions.len() as u32;
+		for &(pos, norm) in verts {
+			positions.push(pos);
+			normals.push(norm);
+		}
+		let mut ev = [u32::MAX; 12];
+		for e_idx in 0..12 {
+			let c = comp_map[e_idx];
+			if c != u8::MAX {
+				ev[e_idx] = base_v + c as u32;
+			}
+		}
+		let active_id = cell_edge_vtx.len() as u32;
+		cell_edge_vtx.push(ev);
+		cell_to_active[cell_idx(ix, iy, iz)] = active_id;
+	}
+	let get_edge_vtx = |ix: usize, iy: usize, iz: usize, local_edge: usize| -> u32 {
+		let aid = cell_to_active[cell_idx(ix, iy, iz)];
+		if aid == u32::MAX { u32::MAX } else { cell_edge_vtx[aid as usize][local_edge] }
+	};
+
+	let mut indices = Vec::with_capacity(surface_cells.len() * 2);
+	let mut emit_quad = |q: [u32; 4], flip: bool| {
+		if q.iter().any(|&v| v == u32::MAX) {
+			return;
+		}
+		let [a, b, c, d] = if flip { [q[0], q[3], q[2], q[1]] } else { q };
+		if dist_sq(positions[a as usize], positions[c as usize])
+			<= dist_sq(positions[b as usize], positions[d as usize])
+		{
+			indices.push([a, b, c]);
+			indices.push([a, c, d]);
+		} else {
+			indices.push([b, c, d]);
+			indices.push([b, d, a]);
+		}
+	};
+
+	for ix in 0..nx {
+		for iy in 1..ny {
+			for iz in 1..nz {
+				let d0 = values[node_idx(ix, iy, iz)];
+				let d1 = values[node_idx(ix + 1, iy, iz)];
+				if d0.is_finite() && d1.is_finite() && (d0 < 0.0) != (d1 < 0.0) {
+					let q = [
+						get_edge_vtx(ix, iy - 1, iz - 1, 3),
+						get_edge_vtx(ix, iy, iz - 1, 2),
+						get_edge_vtx(ix, iy, iz, 0),
+						get_edge_vtx(ix, iy - 1, iz, 1),
+					];
+					emit_quad(q, d0 >= 0.0);
+				}
+			}
+		}
+	}
+	for ix in 1..nx {
+		for iy in 0..ny {
+			for iz in 1..nz {
+				let d0 = values[node_idx(ix, iy, iz)];
+				let d1 = values[node_idx(ix, iy + 1, iz)];
+				if d0.is_finite() && d1.is_finite() && (d0 < 0.0) != (d1 < 0.0) {
+					let q = [
+						get_edge_vtx(ix - 1, iy, iz - 1, 7),
+						get_edge_vtx(ix - 1, iy, iz, 5),
+						get_edge_vtx(ix, iy, iz, 4),
+						get_edge_vtx(ix, iy, iz - 1, 6),
+					];
+					emit_quad(q, d0 >= 0.0);
+				}
+			}
+		}
+	}
+	for ix in 1..nx {
+		for iy in 1..ny {
+			for iz in 0..nz {
+				let d0 = values[node_idx(ix, iy, iz)];
+				let d1 = values[node_idx(ix, iy, iz + 1)];
+				if d0.is_finite() && d1.is_finite() && (d0 < 0.0) != (d1 < 0.0) {
+					let q = [
+						get_edge_vtx(ix - 1, iy - 1, iz, 11),
+						get_edge_vtx(ix, iy - 1, iz, 10),
+						get_edge_vtx(ix, iy, iz, 8),
+						get_edge_vtx(ix - 1, iy, iz, 9),
+					];
+					emit_quad(q, d0 >= 0.0);
+				}
+			}
+		}
+	}
+
+	SdfMeshData {
+		positions,
+		normals,
+		indices,
+		grid_res: [nx, ny, nz],
+		min_voxel: [min_dx, min_dy, min_dz],
+		max_voxel: [max_dx, max_dy, max_dz],
+	}
+}
+
 /// Parallel variant of [`extract_sdf_mesh_refined`] for thread-safe (`Sync`) field closures.
 /// Uses `rayon` for coarse sampling, active-block evaluation, edge bisection, and gradients.
 pub fn extract_sdf_mesh_refined_parallel<F>(

@@ -418,7 +418,7 @@ pub fn register_io<'t>(env: &mut Environment<'t>) {
 			let max_dist = args.get_or::<f32>("max_dist", 1e6)?;
 			let part = args.get_or::<String>("part", String::new())?;
 			let part_filter = if part.is_empty() { None } else { Some(part.as_str()) };
-			Ok(hit_to_value(surface.raycast_filtered(origin, dir, max_dist, part_filter), max_dist))
+			Ok(hit_to_value(Surface::raycast_rc_filtered(&surface, origin, dir, max_dist, part_filter), max_dist))
 		},
 	);
 
