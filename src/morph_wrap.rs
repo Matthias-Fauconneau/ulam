@@ -167,16 +167,17 @@ fn edt_3d(field: &mut [f32], xs: &[f32], ys: &[f32], zs: &[f32]) {
 	let stride_x = ny * nz;
 	let stride_y = nz;
 
-	// Pass 1: Z axis (contiguous rows)
+	// Pass 1: Z axis (contiguous rows) — reuse per-worker scratch vectors via `for_each_init`.
 	let mut buf_z = vec![0.0f32; field.len()];
 	buf_z
 		.par_chunks_mut(nz)
 		.zip(field.par_chunks(nz))
-		.for_each(|(out_row, in_row)| {
-			let mut v = Vec::with_capacity(nz);
-			let mut z = Vec::with_capacity(nz + 1);
-			edt_1d(in_row, zs, out_row, &mut v, &mut z);
-		});
+		.for_each_init(
+			|| (Vec::with_capacity(nz), Vec::with_capacity(nz + 1)),
+			|(v, z), (out_row, in_row)| {
+				edt_1d(in_row, zs, out_row, v, z);
+			},
+		);
 
 	// Pass 2: Y axis
 	let mut buf_y = vec![0.0f32; field.len()];
@@ -201,29 +202,43 @@ fn edt_3d(field: &mut [f32], xs: &[f32], ys: &[f32], zs: &[f32]) {
 		});
 	drop(buf_z);
 
-	// Pass 3: X axis
+	// Pass 3: X axis — write directly back into `field` at disjoint `ix * stride_x + yz`
+	// indices, reusing per-worker scratch vectors instead of allocating per-column Vecs.
+	// SAFETY: each parallel iteration owns a unique `yz` in `0..yz_total`, so
+	// `(0..nx).map(|ix| ix * stride_x + yz)` writes strictly disjoint elements of `field`.
+	#[derive(Clone, Copy)]
+	struct DisjointMutPtr(*mut f32);
+	unsafe impl Send for DisjointMutPtr {}
+	unsafe impl Sync for DisjointMutPtr {}
+	impl DisjointMutPtr {
+		#[inline]
+		unsafe fn write_at(self, idx: usize, val: f32) {
+			unsafe { *self.0.add(idx) = val };
+		}
+	}
 	let yz_total = ny * nz;
-	let mut out_x = vec![0.0f32; field.len()];
-	let col_results: Vec<(usize, Vec<f32>)> = (0..yz_total)
-		.into_par_iter()
-		.map(|yz| {
-			let mut col_in = vec![0.0f32; nx];
-			let mut col_out = vec![0.0f32; nx];
-			let mut v = Vec::with_capacity(nx);
-			let mut z = Vec::with_capacity(nx + 1);
+	let field_ptr = DisjointMutPtr(field.as_mut_ptr());
+	(0..yz_total).into_par_iter().for_each_init(
+		|| {
+			(
+				vec![0.0f32; nx],
+				vec![0.0f32; nx],
+				Vec::with_capacity(nx),
+				Vec::with_capacity(nx + 1),
+			)
+		},
+		|(col_in, col_out, v, z), yz| {
 			for ix in 0..nx {
 				col_in[ix] = buf_y[ix * stride_x + yz];
 			}
-			edt_1d(&col_in, xs, &mut col_out, &mut v, &mut z);
-			(yz, col_out)
-		})
-		.collect();
-	for (yz, col_out) in col_results {
-		for ix in 0..nx {
-			out_x[ix * stride_x + yz] = col_out[ix];
-		}
-	}
-	field.copy_from_slice(&out_x);
+			edt_1d(col_in, xs, col_out, v, z);
+			for ix in 0..nx {
+				unsafe {
+					field_ptr.write_at(ix * stride_x + yz, col_out[ix]);
+				}
+			}
+		},
+	);
 }
 
 #[inline]
@@ -451,78 +466,83 @@ pub fn morph_wrap_surface_adaptive(
 	};
 	let mut d_out_sq = vec![INF; total];
 	let mut d_in_sq = vec![INF; total];
-	let mut seed_boundary = |ix: usize, iy: usize, iz: usize| {
-		let idx = ix * stride_x + iy * stride_y + iz;
-		let is_solid = dilated[idx];
-		let s_self = min_d2[idx].sqrt() - r_at(idx);
-		let mut min_dist = INF;
-		let mut found_cross = false;
+	let max_half_diag = 0.5 * (max_dx + max_dy + max_dz);
+	d_out_sq
+		.par_chunks_mut(stride_x)
+		.zip(d_in_sq.par_chunks_mut(stride_x))
+		.enumerate()
+		.for_each(|(ix, (out_slice, in_slice))| {
+			let base_x = ix * stride_x;
+			for iy in 0..ny {
+				let base_xy = base_x + iy * stride_y;
+				let local_row = iy * stride_y;
+				for iz in 0..nz {
+					let idx = base_xy + iz;
+					let is_solid = dilated[idx];
+					let s_self = min_d2[idx].sqrt() - r_at(idx);
+					let mut min_dist = INF;
+					let mut found_cross = false;
 
-		let mut check_neighbor = |nix: usize, niy: usize, niz: usize, step: f32| {
-			let nidx = nix * stride_x + niy * stride_y + niz;
-			if dilated[nidx] == is_solid {
-				return;
-			}
-			found_cross = true;
-			let s_nbr = min_d2[nidx].sqrt() - r_at(nidx);
-			let denom = (s_nbr - s_self).abs();
-			let frac = if denom > 1e-6 && s_self.is_finite() && s_nbr.is_finite() {
-				(s_self.abs() / denom).clamp(0.0, 1.0)
-			} else {
-				0.5
-			};
-			let dist = frac * step;
-			if dist < min_dist {
-				min_dist = dist;
-			}
-		};
+					let mut check_neighbor = |nidx: usize, step: f32| {
+						if dilated[nidx] == is_solid {
+							return;
+						}
+						found_cross = true;
+						let s_nbr = min_d2[nidx].sqrt() - r_at(nidx);
+						let denom = (s_nbr - s_self).abs();
+						let frac = if denom > 1e-6 && s_self.is_finite() && s_nbr.is_finite() {
+							(s_self.abs() / denom).clamp(0.0, 1.0)
+						} else {
+							0.5
+						};
+						let dist = frac * step;
+						if dist < min_dist {
+							min_dist = dist;
+						}
+					};
 
-		if ix > 0 {
-			check_neighbor(ix - 1, iy, iz, xs[ix] - xs[ix - 1]);
-		}
-		if ix + 1 < nx {
-			check_neighbor(ix + 1, iy, iz, xs[ix + 1] - xs[ix]);
-		}
-		if iy > 0 {
-			check_neighbor(ix, iy - 1, iz, ys[iy] - ys[iy - 1]);
-		}
-		if iy + 1 < ny {
-			check_neighbor(ix, iy + 1, iz, ys[iy + 1] - ys[iy]);
-		}
-		if iz > 0 {
-			check_neighbor(ix, iy, iz - 1, zs[iz] - zs[iz - 1]);
-		}
-		if iz + 1 < nz {
-			check_neighbor(ix, iy, iz + 1, zs[iz + 1] - zs[iz]);
-		}
+					if ix > 0 {
+						check_neighbor(idx - stride_x, xs[ix] - xs[ix - 1]);
+					}
+					if ix + 1 < nx {
+						check_neighbor(idx + stride_x, xs[ix + 1] - xs[ix]);
+					}
+					if iy > 0 {
+						check_neighbor(idx - stride_y, ys[iy] - ys[iy - 1]);
+					}
+					if iy + 1 < ny {
+						check_neighbor(idx + stride_y, ys[iy + 1] - ys[iy]);
+					}
+					if iz > 0 {
+						check_neighbor(idx - 1, zs[iz] - zs[iz - 1]);
+					}
+					if iz + 1 < nz {
+						check_neighbor(idx + 1, zs[iz + 1] - zs[iz]);
+					}
 
-		if found_cross {
-			// For a true distance field (||∇d_mesh|| = 1), `|s_self|` equals the exact
-			// perpendicular distance to the dilated boundary; clamping against `min_dist`
-			// avoids overestimating diagonal crossings while staying safe across varying `r_b`.
-			let d_perp = if s_self.is_finite() { s_self.abs() } else { min_dist };
-			let d = min_dist.min(d_perp).min(0.5 * (max_dx + max_dy + max_dz)).max(0.0);
-			let d2 = d * d;
-			if is_solid {
-				d_out_sq[idx] = d2;
-				d_in_sq[idx] = 0.0;
-			} else {
-				d_in_sq[idx] = d2;
-				d_out_sq[idx] = 0.0;
+					let lidx = local_row + iz;
+					if found_cross {
+						// For a true distance field (||∇d_mesh|| = 1), `|s_self|` equals the exact
+						// perpendicular distance to the dilated boundary; clamping against `min_dist`
+						// avoids overestimating diagonal crossings while staying safe across varying `r_b`.
+						let d_perp = if s_self.is_finite() { s_self.abs() } else { min_dist };
+						let d = min_dist.min(d_perp).min(max_half_diag).max(0.0);
+						let d2 = d * d;
+						if is_solid {
+							out_slice[lidx] = d2;
+							in_slice[lidx] = 0.0;
+						} else {
+							in_slice[lidx] = d2;
+							out_slice[lidx] = 0.0;
+						}
+					} else if is_solid {
+						in_slice[lidx] = 0.0;
+					} else {
+						out_slice[lidx] = 0.0;
+					}
+				}
 			}
-		} else if is_solid {
-			d_in_sq[idx] = 0.0;
-		} else {
-			d_out_sq[idx] = 0.0;
-		}
-	};
-	for ix in 0..nx {
-		for iy in 0..ny {
-			for iz in 0..nz {
-				seed_boundary(ix, iy, iz);
-			}
-		}
-	}
+		});
 	drop(dilated);
 
 	// Exterior EDT (distance from each solid voxel to continuous dilated boundary)
@@ -533,23 +553,26 @@ pub fn morph_wrap_surface_adaptive(
 
 	// Combine into exact closed signed distance in-place inside `d_out_sq`
 	// with guaranteed clearance `sd <= d_mesh - thickness_local`.
-	for i in 0..total {
-		let r_b = r_at(i);
-		let thick = thickness_default.min(r_b * 0.9);
-		let r_erode = r_b - thick;
-		let d_to_outside = d_out_sq[i].sqrt();
-		let d_to_dilated = d_in_sq[i].sqrt();
-		let closed_sd = d_to_dilated - d_to_outside + r_erode;
-		let d_mesh = min_d2[i].sqrt();
-		let guaranteed = closed_sd.min(d_mesh - thick);
-		d_out_sq[i] = if let Some(fy) = floor_y {
-			let iy = (i / stride_y) % ny;
-			let py = ys[iy];
-			guaranteed.max(-(py - fy))
-		} else {
-			guaranteed
-		};
-	}
+	d_out_sq
+		.par_iter_mut()
+		.enumerate()
+		.for_each(|(i, out_val)| {
+			let r_b = r_at(i);
+			let thick = thickness_default.min(r_b * 0.9);
+			let r_erode = r_b - thick;
+			let d_to_outside = out_val.sqrt();
+			let d_to_dilated = d_in_sq[i].sqrt();
+			let closed_sd = d_to_dilated - d_to_outside + r_erode;
+			let d_mesh = min_d2[i].sqrt();
+			let guaranteed = closed_sd.min(d_mesh - thick);
+			*out_val = if let Some(fy) = floor_y {
+				let iy = (i / stride_y) % ny;
+				let py = ys[iy];
+				guaranteed.max(-(py - fy))
+			} else {
+				guaranteed
+			};
+		});
 	drop(d_in_sq);
 	drop(min_d2);
 	drop(r_local);
