@@ -22,9 +22,13 @@ import tempfile
 
 
 def resolve_binary(name: str, repo_root: Path) -> str:
-    """Prefer freshly built target/release binary for `ulam`, then PATH, then ~/.cargo/bin."""
+    """Prefer freshly built target/release binaries for `ulam` and `viewer`, then PATH, then ~/.cargo/bin."""
     if name == "ulam":
         release_bin = repo_root / "target" / "release" / "ulam"
+        if release_bin.is_file() and os.access(release_bin, os.X_OK):
+            return str(release_bin)
+    if name == "viewer":
+        release_bin = repo_root / "viewer" / "target" / "release" / "viewer"
         if release_bin.is_file() and os.access(release_bin, os.X_OK):
             return str(release_bin)
     found = shutil.which(name)
@@ -66,31 +70,21 @@ def build_frame_values(
     return values
 
 
-def render_single_frame(
+def compile_single_frame(
     index: int,
     value: float,
     model_path: Path,
     param_name: str,
     ulam_bin: str,
-    viewer_bin: str,
     work_dir: Path,
-    view: str,
-    size: str,
-    target: str | None,
-    zoom: float | None,
-    ortho: bool,
-    background: str,
     extra_args: list[str],
 ) -> tuple[int, Path]:
     glb_path = work_dir / f"frame_{index:04d}.glb"
-    png_path = work_dir / f"frame_{index:04d}.png"
 
     env = os.environ.copy()
     ulam_dir = str(Path(ulam_bin).parent)
     env["PATH"] = f"{ulam_dir}:{env.get('PATH', '')}"
 
-    # Invoke the .ulam file directly when executable so its shebang dependencies are loaded,
-    # falling back to passing it to `ulam` directly.
     if os.access(model_path, os.X_OK):
         compile_cmd = [
             str(model_path),
@@ -112,40 +106,77 @@ def render_single_frame(
         ]
 
     subprocess.run(compile_cmd, check=True, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-
-    render_cmd = [
-        viewer_bin,
-        "--headless",
-        str(glb_path),
-        "--view",
-        view,
-        "--size",
-        size,
-        "-o",
-        str(png_path),
-    ]
-    if target is not None:
-        render_cmd.extend(["--target", target])
-    if zoom is not None:
-        render_cmd.extend(["--zoom", f"{zoom:.6f}"])
-    if ortho:
-        render_cmd.append("--ortho")
-
-    subprocess.run(render_cmd, check=True, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-    composite_background(png_path, background)
-    return index, png_path
+    return index, glb_path
 
 
-def composite_background(png_path: Path, background: str) -> None:
-    """Flatten transparent RGBA viewer PNG onto a solid background color."""
-    from PIL import Image
+def render_frames_with_worker(
+    glb_paths: list[tuple[int, Path]],
+    viewer_bin: str,
+    work_dir: Path,
+    view: str,
+    size: str,
+    target: str | None,
+    zoom: float | None,
+    ortho: bool,
+    background: str,
+) -> dict[int, Path]:
+    """Render all frames through a single persistent `viewer --worker` process."""
+    import json
 
-    with Image.open(png_path) as image:
-        if image.mode in ("RGBA", "LA") or ("transparency" in image.info):
-            rgba = image.convert("RGBA")
-            canvas = Image.new("RGBA", rgba.size, background)
-            canvas.alpha_composite(rgba)
-            canvas.convert("RGB").save(png_path)
+    proc = subprocess.Popen(
+        [viewer_bin, "--worker"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+    rendered: dict[int, Path] = {}
+    try:
+        total = len(glb_paths)
+        for done, (idx, glb_path) in enumerate(glb_paths, start=1):
+            png_path = work_dir / f"frame_{idx:04d}.png"
+            batch = [
+                str(glb_path),
+                "--headless",
+                "--view",
+                view,
+                "--size",
+                size,
+                "--background",
+                background,
+                "--overwrite",
+                "-o",
+                str(png_path),
+            ]
+            if target is not None:
+                batch.extend(["--target", target])
+            if zoom is not None:
+                batch.extend(["--zoom", f"{zoom:.6f}"])
+            if ortho:
+                batch.append("--ortho")
+
+            proc.stdin.write(json.dumps({"batches": [batch]}) + "\n")
+            proc.stdin.flush()
+            resp_line = proc.stdout.readline()
+            if not resp_line:
+                stderr_text = proc.stderr.read() if proc.stderr else ""
+                raise RuntimeError(f"viewer --worker exited unexpectedly: {stderr_text}")
+            resp = json.loads(resp_line)
+            if not resp.get("ok"):
+                raise RuntimeError(f"viewer --worker error: {resp.get('error', resp)}")
+            rendered[idx] = png_path
+            if done == total or done % 10 == 0:
+                print(f"  rendered {done}/{total}")
+
+        proc.stdin.write(json.dumps({"quit": True}) + "\n")
+        proc.stdin.flush()
+        proc.wait(timeout=15)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    return rendered
 
 
 def encode_video(frame_paths: list[Path], output_path: Path, fps: int, ffmpeg_bin: str, work_dir: Path) -> None:
@@ -271,35 +302,42 @@ def main() -> int:
 
     temp_root = Path(tempfile.mkdtemp(prefix="ulam-animate-"))
     try:
-        rendered_by_value: dict[float, Path] = {}
+        glb_by_idx: dict[int, Path] = {}
         with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as executor:
             futures = [
                 executor.submit(
-                    render_single_frame,
+                    compile_single_frame,
                     idx,
                     val,
                     model_path,
                     args.param,
                     ulam_bin,
-                    viewer_bin,
                     temp_root,
-                    args.view,
-                    args.size,
-                    args.target,
-                    args.zoom,
-                    args.ortho,
-                    args.background,
                     args.extra_arg,
                 )
                 for idx, val in enumerate(unique_values)
             ]
             done = 0
             for future in as_completed(futures):
-                idx, png_path = future.result()
-                rendered_by_value[unique_values[idx]] = png_path
+                idx, glb_path = future.result()
+                glb_by_idx[idx] = glb_path
                 done += 1
                 if done == len(unique_values) or done % 10 == 0:
-                    print(f"  rendered {done}/{len(unique_values)}")
+                    print(f"  compiled {done}/{len(unique_values)}")
+
+        ordered_glbs = [(idx, glb_by_idx[idx]) for idx in range(len(unique_values))]
+        rendered_by_idx = render_frames_with_worker(
+            ordered_glbs,
+            viewer_bin,
+            temp_root,
+            args.view,
+            args.size,
+            args.target,
+            args.zoom,
+            args.ortho,
+            args.background,
+        )
+        rendered_by_value = {unique_values[idx]: png_path for idx, png_path in rendered_by_idx.items()}
 
         sequence = [rendered_by_value[round(v, 6)] for v in values]
         encode_video(sequence, output_path, args.fps, ffmpeg_bin, temp_root)
