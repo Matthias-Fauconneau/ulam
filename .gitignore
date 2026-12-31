@@ -7,6 +7,8 @@ __pycache__
 *.usdc
 *.glb
 *.pdf
+*.gif
+*.mp4
 *.json
 *.pose
 *_ref.md
