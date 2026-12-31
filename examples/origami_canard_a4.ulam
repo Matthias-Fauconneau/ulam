@@ -1,0 +1,292 @@
+#!/usr/bin/env -S ulam common.ulam origami_canard_a4.ulam
+// Full-A4 Foldable Paper Duck (Canard) — Plump Duck, NOT a Goose/Swan!
+// Non-traditional origami / folded-sheet papercraft starting from ONE full A4 sheet
+// (210 mm x 297 mm): symmetric left/right duck flanks connected across a flat belly
+// gusset (y = 0), with layered side wing pleats, short stout neck, rounded head with
+// flush printed eyes, wide flat orange duck bill, and jaunty upturned tail.
+//
+// Parameters:
+//   fold: 0.0 (flat A4 net) .. 1.0 (standing 3D folded duck)
+//   paper_thickness: sheet thickness in model units (default 0.008)
+//
+// Matches:
+//   examples/origami_canard_a4_pattern.pdf       (full-bleed A4 210x297 mm fold sheet)
+//   examples/origami_canard_a4_instructions.pdf  (separate step-by-step instructions)
+
+// --- Color Palette (linear RGB PBR albedo) ---
+
+let duck_yellow: Color = rgb(0.95, 0.62, 0.015);
+let duck_yellow_hi: Color = rgb(0.99, 0.72, 0.028);
+let duck_yellow_lo: Color = rgb(0.84, 0.50, 0.012);
+let duck_wing: Color = rgb(0.91, 0.55, 0.012);
+let duck_belly: Color = rgb(0.97, 0.84, 0.44);
+let duck_bill: Color = rgb(0.95, 0.28, 0.008);
+let duck_bill_lo: Color = rgb(0.82, 0.20, 0.006);
+let duck_eye: Color = rgb(0.025, 0.024, 0.022);
+
+// --- Shared Dimensions (matching generate_origami_canard_a4.py) ---
+
+let belly_half_w: float = 0.17; // flat belly gusset width = 2 * 0.17 = 0.34 (71 mm on A4)
+
+// --- Helpers ---
+
+fn rotate_around_axis(p: Vec3, origin: Vec3, axis: Vec3, theta: float) -> Vec3 {
+    if abs(theta) < 0.00001 {
+        p
+    } else {
+        d = sub3(p, origin);
+        c = cos(theta);
+        s = sin(theta);
+        k_dot_d = dot3(axis, d);
+        k_cross_d = cross3(axis, d);
+        add3(
+            origin,
+            add3(
+                add3(scale3(d, c), scale3(k_cross_d, s)),
+                scale3(axis, k_dot_d * (1.0 - c)),
+            ),
+        )
+    }
+}
+
+/// Builds a crisp flat-shaded solidified paper quad.
+fn sheet_quad(
+    p0: Vec3,
+    p1: Vec3,
+    p2: Vec3,
+    p3: Vec3,
+    color: Color,
+    thickness: float,
+    bevel: float,
+    name: string,
+) -> Surface {
+    quad_mesh(
+        vertices: [p0, p1, p2, p3],
+        quads: [(a: 0, b: 1, c: 2, d: 3)],
+        color: color,
+        name: name,
+    )
+        |> solidify(thickness: thickness, bevel: bevel, center: 0.5)
+        |> crease_normals(angle: 0.0)
+        |> material(roughness: 0.85, metallic: 0.0, name: name)
+}
+
+/// Builds a crisp flat-shaded solidified paper triangle.
+fn sheet_tri(
+    p0: Vec3,
+    p1: Vec3,
+    p2: Vec3,
+    color: Color,
+    thickness: float,
+    bevel: float,
+    name: string,
+) -> Surface {
+    mid = scale3(add3(p0, p2), 0.5);
+    sheet_quad(p0, p1, p2, mid, color, thickness, bevel, name)
+}
+
+/// Maps a 2D profile point `(z, h)` on the duck flank (where `h >= 0` is height above the
+/// flat belly gusset) from the flat A4 sheet (`fold = 0.0`) up into the standing 3D duck
+/// (`fold = 1.0`), optionally tilting slightly inward at the top ridge so the back/head curve
+/// plumply together.
+fn fold_flank_pt(z: float, h: float, side: float, fold: float, inward_ratio: float) -> Vec3 {
+    // Stage 1 (0.0 -> 0.65): fold flank upright around the belly hinge x = side * belly_half_w
+    t_up = smoothstep(0.0, 0.65, fold);
+    // Stage 2 (0.65 -> 1.0): gently taper upper back/crown inward to give a plump rounded duck
+    t_in = smoothstep(0.65, 1.0, fold);
+    // Start flat on y = 0: x = side * (belly_half_w + h)
+    p_flat = v3(side * (belly_half_w + h), 0.0, z);
+    origin = v3(side * belly_half_w, 0.0, 0.0);
+    axis = v3(0.0, 0.0, 1.0);
+    // Rotate upright (90 deg) + slight inward curve proportional to inward_ratio
+    angle = side * (t_up * (pi * 0.5) + t_in * inward_ratio * 0.38);
+    rotate_around_axis(p_flat, origin, axis, angle)
+}
+
+/// Builds a cute flat printed eye dot lying flush on the outer face of the duck head flank.
+fn eye_dot(z: float, h: float, r: float, side: float, fold: float, paper_t: float) -> Surface {
+    p_c = fold_flank_pt(z, h, side, fold, 0.45);
+    p_z = fold_flank_pt(z + 0.02, h, side, fold, 0.45);
+    p_h = fold_flank_pt(z, h + 0.02, side, fold, 0.45);
+    tangent_z = norm3(sub3(p_z, p_c));
+    tangent_h = norm3(sub3(p_h, p_c));
+    // Outward normal points away from the duck center
+    raw_n = norm3(cross3(tangent_z, tangent_h));
+    out_n = if raw_n.x * side + raw_n.y < 0.0 {
+        scale3(raw_n, -1.0)
+    } else {
+        raw_n
+    };
+    center = add3(p_c, scale3(out_n, paper_t * 0.72));
+    gridmesh(res_u: 16, res_v: 3, field: fn(u: float, v: float) -> Vertex {
+        a = u * 2.0 * pi;
+        rr = v * r;
+        offset = add3(scale3(tangent_z, cos(a) * rr), scale3(tangent_h, sin(a) * rr));
+        (position: add3(center, offset), color: duck_eye)
+    }) |> material(roughness: 0.25, metallic: 0.0, name: "eye")
+}
+
+/// Builds the wide flat orange duck bill (top paddle + bottom jaw) extending cleanly forward
+/// from the front of the rounded duck head.
+fn build_wide_bill(fold: float, paper_t: float, bevel: float) -> Surface {
+    // When flat (fold = 0), bill extends cleanly from the front edge of the chest strip;
+    // when folded (fold = 1), it sits broad and horizontal right in front of the duck face!
+    t = smoothstep(0.45, 1.0, fold);
+
+    // Wide trapezoidal upper bill (broader at base, rounded-blunt wide duck tip!)
+    z_base = lerp(0.46, 0.38, t);
+    z_tip = lerp(0.70, 0.65, t);
+    y_base = lerp(0.0, 0.42, t);
+    y_tip = lerp(0.0, 0.395, t);
+    hw_base = 0.155;
+    hw_tip = 0.115;
+
+    u_bl = v3(-hw_base, y_base, z_base);
+    u_br = v3(hw_base, y_base, z_base);
+    u_tr = v3(hw_tip, y_tip, z_tip);
+    u_tl = v3(-hw_tip, y_tip, z_tip);
+    upper_bill = sheet_quad(u_bl, u_br, u_tr, u_tl, duck_bill, paper_t * 1.15, bevel, "bill_upper");
+
+    // Subtle lower mandible nested just beneath for real duck-bill thickness
+    l_bl = v3(-hw_base * 0.90, y_base - 0.042 * t, z_base);
+    l_br = v3(hw_base * 0.90, y_base - 0.042 * t, z_base);
+    l_tr = v3(hw_tip * 0.85, y_tip - 0.020 * t, z_tip - 0.03);
+    l_tl = v3(-hw_tip * 0.85, y_tip - 0.020 * t, z_tip - 0.03);
+    lower_bill = sheet_quad(l_bl, l_br, l_tr, l_tl, duck_bill_lo, paper_t, bevel, "bill_lower");
+
+    combine([upper_bill, lower_bill])
+}
+
+/// Builds one symmetric side flank of the plump duck (side = +1 right or -1 left).
+fn build_duck_flank(side: float, fold: float, paper_t: float, bevel: float) -> Surface {
+    // --- Bottom belly-hinge line (h = 0, flat resting base on y = 0) ---
+    b_tail = fold_flank_pt(-0.34, 0.0, side, fold, 0.0);
+    b_mid  = fold_flank_pt(-0.02, 0.0, side, fold, 0.0);
+    b_chest = fold_flank_pt(0.32, 0.0, side, fold, 0.0);
+
+    // --- Plump curved duck body silhouette (low, compact, rounded!) ---
+    tail_tip  = fold_flank_pt(-0.56, 0.25, side, fold, 0.85);
+    rump_hi   = fold_flank_pt(-0.28, 0.26, side, fold, 0.72);
+    back_mid  = fold_flank_pt(0.04,  0.22, side, fold, 0.65);
+    chest_mid = fold_flank_pt(0.42,  0.14, side, fold, 0.55);
+    chest_hi  = fold_flank_pt(0.43,  0.28, side, fold, 0.45);
+    throat    = fold_flank_pt(0.36,  0.35, side, fold, 0.42);
+    // Short stout neck -> rounded domed duck head!
+    nape      = fold_flank_pt(0.14,  0.40, side, fold, 0.55);
+    crown_b   = fold_flank_pt(0.16,  0.54, side, fold, 0.82);
+    crown_top = fold_flank_pt(0.30,  0.59, side, fold, 0.90);
+    brow      = fold_flank_pt(0.42,  0.51, side, fold, 0.62);
+    face_mid  = fold_flank_pt(0.43,  0.40, side, fold, 0.40);
+
+    // Body facets
+    f_tail = sheet_tri(b_tail, tail_tip, rump_hi, duck_yellow_hi, paper_t, bevel, "tail");
+    f_rear = sheet_quad(b_tail, rump_hi, back_mid, b_mid, duck_yellow, paper_t, bevel, "body_rear");
+    f_mid  = sheet_quad(b_mid, back_mid, throat, b_chest, duck_yellow, paper_t, bevel, "body_mid");
+    f_chest_lo = sheet_tri(b_chest, throat, chest_mid, duck_yellow_hi, paper_t, bevel, "chest_lo");
+    f_chest_hi = sheet_tri(chest_mid, throat, chest_hi, duck_yellow_hi, paper_t, bevel, "chest_hi");
+
+    // Short stout neck & rounded duck head facets (including cheek bridge to seal notch)
+    f_neck = sheet_quad(back_mid, nape, face_mid, throat, duck_yellow, paper_t, bevel, "neck");
+    f_cheek_fill = sheet_tri(chest_hi, throat, face_mid, duck_yellow_hi, paper_t, bevel, "cheek_fill");
+    f_head_back = sheet_quad(nape, crown_b, crown_top, face_mid, duck_yellow_hi, paper_t, bevel, "head_back");
+    f_head_front = sheet_quad(face_mid, crown_top, brow, chest_hi, duck_yellow_hi, paper_t, bevel, "head_front");
+
+    // Layered outer wing flap hinged cleanly along the mid flank and tucked neatly
+    t_wing = smoothstep(0.65, 1.0, fold);
+    w_a = fold_flank_pt(0.22, 0.14, side, fold, 0.35);
+    w_b = fold_flank_pt(0.18, 0.27, side, fold, 0.35);
+    w_c = fold_flank_pt(-0.26, 0.24, side, fold, 0.20);
+    w_d = fold_flank_pt(-0.18, 0.10, side, fold, 0.25);
+    w_axis = norm3(sub3(w_b, w_a));
+    w_c_out = rotate_around_axis(w_c, w_a, w_axis, -side * t_wing * 0.13);
+    w_d_out = rotate_around_axis(w_d, w_a, w_axis, -side * t_wing * 0.13);
+    out_shift = v3(side * paper_t * 1.15 * t_wing, 0.0, 0.0);
+    wing = sheet_quad(
+        add3(w_a, out_shift),
+        add3(w_b, out_shift),
+        add3(w_c_out, out_shift),
+        add3(w_d_out, out_shift),
+        duck_wing,
+        paper_t * 0.9,
+        bevel,
+        "wing",
+    );
+
+    // Cute dark eye dot printed flush on the duck head side
+    eye = eye_dot(0.32, 0.47, 0.032, side, fold, paper_t);
+
+    combine([
+        f_tail,
+        f_rear,
+        f_mid,
+        f_chest_lo,
+        f_chest_hi,
+        f_neck,
+        f_cheek_fill,
+        f_head_back,
+        f_head_front,
+        wing,
+        eye,
+    ])
+}
+
+/// Builds the full plump duck resting cleanly on y = 0.0.
+fn build_duck_a4(fold: float = 1.0, paper_thickness: float = 0.008) -> Surface {
+    bevel = paper_thickness * 0.18;
+    f = clamp(fold, 0.0, 1.0);
+
+    // Flat bottom belly gusset resting squarely on y = 0
+    belly_gusset = sheet_quad(
+        v3(-belly_half_w, 0.0, -0.34),
+        v3(belly_half_w,  0.0, -0.34),
+        v3(belly_half_w,  0.0,  0.32),
+        v3(-belly_half_w, 0.0,  0.32),
+        duck_belly,
+        paper_thickness,
+        bevel,
+        "belly",
+    );
+
+    // Front chest strip closing the gap between left & right chests nicely
+    t = smoothstep(0.35, 1.0, f);
+    chest_front = sheet_quad(
+        v3(-belly_half_w, 0.0, 0.32),
+        v3(belly_half_w,  0.0, 0.32),
+        v3(belly_half_w * 0.85, lerp(0.0, 0.35, t), lerp(0.46, 0.42, t)),
+        v3(-belly_half_w * 0.85, lerp(0.0, 0.35, t), lerp(0.46, 0.42, t)),
+        duck_yellow_hi,
+        paper_thickness,
+        bevel,
+        "chest_front",
+    );
+
+    // Closed crown/forehead bridge joining left & right halves seamlessly when folded
+    crown_l_b = fold_flank_pt(0.16, 0.54, -1.0, f, 0.82);
+    crown_r_b = fold_flank_pt(0.16, 0.54,  1.0, f, 0.82);
+    crown_l_t = fold_flank_pt(0.30, 0.59, -1.0, f, 0.90);
+    crown_r_t = fold_flank_pt(0.30, 0.59,  1.0, f, 0.90);
+    brow_l    = fold_flank_pt(0.42, 0.51, -1.0, f, 0.62);
+    brow_r    = fold_flank_pt(0.42, 0.51,  1.0, f, 0.62);
+    face_l    = fold_flank_pt(0.43, 0.40, -1.0, f, 0.40);
+    face_r    = fold_flank_pt(0.43, 0.40,  1.0, f, 0.40);
+    head_cap_b = sheet_quad(crown_l_b, crown_r_b, crown_r_t, crown_l_t, duck_yellow_hi, paper_thickness, bevel, "head_cap_back");
+    head_cap_f = sheet_quad(crown_l_t, crown_r_t, brow_r, brow_l, duck_yellow_hi, paper_thickness, bevel, "head_cap_front");
+    face_bridge = sheet_quad(brow_l, brow_r, face_r, face_l, duck_yellow_hi, paper_thickness, bevel, "face_bridge");
+
+    raw = combine([
+        belly_gusset,
+        chest_front,
+        build_duck_flank(1.0, f, paper_thickness, bevel),
+        build_duck_flank(-1.0, f, paper_thickness, bevel),
+        build_wide_bill(f, paper_thickness, bevel),
+        head_cap_b,
+        head_cap_f,
+        face_bridge,
+    ]);
+    b = bounds(raw);
+    translate_surface(raw, v3(0.0, -b.min.y, 0.0))
+}
+
+fn main(fold: float = 1.0, paper_thickness: float = 0.008) -> Surface {
+    build_duck_a4(fold, paper_thickness)
+}
