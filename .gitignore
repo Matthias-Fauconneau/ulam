@@ -6,6 +6,7 @@ __pycache__
 *.png
 *.usdc
 *.glb
+*.pdf
 *.json
 *.pose
 *_ref.md
