@@ -1,0 +1,785 @@
+#!/usr/bin/env -S ulam common.ulam
+// Stylized blue-and-purple striped Koala climbing a eucalyptus branch with leaves.
+// Features multi-layer shell fur, directional combed fur normals, and sculpted anatomy.
+
+// --- Color Palette (Linear RGB) ---
+
+fn koala_blue_base() -> Color = rgb(0.065, 0.310, 0.700);
+fn koala_blue_light() -> Color = rgb(0.340, 0.580, 0.870);
+fn koala_blue_deep() -> Color = rgb(0.032, 0.165, 0.430);
+fn koala_purple() -> Color = rgb(0.320, 0.080, 0.560);
+fn koala_purple_dark() -> Color = rgb(0.165, 0.036, 0.310);
+fn koala_charcoal() -> Color = rgb(0.038, 0.042, 0.056);
+fn koala_ear_pink() -> Color = rgb(0.660, 0.360, 0.490);
+fn koala_ear_pink_deep() -> Color = rgb(0.450, 0.210, 0.320);
+fn koala_nose_black() -> Color = rgb(0.022, 0.022, 0.028);
+
+// --- Local Noise & Primitive Mesh Helpers ---
+
+fn koala_fbm(seed: int, x: float, y: float, z: float, octaves: int) -> float {
+    v0 = noise(seed, x, y, z) * 0.50;
+    v1 = if octaves >= 2 { noise(seed + 31, x * 2.03 + 1.7, y * 2.03, z * 2.03) * 0.25 } else { 0.0 };
+    v2 = if octaves >= 3 { noise(seed + 67, x * 4.07, y * 4.07 + 2.3, z * 4.07) * 0.15 } else { 0.0 };
+    v3 = if octaves >= 4 { noise(seed + 97, x * 8.11 + 0.9, y * 8.11, z * 8.11 + 1.1) * 0.10 } else { 0.0 };
+    clamp(0.5 + (v0 + v1 + v2 + v3), 0.0, 1.0)
+}
+
+fn koala_scale_surface(s: Surface, sx: float, sy: float, sz: float) -> Surface {
+    frame = (
+        position: v3(0.0, 0.0, 0.0),
+        right: v3(sx, 0.0, 0.0),
+        up: v3(0.0, sy, 0.0),
+        forward: v3(0.0, 0.0, sz),
+        scale: v3(1.0, 1.0, 1.0),
+    );
+    place(s, on: frame)
+}
+
+fn koala_ellipsoid_mesh(center: Vec3, radii: Vec3, color: Color, res_u: int = 16, res_v: int = 12) -> Surface {
+    gridmesh(res_u: res_u, res_v: res_v, field: fn(u: float, t: float) -> Vertex {
+        phi = u * 2.0 * pi;
+        theta = t * pi;
+        st = sin(theta);
+        px = center.x + radii.x * st * cos(phi);
+        py = center.y + radii.y * cos(theta);
+        pz = center.z + radii.z * st * sin(phi);
+        (position: v3(px, py, pz), color: color)
+    })
+}
+
+fn koala_capsule_mesh(p0: Vec3, p1: Vec3, r0: float, r1: float, color: Color, res_u: int = 12, res_v: int = 8) -> Surface {
+    axis = sub3(p1, p0);
+    ax_len = len3(axis);
+    dir = if ax_len > 0.0001 { norm3(axis) } else { v3(0.0, 1.0, 0.0) };
+    helper = if abs(dir.y) < 0.9 { v3(0.0, 1.0, 0.0) } else { v3(1.0, 0.0, 0.0) };
+    u_vec = norm3(cross3(dir, helper));
+    v_vec = norm3(cross3(dir, u_vec));
+    gridmesh(res_u: res_u, res_v: res_v, field: fn(u: float, t: float) -> Vertex {
+        phi = u * 2.0 * pi;
+        // Rounded hemispherical caps on both ends
+        pos_and_r = if t < 0.2 {
+            s = t / 0.2;
+            ang = (1.0 - s) * pi * 0.5;
+            c_pos = sub3(p0, scale3(dir, sin(ang) * r0));
+            (pos: c_pos, r: cos(ang) * r0)
+        } else if t > 0.8 {
+            s = (t - 0.8) / 0.2;
+            ang = s * pi * 0.5;
+            c_pos = add3(p1, scale3(dir, sin(ang) * r1));
+            (pos: c_pos, r: cos(ang) * r1)
+        } else {
+            s = (t - 0.2) / 0.6;
+            (pos: lerp3(p0, p1, s), r: lerp(r0, r1, s))
+        };
+        radial = add3(scale3(u_vec, cos(phi) * pos_and_r.r), scale3(v_vec, sin(phi) * pos_and_r.r));
+        (position: add3(pos_and_r.pos, radial), color: color)
+    })
+}
+
+fn koala_cone_mesh(tip: Vec3, base_center: Vec3, radius: float, color: Color, res_u: int = 12) -> Surface {
+    axis = sub3(base_center, tip);
+    dir = norm3(axis);
+    helper = if abs(dir.y) < 0.9 { v3(0.0, 1.0, 0.0) } else { v3(1.0, 0.0, 0.0) };
+    u_vec = norm3(cross3(dir, helper));
+    v_vec = norm3(cross3(dir, u_vec));
+    gridmesh(res_u: res_u, res_v: 4, field: fn(u: float, t: float) -> Vertex {
+        phi = u * 2.0 * pi;
+        c_pos = lerp3(tip, base_center, t);
+        r = radius * t;
+        radial = add3(scale3(u_vec, cos(phi) * r), scale3(v_vec, sin(phi) * r));
+        (position: add3(c_pos, radial), color: color)
+    })
+}
+
+fn koala_disc_mesh(center: Vec3, radius: float, color: Color, res_u: int = 24) -> Surface {
+    gridmesh(res_u: res_u, res_v: 3, field: fn(u: float, t: float) -> Vertex {
+        phi = -u * 2.0 * pi;
+        r = radius * t;
+        (position: v3(center.x + cos(phi) * r, center.y, center.z + sin(phi) * r), color: color)
+    })
+}
+
+fn koala_tube_mesh(curve: CubicPath, r0: float, r1: float, color: Color, segments: int = 10, sides: int = 8) -> Surface {
+    gridmesh(res_u: sides, res_v: segments, field: fn(u: float, t: float) -> Vertex {
+        fr = eval_frame(curve, t);
+        phi = -u * 2.0 * pi;
+        r = lerp(r0, r1, t);
+        radial = add3(scale3(fr.right, cos(phi) * r), scale3(fr.up, sin(phi) * r));
+        (position: add3(fr.position, radial), color: color)
+    })
+}
+
+// --- Tree Trunk Helpers ---
+
+/// Centerline X of the clearly leaning eucalyptus trunk at height `y`.
+fn trunk_cx(y: float) -> float = -0.34 - 0.125 * y - 0.015 * sin(y * 1.50);
+
+/// Centerline Z of the trunk at height `y`.
+fn trunk_cz(y: float) -> float = 0.035 - 0.018 * y + 0.012 * cos(y * 1.30);
+
+/// Trunk radius tapering gently upward.
+fn trunk_r(y: float) -> float = 0.162 - 0.017 * y;
+
+// --- Coordinate Helper for Head ---
+
+fn head_center() -> Vec3 = v3(-0.04, 1.21, 0.09);
+
+/// Transform world position `p` into koala head-local space (3/4 turn toward viewer).
+fn to_koala_head(p: Vec3) -> Vec3 {
+    d = sub3(p, head_center());
+    // 3/4 yaw turn (~22°) so both symmetric eyes foreshorten naturally like the drawing
+    cy = cos(-0.38);
+    sy = sin(-0.38);
+    rx = d.x * cy + d.z * sy;
+    rz = -d.x * sy + d.z * cy;
+    // Slight forward-left climbing tilt
+    ct = cos(0.08);
+    st = sin(0.08);
+    tx = rx * ct - d.y * st;
+    ty = rx * st + d.y * ct;
+    v3(tx, ty, rz)
+}
+
+/// Transform a direction from koala head-local space back to world space.
+fn from_koala_head_dir(d: Vec3) -> Vec3 {
+    ct = cos(-0.08);
+    st = sin(-0.08);
+    tx = d.x * ct - d.y * st;
+    ty = d.x * st + d.y * ct;
+    cy = cos(0.38);
+    sy = sin(0.38);
+    v3(tx * cy + d.z * sy, ty, -tx * sy + d.z * cy)
+}
+
+// --- Koala Anatomy SDF ---
+
+fn ear_right_center() -> Vec3 = v3(-0.245, 1.38, 0.045);
+fn ear_left_center() -> Vec3 = v3(0.165, 1.39, 0.088);
+
+fn koala_head_sdf(p: Vec3) -> float {
+    ph = to_koala_head(p);
+
+    // Broad, cute rounded koala cranium
+    cranium = sdf_ellipsoid(ph, v3(0.0, 0.02, -0.01), v3(0.225, 0.195, 0.190));
+
+    // Plump lower cheeks (classic fluffy koala face silhouette)
+    cheek_r = sdf_ellipsoid(ph, v3(-0.125, -0.055, 0.055), v3(0.125, 0.110, 0.115));
+    cheek_l = sdf_ellipsoid(ph, v3(0.125, -0.055, 0.055), v3(0.125, 0.110, 0.115));
+    head = smin(cranium, smin(cheek_r, cheek_l, 0.07), 0.065);
+
+    // Gentle muzzle / upper lip swell
+    muzzle = sdf_ellipsoid(ph, v3(0.0, -0.045, 0.140), v3(0.095, 0.075, 0.082));
+    head = smin(head, muzzle, 0.045);
+
+    // Slight chin curve
+    chin = sdf_ellipsoid(ph, v3(0.0, -0.132, 0.090), v3(0.090, 0.052, 0.080));
+    head = smin(head, chin, 0.040);
+
+    // Subtle brow softness (no added brow bars)
+    brow_r = sdf_ellipsoid(ph, v3(-0.085, 0.072, 0.126), v3(0.066, 0.040, 0.054));
+    brow_l = sdf_ellipsoid(ph, v3(0.085, 0.072, 0.126), v3(0.066, 0.040, 0.054));
+    head = smin(head, min_f(brow_r, brow_l), 0.035);
+
+    // Symmetric sculpted eye socket recesses (foreshortening comes from 3/4 head turn)
+    eye_cut_r = sdf_ellipsoid(ph, v3(-0.088, 0.048, 0.172), v3(0.040, 0.040, 0.030));
+    eye_cut_l = sdf_ellipsoid(ph, v3(0.088, 0.048, 0.172), v3(0.040, 0.040, 0.030));
+    head = sdf_smooth_subtract(head, min_f(eye_cut_r, eye_cut_l), 0.015);
+
+    // Animated smiling U-arc mouth cavity (wide cheerful grin turning up at the corners)
+    m_c = sdf_capsule(ph, v3(-0.038, -0.094, 0.194), v3(0.038, -0.094, 0.194), 0.016);
+    m_r = sdf_capsule(ph, v3(-0.038, -0.094, 0.194), v3(-0.074, -0.066, 0.180), 0.013);
+    m_l = sdf_capsule(ph, v3(0.038, -0.094, 0.194), v3(0.074, -0.066, 0.180), 0.013);
+    head = sdf_smooth_subtract(head, min_f(m_c, min_f(m_r, m_l)), 0.010);
+
+    // Big round iconic koala ears (world space for natural asymmetric hug pose)
+    ear_r_outer = sdf_ellipsoid_rot(p, ear_right_center(), v3(0.118, 0.122, 0.056), v3(0.10, -0.25, 0.36));
+    ear_r_inner = sdf_ellipsoid_rot(p, add3(ear_right_center(), v3(0.018, -0.005, 0.044)), v3(0.074, 0.078, 0.040), v3(0.10, -0.25, 0.36));
+    ear_r = sdf_smooth_subtract(ear_r_outer, ear_r_inner, 0.018);
+
+    ear_l_outer = sdf_ellipsoid_rot(p, ear_left_center(), v3(0.118, 0.122, 0.056), v3(0.08, 0.30, -0.24));
+    ear_l_inner = sdf_ellipsoid_rot(p, add3(ear_left_center(), v3(-0.018, -0.005, 0.044)), v3(0.074, 0.078, 0.040), v3(0.08, 0.30, -0.24));
+    ear_l = sdf_smooth_subtract(ear_l_outer, ear_l_inner, 0.018);
+
+    smin(head, min_f(ear_r, ear_l), 0.042)
+}
+
+fn koala_body_sdf(p: Vec3) -> float {
+    // Plump rounded climbing torso leaning forward/left into the eucalyptus trunk
+    chest = sdf_ellipsoid_rot(p, v3(-0.010, 0.92, 0.025), v3(0.162, 0.162, 0.152), v3(0.0, 0.0, 0.16));
+    belly = sdf_ellipsoid_rot(p, v3(0.060, 0.70, 0.018), v3(0.192, 0.215, 0.172), v3(0.0, 0.0, 0.18));
+    rump = sdf_ellipsoid(p, v3(0.118, 0.50, -0.005), v3(0.175, 0.162, 0.158));
+    neck = sdf_tapered_capsule(p, v3(-0.015, 1.01, 0.035), v3(-0.032, 1.13, 0.068), 0.118, 0.128);
+
+    torso = smin(smin(chest, belly, 0.085), smin(rump, neck, 0.075), 0.075);
+
+    // Cute stubby fluffy koala tail at bottom back
+    tail = sdf_ellipsoid(p, v3(0.290, 0.49, -0.025), v3(0.082, 0.072, 0.074));
+    torso = smin(torso, tail, 0.045);
+
+    // Near arm (front/+Z) reaching cleanly to the leaned trunk centerline
+    arm_f_upper = sdf_tapered_capsule(p, v3(-0.020, 0.96, 0.138), v3(-0.195, 0.950, 0.215), 0.074, 0.064);
+    arm_f_fore = sdf_tapered_capsule(p, v3(-0.195, 0.950, 0.215), v3(trunk_cx(0.955) + 0.095, 0.955, 0.210), 0.064, 0.054);
+    arm_f_hand = sdf_ellipsoid_rot(p, v3(trunk_cx(0.955) + 0.042, 0.955, 0.200), v3(0.052, 0.050, 0.038), v3(0.0, 0.25, 0.0));
+    arm_f = smin(smin(arm_f_upper, arm_f_fore, 0.042), arm_f_hand, 0.028);
+
+    // Far arm (back/-Z) wrapping cleanly outside the back of the leaned trunk
+    arm_b_upper = sdf_tapered_capsule(p, v3(-0.055, 0.96, -0.102), v3(-0.225, 0.965, -0.172), 0.070, 0.060);
+    arm_b_fore = sdf_tapered_capsule(p, v3(-0.225, 0.965, -0.172), v3(trunk_cx(0.975) + 0.080, 0.975, -0.155), 0.060, 0.052);
+    arm_b_hand = sdf_ellipsoid(p, v3(trunk_cx(0.975) + 0.032, 0.975, -0.145), v3(0.050, 0.048, 0.036));
+    arm_b = smin(smin(arm_b_upper, arm_b_fore, 0.040), arm_b_hand, 0.026);
+
+    // Near hind leg positioned LOWER beneath the rump, gripping cleanly OUTSIDE the leaned trunk
+    thigh_f = sdf_ellipsoid_rot(p, v3(0.042, 0.455, 0.162), v3(0.112, 0.118, 0.095), v3(0.08, -0.15, 0.30));
+    shin_f = sdf_tapered_capsule(p, v3(-0.025, 0.445, 0.195), v3(trunk_cx(0.265) + 0.110, 0.265, 0.195), 0.070, 0.052);
+    foot_f = sdf_ellipsoid_rot(p, v3(trunk_cx(0.235) + 0.055, 0.235, 0.185), v3(0.054, 0.058, 0.040), v3(0.0, 0.18, -0.45));
+    leg_f = smin(smin(thigh_f, shin_f, 0.046), foot_f, 0.030);
+
+    // Far hind leg lower beneath the rump on the back side of the leaned trunk
+    thigh_b = sdf_ellipsoid_rot(p, v3(0.055, 0.450, -0.128), v3(0.100, 0.110, 0.084), v3(-0.06, 0.15, 0.24));
+    shin_b = sdf_tapered_capsule(p, v3(-0.025, 0.440, -0.155), v3(trunk_cx(0.265) + 0.105, 0.265, -0.148), 0.064, 0.048);
+    foot_b = sdf_ellipsoid_rot(p, v3(trunk_cx(0.235) + 0.050, 0.235, -0.135), v3(0.050, 0.052, 0.036), v3(0.0, -0.18, -0.42));
+    leg_b = smin(smin(thigh_b, shin_b, 0.040), foot_b, 0.026);
+
+    d_head = koala_head_sdf(p);
+    d_limbs = min_f(min_f(arm_f, arm_b), min_f(leg_f, leg_b));
+    smin(smin(torso, d_limbs, 0.052), d_head, 0.050)
+}
+
+// --- Directional Fur Flow & Length Maps ---
+
+/// Unit fur-combing direction vector across the koala's body, cheeks, ears, and limbs.
+fn koala_fur_flow(p: Vec3, n: Vec3) -> Vec3 {
+    ph = to_koala_head(p);
+    in_head = smoothstep(1.06, 1.18, p.y);
+    er_d = sub3(p, ear_right_center());
+    el_d = sub3(p, ear_left_center());
+    near_er = smoothstep(0.19, 0.11, len3(er_d));
+    near_el = smoothstep(0.19, 0.11, len3(el_d));
+    ear_dir = if len3(er_d) < len3(el_d) { norm3(er_d) } else { norm3(el_d) };
+
+    face_radial = from_koala_head_dir(norm3(v3(ph.x * 1.15, ph.y - 0.12, ph.z * 0.25 - 0.15)));
+
+    on_arm_f = smoothstep(0.06, 0.14, p.z) * smoothstep(0.84, 0.96, p.y) * smoothstep(1.12, 1.00, p.y) * smoothstep(0.02, -0.14, p.x);
+    arm_dir = norm3(v3(0.85, -0.42, 0.08));
+    body_dir = norm3(v3(0.32, -0.92, -0.14));
+
+    base0 = lerp3(body_dir, arm_dir, on_arm_f);
+    base1 = lerp3(base0, face_radial, in_head);
+    base = lerp3(base1, ear_dir, clamp(near_er + near_el, 0.0, 1.0) * 0.85);
+
+    tang = sub3(base, scale3(n, dot3(base, n)));
+    if len3(tang) > 0.001 { norm3(tang) } else { v3(0.0, -1.0, 0.0) }
+}
+
+/// Local shell-fur thickness multiplier (`0.08` around eyes/nose/inner ear, up to `1.75` on ear tufts & tail).
+fn koala_fur_length(p: Vec3, n: Vec3) -> float {
+    ph = to_koala_head(p);
+
+    // Trim short around eyes, nose, and smiling mouth cavity so face features stay sharp
+    d_eye_r = len3(sub3(ph, v3(-0.088, 0.048, 0.172)));
+    d_eye_l = len3(sub3(ph, v3(0.088, 0.048, 0.172)));
+    d_nose = len3(sub3(ph, v3(0.0, -0.002, 0.205)));
+    d_mouth = len3(sub3(ph, v3(0.0, -0.086, 0.194)));
+    face_trim = smoothstep(0.038, 0.070, min_f(d_eye_r, d_eye_l))
+        * smoothstep(0.042, 0.078, d_nose)
+        * smoothstep(0.044, 0.078, d_mouth);
+
+    er_local = sub3(p, ear_right_center());
+    el_local = sub3(p, ear_left_center());
+    in_ear_cup_r = smoothstep(0.085, 0.045, len3(v3(er_local.x - 0.018, er_local.y + 0.005, 0.0))) * smoothstep(0.00, 0.035, er_local.z);
+    in_ear_cup_l = smoothstep(0.085, 0.045, len3(v3(el_local.x + 0.018, el_local.y + 0.005, 0.0))) * smoothstep(0.00, 0.035, el_local.z);
+    ear_cup_mask = clamp(in_ear_cup_r + in_ear_cup_l, 0.0, 1.0);
+
+    on_ear_rim = clamp(smoothstep(0.155, 0.105, len3(er_local)) + smoothstep(0.155, 0.105, len3(el_local)), 0.0, 1.0)
+        * (1.0 - ear_cup_mask);
+
+    on_cheeks = smoothstep(0.095, 0.185, abs(ph.x)) * smoothstep(0.08, -0.06, ph.y) * smoothstep(1.06, 1.18, p.y);
+    on_tail = smoothstep(0.14, 0.06, len3(sub3(p, v3(0.275, 0.50, -0.025))));
+    on_paws = smoothstep(-0.34, -0.41, p.x) * (1.0 - smoothstep(1.08, 1.20, p.y));
+
+    len_base = 0.92 + 0.55 * on_ear_rim + 0.35 * on_cheeks + 0.65 * on_tail;
+    len_out = len_base * (1.0 - 0.72 * ear_cup_mask) * (1.0 - 0.60 * on_paws) * face_trim;
+    clamp(len_out, 0.08, 1.75)
+}
+
+// --- Koala Markings & Fur Strand Shader ---
+
+fn koala_stripe_mask(seed: int, p: Vec3, n: Vec3) -> float {
+    ph = to_koala_head(p);
+    warped_p = add3(p, scale3(v3(
+        koala_fbm(seed + 11, p.x * 9.0, p.y * 9.0, p.z * 9.0, 3) - 0.5,
+        koala_fbm(seed + 13, p.x * 9.0 + 3.1, p.y * 9.0, p.z * 9.0, 3) - 0.5,
+        koala_fbm(seed + 17, p.x * 9.0, p.y * 9.0 + 2.7, p.z * 9.0, 3) - 0.5,
+    ), 0.028));
+
+    // 1. Forehead purple tiger stripes between ears
+    fh_mask = smoothstep(0.055, 0.115, ph.y) * smoothstep(0.175, 0.130, abs(ph.x)) * smoothstep(0.03, 0.12, ph.z);
+    fh_wave = sin((ph.x + ph.y * 0.28) * 56.0 + (koala_fbm(seed + 23, ph.x * 16.0, ph.y * 16.0, 0.0, 2) - 0.5) * 1.4);
+    fh_stripe = fh_mask * smoothstep(0.55, 0.85, fh_wave);
+
+    // 2. Cheek horizontal/angled stripes
+    cheek_mask = smoothstep(0.095, 0.145, abs(ph.x)) * smoothstep(0.03, -0.02, ph.y) * smoothstep(-0.14, -0.08, ph.y) * smoothstep(-0.02, 0.08, ph.z);
+    cheek_wave = sin((ph.y * 1.1 - abs(ph.x) * 0.45) * 72.0);
+    cheek_stripe = cheek_mask * smoothstep(0.45, 0.80, cheek_wave);
+
+    // 3. Signature purple SPIRAL on the raised near thigh (lower beneath the rump)
+    th_dx = (warped_p.x - 0.032) / 0.106;
+    th_dy = (warped_p.y - 0.455) / 0.114;
+    th_r = sqrt(th_dx * th_dx + th_dy * th_dy);
+    th_ang = atan2(th_dy, th_dx);
+    thigh_zone = smoothstep(1.02, 0.72, th_r) * smoothstep(0.06, 0.14, p.z);
+    spiral_wave = sin(th_r * 13.5 - th_ang * 1.0 - 0.8);
+    thigh_spiral = thigh_zone * smoothstep(0.32, 0.72, spiral_wave);
+
+    // 4. Arm transverse purple bands
+    arm_zone = smoothstep(0.84, 0.91, p.y) * smoothstep(1.08, 1.01, p.y) * smoothstep(-0.02, -0.10, p.x) * smoothstep(-0.37, -0.28, p.x);
+    arm_wave = sin(warped_p.x * 46.0 + warped_p.y * 8.0);
+    arm_stripe = arm_zone * smoothstep(0.42, 0.78, arm_wave);
+
+    // 5. Lower leg transverse purple bands
+    leg_zone = smoothstep(0.22, 0.28, p.y) * smoothstep(0.44, 0.36, p.y) * smoothstep(-0.02, -0.12, p.x);
+    leg_wave = sin((warped_p.y + warped_p.x * 0.65) * 42.0);
+    leg_stripe = leg_zone * smoothstep(0.40, 0.76, leg_wave);
+
+    // 6. Diagonal torso & back stripes
+    torso_zone = smoothstep(0.50, 0.62, warped_p.y) * smoothstep(1.10, 0.98, warped_p.y) * smoothstep(-0.10, 0.02, p.x) * (1.0 - thigh_zone * 0.85);
+    torso_wave = sin((warped_p.y * 0.90 + warped_p.x * 0.55) * 34.0);
+    torso_stripe = torso_zone * smoothstep(0.48, 0.82, torso_wave);
+
+    // Tiny purple speckles on upper ear rim
+    er_r = len3(sub3(p, ear_right_center()));
+    el_r = len3(sub3(p, ear_left_center()));
+    ear_rim_spot = smoothstep(0.095, 0.120, min_f(er_r, el_r)) * smoothstep(0.140, 0.115, min_f(er_r, el_r))
+        * smoothstep(0.62, 0.86, koala_fbm(seed + 37, p.x * 28.0, p.y * 28.0, p.z * 28.0, 2));
+
+    clamp(max_f(max_f(fh_stripe, cheek_stripe), max_f(max_f(thigh_spiral, arm_stripe), max_f(max_f(leg_stripe, torso_stripe), ear_rim_spot))), 0.0, 1.0)
+}
+
+fn koala_fur_shade(seed: int, p: Vec3, n: Vec3) -> (
+    color: Color,
+    roughness: float,
+    metallic: float,
+    normal: Vec3,
+    tangent: Vec3,
+) {
+    ph = to_koala_head(p);
+    flow = koala_fur_flow(p, n);
+    side = norm3(cross3(n, flow));
+
+    along = dot3(p, flow);
+    across = dot3(p, side);
+    n_clump = koala_fbm(seed + 101, along * 18.0, across * 68.0, (p.x + p.z) * 12.0, 3);
+    n_strand = koala_fbm(seed + 109, along * 34.0, across * 135.0, (p.y - p.x) * 16.0, 2);
+    fur_h = n_clump * 0.65 + n_strand * 0.35;
+
+    eps = 0.0032;
+    p_s = add3(p, scale3(side, eps));
+    along_s = dot3(p_s, flow);
+    across_s = dot3(p_s, side);
+    h_s = koala_fbm(seed + 101, along_s * 18.0, across_s * 68.0, (p_s.x + p_s.z) * 12.0, 3) * 0.65
+        + koala_fbm(seed + 109, along_s * 34.0, across_s * 135.0, (p_s.y - p_s.x) * 16.0, 2) * 0.35;
+    p_f = add3(p, scale3(flow, eps));
+    along_f = dot3(p_f, flow);
+    across_f = dot3(p_f, side);
+    h_f = koala_fbm(seed + 101, along_f * 18.0, across_f * 68.0, (p_f.x + p_f.z) * 12.0, 3) * 0.65
+        + koala_fbm(seed + 109, along_f * 34.0, across_f * 135.0, (p_f.y - p_f.x) * 16.0, 2) * 0.35;
+    d_side = (h_s - fur_h) * 7.5;
+    d_flow = (h_f - fur_h) * 3.5;
+    perturbed_n = norm3(sub3(sub3(n, scale3(side, d_side)), scale3(flow, d_flow)));
+
+    base_blue = lerp_color(koala_blue_deep(), koala_blue_base(), smoothstep(0.18, 0.72, fur_h));
+    chest_light = smoothstep(0.08, -0.02, abs(ph.x - 0.01)) * smoothstep(-0.02, -0.10, ph.y) * smoothstep(0.08, 0.16, ph.z);
+    belly_light = smoothstep(0.06, 0.16, p.z) * smoothstep(0.56, 0.85, p.y) * smoothstep(1.06, 0.90, p.y);
+    coat0 = lerp_color(base_blue, koala_blue_light(), clamp(chest_light * 0.55 + belly_light * 0.35 + smoothstep(0.66, 0.94, fur_h) * 0.25, 0.0, 0.72));
+
+    stripe_raw = koala_stripe_mask(seed, p, n);
+    stripe_hairy = smoothstep(0.32, 0.68, stripe_raw + (fur_h - 0.5) * 0.42);
+    purple_col = lerp_color(koala_purple_dark(), koala_purple(), smoothstep(0.18, 0.78, fur_h));
+    coat1 = lerp_color(coat0, purple_col, stripe_hairy);
+
+    er_local = sub3(p, ear_right_center());
+    el_local = sub3(p, ear_left_center());
+    er_d = len3(er_local);
+    el_d = len3(el_local);
+    ear_cup_r = smoothstep(0.088, 0.052, len3(v3(er_local.x - 0.018, er_local.y + 0.005, 0.0))) * smoothstep(-0.015, 0.020, er_local.z);
+    ear_cup_l = smoothstep(0.088, 0.052, len3(v3(el_local.x + 0.018, el_local.y + 0.005, 0.0))) * smoothstep(-0.015, 0.020, el_local.z);
+    ear_cup = clamp(ear_cup_r + ear_cup_l, 0.0, 1.0);
+    ear_rim_dark = clamp(smoothstep(0.106, 0.132, er_d) + smoothstep(0.106, 0.132, el_d), 0.0, 1.0)
+        * clamp(smoothstep(0.158, 0.128, min_f(er_d, el_d)), 0.0, 1.0)
+        * (1.0 - ear_cup);
+    coat2 = lerp_color(coat1, koala_charcoal(), ear_rim_dark * (0.60 + 0.30 * n_clump));
+
+    pink_col = lerp_color(koala_ear_pink_deep(), koala_ear_pink(), smoothstep(0.20, 0.80, fur_h));
+    coat3 = lerp_color(coat2, pink_col, ear_cup * 0.92);
+
+    tail_tip = smoothstep(0.11, 0.045, len3(sub3(p, v3(0.31, 0.49, -0.025))));
+    coat4 = lerp_color(coat3, koala_charcoal(), tail_tip * 0.72);
+
+    paw_dark = smoothstep(-0.34, -0.40, p.x) * (1.0 - smoothstep(1.08, 1.18, p.y));
+    coat5 = lerp_color(coat4, koala_charcoal(), paw_dark * 0.92);
+
+    // Subtle dark smiling lip shade inside the carved U-arc mouth cavity
+    smile_y = -0.094 + 5.2 * ph.x * ph.x;
+    mouth_dark = smoothstep(0.024, 0.008, abs(ph.y - smile_y)) * smoothstep(0.082, 0.056, abs(ph.x)) * smoothstep(0.150, 0.188, ph.z);
+    coat = lerp_color(coat5, koala_charcoal(), mouth_dark * 0.88);
+
+    (
+        color: coat,
+        roughness: lerp(0.90, 0.74, fur_h),
+        metallic: 0.0,
+        normal: perturbed_n,
+        tangent: flow,
+    )
+}
+
+/// High-resolution fibrous alpha mask texture for concentric shell fur.
+fn make_koala_fur_shell_texture(seed: int) -> Texture {
+    texture(width: 1024, height: 1024, eval: fn(u: float, v: float) -> (alpha: float) {
+        n_clump = noise(seed + 401, u * 64.0, v * 64.0, 0.2);
+        n_tuft = noise(seed + 409, u * 128.0, v * 128.0, 1.7);
+        n_fine = noise(seed + 419, u * 210.0, v * 210.0, 3.1);
+        height = clamp(0.46 + 0.34 * n_clump + 0.22 * n_tuft + 0.14 * n_fine, 0.0, 1.0);
+        (alpha: height)
+    })
+}
+
+// --- Koala Face Features & Claws ---
+
+fn koala_face_and_claws(branch: Surface) -> Surface {
+    // 1. Iconic big broad leathery black koala nose
+    nose_sdf = fn(p: Vec3) -> float {
+        ph = to_koala_head(p);
+        body = sdf_ellipsoid(ph, v3(0.0, 0.002, 0.215), v3(0.048, 0.058, 0.042));
+        bridge = sdf_ellipsoid(ph, v3(0.0, 0.025, 0.200), v3(0.036, 0.040, 0.038));
+        d = smin(body, bridge, 0.022);
+        n_r = sdf_sphere(ph, v3(-0.020, -0.028, 0.244), 0.011);
+        n_l = sdf_sphere(ph, v3(0.020, -0.028, 0.244), 0.011);
+        sdf_smooth_subtract(d, min_f(n_r, n_l), 0.006)
+    };
+    nose = sdf_mesh(
+        min: v3(-0.22, 1.12, 0.19),
+        max: v3(0.14, 1.32, 0.39),
+        res: 36,
+        eval_sdf: nose_sdf,
+        shade: fn(p: Vec3, n: Vec3) -> Color { koala_nose_black() },
+    ) |> material(roughness: 0.34, metallic: 0.0, clearcoat: 0.30, clearcoat_roughness: 0.28, name: "koala_nose");
+
+    // 2. Symmetric expressive eyes recessed flush into sockets.
+    // The 3/4 head turn naturally foreshortens the far eye just like in the drawing!
+    eye_pos_r = add3(head_center(), from_koala_head_dir(v3(-0.086, 0.048, 0.155)));
+    eye_pos_l = add3(head_center(), from_koala_head_dir(v3(0.086, 0.048, 0.155)));
+    sclera_r = koala_ellipsoid_mesh(eye_pos_r, v3(0.026, 0.035, 0.016), rgb(0.92, 0.90, 0.88), 16, 12);
+    sclera_l = koala_ellipsoid_mesh(eye_pos_l, v3(0.026, 0.035, 0.016), rgb(0.92, 0.90, 0.88), 16, 12);
+    sclera = combine([sclera_r, sclera_l])
+        |> material(roughness: 0.12, metallic: 0.0, clearcoat: 0.82, clearcoat_roughness: 0.07, name: "koala_eyes");
+
+    pup_pos_r = add3(head_center(), from_koala_head_dir(v3(-0.084, 0.049, 0.168)));
+    pup_pos_l = add3(head_center(), from_koala_head_dir(v3(0.084, 0.049, 0.168)));
+    pup_r = koala_ellipsoid_mesh(pup_pos_r, v3(0.0090, 0.016, 0.007), rgb(0.015, 0.015, 0.020), 12, 10);
+    pup_l = koala_ellipsoid_mesh(pup_pos_l, v3(0.0090, 0.016, 0.007), rgb(0.015, 0.015, 0.020), 12, 10);
+    pupils = combine([pup_r, pup_l])
+        |> material(roughness: 0.06, metallic: 0.0, clearcoat: 0.95, clearcoat_roughness: 0.04, name: "koala_pupils");
+
+    // 3. Animated smiling grin line + playful little teeth peeking inside the carved U-arc mouth
+    grin_curve = catmull_rom([
+        add3(head_center(), from_koala_head_dir(v3(-0.074, -0.068, 0.184))),
+        add3(head_center(), from_koala_head_dir(v3(-0.036, -0.095, 0.196))),
+        add3(head_center(), from_koala_head_dir(v3(0.000, -0.099, 0.200))),
+        add3(head_center(), from_koala_head_dir(v3(0.036, -0.095, 0.196))),
+        add3(head_center(), from_koala_head_dir(v3(0.074, -0.068, 0.184))),
+    ]);
+    grin_lip = koala_tube_mesh(grin_curve, 0.0065, 0.0065, koala_charcoal(), 14, 8)
+        |> material(roughness: 0.72, metallic: 0.0, name: "koala_mouth");
+
+    fang_r_base = add3(head_center(), from_koala_head_dir(v3(-0.032, -0.090, 0.196)));
+    fang_r_tip = add3(head_center(), from_koala_head_dir(v3(-0.032, -0.118, 0.198)));
+    fang_l_base = add3(head_center(), from_koala_head_dir(v3(0.028, -0.090, 0.198)));
+    fang_l_tip = add3(head_center(), from_koala_head_dir(v3(0.028, -0.124, 0.200)));
+    teeth = combine([
+        koala_cone_mesh(fang_r_tip, fang_r_base, 0.011, rgb(0.88, 0.86, 0.80)),
+        koala_cone_mesh(fang_l_tip, fang_l_base, 0.012, rgb(0.88, 0.86, 0.80)),
+    ]) |> material(roughness: 0.25, metallic: 0.0, name: "koala_teeth");
+
+    // 4. Short, compact koala fingers & claws anchored to (trunk_cx(y), trunk_cz(y)) and auto-seated with ensure_clearance
+    front_fingers = range(0, 4) |>> fn(i: int) -> Surface {
+        fy = 0.922 + (i * 1.0) * 0.023;
+        cx = trunk_cx(fy);
+        cz = trunk_cz(fy);
+        r = trunk_r(fy);
+        p0 = v3(cx + 0.042, fy, cz + r + 0.044);
+        p1 = v3(cx - 0.016, fy + 0.002, cz + r + 0.032);
+        p2 = v3(cx - 0.052, fy - 0.004, cz + r + 0.010);
+        combine([
+            koala_capsule_mesh(p0, p1, 0.015, 0.012, koala_charcoal(), 10, 6),
+            koala_capsule_mesh(p1, p2, 0.011, 0.006, koala_charcoal(), 10, 6),
+        ])
+    };
+    back_fingers = range(0, 4) |>> fn(i: int) -> Surface {
+        fy = 0.946 + (i * 1.0) * 0.021;
+        cx = trunk_cx(fy);
+        cz = trunk_cz(fy);
+        r = trunk_r(fy);
+        p0 = v3(cx + 0.034, fy, cz - (r + 0.034));
+        p1 = v3(cx - 0.022, fy + 0.002, cz - (r + 0.026));
+        p2 = v3(cx - 0.054, fy - 0.004, cz - (r + 0.006));
+        combine([
+            koala_capsule_mesh(p0, p1, 0.014, 0.011, koala_charcoal(), 10, 6),
+            koala_capsule_mesh(p1, p2, 0.010, 0.006, koala_charcoal(), 10, 6),
+        ])
+    };
+    front_toes = range(0, 4) |>> fn(i: int) -> Surface {
+        fy = 0.206 + (i * 1.0) * 0.023;
+        cx = trunk_cx(fy);
+        cz = trunk_cz(fy);
+        r = trunk_r(fy);
+        p0 = v3(cx + 0.054, fy + 0.018, cz + r + 0.042);
+        p1 = v3(cx - 0.006, fy + 0.004, cz + r + 0.032);
+        p2 = v3(cx - 0.042, fy - 0.012, cz + r + 0.010);
+        combine([
+            koala_capsule_mesh(p0, p1, 0.016, 0.012, koala_charcoal(), 10, 6),
+            koala_capsule_mesh(p1, p2, 0.011, 0.006, koala_charcoal(), 10, 6),
+        ])
+    };
+    back_toes = range(0, 4) |>> fn(i: int) -> Surface {
+        fy = 0.210 + (i * 1.0) * 0.021;
+        cx = trunk_cx(fy);
+        cz = trunk_cz(fy);
+        r = trunk_r(fy);
+        p0 = v3(cx + 0.048, fy + 0.016, cz - (r + 0.036));
+        p1 = v3(cx - 0.010, fy + 0.002, cz - (r + 0.026));
+        p2 = v3(cx - 0.046, fy - 0.012, cz - (r + 0.006));
+        combine([
+            koala_capsule_mesh(p0, p1, 0.015, 0.011, koala_charcoal(), 10, 6),
+            koala_capsule_mesh(p1, p2, 0.010, 0.006, koala_charcoal(), 10, 6),
+        ])
+    };
+    claws_raw = combine([
+        combine(front_fingers),
+        combine(back_fingers),
+        combine(front_toes),
+        combine(back_toes),
+    ]);
+    claws = ensure_clearance(
+        claws_raw,
+        branch,
+        clearance: 0.004,
+        max_dist: 0.14,
+        part: "eucalyptus_trunk",
+    ) |> material(roughness: 0.72, metallic: 0.0, name: "koala_claws");
+
+    combine([nose, sclera, pupils, grin_lip, teeth, claws])
+}
+
+// --- Eucalyptus Branch & Leaves ---
+
+/// Single lance-ovate, gently drooping eucalyptus leaf with powdery blue-green bloom and midrib.
+fn eucalyptus_leaf(length: float, half_width: float, curve: float) -> Surface {
+    gridmesh(res_u: 14, res_v: 8, field: fn(u: float, t: float) -> Vertex {
+        s = (t - 0.5) * 2.0;
+        width_profile = pow(sin(clamp(u, 0.0, 1.0) * pi), 0.72) * (1.18 - 0.42 * u);
+        x = s * half_width * width_profile + curve * u * u * length;
+        y = u * length;
+
+        rib = (1.0 - 0.65 * u) * exp(-28.0 * s * s);
+        cup = (s * s) * 0.032 * width_profile;
+        droop = -0.11 * u * u * length;
+        z = droop + rib * 0.008 + cup;
+
+        edge_tint = smoothstep(0.65, 1.0, abs(s));
+        tip_tint = smoothstep(0.75, 1.0, u);
+        r = lerp(0.135, 0.245, rib * 0.7 + edge_tint * 0.25) + tip_tint * 0.04;
+        g = lerp(0.285, 0.415, rib * 0.65 + (1.0 - abs(s)) * 0.22) + tip_tint * 0.015;
+        b = lerp(0.195, 0.305, (1.0 - u) * 0.35 + edge_tint * 0.40);
+        (position: v3(x, y, z), color: rgb(r, g, b))
+    }) |> solidify(thickness: 0.0045) |> material(roughness: 0.58, metallic: 0.0, name: "eucalyptus_leaf")
+}
+
+/// Small twig segment with clustered alternating eucalyptus leaves.
+fn eucalyptus_twig_cluster(seed: int, id: int, start: Vec3, mid: Vec3, end_pt: Vec3, r0: float, r1: float, leaf_count: int) -> Surface {
+    twig_curve = catmull_rom([start, mid, end_pt]);
+    twig = koala_tube_mesh(twig_curve, r0, r1, rgb(0.26, 0.14, 0.09), 10, 8)
+        |> material(roughness: 0.86, metallic: 0.0, name: "eucalyptus_twig");
+
+    leaf_base = eucalyptus_leaf(length: 0.29, half_width: 0.078, curve: 0.15);
+
+    leaves = range(0, leaf_count) |>> fn(i: int) -> Surface {
+        t = 0.22 + (i * 1.0) / max_f(1.0, leaf_count * 1.0) * 0.76;
+        fr = eval_frame(twig_curve, t);
+        side_sign = if (i % 2) == 0 { 1.0 } else { -1.0 };
+        yaw = side_sign * (0.65 + rand(seed, id, i, 1) * 0.55) + (rand(seed, id, i, 2) - 0.5) * 0.4;
+        pitch = 0.65 + rand(seed, id, i, 3) * 0.55;
+        roll = (rand(seed, id, i, 4) - 0.5) * 0.45;
+        sc = 0.76 + rand(seed, id, i, 5) * 0.42;
+
+        petiole = koala_capsule_mesh(v3(0.0, -0.025, 0.0), v3(0.0, 0.015, 0.0), 0.0045, 0.0040, rgb(0.28, 0.15, 0.10), 6, 4)
+            |> material(roughness: 0.85, metallic: 0.0, name: "eucalyptus_twig");
+        leaf_placed = combine([petiole, leaf_base])
+            |> koala_scale_surface(sc, sc, sc)
+            |> rotate_x(pitch)
+            |> rotate_y(yaw)
+            |> rotate_z(roll);
+        place(leaf_placed, on: fr)
+    };
+    combine([twig, combine(leaves)])
+}
+
+/// Rustic vertical eucalyptus tree trunk with furrowed bark grooves and leafy side branches.
+fn eucalyptus_branch(seed: int) -> Surface {
+    trunk = gridmesh(res_u: 32, res_v: 60, field: fn(u: float, t: float) -> Vertex {
+        y = t * 2.02;
+        ang = -u * 2.0 * pi;
+        cx = trunk_cx(y);
+        cz = trunk_cz(y);
+        base_r = trunk_r(y);
+
+        bark_furrow = koala_fbm(seed + 701, cos(ang) * 4.5, y * 2.6, sin(ang) * 4.5, 4);
+        bark_fine = koala_fbm(seed + 709, cos(ang) * 14.0, y * 12.0, sin(ang) * 14.0, 2);
+        r = base_r + (bark_furrow - 0.5) * 0.030 + (bark_fine - 0.5) * 0.008;
+
+        px = cx + cos(ang) * r;
+        pz = cz + sin(ang) * r;
+
+        ridge = smoothstep(0.32, 0.72, bark_furrow);
+        peel = smoothstep(0.68, 0.88, koala_fbm(seed + 719, cos(ang) * 2.2, y * 1.4, sin(ang) * 2.2, 3));
+        col_dark = rgb(0.14, 0.072, 0.038);
+        col_mid = rgb(0.28, 0.145, 0.082);
+        col_peel = rgb(0.39, 0.28, 0.20);
+        col0 = lerp_color(col_dark, col_mid, ridge);
+        col = lerp_color(col0, col_peel, peel * 0.45);
+        (position: v3(px, y, pz), color: col)
+    }) |> material(roughness: 0.92, metallic: 0.0, name: "eucalyptus_trunk");
+
+    top_y = 2.02;
+    top_cap = koala_disc_mesh(v3(trunk_cx(top_y), top_y, trunk_cz(top_y)), trunk_r(top_y), rgb(0.36, 0.24, 0.14), 24)
+        |> material(roughness: 0.88, metallic: 0.0, name: "eucalyptus_trunk");
+
+    twig_top_right = eucalyptus_twig_cluster(
+        seed: seed,
+        id: 1,
+        start: v3(trunk_cx(1.52) + 0.08, 1.52, trunk_cz(1.52) - 0.04),
+        mid: v3(-0.18, 1.76, -0.14),
+        end_pt: v3(0.12, 1.94, -0.10),
+        r0: 0.036,
+        r1: 0.008,
+        leaf_count: 9,
+    );
+    twig_top_left = eucalyptus_twig_cluster(
+        seed: seed,
+        id: 2,
+        start: v3(trunk_cx(1.38) - 0.06, 1.38, trunk_cz(1.38) + 0.05),
+        mid: v3(-0.74, 1.62, 0.20),
+        end_pt: v3(-0.98, 1.78, 0.28),
+        r0: 0.034,
+        r1: 0.008,
+        leaf_count: 9,
+    );
+    twig_low_left = eucalyptus_twig_cluster(
+        seed: seed,
+        id: 3,
+        start: v3(trunk_cx(0.68) - 0.05, 0.68, trunk_cz(0.68) + 0.08),
+        mid: v3(-0.68, 0.84, 0.28),
+        end_pt: v3(-0.84, 0.94, 0.34),
+        r0: 0.028,
+        r1: 0.007,
+        leaf_count: 7,
+    );
+
+    twig_top_crown = eucalyptus_twig_cluster(
+        seed: seed,
+        id: 4,
+        start: v3(trunk_cx(1.78) + 0.05, 1.78, trunk_cz(1.78) + 0.05),
+        mid: v3(-0.28, 1.98, 0.18),
+        end_pt: v3(0.02, 2.08, 0.22),
+        r0: 0.032,
+        r1: 0.008,
+        leaf_count: 8,
+    );
+
+    combine([trunk, top_cap, twig_top_right, twig_top_left, twig_low_left, twig_top_crown])
+}
+
+// --- Main Assembly ---
+
+fn main(seed: int = 42, res: int = 84, shell_layers: int = 8) -> Surface {
+    branch = eucalyptus_branch(seed);
+
+    raw_body = sdf_mesh(
+        min: v3(-0.62, 0.10, -0.34),
+        max: v3(0.46, 1.62, 0.44),
+        res: res,
+        eval_sdf: koala_body_sdf,
+        shade: fn(p: Vec3, n: Vec3) -> Color { koala_blue_base() },
+    )
+    |> smooth_mesh(iterations: 2, strength: 0.45)
+    |> unwrap_box_uvs(gutter: 0.02);
+
+    baked_body = bake(
+        raw_body,
+        against: [branch],
+        self_occlude: true,
+        rays: 12,
+        radius: 0.24,
+        strength: 0.48,
+        target: "texture",
+        shade: fn(p: Vec3, n: Vec3) -> (
+            color: Color,
+            roughness: float,
+            metallic: float,
+            normal: Vec3,
+            tangent: Vec3,
+        ) {
+            koala_fur_shade(seed, p, n)
+        },
+        resolution: 1024,
+    );
+
+    body_mat = material(
+        baked_body,
+        roughness: 0.84,
+        metallic: 0.0,
+        name: "koala_body",
+        sheen_color: rgb(0.28, 0.46, 0.78),
+        sheen_roughness: 0.58,
+        anisotropy_strength: 0.55,
+    );
+
+    fur_alpha = make_koala_fur_shell_texture(seed);
+    shell_base = baked_body
+        |> with_texture(fur_alpha, mode: "merge", channels: ["alpha"])
+        |> material(
+            roughness: 0.86,
+            metallic: 0.0,
+            alpha_mode: "mask",
+            alpha_cutoff: 0.24,
+            name: "koala_fur_shell_base",
+            sheen_color: rgb(0.32, 0.52, 0.84),
+            sheen_roughness: 0.55,
+            anisotropy_strength: 0.58,
+        );
+
+    fur_shells = extrude_shells(
+        shell_base,
+        layers: shell_layers,
+        thickness: 0.025,
+        cutoff_start: 0.20,
+        cutoff_end: 0.78,
+        alpha_mode: "mask",
+        ao_start: 0.80,
+        ao_end: 1.00,
+        normal_transfer: 0.76,
+        name_prefix: "koala_fur_shell",
+        prune_threshold: 0.002,
+        thickness_map: fn(p: Vec3, n: Vec3) -> float {
+            0.025 * koala_fur_length(p, n)
+        },
+        deform: fn(p: Vec3, n: Vec3, uv: (u: float, v: float), layer_t: float, local_t: float) -> (position: Vec3) {
+            flow = koala_fur_flow(p, n);
+            comb = local_t * 0.015 * koala_fur_length(p, n);
+            (position: add3(p, scale3(flow, comb)))
+        },
+    );
+
+    details = koala_face_and_claws(branch);
+
+    combine([branch, body_mat, fur_shells, details])
+}
