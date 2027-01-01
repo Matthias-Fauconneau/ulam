@@ -193,14 +193,15 @@ pub fn parser<'t>() -> impl Parser<'t, &'t str, Program<'t>, ParserExtra<'t>> {
 	);
 
 	let expr = recursive(|expr| {
-		let optional_var = text::keyword("var")
-			.to(true)
-			.padded_by(ws.clone())
-			.or_not()
-			.map(|opt| opt.is_some());
+		let binding_head = choice((
+			text::keyword("var")
+				.padded_by(ws.clone())
+				.then(id.padded_by(ws.clone()))
+				.map(|(_, name)| (true, name)),
+			id.padded_by(ws.clone()).map(|name| (false, name)),
+		));
 
-		let binding = optional_var
-			.then(id.padded_by(ws))
+		let binding = binding_head
 			.then_ignore(just('=').padded_by(ws))
 			.then(expr.clone())
 			.then(semi_or_warn("binding"))
@@ -657,14 +658,15 @@ pub fn parser<'t>() -> impl Parser<'t, &'t str, Program<'t>, ParserExtra<'t>> {
 		.ignore_then(expr.clone())
 		.then_ignore(just(';').padded_by(ws).or_not());
 
-	let optional_var = text::keyword("var")
-		.to(true)
-		.padded_by(ws.clone())
-		.or_not()
-		.map(|opt| opt.is_some());
+	let binding_head = choice((
+		text::keyword("var")
+			.padded_by(ws.clone())
+			.then(id.padded_by(ws.clone()))
+			.map(|(_, name)| (true, name)),
+		id.padded_by(ws.clone()).map(|name| (false, name)),
+	));
 
-	let binding = optional_var
-		.then(id.padded_by(ws))
+	let binding = binding_head
 		.then_ignore(just('=').padded_by(ws))
 		.then(expr.clone())
 		.then(semi_or_warn("binding"))
@@ -867,5 +869,47 @@ fn main() -> int {
 		let (program, errors, _warnings) = parse(src);
 		assert!(program.is_none());
 		assert!(!errors.is_empty(), "expected hard parse error for missing tail expression");
+	}
+
+	#[test]
+	fn var_is_still_a_valid_binding_identifier() {
+		let src = r#"
+fn main() -> float {
+	var = 2.0;
+	var + 1.0
+}
+"#;
+		let (program, errors, warnings) = parse(src);
+		assert!(program.is_some(), "expected var to parse as an identifier");
+		assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+		assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+	}
+
+	#[test]
+	fn optional_var_keyword_warns_when_followed_by_identifier() {
+		let src = r#"
+fn main() -> float {
+	var x = 2.0;
+	var var = 3.0;
+	x + var
+}
+"#;
+		let (program, errors, warnings) = parse(src);
+		assert!(program.is_some(), "expected program");
+		assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+		assert_eq!(warnings.len(), 2, "expected 2 warnings, got: {warnings:?}");
+		assert!(warnings.iter().all(|w| w.message.contains("var")));
+	}
+
+	#[test]
+	fn marienburg_example_parses_with_var_identifier() {
+		let src = include_str!("../examples/marienburg.ulam");
+		let (program, errors, warnings) = parse(src);
+		assert!(program.is_some(), "expected marienburg.ulam to parse");
+		assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+		assert!(
+			warnings.iter().all(|w| !w.message.contains("var")),
+			"`var = ...` must parse as an identifier binding, not the optional var keyword: {warnings:?}"
+		);
 	}
 }
