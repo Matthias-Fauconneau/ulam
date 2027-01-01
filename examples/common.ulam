@@ -276,13 +276,13 @@ fn yaw_frame(pos: Vec3, yaw: float, scale_val: float = 1.0) -> Frame {
 }
 
 /// Translates `s` by `offset`.
-fn translate_surface(s: Surface, offset: Vec3) -> Surface {
+fn translate(s: Surface, offset: Vec3) -> Surface {
     place(model: s, on: yaw_frame(offset, 0.0, 1.0))
 }
 
 /// Rotates `s` around the vertical axis passing through `pivot` by `yaw` radians.
 fn rotate_y_at(s: Surface, pivot: Vec3, yaw: float) -> Surface {
-    shifted = translate_surface(s, v3(-pivot.x, -pivot.y, -pivot.z));
+    shifted = translate(s, v3(-pivot.x, -pivot.y, -pivot.z));
     place(model: shifted, on: yaw_frame(pivot, yaw, 1.0))
 }
 
@@ -366,6 +366,11 @@ fn cyl_y(cx: float, y0: float, y1: float, cz: float, r0: float, r1: float, res_u
 /// Z-axis-aligned tapered, capped cylinder from `z0` to `z1` centered at `(cx, cy)`.
 fn cyl_z(cx: float, cy: float, z0: float, z1: float, r0: float, r1: float, res_u: int, color: Color) -> Surface {
     cyl(v3(cx, cy, z0), v3(cx, cy, z1), v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), r0, r1, res_u, color)
+}
+
+/// Upright capped cylinder centered at `(0, 0)` in XZ extending from `y = 0` to `y = h`.
+fn cylinder(r: float, h: float, res_u: int = 16, color: Color = rgb(0.8, 0.8, 0.8)) -> Surface {
+    cyl_y(0.0, 0.0, h, 0.0, r, r, res_u, color)
 }
 
 // --- Signed Distance Field (SDF) Primitives & Smooth CSG ---

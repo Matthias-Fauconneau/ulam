@@ -52,8 +52,8 @@ fn main() -> ExitCode {
 	}
 	eval::trace::set_keep_submeshes(keep_submeshes);
 
-	if builtins {
-		print!("{}", builtins::format_builtins_markdown());
+	if let Some(detail) = builtins {
+		print!("{}", builtins::format_builtins_markdown_with_detail(detail));
 		return ExitCode::SUCCESS;
 	}
 

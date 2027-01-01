@@ -240,7 +240,7 @@ fn build_tree_stand() -> Surface {
                 color: iron_dark,
             )
         })
-            |> translate_surface(pad_pos)
+            |> translate(pad_pos)
             |> material(roughness: 0.48, metallic: 0.72, name: "TreeStandFoot");
 
         // Brass clamping thumbscrew piercing the bowl rim toward the trunk

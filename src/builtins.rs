@@ -108,7 +108,7 @@ mod sweep_rail;
 #[cfg(test)]
 mod tests;
 
-pub use docs::format_builtins_markdown;
+pub use docs::{BuiltinDocDetail, format_builtins_markdown, format_builtins_markdown_with_detail};
 pub use noise::{ulam_float_to_int, ulam_noise, ulam_rand, ulam_worley, worley_core};
 #[cfg(feature = "full")]
 pub use sdf::ulam_sdf_capsule_chain;

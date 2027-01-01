@@ -241,7 +241,7 @@ fn make_vertebra(
     );
 
     vert = combine([body, disc, spinous, tr_l, tr_r, arch_l, arch_r]) |> rotate_x(pitch);
-    translate_surface(vert, center)
+    translate(vert, center)
 }
 
 fn build_spine() -> Surface {
@@ -726,7 +726,7 @@ fn build_placed_skull(cranium_res: int, mandible_res: int, ao_steps: int) -> Sur
 
     // Seat occipital condyles squarely on raised C1 atlas (y = 1.662 -> total height ~1.84 m inside human.usdc)
     combine([cranium, mandible, upper_teeth, lower_teeth])
-        |> translate_surface(v3(0.0, 1.724, 0.008))
+        |> translate(v3(0.0, 1.724, 0.008))
 }
 
 // --- Main Entry (shadows skull.ulam's main) ---

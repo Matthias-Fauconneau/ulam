@@ -222,7 +222,7 @@ fn build_origami_canard_a4(fold: float = 1.0, paper_thickness: float = 0.007) ->
         build_half(-1.0, f, paper_thickness, bevel),
     ]);
     b = bounds(raw);
-    translate_surface(raw, v3(0.0, -b.min.y, 0.0))
+    translate(raw, v3(0.0, -b.min.y, 0.0))
 }
 
 fn main(fold: float = 1.0, paper_thickness: float = 0.007) -> Surface {

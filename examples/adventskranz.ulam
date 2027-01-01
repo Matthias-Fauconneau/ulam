@@ -561,7 +561,7 @@ fn build_pinecone_proto() -> Surface {
 
     // Core spindle
     core = ellipsoid_mesh(0.011, 0.024, 0.011, 10, 8, cone_dark)
-        |> translate_surface(v3(0.0, 0.024, 0.0))
+        |> translate(v3(0.0, 0.024, 0.0))
         |> material(roughness: 0.90, metallic: 0.0, name: "PineCone");
 
     // 34 phyllotaxis spiral woody scales fanning outward along local `+Z`

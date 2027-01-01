@@ -10,7 +10,7 @@ use eval::{Value, Environment, EvaluatedArg};
 
 pub(super) fn print_usage(program: &str) {
 	eprintln!(
-		"Usage: {} [-v|--verbose] [--builtins] [--highlight] [--no-metadata] [--check] [--keep-submeshes[=<name>]] [--export-assets [--force]] [--strip [-i|--in-place] [--bundle] [--entry <name>]...] <input.ulam>... [output.glb] [-o <output>] [--<param>[=<value>]]...",
+		"Usage: {} [-v|--verbose] [--builtins[=index|signatures|full]] [--highlight] [--no-metadata] [--check] [--keep-submeshes[=<name>]] [--export-assets [--force]] [--strip [-i|--in-place] [--bundle] [--entry <name>]...] <input.ulam>... [output.glb] [-o <output>] [--<param>[=<value>]]...",
 		program
 	);
 }
@@ -27,7 +27,7 @@ pub(super) struct CliArgs {
 	pub(super) output_path: PathBuf,
 	pub(super) explicit_output: Option<PathBuf>,
 	pub(super) script_params: Vec<CliParam>,
-	pub(super) builtins: bool,
+	pub(super) builtins: Option<ulam::builtins::BuiltinDocDetail>,
 	pub(super) highlight: bool,
 	pub(super) metadata: bool,
 	pub(super) check: bool,
@@ -67,7 +67,7 @@ where
 	let mut positional: Vec<PathBuf> = Vec::new();
 	let mut explicit_output: Option<PathBuf> = None;
 	let mut script_params: Vec<CliParam> = Vec::new();
-	let mut builtins = false;
+	let mut builtins: Option<ulam::builtins::BuiltinDocDetail> = None;
 	let mut highlight = false;
 	let mut metadata = true;
 	let mut check = false;
@@ -85,7 +85,18 @@ where
 			positional.extend(iter.map(PathBuf::from));
 			break;
 		} else if arg == "--builtins" {
-			builtins = true;
+			builtins = Some(ulam::builtins::BuiltinDocDetail::Full);
+		} else if let Some(detail_name) = arg.strip_prefix("--builtins=") {
+			builtins = Some(match detail_name {
+				"index" => ulam::builtins::BuiltinDocDetail::Index,
+				"signatures" => ulam::builtins::BuiltinDocDetail::Signatures,
+				"full" => ulam::builtins::BuiltinDocDetail::Full,
+				other => {
+					return Err(format!(
+						"Error: unknown --builtins detail level '{other}' (expected index, signatures, or full)."
+					));
+				}
+			});
 		} else if arg == "--highlight" {
 			highlight = true;
 		} else if arg == "--metadata" {
@@ -183,13 +194,13 @@ where
 		return Err("Error: '--in-place' cannot be used with '--bundle'.".to_string());
 	}
 
-	if builtins {
+	if let Some(detail) = builtins {
 		return Ok(CliArgs {
 			input_paths: positional,
 			output_path: PathBuf::new(),
 			explicit_output,
 			script_params,
-			builtins: true,
+			builtins: Some(detail),
 			highlight,
 			metadata,
 			check,
@@ -228,7 +239,7 @@ where
 		output_path,
 		explicit_output,
 		script_params,
-		builtins: false,
+		builtins: None,
 		highlight,
 		metadata,
 		check,

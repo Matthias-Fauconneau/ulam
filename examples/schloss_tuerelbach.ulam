@@ -247,7 +247,7 @@ fn gatehouse_and_bridge(seed: int) -> Surface {
     bridge_local = combine([bridge_deck, rail_l, rail_r, posts]);
     bridge = bridge_local
         |> rotate_y(-0.55)
-        |> translate_surface(v3(-3.42, 0.0, 2.28));
+        |> translate(v3(-3.42, 0.0, 2.28));
 
     combine([
         tower_body, tower_roof, tower_win1, tower_win2,
@@ -437,7 +437,7 @@ fn spruce_tree(seed: int, height: float, base_r: float) -> Surface {
         h = height * 0.16 * lerp(1.0, 0.55, t);
         phase = rand(seed, i, 1, 0) * 6.28;
         tint = rand(seed, i, 2, 0) - 0.5;
-        translate_surface(spruce_tier(r, h, phase, tint), v3(0.0, y, 0.0))
+        translate(spruce_tier(r, h, phase, tint), v3(0.0, y, 0.0))
     };
     combine([trunk, combine(tiers)])
 }
@@ -527,19 +527,19 @@ fn main(seed: int) -> Surface {
 
     // Tall Norway spruces on the island park behind the castle
     trees = combine([
-        translate_surface(spruce_tree(seed + 101, 6.2, 1.35), v3(-2.6, 0.70, -4.6)),
-        translate_surface(spruce_tree(seed + 102, 7.0, 1.50), v3(-0.6, 0.70, -5.8)),
-        translate_surface(spruce_tree(seed + 103, 5.8, 1.25), v3(1.1, 0.70, -4.2)),
-        translate_surface(spruce_tree(seed + 104, 6.6, 1.40), v3(-1.8, 0.70, -7.2)),
-        translate_surface(spruce_tree(seed + 105, 5.5, 1.20), v3(0.8, 0.70, -6.8)),
+        translate(spruce_tree(seed + 101, 6.2, 1.35), v3(-2.6, 0.70, -4.6)),
+        translate(spruce_tree(seed + 102, 7.0, 1.50), v3(-0.6, 0.70, -5.8)),
+        translate(spruce_tree(seed + 103, 5.8, 1.25), v3(1.1, 0.70, -4.2)),
+        translate(spruce_tree(seed + 104, 6.6, 1.40), v3(-1.8, 0.70, -7.2)),
+        translate(spruce_tree(seed + 105, 5.5, 1.20), v3(0.8, 0.70, -6.8)),
     ]);
 
     // Accent shrubs & russet bush
     shrubs = combine([
-        translate_surface(bush(seed + 201, 0.55, false), v3(4.3, 0.68, 2.2)),
-        translate_surface(bush(seed + 202, 0.45, false), v3(1.8, 0.68, 2.5)),
-        translate_surface(bush(seed + 203, 0.42, true), v3(-1.6, 0.68, -4.1)),
-        translate_surface(bush(seed + 204, 0.50, false), v3(1.8, 0.68, -2.5)),
+        translate(bush(seed + 201, 0.55, false), v3(4.3, 0.68, 2.2)),
+        translate(bush(seed + 202, 0.45, false), v3(1.8, 0.68, 2.5)),
+        translate(bush(seed + 203, 0.42, true), v3(-1.6, 0.68, -4.1)),
+        translate(bush(seed + 204, 0.50, false), v3(1.8, 0.68, -2.5)),
     ]);
 
     combine([terrain, castle, trees, shrubs])

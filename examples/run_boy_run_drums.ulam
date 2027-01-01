@@ -86,25 +86,25 @@ fn build_bass_drum_unit(with_sticks: bool) -> Surface {
     // Orient drum cylinder axis to face +Z (tilt slightly upward)
     drum_wood_tilted = shell_wood
         |> rotate_x(pi * 0.5 - tilt)
-        |> translate_surface(v3(0.0, center_y, 0.0))
+        |> translate(v3(0.0, center_y, 0.0))
         |> merge_submeshes(name: "drum_wood")
         |> material(roughness: 0.68, metallic: 0.0);
 
     drum_heads_tilted = combine([head_top, head_bot])
         |> rotate_x(pi * 0.5 - tilt)
-        |> translate_surface(v3(0.0, center_y, 0.0))
+        |> translate(v3(0.0, center_y, 0.0))
         |> merge_submeshes(name: "drum_head")
         |> material(roughness: 0.82, metallic: 0.0);
 
     drum_brass_tilted = hoops
         |> rotate_x(pi * 0.5 - tilt)
-        |> translate_surface(v3(0.0, center_y, 0.0))
+        |> translate(v3(0.0, center_y, 0.0))
         |> merge_submeshes(name: "drum_brass")
         |> material(roughness: 0.28, metallic: 0.88);
 
     drum_rope_tilted = ropes
         |> rotate_x(pi * 0.5 - tilt)
-        |> translate_surface(v3(0.0, center_y, 0.0))
+        |> translate(v3(0.0, center_y, 0.0))
         |> merge_submeshes(name: "drum_rope")
         |> material(roughness: 0.90, metallic: 0.0);
 
@@ -194,10 +194,10 @@ fn build_drum_ensemble() -> Surface {
 
     // Place a mirrored drum unit at (side * x, y, z) rotated to face inward toward the runner
     place_bass = fn(unit: Surface, x: float, z: float, yaw: float) -> Surface {
-        unit |> rotate_y(yaw) |> translate_surface(v3(x, y, z))
+        unit |> rotate_y(yaw) |> translate(v3(x, y, z))
     };
     place_upright = fn(x: float, z: float) -> Surface {
-        upright |> translate_surface(v3(x, y, z))
+        upright |> translate(v3(x, y, z))
     };
 
     // Left flank (-X): 3 sweeping bass drums seated flat on main deck (z > -0.95) + 2 foreground upright war drums

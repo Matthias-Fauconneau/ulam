@@ -85,7 +85,7 @@ fn displace(surface: Surface, field: fn(vec3, vec3, (u: float, v: float)) -> any
 /// When `front_only` is true, ignores `base` triangles whose normal opposes the vertex normal
 /// (preventing back-faces or thin solidified rim walls from snapping vertices incorrectly).
 /// When `verbose` is true, logs moved vertex count and max push distance to stderr.
-fn ensure_clearance(surface: Surface, base: any, clearance: float = 0.002, max_dist: float = 0.1, part: string = "", verbose: bool = false, rigid: bool = false, hinge_origin: vec3 = (x: 0.0, y: 0.0, z: 0.0), hinge_axis: vec3 = (x: 0.0, y: 0.0, z: 0.0), inside: bool = false, thickness_margin: float = 0.0, front_only: bool = false) -> Surface
+fn ensure_clearance(surface: Surface, base: any, clearance: float = 0.002, max_dist: float = 0.1, part: string = "", verbose: bool = false, rigid: bool = false, hinge_origin: vec3 = (x: 0.0, y: 0.0, z: 0.0), hinge_axis: vec3 = (x: 0.0, y: 0.0, z: 0.0), inside: bool = false, thickness_margin: float = 0.0, front_only: bool = false, max_push: float = -1.0) -> Surface
 fn eval_frame(curve: CubicPath, t: float) -> frame
 fn eval_tangent_frame(curve: CubicPath, t: float) -> frame
 fn exp(x: float) -> float
@@ -103,6 +103,8 @@ fn extrude_loop(surface: Surface, depth: float, inset: float = 0.0, steps: int =
 /// Call `material(...)` before `extrude_shells(...)` so per-layer `name_prefix`, `alpha_mode`,
 /// and `alpha_cutoff` settings are preserved.
 fn extrude_shells(surface: Surface, layers: int = 8, thickness: float = 0.02, cutoff_start: float = -1.0, cutoff_end: float = -1.0, alpha_mode: string = "", ao_start: float = 1.0, ao_end: float = 1.0, normal_transfer: float = 0.0, bias: vec3 = (x: 0.0, y: 0.0, z: 0.0), flip_winding: bool = false, name_prefix: string = "shell", prune_threshold: float = 0.0, thickness_map: fn(vec3, vec3) -> float = false, deform: fn(vec3, vec3, (u: float, v: float), float, float) -> () = false) -> Surface
+/// Returns a new list containing only the elements of `list` for which `predicate(item)` returns `true`.
+fn filter(list: [any], predicate: fn(any) -> bool) -> [any]
 fn floor(x: float) -> float
 /// Reduces `list` from left to right starting from `init`, calling `step(acc, item)` for each element.
 fn fold(list: [any], init: any, step: fn(any, any) -> any) -> any
@@ -141,7 +143,10 @@ fn material(surface: Surface, roughness: float = 0.6, metallic: float = 0.0, nam
 /// Collapses all submeshes of `surface` into a single submesh (one GLB draw call/material)
 /// while preserving split vertices, seam normals, vertex attributes, and per-triangle `zone` tags.
 /// Keeps the first submesh's material and texture, overriding `name` when non-empty.
-fn merge_submeshes(surface: Surface, name: string = "") -> Surface
+/// When `weld_epsilon > 0`, coincident vertices within Euclidean distance `weld_epsilon` are
+/// welded together, degenerate triangles are dropped, and welded seam vertices receive smooth
+/// area-weighted normals averaged across all incident triangles.
+fn merge_submeshes(surface: Surface, name: string = "", weld_epsilon: float = 0.0) -> Surface
 /// Mirrors `surface` across the plane orthogonal to `axis` (`"x"`, `"y"`, or `"z"`),
 /// negating positions, normals, and tangents along that axis, negating tangent handedness,
 /// and flipping triangle winding to preserve outward-facing normals.
@@ -254,7 +259,11 @@ fn smooth_mesh(surface: Surface, iterations: int = 2, strength: float = 0.5, wei
 /// Supports isotropic `res` (scaled automatically by bounding-box aspect ratio), optional
 /// explicit `res_x`/`res_y`/`res_z` overrides, local `refine` boxes, `padding`, uniform `color`,
 /// and submesh `name`.
-fn smooth_union(surfaces: [Surface], blend: float = 0.03, res: int = 96, res_x: int = 0, res_y: int = 0, res_z: int = 0, padding: float = 0.0, refine: [(min: vec3, max: vec3, scale: int)] = [], color: rgb3 = (r: -1.0, g: -1.0, b: -1.0), name: string = "") -> Surface
+/// When `seam_band > 0`, runs a localized detail-preserving weld: triangles outside `seam_band`
+/// (or outside optional `region_min`..`region_max`) are preserved completely untouched with their
+/// original attributes/normals/UVs, while dual-contouring extracts the smooth `smin` fillet
+/// strictly inside the tight seam AABB and blends boundary normals smoothly into the kept meshes.
+fn smooth_union(surfaces: [Surface], blend: float = 0.03, res: int = 96, res_x: int = 0, res_y: int = 0, res_z: int = 0, padding: float = 0.0, refine: [(min: vec3, max: vec3, scale: int)] = [], color: rgb3 = (r: -1.0, g: -1.0, b: -1.0), name: string = "", seam_band: float = 0.0, region_min: vec3 = (x: 0.0, y: 0.0, z: 0.0), region_max: vec3 = (x: 0.0, y: 0.0, z: 0.0)) -> Surface
 fn snap_to(surface: Surface, point: vec3) -> frame
 /// Thickens open sheet surfaces along their vertex normals into closed solid shells
 /// with crisp-normal side walls and optional chamfered bevel rims along boundary edges.

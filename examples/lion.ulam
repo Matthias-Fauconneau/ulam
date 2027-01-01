@@ -66,7 +66,7 @@ fn place_head_surface(s: Surface) -> Surface {
         scale:    v3(HEAD_SCALE, HEAD_SCALE, HEAD_SCALE),
     ));
     origin_shift = sub3(add3(HEAD_ANCHOR, HEAD_SHIFT), scale3(HEAD_ANCHOR, HEAD_SCALE));
-    translate_surface(scaled, origin_shift)
+    translate(scaled, origin_shift)
 }
 
 // --- Local Helpers ---
@@ -1543,7 +1543,7 @@ fn lion_face_features(seed: int) -> Surface {
     inward = norm3(sub3(HEAD_LANDMARKS.cranium_center, ear_target));
     ear_hit = snap_to_sdf(sub3(ear_target, scale3(inward, 0.16)), inward, head_local_sdf);
     ear_anchor = add3(ear_hit.position, scale3(ear_hit.normal, -0.008));
-    ear_right = translate_surface(ear_tilted, ear_anchor);
+    ear_right = translate(ear_tilted, ear_anchor);
     ears_pair = combine([ear_right, mirror(ear_right, axis: "x")]);
 
     place_head_surface(combine([
