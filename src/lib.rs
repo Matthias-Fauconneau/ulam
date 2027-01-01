@@ -28,7 +28,6 @@ pub use cubic_path::CubicPath;
 pub use surface::Surface;
 
 use std::path::PathBuf;
-use chumsky::Parser as _;
 use parser::EmitParseError as _;
 use text::SourceMap;
 
@@ -102,7 +101,10 @@ impl Program {
 		let source_map = text::load_modules(&resolved)?;
 		let combined = source_map.combined().to_string();
 		// Validate parse + load_program up front so the builder closures below (which re-run the identical steps on the moved string) cannot fail.
-		let (program, parse_errors) = parser().parse(&combined).into_output_errors();
+		let (program, parse_errors, parse_warnings) = parser::parse(&combined);
+		for warning in &parse_warnings {
+			warning.emit(&source_map);
+		}
 		if !parse_errors.is_empty() {
 			for err in &parse_errors {
 				err.emit(&source_map);
@@ -122,9 +124,7 @@ impl Program {
 		let inner = ProgramInnerBuilder {
 			combined,
 			ast_builder: |combined: &String| {
-				parser()
-					.parse(combined)
-					.into_output_errors()
+				parser::parse(combined)
 					.0
 					.expect("parse validated above")
 			},
@@ -180,7 +180,10 @@ pub fn resolve_scene(
 	let resolved = text::resolve_input_paths(&input_paths)?;
 	let source_map = text::load_modules(&resolved)?;
 	let combined = source_map.combined().to_string();
-	let (program, parse_errors) = parser().parse(&combined).into_output_errors();
+	let (program, parse_errors, parse_warnings) = parser::parse(&combined);
+	for warning in &parse_warnings {
+		warning.emit(&source_map);
+	}
 	if !parse_errors.is_empty() {
 		for err in &parse_errors {
 			err.emit(&source_map);

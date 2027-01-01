@@ -1,11 +1,55 @@
 use crate::ast::{Spanned, *};
-use chumsky::{extra::Err, prelude::*};
+use chumsky::{
+	extra::{Full, SimpleState},
+	prelude::*,
+};
 pub use chumsky::Parser;
 
 use crate::text::SourceMap;
 use ariadne::{Color, Fmt, Label, Report, ReportKind, sources};
 use chumsky::error::Rich;
 use chumsky::span::SimpleSpan;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParseWarning {
+	pub span: SimpleSpan<usize>,
+	pub message: String,
+}
+
+impl ParseWarning {
+	pub fn emit(&self, source_map: &SourceMap) {
+		let loc = source_map.resolve(self.span.into_range());
+		Report::build(ReportKind::Warning, loc.clone())
+			.with_code("W0001")
+			.with_message(&self.message)
+			.with_label(
+				Label::new(loc)
+					.with_message(format!("{}", self.message.as_str().fg(Color::Yellow)))
+					.with_color(Color::Yellow),
+			)
+			.with_help(format!(
+				"Add a `{}` to terminate this statement.",
+				";".fg(Color::Yellow)
+			))
+			.finish()
+			.eprint(sources(source_map.sources()))
+			.unwrap();
+	}
+}
+
+pub type ParserExtra<'t> = Full<Rich<'t, char>, SimpleState<Vec<ParseWarning>>, ()>;
+
+pub fn parse<'t>(
+	src: &'t str,
+) -> (
+	Option<Program<'t>>,
+	Vec<Rich<'t, char, SimpleSpan<usize>>>,
+	Vec<ParseWarning>,
+) {
+	let mut state = SimpleState(Vec::new());
+	let (program, errors) = parser().parse_with_state(src, &mut state).into_output_errors();
+	(program, errors, state.0)
+}
 
 pub trait EmitParseError {
 	fn emit(&self, source_map: &SourceMap);
@@ -34,7 +78,7 @@ impl<'a> EmitParseError for Rich<'a, char, SimpleSpan<usize>> {
 	}
 }
 
-pub fn parser<'t>() -> impl Parser<'t, &'t str, Program<'t>, Err<Rich<'t, char>>> {
+pub fn parser<'t>() -> impl Parser<'t, &'t str, Program<'t>, ParserExtra<'t>> {
 	let comment = just("--")
 		.or(just("//"))
 		.or(just("#"))
@@ -42,6 +86,25 @@ pub fn parser<'t>() -> impl Parser<'t, &'t str, Program<'t>, Err<Rich<'t, char>>
 		.ignored();
 
 	let ws = choice((text::whitespace().at_least(1).ignored(), comment)).repeated().ignored();
+
+	let semi_or_warn = |context: &'static str| {
+		ws.clone()
+			.ignore_then(just(';'))
+			.padded_by(ws.clone())
+			.ignored()
+			.or(empty()
+				.map_with(move |_, extra: &mut chumsky::input::MapExtra<'_, '_, &'t str, ParserExtra<'t>>| {
+					let span = extra.span();
+					let warnings = &mut extra.state().0;
+					if warnings.last().map(|w| w.span) != Some(span) {
+						warnings.push(ParseWarning {
+							span,
+							message: format!("missing semicolon after {context}"),
+						});
+					}
+				})
+				.then_ignore(ws.clone()))
+	};
 
 	let id = text::ident();
 
@@ -55,7 +118,7 @@ pub fn parser<'t>() -> impl Parser<'t, &'t str, Program<'t>, Err<Rich<'t, char>>
 	}
 
 	let ty = recursive(
-		|ty: Recursive<chumsky::recursive::Direct<'t, '_, &'t str, Type, Err<Rich<'t, char>>>>| {
+		|ty: Recursive<chumsky::recursive::Direct<'t, '_, &'t str, Type, ParserExtra<'t>>>| {
 			let fn_type = just("fn")
 				.padded()
 				.ignore_then(
@@ -129,12 +192,34 @@ pub fn parser<'t>() -> impl Parser<'t, &'t str, Program<'t>, Err<Rich<'t, char>>
 	let expr = recursive(|expr| {
 		let binding = id
 			.padded_by(ws)
-			.then_ignore(just('='))
-			.then(expr.clone().padded_by(ws))
-			.then_ignore(just(';'))
-			.map(|(name, expr)| Statement::Binding { name, expr });
+			.then_ignore(just('=').padded_by(ws))
+			.then(expr.clone())
+			.then(semi_or_warn("binding"))
+			.map(|((name, expr), _)| Statement::Binding { name, expr });
 
-		let expr_stmt = expr.clone().padded_by(ws).then_ignore(just(';')).map(Statement::Expr);
+		let expr_stmt = ws
+			.ignore_then(expr.clone())
+			.then(
+				ws.ignore_then(just(';'))
+					.padded_by(ws)
+					.ignored()
+					.or(ws
+						.ignore_then(none_of("}"))
+						.rewind()
+						.ignored()
+						.map_with(move |_, extra: &mut chumsky::input::MapExtra<'_, '_, &'t str, ParserExtra<'t>>| {
+							let span = extra.span();
+							let warnings = &mut extra.state().0;
+							if warnings.last().map(|w| w.span) != Some(span) {
+								warnings.push(ParseWarning {
+									span,
+									message: "missing semicolon after expression statement".to_string(),
+								});
+							}
+						})
+						.then_ignore(ws)),
+			)
+			.map(|(expr, _)| Statement::Expr(expr));
 
 		let stmt = choice((binding, expr_stmt));
 
@@ -536,15 +621,36 @@ pub fn parser<'t>() -> impl Parser<'t, &'t str, Program<'t>, Err<Rich<'t, char>>
 		.ignore_then(expr.clone())
 		.then_ignore(just(';').padded_by(ws).or_not());
 
-	// FIXME: factorize
 	let binding = id
 		.padded_by(ws)
-		.then_ignore(just('='))
-		.then(expr.clone().padded_by(ws))
-		.then_ignore(just(';'))
-		.map(|(name, expr)| Statement::Binding { name, expr });
+		.then_ignore(just('=').padded_by(ws))
+		.then(expr.clone())
+		.then(semi_or_warn("binding"))
+		.map(|((name, expr), _)| Statement::Binding { name, expr });
 
-	let expr_stmt = expr.clone().padded_by(ws).then_ignore(just(';')).map(Statement::Expr);
+	let expr_stmt = ws
+		.ignore_then(expr.clone())
+		.then(
+			ws.ignore_then(just(';'))
+				.padded_by(ws)
+				.ignored()
+				.or(ws
+					.ignore_then(none_of("}"))
+					.rewind()
+					.ignored()
+					.map_with(move |_, extra: &mut chumsky::input::MapExtra<'_, '_, &'t str, ParserExtra<'t>>| {
+						let span = extra.span();
+						let warnings = &mut extra.state().0;
+						if warnings.last().map(|w| w.span) != Some(span) {
+							warnings.push(ParseWarning {
+								span,
+								message: "missing semicolon after expression statement".to_string(),
+							});
+						}
+					})
+					.then_ignore(ws)),
+		)
+		.map(|(expr, _)| Statement::Expr(expr));
 
 	let stmt = choice((binding, expr_stmt));
 
@@ -591,8 +697,8 @@ pub fn parser<'t>() -> impl Parser<'t, &'t str, Program<'t>, Err<Rich<'t, char>>
 		.ignore_then(id.map_with(span!()))
 		.then_ignore(just('=').padded_by(ws))
 		.then(ty.clone().map_with(span!()))
-		.then_ignore(just(';').padded_by(ws))
-		.map(|(name, target)| Item::TypeAlias { name, target });
+		.then(semi_or_warn("type alias"))
+		.map(|((name, target), _)| Item::TypeAlias { name, target });
 
 	choice((const_item, fn_item, type_alias))
 		.map_with(span!())
@@ -601,4 +707,103 @@ pub fn parser<'t>() -> impl Parser<'t, &'t str, Program<'t>, Err<Rich<'t, char>>
 		.padded_by(ws)
 		.then_ignore(end())
 		.map_with(|items, e| Program { items, span: e.span() })
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn valid_semicolons_emit_no_warnings() {
+		let src = r#"
+type Num = float;
+fn main() -> float {
+	a = 1.0;
+	b = 2.0;
+	a + b
+}
+"#;
+		let (program, errors, warnings) = parse(src);
+		assert!(program.is_some(), "expected program");
+		assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+		assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+	}
+
+	#[test]
+	fn missing_semicolons_in_block_warn_and_recover() {
+		let src = r#"
+fn main() -> float {
+	a = 1.0
+	b = 2.0
+	a + b
+}
+"#;
+		let (program, errors, warnings) = parse(src);
+		let program = program.expect("expected recovered program");
+		assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+		assert_eq!(warnings.len(), 2, "expected 2 warnings, got: {warnings:?}");
+		assert!(warnings.iter().all(|w| w.message.contains("missing semicolon")));
+		assert_eq!(program.items.len(), 1);
+	}
+
+	#[test]
+	fn missing_semicolon_on_expr_statement_warns_not_tail() {
+		let src = r#"
+fn side(x: int) -> int = x;
+fn main() -> int {
+	side(1)
+	side(2)
+	side(3)
+}
+"#;
+		let (program, errors, warnings) = parse(src);
+		assert!(program.is_some(), "expected recovered program");
+		assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+		assert_eq!(warnings.len(), 2, "expected 2 warnings (not on tail), got: {warnings:?}");
+	}
+
+	#[test]
+	fn missing_semicolon_on_type_alias_warns_and_recovers() {
+		let src = r#"
+type Num = float
+fn main() -> Num = 1.0
+"#;
+		let (program, errors, warnings) = parse(src);
+		let program = program.expect("expected recovered program");
+		assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+		assert_eq!(warnings.len(), 1, "expected 1 warning, got: {warnings:?}");
+		assert!(warnings[0].message.contains("type alias"));
+		assert_eq!(program.items.len(), 2);
+	}
+
+	#[test]
+	fn nested_block_missing_semicolons_recover() {
+		let src = r#"
+fn main() -> int {
+	x = {
+		a = 1
+		b = 2
+		a + b
+	}
+	y = x + 1
+	y
+}
+"#;
+		let (program, errors, warnings) = parse(src);
+		assert!(program.is_some(), "expected recovered program");
+		assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+		assert_eq!(warnings.len(), 4, "expected 4 warnings, got: {warnings:?}");
+	}
+
+	#[test]
+	fn missing_tail_expression_still_errors() {
+		let src = r#"
+fn main() -> int {
+	a = 1;
+}
+"#;
+		let (program, errors, _warnings) = parse(src);
+		assert!(program.is_none());
+		assert!(!errors.is_empty(), "expected hard parse error for missing tail expression");
+	}
 }

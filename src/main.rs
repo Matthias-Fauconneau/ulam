@@ -14,7 +14,7 @@ use std::{
 	path::{Path, PathBuf},
 	process::ExitCode,
 };
-use parser::{Parser, EmitParseError};
+use parser::EmitParseError;
 use eval::Environment;
 use builtins::register_std_builtins;
 
@@ -84,7 +84,11 @@ fn main() -> ExitCode {
 		return ExitCode::SUCCESS;
 	}
 
-	let (program, parse_errors) = parser::parser().parse(source_map.combined()).into_output_errors();
+	let (program, parse_errors, parse_warnings) = parser::parse(source_map.combined());
+
+	for warning in &parse_warnings {
+		warning.emit(&source_map);
+	}
 
 	if !parse_errors.is_empty() {
 		for err in parse_errors {

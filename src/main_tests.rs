@@ -125,7 +125,7 @@ use std::fs;
 	where
 		F: FnOnce(Value<'_>),
 	{
-		let (program, errors) = parser::parser().parse(src).into_output_errors();
+		let (program, errors, _warnings) = parser::parse(src);
 		assert!(errors.is_empty(), "Unexpected parse errors: {:?}", errors);
 		let program = program.unwrap();
 
@@ -251,7 +251,7 @@ use std::fs;
 			"fn add_one(x: int) -> int = x + 1\n// end of mod1\nfn main(seed: int) -> int = add_one(seed)"
 		);
 
-		let (program, errors) = parser::parser().parse(source_map.combined()).into_output_errors();
+		let (program, errors, _warnings) = parser::parse(source_map.combined());
 		assert!(errors.is_empty(), "Unexpected parse errors: {:?}", errors);
 		let program = program.unwrap();
 
