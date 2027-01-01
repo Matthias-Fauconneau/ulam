@@ -232,6 +232,159 @@ impl<'t> Type<'t> {
 }
 
 impl<'t> TypeError<'t> {
+	/// Returns the primary source span associated with this error.
+	pub fn primary_span(&self) -> Span {
+		match self {
+			TypeError::Mismatch { actual, .. } => actual.span,
+			TypeError::UndefinedVariable { span, .. } => *span,
+			TypeError::UnresolvedAlias { span, .. } => *span,
+			TypeError::DuplicateAlias { duplicate_span, .. } => *duplicate_span,
+			TypeError::CyclicAlias { span, .. } => *span,
+			TypeError::MissingField { field_span, .. } => *field_span,
+			TypeError::NotARecord { access_span, .. } => *access_span,
+			TypeError::NotCallable { call_span, .. } => *call_span,
+			TypeError::ArityMismatch { call_span, .. } => *call_span,
+			TypeError::MissingArgument { call_span, .. } => *call_span,
+			TypeError::UnexpectedArgument { span, .. } => *span,
+			TypeError::DuplicateArgument { duplicate_span, .. } => *duplicate_span,
+			TypeError::PositionalAfterNamedArgument { positional_span, .. } => *positional_span,
+			TypeError::UnexpectedNamedArgument { name, .. } => name.span,
+			TypeError::InvalidUnaryOp { span, .. } => *span,
+			TypeError::InvalidBinaryOp { span, .. } => *span,
+			TypeError::NotIterable { span, .. } => *span,
+			TypeError::NotIndexable { index_span, .. } => *index_span,
+			TypeError::IndexOutOfBounds { index_span, .. } => *index_span,
+			TypeError::JitCompileError { span, .. } => *span,
+			TypeError::IoError { span, .. } => *span,
+		}
+	}
+
+	/// Returns a concise, single-line human-readable error message.
+	pub fn summary(&self) -> String {
+		match self {
+			TypeError::Mismatch { expected, actual } => {
+				format!(
+					"Type mismatch: expected `{}`, found `{}`",
+					expected.inner, actual.inner
+				)
+			}
+			TypeError::UndefinedVariable { name, similar, .. } => {
+				if let Some(suggestion) = similar {
+					format!("Undefined variable `{name}` (did you mean `{suggestion}`?)")
+				} else {
+					format!("Undefined variable `{name}`")
+				}
+			}
+			TypeError::UnresolvedAlias { alias, .. } => format!("Unresolved type alias `{alias}`"),
+			TypeError::DuplicateAlias { alias, .. } => format!("Duplicate type alias `{alias}`"),
+			TypeError::CyclicAlias { alias, cycle_path, .. } => {
+				format!("Cyclic type alias `{alias}`: {}", cycle_path.join(" -> "))
+			}
+			TypeError::MissingField {
+				field_name, similar, ..
+			} => {
+				if let Some(suggestion) = similar {
+					format!("Missing field `{field_name}` (did you mean `{suggestion}`?)")
+				} else {
+					format!("Missing field `{field_name}`")
+				}
+			}
+			TypeError::NotARecord { actual_type, .. } => {
+				format!("Expected a record, found `{}`", actual_type.inner)
+			}
+			TypeError::NotCallable { actual_type, .. } => {
+				format!("Value of type `{}` is not callable", actual_type.inner)
+			}
+			TypeError::ArityMismatch {
+				min_expected,
+				max_expected,
+				actual,
+				..
+			} => {
+				if min_expected == max_expected {
+					format!("Expected {min_expected} argument(s), got {actual}")
+				} else {
+					format!("Expected {min_expected}..={max_expected} argument(s), got {actual}")
+				}
+			}
+			TypeError::MissingArgument {
+				name,
+				expected_type,
+				..
+			} => format!("Missing required argument `{name}: {expected_type}`"),
+			TypeError::UnexpectedArgument {
+				name, similar, ..
+			} => match (name, similar) {
+				(Some(arg), Some(suggestion)) => {
+					format!("Unexpected argument `{arg}` (did you mean `{suggestion}`?)")
+				}
+				(Some(arg), None) => format!("Unexpected argument `{arg}`"),
+				(None, _) => "Unexpected positional argument".to_string(),
+			},
+			TypeError::DuplicateArgument { parameter_name, .. } => {
+				format!("Duplicate argument `{parameter_name}`")
+			}
+			TypeError::PositionalAfterNamedArgument { named_name, .. } => {
+				format!("Positional argument after named argument `{named_name}`")
+			}
+			TypeError::UnexpectedNamedArgument { name, similar, .. } => {
+				if let Some(suggestion) = similar {
+					format!("Unknown argument `{}` (did you mean `{suggestion}`?)", name.inner)
+				} else {
+					format!("Unknown argument `{}`", name.inner)
+				}
+			}
+			TypeError::InvalidUnaryOp {
+				op, operand_type, ..
+			} => format!("Cannot apply `{op:?}` to `{}`", operand_type.inner),
+			TypeError::InvalidBinaryOp { op, lhs, rhs, .. } => {
+				format!("Cannot apply `{op:?}` to `{}` and `{}`", lhs.inner, rhs.inner)
+			}
+			TypeError::NotIterable { actual_type, .. } => {
+				format!("Value of type `{}` is not iterable", actual_type.inner)
+			}
+			TypeError::NotIndexable { base_type, .. } => {
+				format!("Value of type `{}` is not indexable", base_type.inner)
+			}
+			TypeError::IndexOutOfBounds { index, len, .. } => {
+				format!("Index {index} out of bounds for length {len}")
+			}
+			TypeError::JitCompileError {
+				context, reason, ..
+			} => format!("Shader callback in `{context}` failed to JIT-compile: {reason}"),
+			TypeError::IoError { message, .. } => message.clone(),
+		}
+	}
+
+	/// Formats this error as `file:line:col: message` (plus the offending source line).
+	pub fn format_diagnostic(&self, source_map: &SourceMap) -> String {
+		let span = self.primary_span();
+		let (file_name, local_range) = source_map.resolve(span.into_range());
+		let file_content = source_map
+			.files()
+			.iter()
+			.find(|file| file.id == file_name)
+			.map(|file| file.content.as_str())
+			.unwrap_or("");
+		let byte_offset = local_range.start.min(file_content.len());
+		let prefix = &file_content[..byte_offset];
+		let line_number = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+		let column_number = prefix
+			.rfind('\n')
+			.map_or(byte_offset + 1, |idx| byte_offset - idx);
+		let line_text = file_content
+			.lines()
+			.nth(line_number.saturating_sub(1))
+			.unwrap_or("")
+			.trim_end();
+		let message = self.summary();
+		if line_text.is_empty() {
+			format!("{file_name}:{line_number}:{column_number}: {message}")
+		} else {
+			format!("{file_name}:{line_number}:{column_number}: {message}\n  {line_text}")
+		}
+	}
+
 	pub fn emit(&self, source_map: &SourceMap) {
 		macro_rules! loc {
 			($span:expr) => {
