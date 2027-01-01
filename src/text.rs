@@ -134,6 +134,67 @@ fn parse_shebang_modules(first_line: &str) -> Option<Vec<&str>> {
 	if modules.is_empty() { None } else { Some(modules) }
 }
 
+/// Rewrites matching module tokens in an `ulam` first-line `#!` shebang,
+/// preserving whitespace and line endings. Non-ulam shebangs are unchanged.
+pub fn rename_shebang_module_reference(source: &str, old_name: &str, new_name: &str) -> String {
+	let Some(old_file_name) = Path::new(old_name.trim()).file_name().and_then(|name| name.to_str()) else {
+		return source.to_string();
+	};
+	let Some(new_file_name) = Path::new(new_name.trim()).file_name().and_then(|name| name.to_str()) else {
+		return source.to_string();
+	};
+	if old_file_name == new_file_name {
+		return source.to_string();
+	}
+
+	let line_end = source
+		.find('\n')
+		.map(|index| {
+			if index > 0 && source.as_bytes()[index - 1] == b'\r' { index - 1 } else { index }
+		})
+		.unwrap_or(source.len());
+	let first_line = &source[..line_end];
+	if parse_shebang_modules(first_line).is_none() {
+		return source.to_string();
+	}
+
+	let mut rewritten = String::with_capacity(first_line.len());
+	let mut token_start = None;
+	for (index, ch) in first_line.char_indices() {
+		if ch.is_whitespace() {
+			if let Some(start) = token_start.take() {
+				rewrite_shebang_token(&mut rewritten, &first_line[start..index], old_file_name, new_file_name);
+			}
+			rewritten.push(ch);
+		} else if token_start.is_none() {
+			token_start = Some(index);
+		}
+	}
+	if let Some(start) = token_start {
+		rewrite_shebang_token(&mut rewritten, &first_line[start..], old_file_name, new_file_name);
+	}
+
+	if rewritten == first_line {
+		return source.to_string();
+	}
+	rewritten.push_str(&source[line_end..]);
+	rewritten
+}
+
+fn rewrite_shebang_token(output: &mut String, token: &str, old_file_name: &str, new_file_name: &str) {
+	let path = Path::new(token);
+	if path.file_name().and_then(|name| name.to_str()) != Some(old_file_name) {
+		output.push_str(token);
+		return;
+	}
+	match path.parent() {
+		Some(parent) if !parent.as_os_str().is_empty() => {
+			output.push_str(&parent.join(new_file_name).to_string_lossy());
+		},
+		_ => output.push_str(new_file_name),
+	}
+}
+
 pub fn expand_shebang_dependencies(path: &Path) -> std::result::Result<Vec<PathBuf>, String> {
 	let display = path.to_string_lossy();
 	match is_text_file(path) {
@@ -269,5 +330,36 @@ mod tests {
 
 		assert_eq!(map.resolve(0..2), ("main.ulam".to_string(), 0..2));
 		assert_eq!(map.resolve(13..13), ("main.ulam".to_string(), 13..13));
+	}
+
+	#[test]
+	fn test_rename_shebang_module_reference() {
+		let source = "#!/usr/bin/env -S ulam common.ulam old_model.ulam\nfn main() {}\n";
+		assert_eq!(
+			rename_shebang_module_reference(source, "old_model.ulam", "new_model.ulam"),
+			"#!/usr/bin/env -S ulam common.ulam new_model.ulam\nfn main() {}\n"
+		);
+
+		let spaced = concat!(
+			"#!/usr/bin/env -S ulam  common.ulam   subdir/old_model.ulam ",
+			"old_model.ulam\r\nfn main() {}\r\n"
+		);
+		assert_eq!(
+			rename_shebang_module_reference(spaced, "/tmp/old_model.ulam", "new_model.ulam"),
+			concat!(
+				"#!/usr/bin/env -S ulam  common.ulam   subdir/new_model.ulam ",
+				"new_model.ulam\r\nfn main() {}\r\n"
+			)
+		);
+
+		assert_eq!(rename_shebang_module_reference(source, "other.ulam", "new.ulam"), source);
+		assert_eq!(
+			rename_shebang_module_reference("#!/bin/sh\nold_model.ulam\n", "old_model.ulam", "new.ulam"),
+			"#!/bin/sh\nold_model.ulam\n"
+		);
+		assert_eq!(
+			rename_shebang_module_reference("// no shebang\nold_model.ulam\n", "old_model.ulam", "new.ulam"),
+			"// no shebang\nold_model.ulam\n"
+		);
 	}
 }

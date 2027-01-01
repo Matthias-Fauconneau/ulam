@@ -23,7 +23,7 @@ pub mod analysis;
 
 pub use ast::*;
 pub use parser::parser;
-pub use text::{expand_shebang_dependencies, load_modules, resolve_input_paths};
+pub use text::{expand_shebang_dependencies, load_modules, rename_shebang_module_reference, resolve_input_paths};
 pub use cubic_path::CubicPath;
 pub use surface::Surface;
 
