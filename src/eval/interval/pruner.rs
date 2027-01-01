@@ -67,6 +67,30 @@ fn sval_to_expr<'t>(ty: &JType<'t>, flat: &[SVal], offset: &mut usize) -> Option
 	}
 }
 
+fn block_has_bindings(block: &Block<'_>) -> bool {
+	block.statements.iter().any(|stmt| match stmt {
+		Statement::Binding { .. } => true,
+		Statement::Expr(expr) => expr_has_bindings(expr),
+	}) || expr_has_bindings(&block.tail_expression)
+}
+
+fn expr_has_bindings(expr: &Spanned<Expr<'_>>) -> bool {
+	match &expr.inner {
+		Expr::Bool(_) | Expr::Integer(_) | Expr::Float(_) | Expr::String(_) | Expr::Ident(_) | Expr::Closure { .. } => false,
+		Expr::List(items) => items.iter().any(expr_has_bindings),
+		Expr::Record(fields) => fields.iter().any(|(_, val)| expr_has_bindings(val)),
+		Expr::Unary { operand, .. } => expr_has_bindings(operand),
+		Expr::Binary { lhs, rhs, .. } => expr_has_bindings(lhs) || expr_has_bindings(rhs),
+		Expr::FieldAccess { base, .. } => expr_has_bindings(base),
+		Expr::Index { base, index } => expr_has_bindings(base) || expr_has_bindings(index),
+		Expr::Call { callee, args } => expr_has_bindings(callee) || args.iter().any(|arg| expr_has_bindings(&arg.expr)),
+		Expr::If { cond, then_branch, else_branch } => {
+			expr_has_bindings(cond) || block_has_bindings(&then_branch.inner) || block_has_bindings(&else_branch.inner)
+		},
+		Expr::Block(block) => block_has_bindings(block),
+	}
+}
+
 fn collect_free_idents<'t>(expr: &Spanned<Expr<'t>>, bound: &mut HashSet<&'t str>, out: &mut HashSet<&'t str>) {
 	match &expr.inner {
 		Expr::Bool(_) | Expr::Integer(_) | Expr::Float(_) | Expr::String(_) => {},
@@ -750,10 +774,11 @@ impl<'a, 't> Pruner<'a, 't> {
 						}
 						kept_stmts.reverse();
 						// Only replace the call with the pruned body if no parameter bindings
-						// are needed (or if the pruned body is a single parameter ident, which
-						// substitutes directly to that argument). This avoids wrapping inlined
-						// callees in `Expr::Block`, whose bindings leak into enclosing scopes.
-						if kept_stmts.is_empty() {
+						// are needed and the pruned body itself introduces no local bindings
+						// (or if the pruned body is a single parameter ident, which substitutes
+						// directly to that argument). This avoids splicing callee blocks whose
+						// bindings would leak into and overwrite enclosing scopes.
+						if kept_stmts.is_empty() && !expr_has_bindings(&pruned_body) {
 							return (ret_av, pruned_body);
 						}
 						if let Expr::Ident(ret_ident) = pruned_body.inner {

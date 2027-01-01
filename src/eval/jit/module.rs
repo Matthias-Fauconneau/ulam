@@ -262,7 +262,9 @@ pub(crate) fn compile_multi_module<'t>(
 					inline_stack: Vec::new(),
 				};
 				let r = codegen.gen_function(info, false, &mut module);
-				codegen.fb.finalize(module.isa().frontend_config());
+				if r.is_some() {
+					codegen.fb.finalize(module.isa().frontend_config());
+				}
 				r
 			};
 			result?;
@@ -415,7 +417,9 @@ pub(crate) fn compile_module_with_opt<'t>(
 					inline_stack: Vec::new(),
 				};
 				let r = codegen.gen_function(info, is_entry, &mut module);
-				codegen.fb.finalize(module.isa().frontend_config());
+				if r.is_some() {
+					codegen.fb.finalize(module.isa().frontend_config());
+				}
 				r
 			};
 			if result.is_none() && trace_jit_enabled() {
@@ -593,7 +597,9 @@ pub(super) fn compile_module_batch<'t>(
 					inline_stack: Vec::new(),
 				};
 				let r = codegen.gen_function(info, is_entry, &mut module);
-				codegen.fb.finalize(module.isa().frontend_config());
+				if r.is_some() {
+					codegen.fb.finalize(module.isa().frontend_config());
+				}
 				r
 			};
 			let actual_ret = result?;
