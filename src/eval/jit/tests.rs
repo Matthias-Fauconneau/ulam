@@ -485,3 +485,102 @@ fn make_loop(start: int, stop: int, closed: bool) -> Loop {
 		let (jit, interp) = eval_closure_pair(&program, "make_fn", p);
 		assert!((jit - interp).abs() < 1e-5, "jit={jit} interp={interp}");
 	}
+
+	#[test]
+	fn test_standalone_ident_rejected() {
+		let src = r#"
+			fn main() -> float {
+				foo bar = 1.0;
+				bar
+			}
+		"#;
+		let (_, errors, _) = crate::parser::parse(src);
+		assert!(!errors.is_empty(), "expected standalone identifier to fail to parse");
+	}
+
+	#[test]
+	fn test_undefined_variable_errors_before_jit() {
+		let src = r#"
+			fn make_field() -> fn(float, float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+				fn(u: float, v: float) -> (position: (x: float, y: float, z: float), color: (r: float, g: float, b: float)) {
+					x = u + missing_ident;
+					(position: (x: x, y: v, z: 0.0), color: (r: 1.0, g: 0.0, b: 0.0))
+				}
+			}
+		"#;
+		let (program, errors, _) = crate::parser::parse(src);
+		assert!(errors.is_empty(), "parse errors: {:?}", errors);
+		let program = program.expect("program");
+		let mut env = Environment::new_root();
+		register_std_builtins(&mut env);
+		env.load_program(&program).expect("load_program");
+		let closure = env.invoke_entry("make_field", program.span, &[]).expect("entry");
+		let err = check_closure_undefined_vars(&closure).expect_err("expected undefined variable error");
+		assert!(
+			matches!(err, crate::eval::error::TypeError::UndefinedVariable { name: "missing_ident", .. }),
+			"expected UndefinedVariable, got {err:?}"
+		);
+	}
+
+	#[test]
+	fn test_feathered_crocodile_var_and_autocombine() {
+		let common = include_str!("../../../examples/common.ulam");
+		let crocodile = r#"
+fn main(seed: int) -> Surface {
+    gridmesh(res_u: 8, res_v: 4, field: fn(u: float, v: float) -> Vertex {
+        var theta = u * 2.0 * pi;
+        var phi = v * pi;
+        var sp = sin(phi);
+        var cp = cos(phi);
+        var x = sp * cos(theta) * 2.0;
+        var y = cp * 0.8;
+        var z = sp * sin(theta) * 0.8;
+        (
+            position: v3(x, y, z),
+            color: rgb(0.2, 0.4, 0.2),
+        )
+    }) |> material(roughness: 0.7, metallic: 0.1)
+
+    gridmesh(res_u: 6, res_v: 4, field: fn(u: float, v: float) -> Vertex {
+        var theta = u * 2.0 * pi;
+        var phi = v * pi;
+        var sp = sin(phi);
+        var cp = cos(phi);
+        var x = sp * cos(theta) * 0.6 + 2.5;
+        var y = cp * 0.5;
+        var z = sp * sin(theta) * 0.4;
+        (
+            position: v3(x, y, z),
+            color: rgb(0.25, 0.45, 0.25),
+        )
+    }) |> material(roughness: 0.7, metallic: 0.1)
+}
+"#;
+		let combined = format!("{common}\n{crocodile}");
+		let (program, errors, warnings) = crate::parser::parse(&combined);
+		assert!(errors.is_empty(), "parse errors: {:?}", errors);
+		assert!(
+			warnings.iter().any(|w| w.message.contains("var")),
+			"expected warning about `var` keyword, got: {warnings:?}"
+		);
+		let program = program.expect("program");
+		let mut env = Environment::new_root();
+		register_std_builtins(&mut env);
+		env.load_program(&program).expect("load_program");
+		let args = vec![EvaluatedArg {
+			name: Some(crate::ast::span::nospan("seed")),
+			value: crate::ast::span::nospan(Value::Integer(1)),
+			span: program.span,
+		}];
+		let result = env.invoke_entry("main", program.span, &args).expect("main should succeed");
+		let Value::Surface(surface) = result else {
+			panic!("expected Surface, got {:?}", result.type_name());
+		};
+		// 8x4x2 = 64 tris for body + 6x4x2 = 48 tris for head = 112 tris combined
+		assert_eq!(
+			surface.triangle_count(),
+			112,
+			"expected auto-combined surface with 112 triangles (64 + 48), got {}",
+			surface.triangle_count()
+		);
+	}

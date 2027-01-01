@@ -226,6 +226,137 @@ impl<'t> Walker<'t> {
 	}
 }
 
+pub(crate) fn check_closure_undefined_vars<'t>(
+	callee: &Value<'t>,
+) -> Result<(), crate::eval::error::TypeError<'t>> {
+	fn check_expr<'t>(
+		expr: &Spanned<Expr<'t>>,
+		bound: &mut HashSet<&'t str>,
+		captured: &Environment<'t>,
+		visited: &mut HashSet<usize>,
+	) -> Result<(), crate::eval::error::TypeError<'t>> {
+		match &expr.inner {
+			Expr::Ident(name) => {
+				if !bound.contains(name) && captured.get(name).is_none() {
+					return Err(crate::eval::error::TypeError::UndefinedVariable {
+						name,
+						span: expr.span,
+						similar: None,
+						available: Vec::new(),
+					});
+				}
+			},
+			Expr::Call { callee, args } => {
+				if let Expr::Ident(name) = &callee.inner {
+					if !bound.contains(name) {
+						match captured.get(name) {
+							None => {
+								return Err(crate::eval::error::TypeError::UndefinedVariable {
+									name,
+									span: callee.span,
+									similar: None,
+									available: Vec::new(),
+								});
+							},
+							Some(val) => {
+								if let Value::Function {
+									parameters,
+									body,
+									captured_env,
+									..
+								} = &val.inner
+								{
+									let key = Rc::as_ptr(body) as usize;
+									if visited.insert(key) {
+										let mut fn_bound: HashSet<&'t str> =
+											parameters.iter().map(|p| p.name.inner).collect();
+										check_expr(body, &mut fn_bound, captured_env, visited)?;
+									}
+								}
+							},
+						}
+					}
+				} else {
+					check_expr(callee, bound, captured, visited)?;
+				}
+				for arg in args {
+					check_expr(&arg.expr, bound, captured, visited)?;
+				}
+			},
+			Expr::Block(block) => check_block(block, bound, captured, visited)?,
+			Expr::If { cond, then_branch, else_branch } => {
+				check_expr(cond, bound, captured, visited)?;
+				check_block(&then_branch.inner, bound, captured, visited)?;
+				check_block(&else_branch.inner, bound, captured, visited)?;
+			},
+			Expr::Closure { parameters, body, .. } => {
+				let mut inner = bound.clone();
+				for p in parameters {
+					inner.insert(p.name.inner);
+				}
+				check_expr(body, &mut inner, captured, visited)?;
+			},
+			Expr::List(elements) => {
+				for element in elements {
+					check_expr(element, bound, captured, visited)?;
+				}
+			},
+			Expr::Record(fields) => {
+				for (_, field_expr) in fields {
+					check_expr(field_expr, bound, captured, visited)?;
+				}
+			},
+			Expr::Unary { operand, .. } => check_expr(operand, bound, captured, visited)?,
+			Expr::Binary { lhs, rhs, .. } => {
+				check_expr(lhs, bound, captured, visited)?;
+				check_expr(rhs, bound, captured, visited)?;
+			},
+			Expr::FieldAccess { base, .. } => check_expr(base, bound, captured, visited)?,
+			Expr::Index { base, index } => {
+				check_expr(base, bound, captured, visited)?;
+				check_expr(index, bound, captured, visited)?;
+			},
+			Expr::Bool(_) | Expr::Integer(_) | Expr::Float(_) | Expr::String(_) => {},
+		}
+		Ok(())
+	}
+
+	fn check_block<'t>(
+		block: &Block<'t>,
+		bound: &mut HashSet<&'t str>,
+		captured: &Environment<'t>,
+		visited: &mut HashSet<usize>,
+	) -> Result<(), crate::eval::error::TypeError<'t>> {
+		let mut inner = bound.clone();
+		for stmt in &block.statements {
+			match stmt {
+				Statement::Binding { name, expr } => {
+					check_expr(expr, &mut inner, captured, visited)?;
+					inner.insert(*name);
+				},
+				Statement::Expr(e) => {
+					check_expr(e, &mut inner, captured, visited)?;
+				},
+			}
+		}
+		check_expr(&block.tail_expression, &mut inner, captured, visited)
+	}
+
+	let Value::Function {
+		parameters,
+		body,
+		captured_env,
+		..
+	} = callee
+	else {
+		return Ok(());
+	};
+	let mut bound: HashSet<&'t str> = parameters.iter().map(|p| p.name.inner).collect();
+	let mut visited = HashSet::new();
+	visited.insert(Rc::as_ptr(body) as usize);
+	check_expr(body, &mut bound, captured_env, &mut visited)
+}
+
 /// Builds (but does not yet insert) the `FnInfo` for one function value,
 /// collecting its free scalar globals and callee names via `walker_out`.
 fn make_fn_info<'t>(

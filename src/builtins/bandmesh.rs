@@ -460,6 +460,9 @@ pub(super) fn register_bandmesh<'t>(env: &mut Environment<'t>) {
 				if !crate::eval::jit::disabled() {
 					let field_refs: Vec<&Value<'t>> =
 						parsed_bands.iter().map(|(field, ..)| field).collect();
+					for field_ref in &field_refs {
+						crate::eval::jit::check_closure_undefined_vars(field_ref)?;
+					}
 					let closures =
 						crate::eval::jit::compile_closures_checked(&field_refs).map_err(|reason| {
 							TypeError::JitCompileError {

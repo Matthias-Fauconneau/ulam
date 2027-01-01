@@ -220,6 +220,7 @@ pub(super) fn register_primitives<'t>(env: &mut Environment<'t>) {
 
 			let region_grid = crate::eval::interval::compile_sdf_regions(&eval_sdf, min, max, res_counts);
 			let compiled_sdf = if region_grid.is_none() && !crate::eval::jit::disabled() {
+				crate::eval::jit::check_closure_undefined_vars(&eval_sdf)?;
 				Some(crate::eval::jit::compile_closure_checked(&eval_sdf).map_err(|reason| {
 					TypeError::JitCompileError {
 						context: "sdf_mesh(eval_sdf)",

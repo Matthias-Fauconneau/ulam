@@ -583,6 +583,7 @@ pub(super) fn register_material_texture<'t>(env: &mut Environment<'t>) {
 			if let Some(shade_fn) = shade_value.as_ref() {
 				if (2..=7).contains(&shade_arity) && !crate::eval::jit::disabled() {
 					let compiled_opt = if shade_arity == 2 {
+						crate::eval::jit::check_closure_undefined_vars(shade_fn)?;
 						Some(crate::eval::jit::compile_closure_checked(shade_fn).map_err(|reason| {
 							TypeError::JitCompileError {
 								context: "bake(shade)",

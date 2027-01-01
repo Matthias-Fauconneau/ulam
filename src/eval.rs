@@ -260,16 +260,33 @@ impl<'t> Environment<'t> {
 	}
 
 	fn eval_block(&mut self, block: &Block<'t>) -> Result<'t> {
+		let mut surfaces: Vec<Rc<crate::surface::Surface>> = Vec::new();
 		// Blocks without bindings need no child scope: an empty child scope
 		// resolves identically to its parent, so evaluate in place and skip
 		// the scope allocation (branch bodies hit this constantly).
 		if block.statements.iter().all(|stmt| matches!(stmt, Statement::Expr(_))) {
 			for stmt in &block.statements {
 				if let Statement::Expr(e) = stmt {
-					self.eval_expr(e)?;
+					let value = self.eval_expr(e)?;
+					if let Value::Surface(surface) = value {
+						surfaces.push(surface);
+					}
 				}
 			}
-			return self.eval_expr(&block.tail_expression);
+			let tail = self.eval_expr(&block.tail_expression)?;
+			if !surfaces.is_empty() {
+				if let Value::Surface(tail_surface) = tail {
+					surfaces.push(tail_surface);
+					eprintln!(
+						"Warning: auto-combining {} Surface expressions in block",
+						surfaces.len()
+					);
+					return Ok(Value::Surface(Rc::new(crate::surface::Surface::combine(
+						surfaces.iter().map(|s| s.as_ref()),
+					))));
+				}
+			}
+			return Ok(tail);
 		}
 
 		let mut scope = self.enter_scope();
@@ -277,20 +294,32 @@ impl<'t> Environment<'t> {
 		for stmt in &block.statements {
 			match stmt {
 				Statement::Binding { name, expr } => {
-					let value = self.eval_expr(&expr)?;
-					self.bind(name, Spanned::new(value, expr.span));
+					let value = scope.eval_expr(expr)?;
+					scope.bind(name, Spanned::new(value, expr.span));
 				},
 				Statement::Expr(e) => {
-					self.eval_expr(&e)?;
+					let value = scope.eval_expr(e)?;
+					if let Value::Surface(surface) = value {
+						surfaces.push(surface);
+					}
 				},
 			}
 		}
 
-		if let Some(tail) = Some(&block.tail_expression) {
-			scope.eval_expr(tail)
-		} else {
-			Ok(Value::Record(Rc::new(vec![]))) // Empty record as unit
+		let tail = scope.eval_expr(&block.tail_expression)?;
+		if !surfaces.is_empty() {
+			if let Value::Surface(tail_surface) = tail {
+				surfaces.push(tail_surface);
+				eprintln!(
+					"Warning: auto-combining {} Surface expressions in block",
+					surfaces.len()
+				);
+				return Ok(Value::Surface(Rc::new(crate::surface::Surface::combine(
+					surfaces.iter().map(|s| s.as_ref()),
+				))));
+			}
 		}
+		Ok(tail)
 	}
 
 	fn eval_pipe(&mut self, lhs: &Spanned<Expr<'t>>, rhs: &Spanned<Expr<'t>>, span: Span) -> Result<'t> {

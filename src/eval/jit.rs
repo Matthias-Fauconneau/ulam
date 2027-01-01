@@ -175,7 +175,7 @@ mod tests;
 pub(crate) use bounds::extract_sdf_aabb;
 use bounds::first_vec3_param;
 use codegen::{CVal, CodeGen, GenResult};
-pub(crate) use collect::{FnInfo, collect_fn_inner};
+pub(crate) use collect::{FnInfo, check_closure_undefined_vars, collect_fn_inner};
 use collect::match_range_pipe_map_unbounded;
 pub(crate) use invoke::count_exprs_capped;
 pub use invoke::{CompiledClosure, compile_closure, compile_closure_checked, compile_closures_checked, try_invoke};

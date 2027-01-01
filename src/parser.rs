@@ -19,18 +19,21 @@ pub struct ParseWarning {
 impl ParseWarning {
 	pub fn emit(&self, source_map: &SourceMap) {
 		let loc = source_map.resolve(self.span.into_range());
-		Report::build(ReportKind::Warning, loc.clone())
+		let mut report = Report::build(ReportKind::Warning, loc.clone())
 			.with_code("W0001")
 			.with_message(&self.message)
 			.with_label(
 				Label::new(loc)
 					.with_message(format!("{}", self.message.as_str().fg(Color::Yellow)))
 					.with_color(Color::Yellow),
-			)
-			.with_help(format!(
+			);
+		if self.message.contains("semicolon") {
+			report = report.with_help(format!(
 				"Add a `{}` to terminate this statement.",
 				";".fg(Color::Yellow)
-			))
+			));
+		}
+		report
 			.finish()
 			.eprint(sources(source_map.sources()))
 			.unwrap();
@@ -190,36 +193,69 @@ pub fn parser<'t>() -> impl Parser<'t, &'t str, Program<'t>, ParserExtra<'t>> {
 	);
 
 	let expr = recursive(|expr| {
-		let binding = id
-			.padded_by(ws)
+		let optional_var = text::keyword("var")
+			.to(true)
+			.padded_by(ws.clone())
+			.or_not()
+			.map(|opt| opt.is_some());
+
+		let binding = optional_var
+			.then(id.padded_by(ws))
 			.then_ignore(just('=').padded_by(ws))
 			.then(expr.clone())
 			.then(semi_or_warn("binding"))
-			.map(|((name, expr), _)| Statement::Binding { name, expr });
+			.map_with(move |(((has_var, name), expr), _), extra: &mut chumsky::input::MapExtra<'_, '_, &'t str, ParserExtra<'t>>| {
+				if has_var {
+					let span = extra.span();
+					let warnings = &mut extra.state().0;
+					warnings.push(ParseWarning {
+						span,
+						message: "unnecessary `var` keyword in binding".to_string(),
+					});
+				}
+				Statement::Binding { name, expr }
+			});
 
 		let expr_stmt = ws
 			.ignore_then(expr.clone())
 			.then(
 				ws.ignore_then(just(';'))
 					.padded_by(ws)
-					.ignored()
+					.to(true)
 					.or(ws
 						.ignore_then(none_of("}"))
 						.rewind()
-						.ignored()
-						.map_with(move |_, extra: &mut chumsky::input::MapExtra<'_, '_, &'t str, ParserExtra<'t>>| {
-							let span = extra.span();
-							let warnings = &mut extra.state().0;
-							if warnings.last().map(|w| w.span) != Some(span) {
-								warnings.push(ParseWarning {
-									span,
-									message: "missing semicolon after expression statement".to_string(),
-								});
-							}
-						})
+						.to(false)
 						.then_ignore(ws)),
 			)
-			.map(|(expr, _)| Statement::Expr(expr));
+			.validate(|(expr, has_semi), extra: &mut chumsky::input::MapExtra<'_, '_, &'t str, ParserExtra<'t>>, emitter| {
+				let is_trivial_standalone = matches!(
+					expr.inner,
+					Expr::Ident(_) | Expr::Bool(_) | Expr::Integer(_) | Expr::Float(_) | Expr::String(_)
+				);
+				if !has_semi {
+					if is_trivial_standalone {
+						emitter.emit(Rich::custom(
+							expr.span,
+							"standalone expression statement is not allowed",
+						));
+					} else {
+						let warnings = &mut extra.state().0;
+						if warnings.last().map(|w| w.span) != Some(expr.span) {
+							warnings.push(ParseWarning {
+								span: expr.span,
+								message: "missing semicolon after expression statement".to_string(),
+							});
+						}
+					}
+				} else if is_trivial_standalone {
+					emitter.emit(Rich::custom(
+						expr.span,
+						"standalone expression statement is not allowed",
+					));
+				}
+				Statement::Expr(expr)
+			});
 
 		let stmt = choice((binding, expr_stmt));
 
@@ -621,36 +657,62 @@ pub fn parser<'t>() -> impl Parser<'t, &'t str, Program<'t>, ParserExtra<'t>> {
 		.ignore_then(expr.clone())
 		.then_ignore(just(';').padded_by(ws).or_not());
 
-	let binding = id
-		.padded_by(ws)
+	let optional_var = text::keyword("var")
+		.to(true)
+		.padded_by(ws.clone())
+		.or_not()
+		.map(|opt| opt.is_some());
+
+	let binding = optional_var
+		.then(id.padded_by(ws))
 		.then_ignore(just('=').padded_by(ws))
 		.then(expr.clone())
 		.then(semi_or_warn("binding"))
-		.map(|((name, expr), _)| Statement::Binding { name, expr });
+		.map_with(move |(((has_var, name), expr), _), extra: &mut chumsky::input::MapExtra<'_, '_, &'t str, ParserExtra<'t>>| {
+			if has_var {
+				let span = extra.span();
+				let warnings = &mut extra.state().0;
+				warnings.push(ParseWarning {
+					span,
+					message: "unnecessary `var` keyword in binding".to_string(),
+				});
+			}
+			Statement::Binding { name, expr }
+		});
 
 	let expr_stmt = ws
 		.ignore_then(expr.clone())
 		.then(
 			ws.ignore_then(just(';'))
 				.padded_by(ws)
-				.ignored()
+				.to(true)
 				.or(ws
 					.ignore_then(none_of("}"))
 					.rewind()
-					.ignored()
-					.map_with(move |_, extra: &mut chumsky::input::MapExtra<'_, '_, &'t str, ParserExtra<'t>>| {
-						let span = extra.span();
-						let warnings = &mut extra.state().0;
-						if warnings.last().map(|w| w.span) != Some(span) {
-							warnings.push(ParseWarning {
-								span,
-								message: "missing semicolon after expression statement".to_string(),
-							});
-						}
-					})
+					.to(false)
 					.then_ignore(ws)),
 		)
-		.map(|(expr, _)| Statement::Expr(expr));
+		.validate(|(expr, has_semi), extra: &mut chumsky::input::MapExtra<'_, '_, &'t str, ParserExtra<'t>>, emitter| {
+			let is_trivial_standalone = matches!(
+				expr.inner,
+				Expr::Ident(_) | Expr::Bool(_) | Expr::Integer(_) | Expr::Float(_) | Expr::String(_)
+			);
+			if is_trivial_standalone {
+				emitter.emit(Rich::custom(
+					expr.span,
+					"standalone expression statement is not allowed",
+				));
+			} else if !has_semi {
+				let warnings = &mut extra.state().0;
+				if warnings.last().map(|w| w.span) != Some(expr.span) {
+					warnings.push(ParseWarning {
+						span: expr.span,
+						message: "missing semicolon after expression statement".to_string(),
+					});
+				}
+			}
+			Statement::Expr(expr)
+		});
 
 	let stmt = choice((binding, expr_stmt));
 
