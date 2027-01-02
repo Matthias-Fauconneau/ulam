@@ -46,23 +46,23 @@ path = "src/bin/fit_head.rs"
 required-features = ["fit"]
 
 [dependencies]
-chumsky = '*'
-ariadne = '*'
-strsim = '*'
-vector= { git='https://github.com/Matthias-Fauconneau/vector' }
-image = { version = '*', default-features = false, features = ['png'] }
-ouroboros = "*"
-syntect = { version = '*', optional = true, default-features = false, features = ['parsing', 'yaml-load', 'default-themes', 'regex-fancy'] }
-cranelift-jit = { version = '*', optional = true }
-cranelift-codegen = { version = '*', optional = true }
-cranelift-frontend = { version = '*', optional = true }
-cranelift-module = { version = '*', optional = true }
-rayon = '*'
-uvunwrap = { version = '*', optional = true }
-meshoptimizer-rs = { version = '*', optional = true, features = ["parallel"] }
-parry3d = "0.31.1"
-openusd = { version = "0.9", optional = true }
-openusd-schemas = { version = "0.9", optional = true, features = ["geom"] }
+chumsky = "=0.14.2"
+ariadne = "=0.6.0"
+strsim = "=0.11.1"
+vector = { git = 'https://github.com/Matthias-Fauconneau/vector', rev = '356b98ddd50adddb50fef86a5b855489fef966eb' }
+image = { version = "=0.25.10", default-features = false, features = ['png'] }
+ouroboros = "=0.18.5"
+syntect = { version = "=5.3.0", optional = true, default-features = false, features = ['parsing', 'yaml-load', 'default-themes', 'regex-fancy'] }
+cranelift-jit = { version = "=0.139.1", optional = true }
+cranelift-codegen = { version = "=0.139.1", optional = true }
+cranelift-frontend = { version = "=0.139.1", optional = true }
+cranelift-module = { version = "=0.139.1", optional = true }
+rayon = "=1.11.0"
+uvunwrap = { version = "=0.3.0", optional = true }
+meshoptimizer-rs = { version = "=0.2.21", optional = true, features = ["parallel"] }
+parry3d = "=0.31.1"
+openusd = { version = "=0.9.0", optional = true }
+openusd-schemas = { version = "=0.9.0", optional = true, features = ["geom"] }
 
 [profile.profile]
 inherits = "release"
