@@ -80,6 +80,15 @@ type Color  = ( r: float, g: float, b: float );
 type Vertex = ( position: Vec3, color: Color );
 ```
 
+### Expression-Based Conditionals
+Ulam is declarative and expression-based. Bindings introduce values; they are not reassigned. An `if` expression must produce a value in both branches, so select a value first and bind it once:
+
+```ulam
+result = if condition { left_value } else { right_value };
+```
+
+A block may contain local bindings, but its final expression is the block value. For example, use `{ adjusted = value * scale; adjusted }` when a branch needs an intermediate calculation.
+
 ### Deterministic PRNG
 Stateful entropy sources like system random are disabled. Procedural variations rely on stateless integer coordinate hashing:
 

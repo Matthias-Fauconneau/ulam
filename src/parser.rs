@@ -58,6 +58,36 @@ pub trait EmitParseError {
 	fn emit(&self, source_map: &SourceMap);
 }
 
+const CONDITIONAL_ASSIGNMENT_HELP: &str = "Ulam is declarative and expression-based: `if` must produce a value in each branch. Bind the conditional result once, for example `result = if condition { left_value } else { right_value };`; do not assign to an outer variable inside the branches.";
+
+/// Detects an imperative conditional whose branch ends with an assignment.
+/// Such a branch has no value, while Ulam `if` expressions must yield one.
+pub fn conditional_assignment_hint(source: &str, error_offset: usize) -> bool {
+	let start = error_offset.saturating_sub(160).min(source.len());
+	let end = error_offset.saturating_add(320).min(source.len());
+	let mut start = start;
+	let mut end = end;
+	while !source.is_char_boundary(start) {
+		start -= 1;
+	}
+	while !source.is_char_boundary(end) {
+		end += 1;
+	}
+	let context = &source[start..end];
+	let Some(if_start) = context.rfind("if") else {
+		return false;
+	};
+	let after_if = &context[if_start + 2..];
+	let Some(open) = after_if.find('{') else {
+		return false;
+	};
+	let Some(close) = after_if[open + 1..].find('}') else {
+		return false;
+	};
+	let branch = after_if[open + 1..open + 1 + close].trim_end();
+	branch.ends_with(';') && branch.contains('=')
+}
+
 impl<'a> EmitParseError for Rich<'a, char, SimpleSpan<usize>> {
 	fn emit(&self, source_map: &SourceMap) {
 		let loc = source_map.resolve(self.span().into_range());
@@ -75,6 +105,9 @@ impl<'a> EmitParseError for Rich<'a, char, SimpleSpan<usize>> {
 		let expected: Vec<_> = self.expected().map(|e| e.to_string()).collect();
 		if !expected.is_empty() {
 			builder = builder.with_help(format!("Expected one of: {}", expected.join(", ").as_str().fg(Color::Yellow)));
+		}
+		if conditional_assignment_hint(source_map.combined(), self.span().end) {
+			builder = builder.with_help(CONDITIONAL_ASSIGNMENT_HELP);
 		}
 
 		builder.finish().eprint(sources(source_map.sources())).unwrap();
@@ -911,5 +944,20 @@ fn main() -> float {
 			warnings.iter().all(|w| !w.message.contains("var")),
 			"`var = ...` must parse as an identifier binding, not the optional var keyword: {warnings:?}"
 		);
+}
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+	use super::conditional_assignment_hint;
+	use chumsky::Parser as _;
+
+	#[test]
+	fn crocodile_conditional_assignment_gets_targeted_hint() {
+		// Regression from the crocodile script in the device app.
+		let source = "fn main(u: float) -> float = { r = 0.8; if (u < 0.2) { r = r * (u / 0.2); } r }";
+		let errors = super::parser().parse(source).into_output_errors().1;
+		assert!(!errors.is_empty(), "the crocodile-style conditional should fail to parse");
+		assert!(errors.iter().any(|error| conditional_assignment_hint(source, error.span().end)), "parse errors should explain that the branch must yield a value: {errors:?}");
 	}
 }
