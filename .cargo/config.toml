@@ -1,0 +1,4 @@
+# Match ullama's Android rustflags so tests compile dependencies that share
+# ullama's target/aarch64-linux-android/release cache instead of duplicating it.
+[target.aarch64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
