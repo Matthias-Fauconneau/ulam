@@ -12,6 +12,8 @@ pub struct BuiltinFn<'t> {
 	/// Shared via `Rc` so cloning the callable (performed on every lookup)
 	/// does not deep-clone parameter/type trees.
 	pub parameters: Rc<Vec<Parameter<'t>>>,
+	/// Accepted named-argument aliases as (alias, canonical parameter) pairs.
+	pub named_aliases: &'static [(&'static str, &'static str)],
 	/// Expected return type for caller-side type enforcement.
 	pub return_type: Rc<Spanned<Type<'t>>>,
 	/// Native Rust execution pointer.
@@ -23,6 +25,7 @@ impl<'t> std::fmt::Debug for BuiltinFn<'t> {
 		f.debug_struct("BuiltinFn")
 			.field("name", &self.name)
 			.field("params", &self.parameters)
+			.field("named_aliases", &self.named_aliases)
 			.field("return_type", &self.return_type)
 			.finish()
 	}

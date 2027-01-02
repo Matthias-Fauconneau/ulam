@@ -9,11 +9,23 @@ pub(crate) fn register_builtin<'t>(
 	return_type: Type<'t>,
 	func: impl Fn(&mut Environment<'t>, &[EvaluatedArg<'t>], Span) -> Result<'t> + 't,
 ) {
+	register_builtin_with_aliases(env, name, parameters, &[], return_type, func);
+}
+
+fn register_builtin_with_aliases<'t>(
+	env: &mut Environment<'t>,
+	name: &'t str,
+	parameters: Vec<Parameter<'t>>,
+	aliases: &'static [(&'static str, &'static str)],
+	return_type: Type<'t>,
+	func: impl Fn(&mut Environment<'t>, &[EvaluatedArg<'t>], Span) -> Result<'t> + 't,
+) {
 	env.bind(
 		name,
 		nospan(Value::Builtin(value::BuiltinFn {
 			name,
 			parameters: Rc::new(parameters),
+			named_aliases: aliases,
 			return_type: Rc::new(nospan(return_type)),
 			implementation: Rc::new(func),
 		})),
@@ -78,23 +90,37 @@ impl<'a, 't> Args<'a, 't> {
 		arguments: &'a [EvaluatedArg<'t>],
 		call_span: Span,
 	) -> Result<'t, Self> {
+		Self::new_with_aliases(function, parameters, arguments, call_span, &[])
+	}
+
+	fn new_with_aliases(
+		function: &'t str,
+		parameters: Rc<Vec<Parameter<'t>>>,
+		arguments: &'a [EvaluatedArg<'t>],
+		call_span: Span,
+		aliases: &'static [(&'static str, &'static str)],
+	) -> Result<'t, Self> {
 		let mut slots: Vec<Option<(&'a Value<'t>, Span)>> = vec![None; parameters.len()];
 		let mut positional_idx = 0;
 
 		for argument in arguments {
 			if let Some(argument_name) = argument.name {
 				// Named argument: resolve slot index by key
-				if let Some(idx) = parameters.iter().position(|p| p.name.inner == argument_name.inner) {
+				let param_idx = parameters.iter().position(|p| p.name.inner == argument_name.inner)
+					.or_else(|| aliases.iter().find(|(alias, _)| *alias == argument_name.inner)
+						.and_then(|(_, canonical)| parameters.iter().position(|p| p.name.inner == *canonical)));
+				if let Some(idx) = param_idx {
 					if let Some((_, prev_span)) = slots[idx] {
 						return Err(TypeError::DuplicateArgument {
-							parameter_name: argument_name.inner,
+							parameter_name: parameters[idx].name.inner,
 							first_span: prev_span,
 							duplicate_span: argument.span,
 						});
 					}
 					slots[idx] = Some((&argument.value, argument.span));
 				} else {
-					let available = parameters.iter().map(|p| p.name.inner).collect::<Vec<_>>();
+					let mut available = parameters.iter().map(|p| p.name.inner).collect::<Vec<_>>();
+					available.extend(aliases.iter().map(|(alias, _)| *alias));
 					let similar = super::error::find_similar(argument_name.inner, &available);
 					return Err(TypeError::UnexpectedNamedArgument {
 						fn_span: None,
@@ -207,7 +233,20 @@ pub(crate) fn run_builtin_with_named_args<'a, 't>(
 	call_span: Span,
 	body: impl Fn(&mut Environment<'t>, &mut Args<'a, 't>) -> Result<'t>,
 ) -> Result<'t> {
-	let mut extractor = Args::new(function_name, parameters, args, call_span)?;
+	run_builtin_with_aliases(function_name, parameters, &[], _return_type, env, args, call_span, body)
+}
+
+fn run_builtin_with_aliases<'a, 't>(
+	function_name: &'t str,
+	parameters: Rc<Vec<Parameter<'t>>>,
+	aliases: &'static [(&'static str, &'static str)],
+	_return_type: Type<'t>,
+	env: &mut Environment<'t>,
+	args: &'a [EvaluatedArg<'t>],
+	call_span: Span,
+	body: impl Fn(&mut Environment<'t>, &mut Args<'a, 't>) -> Result<'t>,
+) -> Result<'t> {
+	let mut extractor = Args::new_with_aliases(function_name, parameters, args, call_span, aliases)?;
 
 	// Execute the user builtin
 	let result = body(env, &mut extractor).inspect_err(|_| extractor.defuse())?;
@@ -443,4 +482,22 @@ mod tests {
 		let result = env.invoke_entry("main", program.span, &[]).expect("invoke main");
 		assert_eq!(format!("{result:?}"), "List([Integer(2), Integer(4), Integer(6)])");
 	}
+}
+
+
+pub(crate) fn register_with_named_aliases<'t>(
+	env: &mut Environment<'t>,
+	name: &'static str,
+	parameters: Vec<Parameter<'t>>,
+	aliases: &'static [(&'static str, &'static str)],
+	return_type: Type<'t>,
+	f: impl Fn(&mut Environment<'t>, &mut Args<'_, 't>) -> Result<'t> + 't,
+) {
+	let parameters = Rc::new(parameters);
+	let implementation_parameters = parameters.clone();
+	let implementation_return_type = return_type.clone();
+	let implementation = move |env: &mut Environment<'t>, args: &[EvaluatedArg<'t>], call_span: Span| {
+		run_builtin_with_aliases(name, implementation_parameters.clone(), aliases, implementation_return_type.clone(), env, args, call_span, &f)
+	};
+	register_builtin_with_aliases(env, name, (*parameters).clone(), aliases, return_type, implementation);
 }

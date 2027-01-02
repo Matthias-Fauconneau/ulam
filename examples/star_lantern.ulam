@@ -1,0 +1,477 @@
+#!/usr/bin/env -S ulam common.ulam star_lantern.ulam
+
+// Hanging 7-pointed red paper star lantern with backlit cut-out pattern.
+//
+// Construction:
+// - Canonical Y-up, front = +Z, one point straight down (-Y) and the top valley
+//   on +Y where the hanging cord attaches.
+// - Star body: classic 7-point star polyhedron (14 tips/valleys on the rim plane
+//   z = 0, hubs at (0, 0, +/-h)). Each front/back face is a triangular sheet from
+//   its hub to one tip-to-valley rim edge, gently bowed outward.
+// - `star_paper`: 28 outer paper faces with a shared procedural cut-out texture
+//   (alpha mask) tinted crimson and faintly emissive where it is backlit.
+// - `star_glow`: inner scaled copy of the shell carrying an opaque warm emissive
+//   gradient (white-hot at the hub, amber toward the tips) visible through every cut-out.
+// - `hanging_cord`: ceiling cord, knot, bow loops, tassel and tie string to the
+//   upper-right valley.
+
+let STAR_POINTS: int = 7;
+let STAR_RADIUS: float = 0.300;     // rim tip radius (m)
+let VALLEY_RATIO: float = 0.47;     // rim valley radius / tip radius
+let HUB_RATIO: float = 0.36;        // hub height / tip radius
+let BOW_RATIO: float = 0.045;       // paper bow depth / tip radius
+let GLOW_SCALE: float = 0.988;      // inner glow shell scale about the origin
+let GLOW_BOW_RATIO: float = 0.018;  // inner glow shell bow depth / tip radius
+let TEX_VSPAN: float = 0.250;       // local face y mapped to texture v in [0, 1]
+let CORD_TOP: float = 0.260;        // cord length above the top valley (m)
+
+let VALLEY_R: float = STAR_RADIUS * VALLEY_RATIO;
+let HUB_Z: float = STAR_RADIUS * HUB_RATIO;
+let BOW: float = STAR_RADIUS * BOW_RATIO;
+let GLOW_BOW: float = STAR_RADIUS * GLOW_BOW_RATIO;
+
+// Local triangle of one face expressed in units of the ridge length (hub -> tip):
+// the valley sits at (face_vx(), face_vy()).
+fn face_vx() -> float {
+    sqrt(VALLEY_R * VALLEY_R + HUB_Z * HUB_Z) * cos(pi / 7.0) / sqrt(STAR_RADIUS * STAR_RADIUS + HUB_Z * HUB_Z)
+}
+fn face_vy() -> float {
+    sqrt(VALLEY_R * VALLEY_R + HUB_Z * HUB_Z) * sin(pi / 7.0) / sqrt(STAR_RADIUS * STAR_RADIUS + HUB_Z * HUB_Z)
+}
+
+// Linear-RGB cord colors (warm white cotton).
+let COLOR_CORD: Color = rgb(0.78, 0.76, 0.71);
+let COLOR_TASSEL: Color = rgb(0.82, 0.75, 0.62);
+
+// --- Cut-out pattern -----------------------------------------------------------------
+
+type Cut = (cx: float, cy: float, ax: float, ay: float, ang: float);
+
+// Elliptical cut-outs in face-local coordinates: x = 0 at the hub, x = 1 at the tip,
+// y = 0 along the ridge (hub-tip crease), y = FACE_VY at the outer rim corner.
+let CUTS: [Cut] = [
+    // hub zone: large bright openings near the star center
+    (cx: 0.0800, cy: 0.0193, ax: 0.0200, ay: 0.0075, ang: 0.0000),
+    (cx: 0.1400, cy: 0.0233, ax: 0.0230, ay: 0.0078, ang: 0.3000),
+    (cx: 0.1400, cy: 0.0442, ax: 0.0230, ay: 0.0078, ang: -0.3000),
+    (cx: 0.2050, cy: 0.0494, ax: 0.0380, ay: 0.0155, ang: 0.0000),
+    (cx: 0.2730, cy: 0.0355, ax: 0.0300, ay: 0.0112, ang: 0.6200),
+    (cx: 0.2730, cy: 0.0960, ax: 0.0300, ay: 0.0112, ang: -0.6200),
+    (cx: 0.3450, cy: 0.0831, ax: 0.0320, ay: 0.0140, ang: 0.0000),
+    // mid-arm zone between rosette and tip
+    (cx: 0.6720, cy: 0.0541, ax: 0.0280, ay: 0.0125, ang: 0.3800),
+    (cx: 0.6720, cy: 0.1050, ax: 0.0280, ay: 0.0125, ang: -0.3800),
+    (cx: 0.7520, cy: 0.0602, ax: 0.0270, ay: 0.0140, ang: 0.0000),
+    // dashes hugging the ridge crease, shrinking toward the tip
+    (cx: 0.4020, cy: 0.0210, ax: 0.0250, ay: 0.0068, ang: 0.0000),
+    (cx: 0.6320, cy: 0.0210, ax: 0.0260, ay: 0.0068, ang: 0.0000),
+    (cx: 0.7060, cy: 0.0200, ax: 0.0220, ay: 0.0058, ang: 0.0000),
+    (cx: 0.7720, cy: 0.0190, ax: 0.0180, ay: 0.0048, ang: 0.0000),
+    (cx: 0.8280, cy: 0.0165, ax: 0.0140, ay: 0.0038, ang: 0.0000),
+    (cx: 0.8750, cy: 0.0135, ax: 0.0105, ay: 0.0030, ang: 0.0000),
+    (cx: 0.9140, cy: 0.0105, ax: 0.0078, ay: 0.0024, ang: 0.0000),
+    (cx: 0.9450, cy: 0.0080, ax: 0.0052, ay: 0.0019, ang: 0.0000),
+    (cx: 0.9680, cy: 0.0060, ax: 0.0032, ay: 0.0014, ang: 0.0000),
+    // dashes parallel to the outer rim edge (valley -> tip)
+    (cx: 0.5925, cy: 0.1749, ax: 0.0200, ay: 0.0074, ang: -0.4517),
+    (cx: 0.7121, cy: 0.1169, ax: 0.0140, ay: 0.0051, ang: -0.4517),
+    (cx: 0.8018, cy: 0.0734, ax: 0.0095, ay: 0.0034, ang: -0.4517),
+    (cx: 0.8516, cy: 0.0492, ax: 0.0070, ay: 0.0024, ang: -0.4517),
+    // dash parallel to the hub -> valley crease
+    (cx: 0.3203, cy: 0.1309, ax: 0.0200, ay: 0.0075, ang: 0.4488),
+    // shrinking dots toward the tip
+    (cx: 0.7950, cy: 0.0497, ax: 0.0190, ay: 0.0080, ang: 0.1600),
+    (cx: 0.8550, cy: 0.0352, ax: 0.0140, ay: 0.0060, ang: 0.1600),
+    (cx: 0.9020, cy: 0.0228, ax: 0.0100, ay: 0.0042, ang: 0.1400),
+];
+
+// Eight-petal rosette (inner ring) and a tangential wreath ring wrapped around it.
+let ROSE_X: float = 0.505;
+let ROSE_Y: float = 0.114;
+let ROSE_RING: float = 0.056;
+let ROSE_LA: float = 0.040;     // petal half-length
+let ROSE_WA: float = 0.0175;    // petal half-width
+let ROSE_SWIRL: float = 0.30;   // petal tilt about the ring center
+let WREATH_RING: float = 0.090;
+let WREATH_LA: float = 0.028;
+let WREATH_WA: float = 0.0105;
+let WREATH_SWIRL: float = 0.55;
+
+/// Normalized elliptical radius (`< 1` inside the cut-out) for one cut in face coordinates.
+fn cut_metric(x: float, y: float, cut: Cut) -> float {
+    ca = cos(cut.ang);
+    sa = sin(cut.ang);
+    dx = x - cut.cx;
+    dy = y - cut.cy;
+    lx = dx * ca + dy * sa;
+    ly = -dx * sa + dy * ca;
+    nx = lx / cut.ax;
+    ny = ly / cut.ay;
+    sqrt(nx * nx + ny * ny)
+}
+
+/// Normalized teardrop metric (`< 1` inside the petal); 6.0 outside its axial span.
+fn petal_metric(x: float, y: float, pcx: float, pcy: float, ang: float, la: float, wa: float) -> float {
+    dx = x - pcx;
+    dy = y - pcy;
+    ca = cos(ang);
+    sa = sin(ang);
+    lx = dx * ca + dy * sa;
+    ly = -dx * sa + dy * ca;
+    s = (lx + la) / (2.0 * la);
+    if s <= 0.012 || s >= 0.988 {
+        6.0
+    } else {
+        w = wa * pow(sin(pi * s), 0.72) * (0.42 + 0.58 * s) * 1.10;
+        abs(ly) / max_f(w, 0.00001)
+    }
+}
+
+/// Minimum cut metric over every entry of `CUTS`, written as an unrolled reduction so the
+/// texture evaluator's JIT compiles the hot loop without closure/fold interpreter overhead.
+fn cuts_metric(x: float, y: float) -> float {
+    c0 = cut_metric(x, y, CUTS[0]);
+    c1 = cut_metric(x, y, CUTS[1]);
+    c2 = cut_metric(x, y, CUTS[2]);
+    c3 = cut_metric(x, y, CUTS[3]);
+    c4 = cut_metric(x, y, CUTS[4]);
+    c5 = cut_metric(x, y, CUTS[5]);
+    c6 = cut_metric(x, y, CUTS[6]);
+    c7 = cut_metric(x, y, CUTS[7]);
+    c8 = cut_metric(x, y, CUTS[8]);
+    c9 = cut_metric(x, y, CUTS[9]);
+    c10 = cut_metric(x, y, CUTS[10]);
+    c11 = cut_metric(x, y, CUTS[11]);
+    c12 = cut_metric(x, y, CUTS[12]);
+    c13 = cut_metric(x, y, CUTS[13]);
+    c14 = cut_metric(x, y, CUTS[14]);
+    c15 = cut_metric(x, y, CUTS[15]);
+    c16 = cut_metric(x, y, CUTS[16]);
+    c17 = cut_metric(x, y, CUTS[17]);
+    c18 = cut_metric(x, y, CUTS[18]);
+    c19 = cut_metric(x, y, CUTS[19]);
+    c20 = cut_metric(x, y, CUTS[20]);
+    c21 = cut_metric(x, y, CUTS[21]);
+    c22 = cut_metric(x, y, CUTS[22]);
+    c23 = cut_metric(x, y, CUTS[23]);
+    c24 = cut_metric(x, y, CUTS[24]);
+    c25 = cut_metric(x, y, CUTS[25]);
+    c26 = cut_metric(x, y, CUTS[26]);
+    q0 = min_f(min_f(min_f(c0, c1), min_f(c2, c3)), min_f(min_f(c4, c5), min_f(c6, c7)));
+    q1 = min_f(min_f(min_f(c8, c9), min_f(c10, c11)), min_f(min_f(c12, c13), min_f(c14, c15)));
+    q2 = min_f(min_f(min_f(c16, c17), min_f(c18, c19)), min_f(min_f(c20, c21), min_f(c22, c23)));
+    q3 = min_f(min_f(c24, c25), c26);
+    min_f(min_f(q0, q1), min_f(q2, q3))
+}
+
+/// Minimum petal metric over an 8-petal ring (unrolled for the texture JIT).
+fn ring_metric(x: float, y: float, ring: float, la: float, wa: float, swirl: float, orient: float, off: float) -> float {
+    step = pi / 4.0;
+    t0 = off;
+    t1 = off + step;
+    t2 = off + 2.0 * step;
+    t3 = off + 3.0 * step;
+    t4 = off + 4.0 * step;
+    t5 = off + 5.0 * step;
+    t6 = off + 6.0 * step;
+    t7 = off + 7.0 * step;
+    p0 = petal_metric(x, y, ROSE_X + ring * cos(t0), ROSE_Y + ring * sin(t0), t0 + orient + swirl, la, wa);
+    p1 = petal_metric(x, y, ROSE_X + ring * cos(t1), ROSE_Y + ring * sin(t1), t1 + orient + swirl, la, wa);
+    p2 = petal_metric(x, y, ROSE_X + ring * cos(t2), ROSE_Y + ring * sin(t2), t2 + orient + swirl, la, wa);
+    p3 = petal_metric(x, y, ROSE_X + ring * cos(t3), ROSE_Y + ring * sin(t3), t3 + orient + swirl, la, wa);
+    p4 = petal_metric(x, y, ROSE_X + ring * cos(t4), ROSE_Y + ring * sin(t4), t4 + orient + swirl, la, wa);
+    p5 = petal_metric(x, y, ROSE_X + ring * cos(t5), ROSE_Y + ring * sin(t5), t5 + orient + swirl, la, wa);
+    p6 = petal_metric(x, y, ROSE_X + ring * cos(t6), ROSE_Y + ring * sin(t6), t6 + orient + swirl, la, wa);
+    p7 = petal_metric(x, y, ROSE_X + ring * cos(t7), ROSE_Y + ring * sin(t7), t7 + orient + swirl, la, wa);
+    min_f(min_f(min_f(p0, p1), min_f(p2, p3)), min_f(min_f(p4, p5), min_f(p6, p7)))
+}
+
+/// Minimum normalized cut-out metric over all pattern shapes (ellipses, rosette, wreath).
+fn pattern_metric(x: float, y: float) -> float {
+    q_cuts = cuts_metric(x, y);
+    q_rosette = ring_metric(x, y, ROSE_RING, ROSE_LA, ROSE_WA, ROSE_SWIRL, 0.0, 0.0);
+    q_wreath = ring_metric(x, y, WREATH_RING, WREATH_LA, WREATH_WA, WREATH_SWIRL, pi * 0.5, pi / 8.0);
+    min_f(q_cuts, min_f(q_rosette, q_wreath))
+}
+
+/// Procedural cut-out + paper grain texture for the outer crimson paper shell.
+fn make_paper_texture() -> Texture {
+    texture(width: 1024, height: 256, eval: fn(u: float, v: float) -> (color: Color, alpha: float, emissive: Color, roughness: float) {
+        x = u;
+        y = v * TEX_VSPAN;
+        q = pattern_metric(x, y);
+        alpha = clamp((q - 0.985) / 0.03, 0.0, 1.0);
+
+        // paper grain: broad mottling, fine tooth, long fibers
+        n_broad = noise(11, x * 7.0, y * 7.0, 0.7);
+        n_grain = noise(12, x * 46.0, y * 46.0, 3.1);
+        n_fiber = noise(13, x * 190.0, y * 64.0, 8.4);
+        grain = 1.0 + 0.14 * (n_broad - 0.5) + 0.10 * (n_grain - 0.5) + 0.07 * (n_fiber - 0.5);
+
+        // crimson albedo, slightly deeper toward the tips
+        g = smoothstep(0.0, 0.95, x);
+        base_r = lerp(0.62, 0.40, g);
+        base_g = lerp(0.030, 0.010, g);
+        base_b = lerp(0.095, 0.042, g);
+
+        // backlit translucency: hottest near the hub and in thin ribbons between cut-outs
+        thin = exp(-max_f(q - 1.0, 0.0) / 0.16);
+        core = exp(-(x * x) / 0.10);
+        e = (0.42 + 0.58 * thin) * lerp(1.0, 0.40, smoothstep(0.05, 0.95, x)) + 0.22 * core;
+        e = e * (0.86 + 0.24 * (n_broad - 0.5) + 0.12 * (n_grain - 0.5));
+        er = 0.96 * e;
+        eg = (0.045 + 0.075 * thin + 0.025 * core) * e;
+        eb = (0.105 + 0.035 * thin + 0.030 * core) * e;
+
+        (color: rgb(clamp(base_r * grain, 0.0, 1.0), clamp(base_g * grain, 0.0, 1.0), clamp(base_b * grain, 0.0, 1.0)),
+         alpha: alpha,
+         emissive: rgb(clamp(er, 0.0, 1.0), clamp(eg, 0.0, 1.0), clamp(eb, 0.0, 1.0)),
+         roughness: clamp(0.70 + 0.16 * (n_grain - 0.5) + 0.08 * (n_fiber - 0.5), 0.4, 0.95))
+    })
+}
+
+/// Procedural warm light gradient for the inner glow shell: white-hot at the hub,
+/// cream through the mid-arm, amber-orange toward the tips.
+fn make_glow_texture() -> Texture {
+    texture(width: 512, height: 128, eval: fn(u: float, v: float) -> (color: Color, emissive: Color, roughness: float) {
+        x = u;
+        y = v * TEX_VSPAN;
+        yn = clamp(y / face_vy(), 0.0, 1.0);
+        g = smoothstep(0.04, 0.94, 0.80 * x + 0.20 * yn);
+        gm = pow(g, 0.85);
+        core = exp(-(x * x) / 0.045);
+        n = noise(31, x * 18.0, y * 18.0, 2.0);
+        flick = 0.95 + 0.10 * n;
+        er = clamp((1.0 - 0.02 * g) * flick, 0.0, 1.0);
+        eg = clamp((lerp(0.935, 0.64, gm) + 0.06 * core) * flick, 0.0, 1.0);
+        eb = clamp((lerp(0.82, 0.255, gm) + 0.13 * core) * flick, 0.0, 1.0);
+        (color: rgb(0.32, 0.24, 0.13), emissive: rgb(er, eg, eb), roughness: 0.9)
+    })
+}
+
+// --- Star shell geometry ---------------------------------------------------------------
+
+type Face = (
+    hub: Vec3,
+    tip: Vec3,
+    valley: Vec3,
+    e1: Vec3,
+    e2: Vec3,
+    normal: Vec3,
+    length: float,
+    vx: float,
+    vy: float,
+    reversed: bool,
+);
+
+fn polar_point(angle_deg: float, radius: float) -> Vec3 {
+    a = angle_deg * pi / 180.0;
+    v3(radius * cos(a), radius * sin(a), 0.0)
+}
+
+/// Rim valley at angle 90 + k * 360 / 7 degrees (k = 0 is the top hanging valley).
+fn rim_valley(k: int, radius: float) -> Vec3 {
+    polar_point(90.0 + k * 360.0 / STAR_POINTS, radius)
+}
+
+/// Rim tip at angle 90 + (k + 0.5) * 360 / 7 degrees (k = 3 points straight down).
+fn rim_tip(k: int, radius: float) -> Vec3 {
+    polar_point(90.0 + (k + 0.5) * 360.0 / STAR_POINTS, radius)
+}
+
+/// Builds the local frame of the triangular face (hub, tip, valley) and picks the
+/// outward normal + the band u-direction whose winding matches it.
+fn make_face(hub: Vec3, tip: Vec3, valley: Vec3) -> Face {
+    e1_raw = sub3(tip, hub);
+    length = len3(e1_raw);
+    e1 = scale3(e1_raw, 1.0 / length);
+    rel = sub3(valley, hub);
+    along = dot3(rel, e1);
+    e2_raw = sub3(rel, scale3(e1, along));
+    vy = len3(e2_raw);
+    e2 = scale3(e2_raw, 1.0 / vy);
+    cross_n = cross3(e1, e2_raw);
+    centroid = scale3(add3(add3(hub, tip), valley), 1.0 / 3.0);
+    outward = dot3(cross_n, centroid) < 0.0;
+    normal = if outward { scale3(norm3(cross_n), -1.0) } else { norm3(cross_n) };
+    (
+        hub: hub, tip: tip, valley: valley, e1: e1, e2: e2, normal: normal,
+        length: length, vx: along / length, vy: vy, reversed: outward,
+    )
+}
+
+/// Local triangle half-width at station x along the ridge.
+fn edge_height(x: float, face: Face) -> float {
+    if x <= face.vx {
+        x * face.vy / face.vx
+    } else {
+        face.vy * (1.0 - x) / (1.0 - face.vx)
+    }
+}
+
+/// Soft paper billow: 0 along all three edges, 1 at the face centroid.
+fn bow_lift(x: float, y: float, face: Face) -> float {
+    xc = clamp(x, 0.0, 1.0);
+    h = edge_height(xc, face);
+    if h <= 0.00001 {
+        0.0
+    } else {
+        sin(pi * xc) * sin(pi * clamp(y / h, 0.0, 1.0))
+    }
+}
+
+/// One bowed paper face as a collapsed single-band sheet. Texture UVs are the face-local
+/// coordinates (x = ridge station, y / TEX_VSPAN across the face).
+fn face_surface(face: Face, bow: float, res_u: int, res_v: int, zone_name: string) -> Surface {
+    band = (
+        field: fn(u: float, t: float) -> (position: Vec3, color: Color, normal: Vec3) {
+            // u runs across the rim edge, t runs from the hub (t = 0) out to the rim edge (t = 1)
+            edge = if face.reversed { lerp3(face.tip, face.valley, u) } else { lerp3(face.valley, face.tip, u) };
+            rel = sub3(edge, face.hub);
+            x = t * dot3(rel, face.e1) / face.length;
+            y = t * dot3(rel, face.e2);
+            base = add3(face.hub, scale3(rel, t));
+            lift = bow * bow_lift(x, y, face);
+            (position: add3(base, scale3(face.normal, lift)), color: rgb(1.0, 1.0, 1.0), normal: face.normal)
+        },
+        res_v: res_v,
+        v0: 0.0,
+        v1: 1.0,
+        crease: false,
+        u_closed: false,
+        zone: zone_name,
+    );
+    raw = (bandmesh(bands: [band], res_u: res_u)).surface;
+    map_vertices(raw, recompute_normals: false, field: fn(pos: Vec3, _normal: Vec3, _uv: uv, color: Color) -> (uv: uv) {
+        rel = sub3(pos, face.hub);
+        (uv: (u: dot3(rel, face.e1) / face.length, v: dot3(rel, face.e2) / TEX_VSPAN))
+    })
+}
+
+/// Complete 28-face star shell at uniform `scale` about the origin.
+fn build_shell(scale: float, bow: float, zone_name: string) -> Surface {
+    radius = STAR_RADIUS * scale;
+    front_hub = v3(0.0, 0.0, HUB_Z * scale);
+    back_hub = v3(0.0, 0.0, -HUB_Z * scale);
+
+    fold(range(0, STAR_POINTS), combine([]), fn(acc: Surface, k: int) -> Surface {
+        valley = rim_valley(k, VALLEY_R * scale);
+        tip_prev = rim_tip(k - 1, radius);
+        tip_cur = rim_tip(k, radius);
+        combine([
+            acc,
+            face_surface(make_face(front_hub, tip_prev, valley), bow, 10, 14, zone_name),
+            face_surface(make_face(front_hub, tip_cur, valley), bow, 10, 14, zone_name),
+            face_surface(make_face(back_hub, tip_prev, valley), bow, 10, 14, zone_name),
+            face_surface(make_face(back_hub, tip_cur, valley), bow, 10, 14, zone_name),
+        ])
+    })
+}
+
+// --- Hanging hardware ------------------------------------------------------------------
+
+/// Capped tapered tube between two points with circular cross-section.
+fn tube(p0: Vec3, p1: Vec3, r0: float, r1: float, res_u: int, color: Color) -> Surface {
+    axis = norm3(sub3(p1, p0));
+    ref = if abs(axis.y) < 0.9 { v3(0.0, 1.0, 0.0) } else { v3(1.0, 0.0, 0.0) };
+    u_axis = norm3(cross3(axis, ref));
+    v_axis = norm3(cross3(axis, u_axis));
+    cyl(p0, p1, u_axis, v_axis, r0, r1, res_u, color)
+}
+
+/// Closed ellipsoid bead (Y axis = radii.y).
+fn bead(center: Vec3, radii: Vec3, res_u: int, color: Color) -> Surface {
+    band = (
+        field: fn(u: float, t: float) -> (position: Vec3, color: Color) {
+            theta = u * 2.0 * pi;
+            phi = t * pi;
+            offset = v3(
+                radii.x * sin(phi) * cos(theta),
+                radii.y * cos(phi),
+                radii.z * sin(phi) * sin(theta),
+            );
+            (position: add3(center, offset), color: color)
+        },
+        res_v: 8,
+        v0: 0.0,
+        v1: 1.0,
+        crease: false,
+        u_closed: true,
+        zone: "hanging",
+    );
+    (bandmesh(bands: [band], res_u: res_u)).surface
+}
+
+/// Smooth rope tube through control points (closed loops for bow loops, open for tails).
+fn rope(points: [Vec3], radius: float, closed: bool, res_u: int, color: Color) -> Surface {
+    curve = catmull_rom(points: points, alpha: 0.5, closed: closed);
+    sweep_profile(
+        curve: curve,
+        resolution_u: res_u,
+        resolution_v: 10,
+        cap_ends: !closed,
+        profile: fn(u: float, _v: float) -> (x: float, y: float) {
+            theta = u * 2.0 * pi;
+            (x: cos(theta) * radius, y: sin(theta) * radius)
+        },
+        color: fn(_u: float, _v: float) -> Color { color },
+    )
+}
+
+/// Eight control points of a flattened ribbon-loop ellipse in the XY plane.
+fn loop_points(center: Vec3, angle: float, length: float, width: float) -> [Vec3] {
+    dir = v3(cos(angle), sin(angle), 0.0);
+    perp = v3(-sin(angle), cos(angle), 0.0);
+    range(0, 8) |>> fn(i: int) -> Vec3 {
+        t = i * 2.0 * pi / 8.0;
+        taper = 0.86 + 0.14 * cos(t);
+        add3(center, add3(scale3(dir, 0.5 * length * cos(t)), scale3(perp, 0.5 * width * sin(t) * taper)))
+    }
+}
+
+/// Ceiling cord, knot, bow loops, tassel and the tie string to the upper-right valley.
+fn build_hanging_assembly() -> Surface {
+    knot_y = VALLEY_R + 0.086;
+    ceil_y = VALLEY_R + CORD_TOP;
+    tie_valley = rim_valley(6, VALLEY_R * 0.995);
+
+    cord = tube(v3(0.0, knot_y - 0.002, 0.0), v3(0.0, ceil_y, 0.0), 0.00125, 0.00125, 10, COLOR_CORD);
+    tassel_body = tube(v3(0.0, knot_y - 0.004, 0.0), v3(0.0, VALLEY_R + 0.046, 0.0), 0.0048, 0.0082, 12, COLOR_TASSEL);
+    tassel_head = bead(v3(0.0, VALLEY_R + 0.038, 0.0), v3(0.0115, 0.0170, 0.0115), 14, COLOR_TASSEL);
+    tassel_neck = tube(v3(0.0, VALLEY_R + 0.030, 0.0), v3(0.0, VALLEY_R - 0.004, 0.0), 0.0055, 0.0075, 12, COLOR_TASSEL);
+    knot = bead(v3(0.0, knot_y, 0.0), v3(0.0068, 0.0085, 0.0068), 14, COLOR_CORD);
+
+    bow_a = rope(loop_points(v3(0.022, knot_y + 0.011, 0.0), 0.42, 0.040, 0.019), 0.0017, true, 28, COLOR_CORD);
+    bow_b = rope(loop_points(v3(0.030, knot_y - 0.006, 0.0), -0.16, 0.052, 0.022), 0.0017, true, 32, COLOR_CORD);
+    bow_tail = rope([v3(0.002, knot_y - 0.004, 0.002), v3(0.013, knot_y + 0.004, 0.004), v3(0.021, knot_y + 0.010, 0.001)], 0.0017, false, 10, COLOR_CORD);
+
+    tie = tube(v3(0.004, knot_y - 0.006, 0.002), v3(tie_valley.x, tie_valley.y + 0.002, 0.003), 0.0009, 0.0009, 8, COLOR_CORD);
+
+    combine([cord, tassel_body, tassel_head, tassel_neck, knot, bow_a, bow_b, bow_tail, tie])
+        |> material(name: "hanging_cord", roughness: 0.86, metallic: 0.0, emissive: rgb(0.10, 0.092, 0.078))
+}
+
+// --- Assembly --------------------------------------------------------------------------
+
+fn main() -> Surface {
+    paper_texture = make_paper_texture();
+    glow_texture = make_glow_texture();
+
+    paper_shell = build_shell(1.0, BOW, "paper")
+        |> with_texture(paper_texture, mode: "merge")
+        |> material(
+            name: "star_paper",
+            roughness: 0.74,
+            metallic: 0.0,
+            alpha_mode: "mask",
+            alpha_cutoff: 0.5,
+        );
+
+    glow_shell = build_shell(GLOW_SCALE, GLOW_BOW, "glow")
+        |> with_texture(glow_texture, mode: "merge")
+        |> material(name: "star_glow", roughness: 0.9, metallic: 0.0);
+
+    hanging = build_hanging_assembly();
+
+    combine([paper_shell, glow_shell, hanging])
+}

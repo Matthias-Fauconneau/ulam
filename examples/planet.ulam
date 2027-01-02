@@ -1,0 +1,292 @@
+#!/usr/bin/env -S ulam common.ulam planet.ulam
+// Procedural Earth-like planet: displaced terrain sphere with elevation/latitude
+// biome vertex colors, a smooth glossy ocean at sea level, a wind-sheared
+// procedural cloud shell, and a thin hazy atmosphere.
+//
+// Canonical object-space coordinates: planet centered at the origin, spin axis = +Y.
+// No tilt is baked in; pose via the viewer.
+
+// --- Planet constants (linear-RGB albedo, object-space radii) ---
+
+let BASE_RADIUS: float = 1.0;
+
+// Terrain relief: how far mountains rise above / basins sink below the mean radius.
+let RELIEF: float = 0.055;
+
+// Sea level as a fraction of the relief range, in [-1, 1] of normalized elevation.
+// 0.0 puts the waterline at the mean terrain radius.
+let SEA_LEVEL: float = 0.0;
+
+let OCEAN_RADIUS: float = BASE_RADIUS;
+
+let CLOUD_ALTITUDE: float = 0.045;
+let ATMO_ALTITUDE: float = 0.075;
+
+// --- Noise helpers ---
+
+/// Fractal Brownian motion over a fixed number of octaves, normalized to [-1, 1].
+/// Uses explicit unrolled octaves to avoid nested closures that the JIT cannot compile.
+fn fbm(seed: int, x: float, y: float, z: float, base_freq: float) -> float {
+    // 4 octaves, lacunarity=2.0, gain=0.5
+    f0 = base_freq;
+    f1 = f0 * 2.0;
+    f2 = f1 * 2.0;
+    f3 = f2 * 2.0;
+
+    n0 = noise(seed,     x * f0, y * f0, z * f0);
+    n1 = noise(seed + 1, x * f1, y * f1, z * f1);
+    n2 = noise(seed + 2, x * f2, y * f2, z * f2);
+    n3 = noise(seed + 3, x * f3, y * f3, z * f3);
+
+    // Sum with geometric amplitude decay (gain=0.5)
+    (n0 + 0.5 * n1 + 0.25 * n2 + 0.125 * n3) / 1.875
+}
+
+/// Ridged multifractal: sharp creases where |noise| is low, smooth where high.
+fn ridged(seed: int, x: float, y: float, z: float, base_freq: float) -> float {
+    f0 = base_freq;
+    f1 = f0 * 2.0;
+    f2 = f1 * 2.0;
+    f3 = f2 * 2.0;
+
+    n0 = 1.0 - abs(noise(seed,     x * f0, y * f0, z * f0));
+    n1 = 1.0 - abs(noise(seed + 1, x * f1, y * f1, z * f1));
+    n2 = 1.0 - abs(noise(seed + 2, x * f2, y * f2, z * f2));
+    n3 = 1.0 - abs(noise(seed + 3, x * f3, y * f3, z * f3));
+
+    // Square for sharp creases, sum with decay
+    (n0 * n0 + 0.5 * n1 * n1 + 0.25 * n2 * n2 + 0.125 * n3 * n3) / 1.875
+}
+
+// --- Elevation & biome color ---
+
+/// Combined elevation field: continental mask + domain-warped detail + ridged mountains.
+/// Returns signed value: negative = below sea level, positive = above.
+fn elevation(seed: int, x: float, y: float, z: float) -> float {
+    // Domain warp for nonlinear coastlines
+    wx = x + 0.15 * fbm(seed + 31, x * 1.7, y * 1.7, z * 1.7, 1.0);
+    wy = y + 0.15 * fbm(seed + 37, x * 1.7, y * 1.7, z * 1.7, 1.0);
+    wz = z + 0.15 * fbm(seed + 41, x * 1.7, y * 1.7, z * 1.7, 1.0);
+
+    // Continental-scale noise (low frequency, large landmasses)
+    continental = fbm(seed, wx * 1.4, wy * 1.4, wz * 1.4, 1.0);
+
+    // Mid-frequency detail
+    detail = fbm(seed + 17, wx * 4.2, wy * 4.2, wz * 4.2, 1.0);
+
+    // Ridged mountains, masked by continental height
+    land_mask = smoothstep(-0.1, 0.3, continental);
+    mountain = ridged(seed + 53, wx * 3.8, wy * 3.8, wz * 3.8, 1.0);
+
+    continental + 0.35 * detail + 0.55 * mountain * land_mask
+}
+
+/// Biome color from elevation and latitude: ocean, beach, grass, forest, rock, snow, polar ice.
+fn biome_color(elev: float, lat: float) -> Color {
+    // lat is the y-component of the unit direction, in [-1, 1]
+    abs_lat = abs(lat);
+
+    // Polar ice caps: blend toward white at high latitudes
+    polar = smoothstep(0.7, 0.92, abs_lat);
+
+    // Elevation-based biomes
+    // Below sea level: deep ocean blue (mostly hidden by the ocean sphere)
+    // At sea level: beach sand
+    // Low elevation: grass green
+    // Mid elevation: forest dark green
+    // High elevation: rock gray-brown
+    // Very high: snow white
+
+    deep_ocean = rgb(0.04, 0.12, 0.30);
+    shallow   = rgb(0.10, 0.30, 0.45);
+    sand      = rgb(0.76, 0.68, 0.52);
+    grass     = rgb(0.22, 0.48, 0.14);
+    forest    = rgb(0.10, 0.32, 0.08);
+    rock      = rgb(0.48, 0.42, 0.36);
+    snow      = rgb(0.92, 0.94, 0.96);
+    ice       = rgb(0.88, 0.92, 0.98);
+
+    // Blend through the elevation spectrum
+    t = (elev + 1.0) * 0.5; // map [-1, 1] to [0, 1]
+    c = if t < 0.15 {
+        lerp_color(deep_ocean, shallow, t / 0.15)
+    } else if t < 0.25 {
+        lerp_color(shallow, sand, (t - 0.15) / 0.10)
+    } else if t < 0.40 {
+        lerp_color(sand, grass, (t - 0.25) / 0.15)
+    } else if t < 0.55 {
+        lerp_color(grass, forest, (t - 0.40) / 0.15)
+    } else if t < 0.70 {
+        lerp_color(forest, rock, (t - 0.55) / 0.15)
+    } else {
+        lerp_color(rock, snow, (t - 0.70) / 0.30)
+    };
+
+    // Polar ice caps override
+    lerp_color(c, ice, polar)
+}
+
+// --- Terrain sphere ---
+
+/// Parametric UV sphere with radius modulated by elevation, colored by biome.
+fn terrain_sphere(seed: int, res_u: int, res_v: int) -> Surface {
+    gridmesh(res_u: res_u, res_v: res_v, field: fn(u: float, v: float) -> Vertex {
+        theta = u * 2.0 * pi;
+        phi = v * pi;
+        sp = sin(phi);
+        cp = cos(phi);
+
+        // Unit direction on the sphere
+        ux = sp * cos(theta);
+        uy = cp;
+        uz = sp * sin(theta);
+
+        // Elevation at this direction (signed, -1 to 1)
+        elev = elevation(seed, ux, uy, uz);
+
+        // Sea level: clamp negative elevations to 0 (flat ocean floor)
+        land_elev = if elev < SEA_LEVEL { SEA_LEVEL } else { elev };
+
+        // Radius at this point
+        r = BASE_RADIUS + (land_elev - SEA_LEVEL) * RELIEF;
+
+        // Biome color
+        col = biome_color(elev, uy);
+
+        (position: v3(ux * r, uy * r, uz * r), color: col)
+    })
+}
+
+// --- Ocean sphere ---
+
+/// Smooth glossy sphere at sea level, deep blue with subtle color variation.
+fn ocean_sphere(res_u: int, res_v: int) -> Surface {
+    gridmesh(res_u: res_u, res_v: res_v, field: fn(u: float, v: float) -> Vertex {
+        theta = u * 2.0 * pi;
+        phi = v * pi;
+        sp = sin(phi);
+        cp = cos(phi);
+
+        ux = sp * cos(theta);
+        uy = cp;
+        uz = sp * sin(theta);
+
+        // Subtle color variation for visual interest
+        n = noise(7, ux * 3.2, uy * 3.2, uz * 3.2);
+        deep = rgb(0.02, 0.08, 0.18);
+        mid  = rgb(0.08, 0.22, 0.38);
+        c = lerp_color(deep, mid, 0.5 + 0.5 * n);
+
+        (position: v3(ux * OCEAN_RADIUS, uy * OCEAN_RADIUS, uz * OCEAN_RADIUS), color: c)
+    })
+}
+
+// --- Cloud shell ---
+
+/// Procedural cloud texture with wind-sheared distortion and latitude-dependent density.
+fn make_cloud_texture(seed: int, coverage: float) -> Texture {
+    texture(width: 1024, height: 512, eval: fn(u: float, v: float) -> (color: Color, alpha: float) {
+        // Spherical coordinates for 3D noise sampling
+        theta = u * 2.0 * pi;
+        phi = v * pi;
+        sp = sin(phi);
+        cp = cos(phi);
+        ux = sp * cos(theta);
+        uy = cp;
+        uz = sp * sin(theta);
+
+        // Wind shear: rotate longitude by latitude
+        shear = pi * 0.15 * sin(phi * 2.0);
+        st = cos(shear);
+        ss = sin(shear);
+        wx = ux * st - uz * ss;
+        wz = ux * ss + uz * st;
+
+        // Layered noise for cloud density
+        n1 = fbm(seed, wx * 2.5, uy * 2.5, wz * 2.5, 1.0);
+        n2 = fbm(seed + 101, wx * 5.1, uy * 5.1, wz * 5.1, 1.0);
+        n3 = fbm(seed + 202, wx * 11.3, uy * 11.3, wz * 11.3, 1.0);
+
+        density = 0.45 * n1 + 0.35 * n2 + 0.20 * n3;
+
+        // Latitude-dependent density (more clouds at equator and mid-latitudes)
+        equatorial_belt = exp(-phi * phi / 0.08);
+        mid_lat_belt = exp(-(phi - pi * 0.35) * (phi - pi * 0.35) / 0.12);
+        belt = 0.55 * equatorial_belt + 0.35 * mid_lat_belt;
+
+        alpha = smoothstep(coverage, coverage + 0.25, density * 0.7 + belt * 0.3);
+
+        (color: rgb(1.0, 1.0, 1.0), alpha: alpha)
+    })
+}
+
+/// Cloud shell: slightly larger sphere with a procedural cloud texture.
+fn cloud_shell(seed: int, coverage: float, res_u: int, res_v: int) -> Surface {
+    cloud_tex = make_cloud_texture(seed, coverage);
+    cloud_sphere = gridmesh(res_u: res_u, res_v: res_v, field: fn(u: float, v: float) -> Vertex {
+        theta = u * 2.0 * pi;
+        phi = v * pi;
+        sp = sin(phi);
+        cp = cos(phi);
+        ux = sp * cos(theta);
+        uy = cp;
+        uz = sp * sin(theta);
+
+        r = BASE_RADIUS + CLOUD_ALTITUDE;
+
+        (position: v3(ux * r, uy * r, uz * r), color: rgb(1.0, 1.0, 1.0))
+    });
+
+    cloud_sphere
+        |> with_texture(cloud_tex, mode: "replace", channels: ["color", "alpha"])
+        |> material(
+            roughness: 1.0,
+            metallic: 0.0,
+            name: "clouds",
+            alpha_mode: "blend",
+            alpha_cutoff: 0.0,
+        )
+}
+
+// --- Atmosphere ---
+
+/// Thin hazy atmosphere shell with a soft blue-white scatter look.
+fn atmosphere_shell(res_u: int, res_v: int) -> Surface {
+    gridmesh(res_u: res_u, res_v: res_v, field: fn(u: float, v: float) -> Vertex {
+        theta = u * 2.0 * pi;
+        phi = v * pi;
+        sp = sin(phi);
+        cp = cos(phi);
+        ux = sp * cos(theta);
+        uy = cp;
+        uz = sp * sin(theta);
+
+        r = BASE_RADIUS + ATMO_ALTITUDE;
+        atmo_color = rgb(0.4, 0.65, 0.95);
+
+        (position: v3(ux * r, uy * r, uz * r), color: atmo_color)
+    })
+    |> material(
+        roughness: 1.0,
+        metallic: 0.0,
+        name: "atmosphere",
+        alpha_mode: "blend",
+        alpha_cutoff: 0.0,
+    )
+}
+
+// --- Main ---
+
+fn main(seed: int, relief: float = 0.055, cloud_coverage: float = 0.5) -> Surface {
+    terrain = terrain_sphere(seed, 128, 64)
+        |> material(roughness: 0.85, metallic: 0.0, name: "terrain");
+
+    ocean = ocean_sphere(96, 48)
+        |> material(roughness: 0.15, metallic: 0.1, name: "ocean");
+
+    clouds = cloud_shell(seed, cloud_coverage, 96, 48);
+
+    atmosphere = atmosphere_shell(64, 32);
+
+    combine([terrain, ocean, clouds, atmosphere])
+}

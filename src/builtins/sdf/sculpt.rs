@@ -4,6 +4,7 @@ use super::*;
 pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 	/// Smoothly unions `surfaces` via BVH-backed signed distance fields (`smin` with radius `blend`)
 	/// and extracts a single watertight manifold mesh using dual contouring.
+	/// The named parameter `k` is also accepted as an alias for `blend`.
 	/// Supports isotropic `res` (scaled automatically by bounding-box aspect ratio), optional
 	/// explicit `res_x`/`res_y`/`res_z` overrides, local `refine` boxes, `padding`, uniform `color`,
 	/// and submesh `name`.
@@ -11,7 +12,7 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 	/// (or outside optional `region_min`..`region_max`) are preserved completely untouched with their
 	/// original attributes/normals/UVs, while dual-contouring extracts the smooth `smin` fillet
 	/// strictly inside the tight seam AABB and blends boundary normals smoothly into the kept meshes.
-	register(
+	register_with_aliases(
 		env,
 		"smooth_union",
 		vec![
@@ -99,6 +100,7 @@ pub(super) fn register_sculpt<'t>(env: &mut Environment<'t>) {
 				]))),
 			},
 		],
+		&[("k", "blend")],
 		Rc::<Surface>::expected_type(),
 		|_env, args: &mut Args| {
 			let surfaces = args.get::<Vec<Rc<Surface>>>("surfaces")?;

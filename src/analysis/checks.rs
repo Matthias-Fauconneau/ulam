@@ -331,7 +331,7 @@ pub struct CallError {
 #[derive(Clone)]
 enum CallSig<'a, 't> {
 	Borrowed(&'a [Parameter<'t>]),
-	Builtin(Rc<Vec<Parameter<'t>>>),
+	Builtin(Rc<Vec<Parameter<'t>>>, &'static [(&'static str, &'static str)]),
 	Arity(usize),
 	Opaque,
 }
@@ -340,7 +340,7 @@ impl<'a, 't> CallSig<'a, 't> {
 	fn as_params(&self) -> Option<&[Parameter<'t>]> {
 		match self {
 			Self::Borrowed(params) => Some(params),
-			Self::Builtin(params) => Some(params.as_slice()),
+			Self::Builtin(params, _) => Some(params.as_slice()),
 			Self::Arity(_) | Self::Opaque => None,
 		}
 	}
@@ -427,7 +427,7 @@ pub fn find_call_errors<'t>(
 					{
 						resolve_item_sig(prev_idx, ctx, depth + 1)
 					} else if let Some(Spanned { inner: Value::Builtin(b), .. }) = ctx.env.get(target) {
-						CallSig::Builtin(Rc::clone(&b.parameters))
+						CallSig::Builtin(Rc::clone(&b.parameters), b.named_aliases)
 					} else {
 						CallSig::Opaque
 					}
@@ -461,7 +461,7 @@ pub fn find_call_errors<'t>(
 					return (Some(name), resolve_item_sig(idx, ctx, 0));
 				}
 				if let Some(Spanned { inner: Value::Builtin(b), .. }) = ctx.env.get(name) {
-					return (Some(name), CallSig::Builtin(Rc::clone(&b.parameters)));
+					return (Some(name), CallSig::Builtin(Rc::clone(&b.parameters), b.named_aliases));
 				}
 				(Some(name), CallSig::Opaque)
 			},
@@ -510,6 +510,10 @@ pub fn find_call_errors<'t>(
 			return;
 		};
 
+		let aliases: &[(&'static str, &'static str)] = match sig {
+			CallSig::Builtin(_, aliases) => *aliases,
+			_ => &[],
+		};
 		let mut filled: Vec<Option<Span>> = vec![None; parameters.len()];
 		let mut named_mode: Option<&'t str> = None;
 		let mut positional_idx = 0usize;
@@ -518,7 +522,10 @@ pub fn find_call_errors<'t>(
 		for (arg_name, arg_span) in args {
 			if let Some(name) = arg_name {
 				named_mode = Some(name.inner);
-				match parameters.iter().position(|p| p.name.inner == name.inner) {
+				let param_idx = parameters.iter().position(|p| p.name.inner == name.inner)
+					.or_else(|| aliases.iter().find(|(alias, _)| *alias == name.inner)
+						.and_then(|(_, canonical)| parameters.iter().position(|p| p.name.inner == *canonical)));
+				match param_idx {
 					Some(idx) => {
 						if filled[idx].is_some() {
 							had_arg_error = true;
@@ -526,7 +533,7 @@ pub fn find_call_errors<'t>(
 								ctx,
 								name.span,
 								owner,
-								format!("duplicate argument `{}` in call to {callee_label}", name.inner),
+								format!("duplicate argument `{}` in call to {callee_label}", parameters[idx].name.inner),
 							);
 						} else {
 							filled[idx] = Some(*arg_span);
@@ -534,7 +541,8 @@ pub fn find_call_errors<'t>(
 					},
 					None => {
 						had_arg_error = true;
-						let available: Vec<&'t str> = parameters.iter().map(|p| p.name.inner).collect();
+						let mut available: Vec<&'t str> = parameters.iter().map(|p| p.name.inner).collect();
+						available.extend(aliases.iter().map(|(alias, _)| *alias));
 						let suggestion = find_similar(name.inner, &available)
 							.map_or_else(String::new, |s| format!(" (did you mean `{s}`?)"));
 						push_error(

@@ -256,6 +256,7 @@ fn skin_weights(surface: Surface, joints: [(name: string, parent: int, position:
 fn smooth_mesh(surface: Surface, iterations: int = 2, strength: float = 0.5, weight: fn(vec3) -> float = false) -> Surface
 /// Smoothly unions `surfaces` via BVH-backed signed distance fields (`smin` with radius `blend`)
 /// and extracts a single watertight manifold mesh using dual contouring.
+/// The named parameter `k` is also accepted as an alias for `blend`.
 /// Supports isotropic `res` (scaled automatically by bounding-box aspect ratio), optional
 /// explicit `res_x`/`res_y`/`res_z` overrides, local `refine` boxes, `padding`, uniform `color`,
 /// and submesh `name`.
@@ -263,6 +264,7 @@ fn smooth_mesh(surface: Surface, iterations: int = 2, strength: float = 0.5, wei
 /// (or outside optional `region_min`..`region_max`) are preserved completely untouched with their
 /// original attributes/normals/UVs, while dual-contouring extracts the smooth `smin` fillet
 /// strictly inside the tight seam AABB and blends boundary normals smoothly into the kept meshes.
+// Named argument aliases: k -> blend
 fn smooth_union(surfaces: [Surface], blend: float = 0.03, res: int = 96, res_x: int = 0, res_y: int = 0, res_z: int = 0, padding: float = 0.0, refine: [(min: vec3, max: vec3, scale: int)] = [], color: rgb3 = (r: -1.0, g: -1.0, b: -1.0), name: string = "", seam_band: float = 0.0, region_min: vec3 = (x: 0.0, y: 0.0, z: 0.0), region_max: vec3 = (x: 0.0, y: 0.0, z: 0.0)) -> Surface
 fn snap_to(surface: Surface, point: vec3) -> frame
 /// Thickens open sheet surfaces along their vertex normals into closed solid shells

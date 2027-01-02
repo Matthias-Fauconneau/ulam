@@ -10,7 +10,7 @@ use crate::{
 		Value, extract, Environment, EvaluatedArg, FromValue, Result,
 		args::get,
 		Span, TypeError,
-		builtins::{register_with_named_args as register, Args},
+		builtins::{register_with_named_aliases as register_with_aliases, register_with_named_args as register, Args},
 	},
 	ast::{
 		Type, TypeKind,

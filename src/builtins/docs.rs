@@ -130,7 +130,7 @@ pub fn format_builtins_markdown_with_detail(detail: BuiltinDocDetail) -> String 
 	let mut env = Environment::new_root();
 	register_std_builtins(&mut env);
 
-	let mut builtins: Vec<(String, Vec<String>, String)> = {
+	let mut builtins: Vec<(String, Vec<String>, String, Vec<String>)> = {
 		let scope = env.current.borrow();
 		scope
 			.globals
@@ -150,7 +150,8 @@ pub fn format_builtins_markdown_with_detail(detail: BuiltinDocDetail) -> String 
 						})
 						.collect();
 					let ret = format_builtin_type(&b.return_type.inner);
-					Some((b.name.to_string(), params, ret))
+					let aliases = b.named_aliases.iter().map(|(alias, canonical)| format!("{alias} -> {canonical}")).collect::<Vec<_>>();
+					Some((b.name.to_string(), params, ret, aliases))
 				},
 				_ => None,
 			})
@@ -161,7 +162,7 @@ pub fn format_builtins_markdown_with_detail(detail: BuiltinDocDetail) -> String 
 	if detail == BuiltinDocDetail::Index {
 		let mut out = String::new();
 		out.push_str("# Builtin Functions (Index)\n\n");
-		let names: Vec<&str> = builtins.iter().map(|(name, _, _)| name.as_str()).collect();
+		let names: Vec<&str> = builtins.iter().map(|(name, _, _, _)| name.as_str()).collect();
 		out.push_str(&names.join(", "));
 		out.push('\n');
 		return out;
@@ -197,13 +198,16 @@ pub fn format_builtins_markdown_with_detail(detail: BuiltinDocDetail) -> String 
 	out.push_str("// type rgb3       = (r: float, g: float, b: float)\n");
 	out.push_str("// type frame      = (position: vec3, right: vec3, up: vec3, forward: vec3, scale: vec3)\n");
 	out.push_str("// type WorleyCell = (d1: float, d2: float, edge: float, hash: float, id: int, dx: float, dy: float, dz: float)\n\n");
-	for (name, params, ret) in builtins {
+	for (name, params, ret, aliases) in builtins {
 		if detail == BuiltinDocDetail::Full
 			&& let Some(lines) = doc_comments.get(&name)
 		{
 			for line in lines {
 				out.push_str(&format!("/// {line}\n"));
 			}
+		}
+		if !aliases.is_empty() {
+			out.push_str(&format!("// Named argument aliases: {}\n", aliases.join(", ")));
 		}
 		out.push_str(&format!("fn {name}({}) -> {ret}\n", params.join(", ")));
 	}
