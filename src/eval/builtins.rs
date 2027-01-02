@@ -1,5 +1,6 @@
 use std::rc::Rc;
 pub(crate) use crate::eval::{*, call::EvaluatedArg, Result};
+use crate::signature::format_signature;
 
 // --- Helpers ---
 pub(crate) fn register_builtin<'t>(
@@ -32,7 +33,11 @@ fn register_builtin_with_aliases<'t>(
 	);
 }
 
-fn args<'a, 't, const N: usize>(args: &'a [EvaluatedArg<'t>], call_span: Span) -> Result<'t, [&'a EvaluatedArg<'t>; N]> {
+fn args<'a, 't, const N: usize>(
+	args: &'a [EvaluatedArg<'t>],
+	call_span: Span,
+	signature: &str,
+) -> Result<'t, [&'a EvaluatedArg<'t>; N]> {
 	Ok(
 		<&[_; N]>::try_from(args)
 			.map_err(|_| TypeError::ArityMismatch {
@@ -41,6 +46,7 @@ fn args<'a, 't, const N: usize>(args: &'a [EvaluatedArg<'t>], call_span: Span) -
 				max_expected: N,
 				actual: args.len(),
 				call_span,
+				signature: signature.to_string(),
 			})?
 			.each_ref(), //does not .map(|arg| arg.value) so that we can use FromArg which autopass the span
 	)
@@ -48,19 +54,21 @@ fn args<'a, 't, const N: usize>(args: &'a [EvaluatedArg<'t>], call_span: Span) -
 
 pub(crate) fn run_builtin<'t, const N: usize>(
 	_function_name: &'t str,
+	signature: &str,
 	env: &mut Environment<'t>, 
 	args: &[EvaluatedArg<'t>],
 	span: Span,
 	f: impl Fn(&mut Environment<'t>, [&EvaluatedArg<'t>; N]) -> Result<'t>,
 ) -> Result<'t> {
-	Ok(f(env, self::args::<N>(args, span)?)?)
+	Ok(f(env, self::args::<N>(args, span, signature)?)?)
 }
 
 pub(crate) fn wrap<'t, const N: usize>(
 	name: &'t str,
+	signature: String,
 	f: impl Fn(&mut Environment<'t>, [&EvaluatedArg<'t>; N]) -> Result<'t> + 't,
 ) -> impl Fn(&mut Environment<'t>, &[EvaluatedArg<'t>], Span) -> Result<'t> {
-	move |env, args, call_span| -> Result<'t> { run_builtin::<N>(name, env, args, call_span, &f) }
+	move |env, args, call_span| -> Result<'t> { run_builtin::<N>(name, &signature, env, args, call_span, &f) }
 }
 
 pub(crate) fn register<'t, const N: usize>(
@@ -70,7 +78,8 @@ pub(crate) fn register<'t, const N: usize>(
 	return_type: Type<'t>,
 	f: impl Fn(&mut Environment<'t>, [&EvaluatedArg<'t>; N]) -> Result<'t> + 't,
 ) {
-	register_builtin(env, name, parameters, return_type, wrap::<N>(name, f));
+	let signature = format_signature(Some(name), &parameters, Some(&return_type));
+	register_builtin(env, name, parameters, return_type, wrap::<N>(name, signature, f));
 }
 
 pub struct Args<'a, 't> {
@@ -78,6 +87,7 @@ pub struct Args<'a, 't> {
 	parameters: Rc<Vec<Parameter<'t>>>,
 	slots: Vec<Option<(&'a Value<'t>, Span)>>,
 	pub(crate) call_span: Span,
+	signature: String,
 	defused: bool,
 }
 
@@ -90,7 +100,8 @@ impl<'a, 't> Args<'a, 't> {
 		arguments: &'a [EvaluatedArg<'t>],
 		call_span: Span,
 	) -> Result<'t, Self> {
-		Self::new_with_aliases(function, parameters, arguments, call_span, &[])
+		let signature = format_signature(Some(function), parameters.as_slice(), None);
+		Self::new_with_aliases(function, parameters, arguments, call_span, &[], &signature)
 	}
 
 	fn new_with_aliases(
@@ -99,6 +110,7 @@ impl<'a, 't> Args<'a, 't> {
 		arguments: &'a [EvaluatedArg<'t>],
 		call_span: Span,
 		aliases: &'static [(&'static str, &'static str)],
+		signature: &str,
 	) -> Result<'t, Self> {
 		let mut slots: Vec<Option<(&'a Value<'t>, Span)>> = vec![None; parameters.len()];
 		let mut positional_idx = 0;
@@ -115,6 +127,7 @@ impl<'a, 't> Args<'a, 't> {
 							parameter_name: parameters[idx].name.inner,
 							first_span: prev_span,
 							duplicate_span: argument.span,
+							signature: signature.to_string(),
 						});
 					}
 					slots[idx] = Some((&argument.value, argument.span));
@@ -127,6 +140,7 @@ impl<'a, 't> Args<'a, 't> {
 						name: argument_name,
 						available,
 						similar,
+						signature: signature.to_string(),
 					});
 				}
 			} else {
@@ -138,6 +152,7 @@ impl<'a, 't> Args<'a, 't> {
 						max_expected: parameters.len(),
 						actual: arguments.len(),
 						call_span: argument.span,
+						signature: signature.to_string(),
 					});
 				}
 
@@ -146,6 +161,7 @@ impl<'a, 't> Args<'a, 't> {
 						parameter_name: &parameters[positional_idx].name.inner,
 						first_span: prev_span,
 						duplicate_span: argument.span,
+						signature: signature.to_string(),
 					});
 				}
 
@@ -158,6 +174,7 @@ impl<'a, 't> Args<'a, 't> {
 			parameters,
 			slots,
 			call_span,
+			signature: signature.to_string(),
 			defused: false,
 		})
 	}
@@ -205,6 +222,7 @@ impl<'a, 't> Args<'a, 't> {
 					similar: None,
 					expected_count: self.parameters.len(),
 					actual_position: Some(idx),
+					signature: self.signature.clone(),
 				});
 			}
 		}
@@ -227,26 +245,27 @@ impl<'a, 't> Drop for Args<'a, 't> {
 pub(crate) fn run_builtin_with_named_args<'a, 't>(
 	function_name: &'t str,
 	parameters: Rc<Vec<Parameter<'t>>>,
-	_return_type: Type<'t>,
+	return_type: Type<'t>,
 	env: &mut Environment<'t>,
 	args: &'a [EvaluatedArg<'t>],
 	call_span: Span,
 	body: impl Fn(&mut Environment<'t>, &mut Args<'a, 't>) -> Result<'t>,
 ) -> Result<'t> {
-	run_builtin_with_aliases(function_name, parameters, &[], _return_type, env, args, call_span, body)
+	run_builtin_with_aliases(function_name, parameters, &[], return_type, env, args, call_span, body)
 }
 
 fn run_builtin_with_aliases<'a, 't>(
 	function_name: &'t str,
 	parameters: Rc<Vec<Parameter<'t>>>,
 	aliases: &'static [(&'static str, &'static str)],
-	_return_type: Type<'t>,
+	return_type: Type<'t>,
 	env: &mut Environment<'t>,
 	args: &'a [EvaluatedArg<'t>],
 	call_span: Span,
 	body: impl Fn(&mut Environment<'t>, &mut Args<'a, 't>) -> Result<'t>,
 ) -> Result<'t> {
-	let mut extractor = Args::new_with_aliases(function_name, parameters, args, call_span, aliases)?;
+	let signature = format_signature(Some(function_name), parameters.as_slice(), Some(&return_type));
+	let mut extractor = Args::new_with_aliases(function_name, parameters, args, call_span, aliases, &signature)?;
 
 	// Execute the user builtin
 	let result = body(env, &mut extractor).inspect_err(|_| extractor.defuse())?;

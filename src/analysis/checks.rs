@@ -330,18 +330,18 @@ pub struct CallError {
 
 #[derive(Clone)]
 enum CallSig<'a, 't> {
-	Borrowed(&'a [Parameter<'t>]),
-	Builtin(Rc<Vec<Parameter<'t>>>, &'static [(&'static str, &'static str)]),
-	Arity(usize),
+	Borrowed(&'a [Parameter<'t>], Option<&'a Type<'t>>),
+	Builtin(Rc<Vec<Parameter<'t>>>, Rc<Spanned<Type<'t>>>, &'static [(&'static str, &'static str)]),
+	Arity { arity: usize, signature: String },
 	Opaque,
 }
 
 impl<'a, 't> CallSig<'a, 't> {
 	fn as_params(&self) -> Option<&[Parameter<'t>]> {
 		match self {
-			Self::Borrowed(params) => Some(params),
-			Self::Builtin(params, _) => Some(params.as_slice()),
-			Self::Arity(_) | Self::Opaque => None,
+			Self::Borrowed(params, _) => Some(params),
+			Self::Builtin(params, _, _) => Some(params.as_slice()),
+			Self::Arity { .. } | Self::Opaque => None,
 		}
 	}
 }
@@ -402,7 +402,13 @@ pub fn find_call_errors<'t>(
 			break;
 		}
 		match &ty.kind {
-			TypeKind::Function { parameter_types, .. } => CallSig::Arity(parameter_types.len()),
+			TypeKind::Function {
+				parameter_types,
+				return_type,
+			} => CallSig::Arity {
+				arity: parameter_types.len(),
+				signature: format_function_type_signature(parameter_types, &return_type.inner),
+			},
 			_ => CallSig::Opaque,
 		}
 	}
@@ -416,9 +422,17 @@ pub fn find_call_errors<'t>(
 			return CallSig::Opaque;
 		}
 		match &ctx.program.items[item_idx].inner {
-			Item::FunctionDef { parameters, .. } => CallSig::Borrowed(parameters),
+			Item::FunctionDef {
+				parameters,
+				return_type,
+				..
+			} => CallSig::Borrowed(parameters, Some(&return_type.inner)),
 			Item::Binding { expr, .. } => match &expr.inner {
-				Expr::Closure { parameters, .. } => CallSig::Borrowed(parameters),
+				Expr::Closure {
+					parameters,
+					return_type,
+					..
+				} => CallSig::Borrowed(parameters, Some(&return_type.inner)),
 				Expr::Ident(target) => {
 					if let Some(&prev_idx) = ctx
 						.top_level_defs
@@ -427,7 +441,7 @@ pub fn find_call_errors<'t>(
 					{
 						resolve_item_sig(prev_idx, ctx, depth + 1)
 					} else if let Some(Spanned { inner: Value::Builtin(b), .. }) = ctx.env.get(target) {
-						CallSig::Builtin(Rc::clone(&b.parameters), b.named_aliases)
+						CallSig::Builtin(Rc::clone(&b.parameters), Rc::clone(&b.return_type), b.named_aliases)
 					} else {
 						CallSig::Opaque
 					}
@@ -445,7 +459,11 @@ pub fn find_call_errors<'t>(
 		ctx: &Ctx<'a, 't>,
 	) -> (Option<&'t str>, CallSig<'a, 't>) {
 		match expr {
-			Expr::Closure { parameters, .. } => (None, CallSig::Borrowed(parameters)),
+			Expr::Closure {
+				parameters,
+				return_type,
+				..
+			} => (None, CallSig::Borrowed(parameters, Some(&return_type.inner))),
 			Expr::Ident(name) => {
 				if let Some((_, sig)) = stack.iter().rev().find(|(n, _)| *n == *name) {
 					return (Some(name), sig.clone());
@@ -461,7 +479,10 @@ pub fn find_call_errors<'t>(
 					return (Some(name), resolve_item_sig(idx, ctx, 0));
 				}
 				if let Some(Spanned { inner: Value::Builtin(b), .. }) = ctx.env.get(name) {
-					return (Some(name), CallSig::Builtin(Rc::clone(&b.parameters), b.named_aliases));
+					return (
+						Some(name),
+						CallSig::Builtin(Rc::clone(&b.parameters), Rc::clone(&b.return_type), b.named_aliases),
+					);
 				}
 				(Some(name), CallSig::Opaque)
 			},
@@ -478,7 +499,17 @@ pub fn find_call_errors<'t>(
 		ctx: &mut Ctx<'_, 't>,
 	) {
 		let callee_label = callee_name.map_or_else(|| "closure".to_string(), |n| format!("`{n}`"));
-		if let CallSig::Arity(arity) = sig {
+		let signature = match sig {
+			CallSig::Arity { signature, .. } => signature.clone(),
+			CallSig::Borrowed(parameters, return_type) => format_signature(callee_name, parameters, *return_type),
+			CallSig::Builtin(parameters, return_type, _) => {
+				format_signature(callee_name, parameters.as_slice(), Some(&return_type.inner))
+			},
+			CallSig::Opaque => return,
+		};
+		let signature_note = format!(" (signature: {signature})");
+		if let CallSig::Arity { arity, .. } = sig {
+			let arity = *arity;
 			let mut named_mode: Option<&'t str> = None;
 			for (arg_name, arg_span) in args {
 				if let Some(name) = arg_name {
@@ -488,18 +519,20 @@ pub fn find_call_errors<'t>(
 						ctx,
 						*arg_span,
 						owner,
-						format!("positional argument after named argument `{named_name}` in call to {callee_label}"),
+						format!(
+							"positional argument after named argument `{named_name}` in call to {callee_label}{signature_note}"
+						),
 					);
 					return;
 				}
 			}
-			if args.len() > *arity {
+			if args.len() > arity {
 				push_error(
 					ctx,
 					call_span,
 					owner,
 					format!(
-						"too many arguments in call to {callee_label}: expected at most {arity}, got {}",
+						"too many arguments in call to {callee_label}: expected at most {arity}, got {}{signature_note}",
 						args.len()
 					),
 				);
@@ -511,7 +544,7 @@ pub fn find_call_errors<'t>(
 		};
 
 		let aliases: &[(&'static str, &'static str)] = match sig {
-			CallSig::Builtin(_, aliases) => *aliases,
+			CallSig::Builtin(_, _, aliases) => *aliases,
 			_ => &[],
 		};
 		let mut filled: Vec<Option<Span>> = vec![None; parameters.len()];
@@ -533,7 +566,10 @@ pub fn find_call_errors<'t>(
 								ctx,
 								name.span,
 								owner,
-								format!("duplicate argument `{}` in call to {callee_label}", parameters[idx].name.inner),
+								format!(
+									"duplicate argument `{}` in call to {callee_label}{signature_note}",
+									parameters[idx].name.inner
+								),
 							);
 						} else {
 							filled[idx] = Some(*arg_span);
@@ -549,7 +585,10 @@ pub fn find_call_errors<'t>(
 							ctx,
 							name.span,
 							owner,
-							format!("unknown named argument `{}` in call to {callee_label}{suggestion}", name.inner),
+							format!(
+								"unknown named argument `{}` in call to {callee_label}{suggestion}{signature_note}",
+								name.inner
+							),
 						);
 					},
 				}
@@ -560,7 +599,9 @@ pub fn find_call_errors<'t>(
 						ctx,
 						*arg_span,
 						owner,
-						format!("positional argument after named argument `{named_name}` in call to {callee_label}"),
+						format!(
+							"positional argument after named argument `{named_name}` in call to {callee_label}{signature_note}"
+						),
 					);
 					break;
 				}
@@ -574,7 +615,7 @@ pub fn find_call_errors<'t>(
 						*arg_span,
 						owner,
 						format!(
-							"too many arguments in call to {callee_label}: expected at most {}, got {}",
+							"too many arguments in call to {callee_label}: expected at most {}, got {}{signature_note}",
 							parameters.len(),
 							args.len()
 						),
@@ -591,7 +632,10 @@ pub fn find_call_errors<'t>(
 						ctx,
 						call_span,
 						owner,
-						format!("missing required argument `{}` in call to {callee_label}", param.name.inner),
+						format!(
+							"missing required argument `{}` in call to {callee_label}{signature_note}",
+							param.name.inner
+						),
 					);
 				}
 			}
@@ -611,7 +655,11 @@ pub fn find_call_errors<'t>(
 				Statement::Binding { name, expr } => {
 					walk_expr(expr, stack, in_binding_idx, owner, ctx);
 					let sig = match &expr.inner {
-						Expr::Closure { parameters, .. } => CallSig::Borrowed(parameters),
+						Expr::Closure {
+							parameters,
+							return_type,
+							..
+						} => CallSig::Borrowed(parameters, Some(&return_type.inner)),
 						Expr::Ident(_) => resolve_callee(&expr.inner, stack, in_binding_idx, ctx).1,
 						_ => CallSig::Opaque,
 					};

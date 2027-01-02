@@ -184,13 +184,13 @@ fn main() -> int {
 		assert_eq!(
 			msgs,
 			vec![
-				"missing required argument `left` in call to `add`",
-				"too many arguments in call to `add`: expected at most 2, got 3",
-				"unknown named argument `rihgt` in call to `add` (did you mean `right`?)",
-				"duplicate argument `left` in call to `add`",
-				"positional argument after named argument `left` in call to `add`",
-				"too many arguments in call to `sin`: expected at most 1, got 2",
-				"unknown named argument `sed` in call to `noise` (did you mean `seed`?)",
+				"missing required argument `left` in call to `add` (signature: fn add(left: int, right: int = 1) -> int)",
+				"too many arguments in call to `add`: expected at most 2, got 3 (signature: fn add(left: int, right: int = 1) -> int)",
+				"unknown named argument `rihgt` in call to `add` (did you mean `right`?) (signature: fn add(left: int, right: int = 1) -> int)",
+				"duplicate argument `left` in call to `add` (signature: fn add(left: int, right: int = 1) -> int)",
+				"positional argument after named argument `left` in call to `add` (signature: fn add(left: int, right: int = 1) -> int)",
+				"too many arguments in call to `sin`: expected at most 1, got 2 (signature: fn sin(x: float) -> float)",
+				"unknown named argument `sed` in call to `noise` (did you mean `seed`?) (signature: fn noise(seed: int, x: float, y: float, z: float = 0.0) -> float)",
 			]
 		);
 	}
@@ -240,11 +240,11 @@ fn main() -> int {
 		assert_eq!(
 			msgs,
 			vec![
-				"too many arguments in call to `f`: expected at most 2, got 3",
-				"unknown named argument `nope` in call to `local_cl`",
-				"missing required argument `b` in call to `needs_two`",
-				"missing required argument `b` in call to `needs_two`",
-				"missing required argument `b` in call to `sin`",
+				"too many arguments in call to `f`: expected at most 2, got 3 (signature: fn(float, float) -> float)",
+				"unknown named argument `nope` in call to `local_cl` (signature: fn local_cl(x: float, y: float = 1.0) -> float)",
+				"missing required argument `b` in call to `needs_two` (signature: fn needs_two(a: float, b: float) -> float)",
+				"missing required argument `b` in call to `needs_two` (signature: fn needs_two(a: float, b: float) -> float)",
+				"missing required argument `b` in call to `sin` (signature: fn sin(a: float, b: float) -> float)",
 			]
 		);
 	}

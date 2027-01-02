@@ -4,6 +4,7 @@ use super::{
 	Parameter, CallArg, Value, Environment, TypeError, Type, TypeKind, Expr,
 	error::find_similar,
 };
+use crate::signature::format_signature;
 
 #[derive(Debug, Clone)]
 pub struct EvaluatedArg<'t> {
@@ -100,6 +101,7 @@ impl<'t> Environment<'t> {
 		args: &[EvaluatedArg<'t>],
 		call_span: Span,
 		fn_span: Option<Span>,
+		signature: &str,
 	) -> Result<'t, Vec<BoundArg<'t>>> {
 		// Track populated slots: None indicates an unfilled parameter
 		let mut bound: Vec<Option<BoundArg<'t>>> = vec![None; parameters.len()];
@@ -120,6 +122,7 @@ impl<'t> Environment<'t> {
 								parameter_name: name.inner,
 								first_span: existing.value.span,
 								duplicate_span: arg.span,
+								signature: signature.to_string(),
 							});
 						}
 
@@ -142,6 +145,7 @@ impl<'t> Environment<'t> {
 							available,
 							similar,
 							actual_position: None,
+							signature: signature.to_string(),
 						});
 					},
 				}
@@ -152,6 +156,7 @@ impl<'t> Environment<'t> {
 		                positional_span: arg.span.clone(),
 		                named_span,
 		                named_name,
+		                signature: signature.to_string(),
 		            });
 		        }
 										
@@ -175,6 +180,7 @@ impl<'t> Environment<'t> {
 							available: parameters.iter().map(|p| p.name.inner).collect(),
 							similar: None,
 							actual_position: None,
+							signature: signature.to_string(),
 						});
 					},
 				}
@@ -206,6 +212,7 @@ impl<'t> Environment<'t> {
 							param_span: param.name.span.clone(),
 							call_span: call_span.clone(),
 							fn_span,
+							signature: signature.to_string(),
 						});
 					}
 				},
@@ -531,7 +538,8 @@ impl<'t> Environment<'t> {
 					.unwrap_or_else(|| body.span.clone());
 
 				// 1. Bind EvaluatedArg items into parameter slots
-				let bound_args = self.bind_parameters(&parameters, evaluated_args, call_span.clone(), Some(fn_span))?;
+				let signature = format_signature(fn_name, &parameters, Some(&return_type.inner));
+				let bound_args = self.bind_parameters(&parameters, evaluated_args, call_span.clone(), Some(fn_span), &signature)?;
 
 				// 2. Strict static check: every bound argument must match mandatory param.ty
 				for (bound, param) in bound_args.iter().zip(parameters.iter()) {

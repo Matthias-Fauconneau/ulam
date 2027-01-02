@@ -1,5 +1,8 @@
 use std::collections::HashMap;
-use crate::{ast::Type, ast::TypeKind, eval::{Environment, Value}};
+use crate::{
+	eval::{Environment, Value},
+	signature::{format_default_expr, format_type},
+};
 use super::register_std_builtins;
 
 /// Collects leading `///` doc comments placed immediately above `register(...)` calls in `source`.
@@ -47,68 +50,6 @@ fn extract_builtin_docs(source: &str) -> HashMap<String, Vec<String>> {
 	docs
 }
 
-fn format_builtin_type<'t>(ty: &Type<'t>) -> String {
-	if let Some(alias) = ty.alias {
-		return match alias {
-			"f32" => "float".to_string(),
-			"i64" | "u64" | "usize" => "int".to_string(),
-			other => other.to_string(),
-		};
-	}
-	match &ty.kind {
-		TypeKind::Unresolved => "<unresolved>".to_string(),
-		TypeKind::Integer => "int".to_string(),
-		TypeKind::Float => "float".to_string(),
-		TypeKind::Bool => "bool".to_string(),
-		TypeKind::String => "string".to_string(),
-		TypeKind::Any => "any".to_string(),
-		TypeKind::CubicPath => "CubicPath".to_string(),
-		TypeKind::Surface => "Surface".to_string(),
-		TypeKind::Texture => "Texture".to_string(),
-		TypeKind::List(inner) => format!("[{}]", format_builtin_type(&inner.inner)),
-		TypeKind::Record(fields) => {
-			let parts: Vec<String> = fields
-				.iter()
-				.map(|(k, v)| format!("{k}: {}", format_builtin_type(&v.inner)))
-				.collect();
-			format!("({})", parts.join(", "))
-		},
-		TypeKind::Function { parameter_types, return_type } => {
-			let ps: Vec<String> = parameter_types.iter().map(|p| format_builtin_type(&p.inner)).collect();
-			format!("fn({}) -> {}", ps.join(", "), format_builtin_type(&return_type.inner))
-		},
-	}
-}
-
-fn format_default_expr<'t>(expr: &crate::ast::Expr<'t>) -> String {
-	use crate::ast::Expr;
-	match expr {
-		Expr::Bool(b) => b.to_string(),
-		Expr::Integer(i) => i.to_string(),
-		Expr::Float(f) => {
-			let s = format!("{f}");
-			if s.contains('.') || s.contains('e') || s.contains('E') {
-				s
-			} else {
-				format!("{s}.0")
-			}
-		},
-		Expr::String(s) => format!("{s:?}"),
-		Expr::List(items) => {
-			let parts: Vec<String> = items.iter().map(|e| format_default_expr(&e.inner)).collect();
-			format!("[{}]", parts.join(", "))
-		},
-		Expr::Record(fields) => {
-			let parts: Vec<String> = fields
-				.iter()
-				.map(|(k, v)| format!("{k}: {}", format_default_expr(&v.inner)))
-				.collect();
-			format!("({})", parts.join(", "))
-		},
-		_ => "...".to_string(),
-	}
-}
-
 /// Level of detail emitted by `format_builtins_markdown_with_detail`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltinDocDetail {
@@ -141,7 +82,7 @@ pub fn format_builtins_markdown_with_detail(detail: BuiltinDocDetail) -> String 
 						.parameters
 						.iter()
 						.map(|p| {
-							let ty = format_builtin_type(&p.ty.inner);
+							let ty = format_type(&p.ty.inner);
 							if let Some(def) = &p.default {
 								format!("{}: {} = {}", p.name.inner, ty, format_default_expr(&def.inner))
 							} else {
@@ -149,7 +90,7 @@ pub fn format_builtins_markdown_with_detail(detail: BuiltinDocDetail) -> String 
 							}
 						})
 						.collect();
-					let ret = format_builtin_type(&b.return_type.inner);
+					let ret = format_type(&b.return_type.inner);
 					let aliases = b.named_aliases.iter().map(|(alias, canonical)| format!("{alias} -> {canonical}")).collect::<Vec<_>>();
 					Some((b.name.to_string(), params, ret, aliases))
 				},

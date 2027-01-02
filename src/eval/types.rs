@@ -142,6 +142,7 @@ impl<'t> Type<'t> {
 					actual: act_params.len(),
 					call_span: act_span.clone(),
 					fn_span: Some(exp_span.clone()),
+					signature: crate::signature::format_function_type_signature(exp_params, &exp_ret.inner),
 				});
 			}
 

@@ -20,6 +20,7 @@ pub mod glb;
 #[cfg(feature = "full")]
 pub mod highlight;
 pub mod analysis;
+pub(crate) mod signature;
 
 pub use ast::*;
 pub use parser::parser;

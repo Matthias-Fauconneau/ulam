@@ -99,6 +99,8 @@ pub enum TypeError<'t> {
 		actual: usize,
 		/// Span of the function definition or callee parameter signature (if available).
 		fn_span: Option<Span>,
+		/// Formatted callable signature for diagnostics.
+		signature: String,
 	},
 	MissingArgument {
 		/// Name of the missing parameter.
@@ -111,6 +113,8 @@ pub enum TypeError<'t> {
 		call_span: Span,
 		/// Span of the function definition or callee identifier (optional context).
 		fn_span: Option<Span>,
+		/// Formatted callable signature for diagnostics.
+		signature: String,
 	},
 	UnexpectedArgument {
 		/// `Some(name)` if passed as a named argument (`foo = val`), `None` if positional.
@@ -125,11 +129,15 @@ pub enum TypeError<'t> {
 		expected_count: usize,
 		/// Actual positional index attempted
 		actual_position: Option<usize>,
+		/// Formatted callable signature for diagnostics.
+		signature: String,
 	},
 	DuplicateArgument {
 		parameter_name: &'t str,
 		first_span: Span,
 		duplicate_span: Span,
+		/// Formatted callable signature for diagnostics.
+		signature: String,
 	},
 	PositionalAfterNamedArgument {
 		/// Span of the invalid positional argument.
@@ -138,6 +146,8 @@ pub enum TypeError<'t> {
 		named_span: Span,
 		/// Optional name of the preceding argument for clear error prose.
 		named_name: &'t str,
+		/// Formatted callable signature for diagnostics.
+		signature: String,
 	},
 	/// E0106: A named argument was passed that does not match any declared parameter.
 	UnexpectedNamedArgument {
@@ -149,6 +159,8 @@ pub enum TypeError<'t> {
 		similar: Option<&'t str>,
 		/// Definition span of the callee/parameter list (if available).
 		fn_span: Option<Span>,
+		/// Formatted callable signature for diagnostics.
+		signature: String,
 	},
 	/*/// E0107: Too many positional arguments passed.
 	TooManyArguments {
@@ -231,6 +243,14 @@ impl<'t> Type<'t> {
 	}
 }
 
+fn with_signature(message: String, signature: &str) -> String {
+	if signature.is_empty() {
+		message
+	} else {
+		format!("{message} (signature: {signature})")
+	}
+}
+
 impl<'t> TypeError<'t> {
 	/// Returns the primary source span associated with this error.
 	pub fn primary_span(&self) -> Span {
@@ -299,40 +319,65 @@ impl<'t> TypeError<'t> {
 				min_expected,
 				max_expected,
 				actual,
+				signature,
 				..
 			} => {
-				if min_expected == max_expected {
+				let message = if min_expected == max_expected {
 					format!("Expected {min_expected} argument(s), got {actual}")
 				} else {
 					format!("Expected {min_expected}..={max_expected} argument(s), got {actual}")
-				}
+				};
+				with_signature(message, signature)
 			}
 			TypeError::MissingArgument {
 				name,
 				expected_type,
+				signature,
 				..
-			} => format!("Missing required argument `{name}: {expected_type}`"),
+			} => with_signature(
+				format!("Missing required argument `{name}: {expected_type}`"),
+				signature,
+			),
 			TypeError::UnexpectedArgument {
-				name, similar, ..
-			} => match (name, similar) {
-				(Some(arg), Some(suggestion)) => {
-					format!("Unexpected argument `{arg}` (did you mean `{suggestion}`?)")
-				}
-				(Some(arg), None) => format!("Unexpected argument `{arg}`"),
-				(None, _) => "Unexpected positional argument".to_string(),
+				name,
+				similar,
+				signature,
+				..
+			} => {
+				let message = match (name, similar) {
+					(Some(arg), Some(suggestion)) => {
+						format!("Unexpected argument `{arg}` (did you mean `{suggestion}`?)")
+					},
+					(Some(arg), None) => format!("Unexpected argument `{arg}`"),
+					(None, _) => "Unexpected positional argument".to_string(),
+				};
+				with_signature(message, signature)
 			},
-			TypeError::DuplicateArgument { parameter_name, .. } => {
-				format!("Duplicate argument `{parameter_name}`")
-			}
-			TypeError::PositionalAfterNamedArgument { named_name, .. } => {
-				format!("Positional argument after named argument `{named_name}`")
-			}
-			TypeError::UnexpectedNamedArgument { name, similar, .. } => {
-				if let Some(suggestion) = similar {
+			TypeError::DuplicateArgument {
+				parameter_name,
+				signature,
+				..
+			} => with_signature(format!("Duplicate argument `{parameter_name}`"), signature),
+			TypeError::PositionalAfterNamedArgument {
+				named_name,
+				signature,
+				..
+			} => with_signature(
+				format!("Positional argument after named argument `{named_name}`"),
+				signature,
+			),
+			TypeError::UnexpectedNamedArgument {
+				name,
+				similar,
+				signature,
+				..
+			} => {
+				let message = if let Some(suggestion) = similar {
 					format!("Unknown argument `{}` (did you mean `{suggestion}`?)", name.inner)
 				} else {
 					format!("Unknown argument `{}`", name.inner)
-				}
+				};
+				with_signature(message, signature)
 			}
 			TypeError::InvalidUnaryOp {
 				op, operand_type, ..
@@ -611,6 +656,7 @@ impl<'t> TypeError<'t> {
 				max_expected,
 				actual,
 				fn_span,
+				signature,
 			} => {
 				let mut report = Report::build(ReportKind::Error, loc!(call_span)).with_code("E0105");
 
@@ -624,6 +670,9 @@ impl<'t> TypeError<'t> {
 					"Function expected {expected_str} argument{}, but found {actual}",
 					if *max_expected == 1 { "" } else { "s" }
 				));
+				if !signature.is_empty() {
+					report.set_note(format!("Signature: {signature}"));
+				}
 
 				report.add_label(
 					Label::new(loc!(call_span))
@@ -662,6 +711,7 @@ impl<'t> TypeError<'t> {
 				param_span,
 				call_span,
 				fn_span,
+				signature,
 			} => {
 				let mut report = Report::build(ReportKind::Error, loc!(call_span))
 					.with_code("E0109")
@@ -677,6 +727,9 @@ impl<'t> TypeError<'t> {
 							.with_color(Color::Blue),
 					);
 
+				if !signature.is_empty() {
+					report.set_note(format!("Signature: {signature}"));
+				}
 				if let Some(target_fn_span) = fn_span {
 					report.add_label(
 						Label::new(loc!(target_fn_span))
@@ -698,8 +751,12 @@ impl<'t> TypeError<'t> {
 				similar,
 				expected_count,
 				actual_position,
+				signature,
 			} => {
 				let mut report = Report::build(ReportKind::Error, loc!(span)).with_code("E0106");
+				if !signature.is_empty() {
+					report.set_note(format!("Signature: {signature}"));
+				}
 
 				if let Some(arg_name) = name {
 					// --- Case 1: Unexpected Named Argument ---
@@ -745,48 +802,61 @@ impl<'t> TypeError<'t> {
 				parameter_name,
 				first_span,
 				duplicate_span,
-			} => Report::build(ReportKind::Error, loc!(duplicate_span))
-				.with_code("E0115")
-				.with_message(format!("Argument `{parameter_name}` passed multiple times"))
-				.with_label(
-					Label::new(loc!(duplicate_span))
-						.with_message("duplicate argument provided here")
-						.with_color(Color::Red),
-				)
-				.with_label(
-					Label::new(loc!(first_span))
-						.with_message("first passed here")
-						.with_color(Color::Cyan),
-				)
-				.finish(),
+				signature,
+			} => {
+				let mut report = Report::build(ReportKind::Error, loc!(duplicate_span))
+					.with_code("E0115")
+					.with_message(format!("Argument `{parameter_name}` passed multiple times"))
+					.with_label(
+						Label::new(loc!(duplicate_span))
+							.with_message("duplicate argument provided here")
+							.with_color(Color::Red),
+					)
+					.with_label(
+						Label::new(loc!(first_span))
+							.with_message("first passed here")
+							.with_color(Color::Cyan),
+					);
+				if !signature.is_empty() {
+					report.set_note(format!("Signature: {signature}"));
+				}
+				report.finish()
+			},
 
 			TypeError::PositionalAfterNamedArgument {
 				positional_span,
 				named_span,
 				named_name,
-			} => Report::build(ReportKind::Error, loc!(positional_span))
-				.with_code("E0108")
-				.with_message("Positional argument cannot follow a named argument")
-				.with_label(
-					Label::new(loc!(positional_span))
-						.with_message("positional argument not allowed here")
-						.with_color(Color::Red),
-				)
-				.with_label(
-					Label::new(loc!(named_span))
-						.with_message(format!("keyword arguments started here with `{named_name}`"))
-						.with_color(Color::Blue),
-				)
-				.with_help(
-					"Move all positional arguments before named arguments, or specify this parameter by name: `param_name = ...`.",
-				)
-				.finish(),
+				signature,
+			} => {
+				let mut report = Report::build(ReportKind::Error, loc!(positional_span))
+					.with_code("E0108")
+					.with_message("Positional argument cannot follow a named argument")
+					.with_label(
+						Label::new(loc!(positional_span))
+							.with_message("positional argument not allowed here")
+							.with_color(Color::Red),
+					)
+					.with_label(
+						Label::new(loc!(named_span))
+							.with_message(format!("keyword arguments started here with `{named_name}`"))
+							.with_color(Color::Blue),
+					)
+					.with_help(
+						"Move all positional arguments before named arguments, or specify this parameter by name: `param_name = ...`.",
+					);
+				if !signature.is_empty() {
+					report.set_note(format!("Signature: {signature}"));
+				}
+				report.finish()
+			},
 
 			TypeError::UnexpectedNamedArgument {
 				name,
 				available,
 				similar,
 				fn_span,
+				signature,
 			} => {
 				let mut report = Report::build(ReportKind::Error, loc!(name.span))
 					.with_code("E0106")
@@ -796,6 +866,9 @@ impl<'t> TypeError<'t> {
 							.with_message(format!("unknown parameter `{}`", name.inner))
 							.with_color(Color::Red),
 					);
+				if !signature.is_empty() {
+					report.set_note(format!("Signature: {signature}"));
+				}
 
 				if let Some(target_fn_span) = fn_span {
 					report.add_label(
